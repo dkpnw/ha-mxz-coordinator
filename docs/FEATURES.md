@@ -445,6 +445,8 @@ doesn't read them to decide anything, and doesn't send any head something new be
 **A schedule that leaves a person's change alone.** An automation that sets targets on a
 schedule can skip a room whose target was set at its head in the last few hours:
 
+<!-- {% raw %} -->
+
 ```yaml
 conditions:
   - condition: template
@@ -455,9 +457,13 @@ conditions:
          or now() - as_datetime(room.target_set_at) > timedelta(hours=3) }}
 ```
 
+<!-- {% endraw %} -->
+
 **Comfort priority for a room someone just changed.** A template `binary_sensor` that is on
 for two hours after a change at the head can be the room's
 [Comfort priority](#comfort-priority) entity:
+
+<!-- {% raw %} -->
 
 ```yaml
 template:
@@ -469,6 +475,8 @@ template:
           {{ room is not none and room.target_source == 'head'
              and now() - as_datetime(room.target_set_at) < timedelta(hours=2) }}
 ```
+
+<!-- {% endraw %} -->
 
 Use your own plan sensor's entity ID and room name. The plan sensor is `unavailable` for a few
 seconds after a start, and after a change it shows the new source with the next plan, a few
