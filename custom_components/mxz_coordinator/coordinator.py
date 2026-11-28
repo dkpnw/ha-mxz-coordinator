@@ -2354,7 +2354,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 self._hands_off_released.add(zone.slug)
             case Queue(command, taken):
                 task = self.deliveries.queue(
-                    cid, command.mode, command.low, command.high, command.delta, command.fan
+                    cid, command.mode, command.low, command.high, command.delta, command.fan,
+                    command.parked_target,
                 )
                 if task is not None and taken:
                     self.floor.expect_command(zone, state, command.low, command.high)
@@ -2802,7 +2803,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
         It tracks the head's inputs (its fan echo, MXZ's write memory, its sight), its
         startup seed, a floor run or a paused room a person takes back, and the band, off and
-        adopt holds, then asks for the compute the report needs.
+        adopt holds, then asks for the compute the report needs. A head a parked setpoint woke
+        (``HeadDrivers.observe_parked``) asks for one as well, which parks it again.
         """
         entity_id: str = event.data["entity_id"]
         new_state = event.data.get("new_state")
@@ -2885,6 +2887,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     self._perform_head_report(entity_id, step)
                 case Refresh():
                     self.ask(step)
+        if self.heads.observe_parked(entity_id, new_state, self.clock()):
+            self.ask(Refresh.REQUEST)
 
     @callback
     def _arm_or_cancel(

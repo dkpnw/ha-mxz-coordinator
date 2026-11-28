@@ -58,6 +58,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_OPENING_PAUSE,
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
+from custom_components.mxz_coordinator.parked_setpoint import WAKE_WINDOW
 from tests.cloud_heads import (
     COMFORT,
     ESPHOME,
@@ -303,7 +304,9 @@ async def test_a_parked_head_already_off_is_sent_the_room_target_and_stays_off(
     assert house.row()["engage"] == "satisfied"
     # One bare setpoint, no mode; the head is still off and shows 70 on its grid (21.0 °C).
     assert house.sent() == [("set_temperature", _bare(TARGET))]
-    assert house.head.received[-1] == ("set_temperature", {"temperature": pytest.approx(21.11, abs=0.01)})
+    service, data = house.head.received[-1]
+    assert (service, data["temperature"]) == ("set_temperature", pytest.approx(21.11, abs=0.01))
+    assert "hvac_mode" not in data
     assert house.shows() == ("off", 69.8)
     # Shown: nothing more, however often MXZ computes.
     for _ in range(3):
@@ -429,10 +432,13 @@ async def test_the_write_memory_catches_up_and_a_press_at_the_head_is_still_adop
     memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
     assert all(copies == 0 for _value, copies in memory), memory
     assert house.row()["target"] == TARGET
-    # The wall controller turned on in heat, and the stale old setpoint (23.5 °C) pressed.
+    # A while later, the wall controller is turned on in heat and the old setpoint (23.5 °C)
+    # pressed: a person's change, adopted.
+    await house.later(WAKE_WINDOW + 5)
     house.head.person(mode="heat", setpoint=23.5)
     await hass.async_block_till_done()
     await house.later(HELD)
+    await house.recompute()
     assert house.row()["target"] == 74
     assert house.row()["target_source"] == "head"
 
@@ -468,8 +474,8 @@ async def test_a_reload_finds_the_head_synced_and_sends_nothing(hass: HomeAssist
     await house.recompute()
     assert house.parked_writes() == [_bare(TARGET)]
     # A change after the reload still follows.
-    await house.target(67.0, temp=67.0)
-    assert house.parked_writes() == [_bare(TARGET), _bare(67.0)]
+    await house.target(69.0, temp=69.0)
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
 
 
 # ---------------------------------------------------------------------------
@@ -482,9 +488,11 @@ def _degraded(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def _notes(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """MXZ's warnings about parked setpoints."""
     return [
         r.getMessage() for r in caplog.records
-        if r.levelno >= logging.WARNING and "parked" in r.getMessage()
+        if r.name.startswith("custom_components.mxz_coordinator") and r.levelno >= logging.WARNING
+        and "parked" in r.getMessage()
     ]
 
 
@@ -533,6 +541,15 @@ async def test_a_head_that_wakes_from_a_parked_write_is_put_back_off_and_left_al
     head.parked = "wake"
     house = await _house(hass, freezer, head=head)
     assert house.parked_writes() == [_bare(TARGET)]
+    # Put back off by the compute its report asked for, well inside the adopt hold. (Before
+    # Home Assistant 2025.11 that compute waits on a 0 s wait on MXZ's clock, so a second
+    # passes here.)
+    await house.later(1)
+    assert 1 < ADOPT_DELAY
+    assert head.received[-2:] == [
+        ("set_temperature", head.received[-2][1]), ("set_hvac_mode", {"hvac_mode": "off"}),
+    ]
+    assert house.shows()[0] == "off"
     await house.later(HELD)
     await house.recompute()
     assert house.shows()[0] == "off"
@@ -579,6 +596,9 @@ async def test_a_head_that_never_shows_a_parked_write_is_asked_once(
     assert house.shows() == ("off", 74.3)
     _honest(house)
     assert len(_notes(caplog)) == 1
+    # The one unshown write keeps its one copy in MXZ's write memory, and no more build up.
+    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    assert sum(copies for _value, copies in memory) == 1, memory
 
 
 async def test_a_head_with_no_setpoint_shown_is_sent_nothing(hass: HomeAssistant, freezer: Any) -> None:
@@ -587,6 +607,26 @@ async def test_a_head_with_no_setpoint_shown_is_sent_nothing(hass: HomeAssistant
     await _more_targets(house)
     assert house.parked_writes() == []
     _honest(house)
+
+
+async def test_a_head_mxz_runs_just_after_a_parked_write_did_not_wake(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The room calls heat seconds after its head was synced: MXZ's own run is not a wake."""
+    house = await _house(hass, freezer)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(2)
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.shows()[0] == "heat"
+    assert _notes(caplog) == []
+    # Satisfied again at a new target: parked, then synced as before.
+    await house.target(64.0)
+    await house.later(30)
+    await house.recompute()
+    assert house.shows() == ("off", 64.4)
+    assert house.parked_writes() == [_bare(TARGET), _bare(64.0)]
+    assert _notes(caplog) == []
 
 
 async def test_a_head_that_turns_on_later_is_a_person_and_parking_carries_on(

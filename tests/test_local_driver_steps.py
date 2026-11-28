@@ -30,6 +30,7 @@ from custom_components.mxz_coordinator.const import (
 )
 from custom_components.mxz_coordinator.grid import Grid
 from custom_components.mxz_coordinator.heads import LocalDriver
+from custom_components.mxz_coordinator.parked_setpoint import ParkedSetpointGuard
 
 HEAD = "climate.invented_head"
 
@@ -105,7 +106,7 @@ async def _deliver(
 ) -> list[tuple[str, ...]]:
     hass.states.async_set(HEAD, shows, {"supported_features": 0, "temperature": 70.0})
     host = Host(hass, idle_action=idle_action, inhibited=inhibited, hold_after_write=hold_after_write)
-    driver = LocalDriver(HEAD, host, Heads())  # type: ignore[arg-type]
+    driver = LocalDriver(HEAD, host, Heads(), ParkedSetpointGuard())  # type: ignore[arg-type]
     await driver.async_deliver(object(), act, 68.0, 72.0, 3.0, engage)  # type: ignore[arg-type]
     return host.log
 

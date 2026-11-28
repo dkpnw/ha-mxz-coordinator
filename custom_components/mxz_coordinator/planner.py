@@ -574,6 +574,9 @@ class HeadCommand:
     # The engage the delivery's fan step follows; None for a floor run, which
     # never writes the head's fan.
     fan: str | None
+    # The setpoint a head parked off shows its room's target with (``grid.parked_setpoint_call``);
+    # None for every other command (:func:`head_command` says which).
+    parked_target: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -725,14 +728,23 @@ def head_command(
     cool_target: float,
     taken: tuple[float, float] | None,
     settings: SetpointSettings,
+    inhibited: bool = False,
+    dry: bool = False,
 ) -> HeadCommand:
-    """The mode, setpoints, range delta and fan step one head is sent for the plan.
+    """The mode, setpoints, range delta, fan step and parked target one head is sent for the plan.
 
     ``engage`` and ``temp`` are the plan's room (its engage, and the reading it
     shows: None when rejected); ``mode`` is the plan's shared mode and ``idle`` the
     head's parking mode (:func:`idle_park`). ``floor_run`` is a tripped floor's
     want and its clear line; ``taken`` the low and high of a person's own run in
-    the floor's direction that the run took over (P10).
+    the floor's direction that the run took over (P10). ``inhibited`` is a standby
+    hold and ``dry`` an Allow Dry room's Dry being parked.
+
+    A head parked off in an enabled room that is not off (a satisfied room, or a
+    standoff loser) gets a parked target: the setpoint a running head would get in
+    the shared mode, the high edge in cool and the low edge in heat (Cool to and
+    Heat to in a dual-setpoint room). Not in a floor run, eco, a standby hold or a
+    Dry park, where the head is off for another reason.
     """
     if not enabled:
         # A disabled room never idles in fan_only: a floor waiting out the mode
@@ -769,8 +781,13 @@ def head_command(
     # A floor delivery takes the fan-free path (engage None, as the standby park
     # does): mode and setpoint only, so a manual fan pick is kept and MXZ never
     # writes this head's fan.
+    parked = (
+        act == MODE_OFF and enabled and engage != MODE_OFF
+        and floor_run is None and not eco and not inhibited and not dry
+    )
     return HeadCommand(
-        mode=act, low=low, high=high, delta=delta, fan=engage if floor_run is None else None
+        mode=act, low=low, high=high, delta=delta, fan=engage if floor_run is None else None,
+        parked_target=(high if mode == MODE_COOL else low) if parked else None,
     )
 
 
@@ -931,6 +948,8 @@ def _head_apply(
         cool_target=head.cool_target,
         taken=None if taken is None else (taken[1], taken[2]),
         settings=shared.settings,
+        inhibited=shared.inhibited,
+        dry=dry is not None,
     )
     return HeadApply(cid, steps=(*steps, *park.steps, Queue(command, taken=taken is not None)))
 

@@ -28,6 +28,8 @@ LAYERS = (
     ("helpers", {"logic", "cloud", "capabilities", "host", "settings"}),
     # What a head accepts, and what a local head is sent for a command.
     ("grid", {"grid"}),
+    # When a head parked off is sent its room's target, and when it is stopped for good.
+    ("parked setpoint", {"parked_setpoint"}),
     # MXZ's memory of its own mode and setpoint writes to a head, field by field.
     ("head writes", {"head_writes"}),
     # The plan one compute decides and the attributes it is shown as.
@@ -64,8 +66,8 @@ LAYERS = (
 
 # Kept free of Home Assistant so their math is tested directly (docs/DEVELOPMENT.md).
 STDLIB_ONLY = {
-    "const", "units", "logic", "cloud", "grid", "head_writes", "plan", "planner", "fan_latch", "resume", "settings", "timing",
-    "sim_timing",
+    "const", "units", "logic", "cloud", "grid", "parked_setpoint", "head_writes", "plan", "planner", "fan_latch", "resume",
+    "settings", "timing", "sim_timing",
 }
 
 # For a simulator only: no module of the integration imports them. sim_timing models Home

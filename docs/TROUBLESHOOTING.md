@@ -221,7 +221,17 @@ Usually expected:
   steps and does not re-send. See
   [Setpoints on °C-native heads](MIGRATION.md#setpoints-on-c-native-heads-in-a-f-system-341).
 - While eco/away is on, heads get fixed eco setpoints instead of the room target.
-- A parked head (`fan_only` or `off`) is sent a mode only, so it keeps its last setpoint.
+- A parked head is sent its mode. A single-setpoint head on ESPHome (such as a CN105) that
+  MXZ parks `off` is also sent its room's target, as a setpoint with no mode, once it shows
+  `off`, and again whenever the target changes while it stays parked. Someone who turns it on
+  at its wall controller then sees the current target, not the one from its last run. In a
+  dual-setpoint room it gets Heat to while the house heats and Cool to while it cools. Every
+  other head keeps its last setpoint while parked: range heads, cloud and generic heads,
+  local heads on other integrations, heads parked in `fan_only`, and heads that are off for
+  eco, a standby hold, a door/window pause, a freeze floor, Allow Dry or a disabled room. If
+  a head refuses that setpoint, turns on after it, or still doesn't show it a minute later,
+  MXZ logs one warning and sends that head no more parked setpoints until the integration
+  next starts (a reload or a Home Assistant restart).
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).
