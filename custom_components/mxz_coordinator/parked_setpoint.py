@@ -3,10 +3,12 @@
 A single-setpoint ESPHome head that MXZ parks ``off`` is sent the room's target
 (``grid.parked_setpoint_call``) so it wakes at its wall controller showing it (Discussion
 #166, Ask 2). Integrations other than the one tested may refuse that call, drop it, or turn
-the head on. :class:`ParkedSetpointGuard` keeps one record per head, timed on MXZ's monotonic
-clock with no wakeup of its own, so that a head that does any of those is written once and
-then left alone for the rest of the coordinator's run, and no write is repeated while the last
-one is still unshown. A reload or restart starts every head afresh.
+the head on, or show it and then go back to the setpoint it had. :class:`ParkedSetpointGuard`
+keeps one record per head, timed on MXZ's monotonic clock with no wakeup of its own, so that a
+head that does any of those is written once and then left alone for the rest of the
+coordinator's run, and a value is written once per parked spell: not again while it is
+unshown, nor after the head has shown it, until the target moves or MXZ runs the head. A
+reload or restart starts every head afresh.
 """
 
 from __future__ import annotations
@@ -22,25 +24,35 @@ WAKE_WINDOW = 15.0
 # A parked write the head has not shown this long after it went out (s) was ignored.
 ECHO_TIMEOUT = 60.0
 
-# What allow() says of a parked write: send it, hold it, or the head ignored the last one
-# (stopped now; said once).
-type Verdict = Literal["send", "hold", "ignored"]
+# What allow() says of a parked write: send it, hold it, or the head ignored the last one or
+# went back from it to its old setpoint (stopped now; said once).
+type Verdict = Literal["send", "hold", "ignored", "dropped"]
 
 
 @dataclass(slots=True)
 class _Head:
     """One head's parked writes.
 
-    ``pending``: the last value sent and when the oldest write the head has not shown went
-    out. ``attempted``: the last value sent, kept until the head shows it or MXZ runs the head,
-    so a write lost to a dropout is not repeated. ``wake_until``: the end of the last write's
-    wake window. ``stopped``: no more parked writes this run.
+    ``pending``: the last value sent, when the oldest write the head has not shown went out,
+    and the setpoint the head showed as it went. ``kept``: the last value sent once the head
+    has shown it, and that setpoint from before it. ``attempted``: the last value sent, kept
+    until MXZ runs the head or the head is set to some other value, so the same value is not
+    written twice in one parked spell. ``wake_until``: the end of the last write's wake window.
+    ``stopped``: no more parked writes this run.
     """
 
     stopped: bool = False
-    pending: tuple[float, float] | None = None
+    pending: tuple[float, float, float | None] | None = None
+    kept: tuple[float, float | None] | None = None
     attempted: float | None = None
     wake_until: float | None = None
+
+    def take(self) -> None:
+        """The head shows the last write: it is no longer waited for, and is kept."""
+        if self.pending is not None:
+            written, _since, before = self.pending
+            self.pending = None
+            self.kept = (written, before)
 
 
 class ParkedSetpointGuard:
@@ -57,34 +69,45 @@ class ParkedSetpointGuard:
     ) -> Verdict:
         """Whether to send ``desired`` to a head that shows ``shown``, at ``clock``.
 
-        A head that shows the last write has taken it. Otherwise: held while stopped, while the
-        last write is still unshown and within ``ECHO_TIMEOUT`` of the oldest unshown one (a new
-        value may go, timed from that one), and when ``desired`` is the last value attempted.
-        ``"ignored"`` once a write has stayed unshown past ``ECHO_TIMEOUT``: the head is
-        stopped.
+        A head that shows the last write has taken it. Held while stopped, while the last write
+        is still unshown and within ``ECHO_TIMEOUT`` of the oldest unshown one (a new value may
+        go, timed from that one), and when ``desired`` is the last value attempted.
+        ``"ignored"`` once a write has stayed unshown past ``ECHO_TIMEOUT``, and ``"dropped"``
+        when a head that showed the last write shows the setpoint from before it again: the head
+        is stopped. A head that shows some third value since was set by someone else, and may
+        be written once more.
         """
         head = self._head(climate_id)
         if head.stopped:
             return "hold"
         if head.pending is not None:
-            written, since = head.pending
+            written, since, _before = head.pending
             if grid.already_at(shown, written):
-                head.pending = head.attempted = None
+                head.take()
             elif clock - since >= ECHO_TIMEOUT:
                 head.stopped = True
                 head.pending = None
                 return "ignored"
             elif written == desired:
                 return "hold"
+        if head.kept is not None and not grid.already_at(shown, head.kept[0]):
+            before = head.kept[1]
+            if before is not None and grid.already_at(shown, before):
+                head.stopped = True
+                head.kept = None
+                return "dropped"
+            head.kept = head.attempted = None
         if head.attempted == desired:
             return "hold"
         return "send"
 
-    def sent(self, climate_id: str, value: float, clock: float) -> None:
-        """``value`` went out at ``clock``: it waits for the head to show it."""
+    def sent(self, climate_id: str, value: float, clock: float, before: float | None) -> None:
+        """``value`` went out at ``clock`` to a head showing ``before``: it waits for the head
+        to show it."""
         head = self._head(climate_id)
         since = head.pending[1] if head.pending is not None else clock
-        head.pending = (value, since)
+        head.pending = (value, since, before)
+        head.kept = None
         head.attempted = value
         head.wake_until = clock + WAKE_WINDOW
 
@@ -93,33 +116,35 @@ class ParkedSetpointGuard:
     ) -> bool:
         """A head's report: ``mode`` and its setpoint ``shown``. True when it woke from a write.
 
-        Off and showing the last write: taken. Unavailable, unknown or gone: the write is no
-        longer waited for, and the head is not stopped. Any other mode inside the last write's
-        wake window, with no command of MXZ's since (:meth:`active`): the head turned on
-        because of it, and is stopped. True only for the report that stops it.
+        Off and showing the last write: taken (whether it is then dropped is :meth:`allow`'s,
+        when it would write again). Unavailable, unknown or gone: the write is no longer
+        waited for or judged, and the head is not stopped. Any other mode inside the last
+        write's wake window, with no command of MXZ's since (:meth:`active`): the head turned
+        on because of it, and is stopped. True only for the report that stops it.
         """
         head = self._heads.get(climate_id)
         if head is None or head.stopped:
             return False
         if mode is None or mode in UNAVAILABLE_STATES:
-            head.pending = None
+            head.pending = head.kept = None
             return False
         if mode == MODE_OFF:
             if head.pending is not None and grid.already_at(shown, head.pending[0]):
-                head.pending = head.attempted = None
+                head.take()
             return False
         woke = head.wake_until is not None and clock <= head.wake_until
-        head.pending = None
+        head.pending = head.kept = None
         head.wake_until = None
         if woke:
             head.stopped = True
         return woke
 
     def active(self, climate_id: str) -> None:
-        """MXZ is sending the head a mode other than off: what follows is MXZ's, not a wake."""
+        """MXZ is running the head (a call that leaves it in a mode other than off): what
+        follows is MXZ's, not a wake, and the next park starts a new parked spell."""
         head = self._heads.get(climate_id)
         if head is not None:
-            head.pending = head.attempted = head.wake_until = None
+            head.pending = head.kept = head.attempted = head.wake_until = None
 
     def stop(self, climate_id: str) -> bool:
         """No more parked writes to this head this run. True the first time, to be said once."""
@@ -127,5 +152,5 @@ class ParkedSetpointGuard:
         if head.stopped:
             return False
         head.stopped = True
-        head.pending = None
+        head.pending = head.kept = None
         return True

@@ -2938,10 +2938,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def remember_head_write(self, climate_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Keep a mode or setpoint MXZ is sending, as ``FanEcho.wrote`` does a fan.
 
-        Returns the fields that counted a copy (``head_writes.remember_writes``), for
+        Every call MXZ sends a head passes here, so the parked setpoint guard hears of each
+        one too (``HeadDrivers.note_write``). Returns the fields that counted a copy (``head_writes.remember_writes``), for
         :meth:`take_back_head_write`.
         """
         state = self.hass.states.get(climate_id)
+        self.heads.note_write(climate_id, payload, state)
         counted = remember_writes(
             self._head_writes.setdefault(climate_id, {}), payload,
             mode=state.state if state is not None else None,

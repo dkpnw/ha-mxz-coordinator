@@ -840,10 +840,10 @@ async def test_a_vane_kick_soon_after_a_parked_write_is_mxz_not_a_wake(
     assert ("set_hvac_mode", {"hvac_mode": "fan_only"}) in house.head.received
     assert house.shows()[0] == "off"
     assert _notes(caplog) == []
-    # Still synced on the next target change.
+    # Still synced on the next target change: a schedule step of 1 °F, the room following.
     await house.later(60)
-    await house.target(66.0, temp=66.0)
-    assert house.parked_writes()[-1] == _bare(66.0)
+    await house.target(69.0, temp=69.0)
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
     assert _notes(caplog) == []
 
 

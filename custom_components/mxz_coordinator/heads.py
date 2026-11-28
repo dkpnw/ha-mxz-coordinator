@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -57,6 +57,7 @@ from .const import (
     WRITE_INTERVAL_BOUNDS,
 )
 from .grid import Grid, convert, local_calls, parked_setpoint_call
+from .head_writes import HEAD_WRITE_MODE
 from .host import ControllerHost, Effect
 from .logic import as_float, bounded
 from .parked_setpoint import ParkedSetpointGuard
@@ -270,8 +271,6 @@ class LocalDriver:
         climate_id = self.climate_id
         at = host.clock()
         start = host.hass.states.get(climate_id)
-        if act != MODE_OFF:
-            self._parked.active(climate_id)
         steps = _steps(host, act, engage, start)
         for step in steps.order:
             if step == "note":
@@ -347,9 +346,15 @@ class LocalDriver:
                 "MXZ sends it no more parked setpoints until the next start",
                 climate_id,
             )
+        elif verdict == "dropped":
+            _LOGGER.warning(
+                "MXZ: %s showed the setpoint MXZ sent it while parked off, then went back "
+                "to %s; MXZ sends it no more parked setpoints until the next start",
+                climate_id, state.attributes.get("temperature"),
+            )
         if verdict != "send":
             return
-        self._parked.sent(climate_id, value, host.clock())
+        self._parked.sent(climate_id, value, host.clock(), shown)
         try:
             await host.deliveries.async_send(climate_id, call.service, call.data, best_effort=True)
         except HomeAssistantError as err:
@@ -629,7 +634,7 @@ class HeadDrivers:
     or generic room's settings, before anything reads them. The coordinator
     calls it from the queue (``async_deliver``), the compute (``watch``,
     ``attributes``, ``cloud``), a head's report (``stale_report``, ``cloud``,
-    ``observe_parked``), the end of an update (``sync_timer``), its setup
+    ``observe_parked``), each call MXZ sends a head (``note_write``), the end of an update (``sync_timer``), its setup
     (``track_reports``) and its teardown (``retire``). It owns the guard on
     parked setpoints for this run.
     """
@@ -757,6 +762,17 @@ class HeadDrivers:
                 climate_id, mode,
             )
         return woke
+
+    def note_write(self, climate_id: str, payload: Mapping[str, Any], state: State | None) -> None:
+        """MXZ is sending a head showing ``state`` a call with ``payload``, from any path.
+
+        A call that leaves the head in a mode other than off (its own ``hvac_mode``, or the
+        mode it shows) is MXZ running it: a vane kick, a Dry pick, a delivery. Its report is
+        then no wake from a parked setpoint (``ParkedSetpointGuard.active``).
+        """
+        mode = payload.get(HEAD_WRITE_MODE, state.state if state is not None else None)
+        if mode is not None and mode != MODE_OFF and mode not in UNAVAILABLE_STATES:
+            self._parked.active(climate_id)
 
     def cloud(self, climate_id: str) -> CloudHead | None:
         """This head's cloud write record; None for a local head."""

@@ -160,8 +160,8 @@ neither to decide anything. Automations can use them; see
   other head keeps its last setpoint while parked: range heads, cloud and generic heads,
   local heads on other integrations, heads parked in `fan_only`, and heads that are off for
   eco, a standby hold, a door/window pause, a freeze floor, Allow Dry or a disabled room. If
-  a head refuses that setpoint, turns on after it, or still doesn't show it a minute later,
-  MXZ logs one warning and sends that head no more parked setpoints until the integration
+  a head refuses that setpoint, turns on after it, still doesn't show it a minute later, or
+  shows it and then goes back to the setpoint it had, MXZ logs one warning and sends that head no more parked setpoints until the integration
   next starts (a reload or a Home Assistant restart).
 
 ## More scenarios
