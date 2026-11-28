@@ -192,7 +192,7 @@ def test_a_head_with_no_attributes_gets_nothing() -> None:
 
 def _sent(guard: ParkedSetpointGuard, value: float = 68.0, at: float = 0.0, head: str = HEAD_A) -> None:
     assert guard.allow(head, value, 74.5, F_GRID, at) == "send"
-    guard.sent(head, value, at)
+    guard.sent(head, value, at, 74.5)
 
 
 def test_the_timings_are_the_designed_ones() -> None:
@@ -239,9 +239,10 @@ def test_an_echo_in_off_clears_the_write() -> None:
 def test_an_echo_on_the_heads_grid_clears_the_write() -> None:
     guard = ParkedSetpointGuard()
     assert guard.allow(HEAD_A, 64.0, 70.0, CN105, 0.0) == "send"
-    guard.sent(HEAD_A, 64.0, 0.0)
+    guard.sent(HEAD_A, 64.0, 0.0, 70.0)
     guard.observe(HEAD_A, MODE_OFF, 64.4, CN105, 1.0)
-    assert guard.allow(HEAD_A, 64.0, 70.0, CN105, ECHO_TIMEOUT + 1) == "send"
+    # Past the echo timeout, set to something else in Home Assistant: sent again, not stopped.
+    assert guard.allow(HEAD_A, 64.0, 66.0, CN105, ECHO_TIMEOUT + 1) == "send"
 
 
 def test_a_report_of_something_else_leaves_the_write_waiting() -> None:
@@ -326,3 +327,90 @@ def test_each_head_is_guarded_on_its_own() -> None:
     assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 0.0) == "hold"
     assert guard.observe(HEAD_B, MODE_OFF, 68.0, F_GRID, 1.0) is False
     assert guard.allow(HEAD_B, 67.0, 68.0, F_GRID, 2.0) == "send"
+
+
+# A head that shows a parked write and then drops it (review fix 1). An optimistic integration
+# can show the value it was sent at once and then report what the unit holds on its next poll.
+
+
+def _shown(guard: ParkedSetpointGuard, value: float = 68.0, before: float = 74.5) -> None:
+    """``value`` sent while the head showed ``before``, and shown in off a second later."""
+    assert guard.allow(HEAD_A, value, before, F_GRID, 0.0) == "send"
+    guard.sent(HEAD_A, value, 0.0, before)
+    assert guard.observe(HEAD_A, MODE_OFF, value, F_GRID, 1.0) is False
+
+
+def test_a_shown_write_that_goes_back_to_the_old_setpoint_stops_the_head_once() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    # Its next poll: off, the setpoint from before the write. Reports alone stop nothing.
+    assert guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 5.0) is False
+    # The next compute would send the same value again: the head dropped it, and is stopped.
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 65.0) == "dropped"
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 125.0) == "hold"
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 1000.0) == "hold"
+    assert guard.stop(HEAD_A) is False
+
+
+def test_a_shown_write_dropped_on_the_heads_grid_stops_the_head() -> None:
+    guard = ParkedSetpointGuard()
+    assert guard.allow(HEAD_A, 64.0, 70.0, CN105, 0.0) == "send"
+    guard.sent(HEAD_A, 64.0, 0.0, 70.0)
+    guard.observe(HEAD_A, MODE_OFF, 64.4, CN105, 1.0)
+    assert guard.allow(HEAD_A, 64.0, 69.8, CN105, 30.0) == "dropped"
+
+
+def test_a_shown_write_still_shown_is_neither_sent_nor_stopped() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    for at in (30.0, ECHO_TIMEOUT + 1, 10 * ECHO_TIMEOUT):
+        assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, at) == "hold"
+    assert guard.stop(HEAD_A) is True
+
+
+def test_a_new_target_after_a_shown_write_is_sent() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 30.0) == "send"
+    guard.sent(HEAD_A, 66.0, 30.0, 68.0)
+    guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 31.0)
+    # And that one dropped back to the last kept value is a drop too.
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 90.0) == "dropped"
+
+
+def test_a_shown_write_changed_to_a_third_value_is_sent_once_more_then_a_drop_stops() -> None:
+    """Someone set the parked head in Home Assistant: one write puts it back. A head that
+    then drops that write too is stopped."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.allow(HEAD_A, 68.0, 71.0, F_GRID, 300.0) == "send"
+    guard.sent(HEAD_A, 68.0, 300.0, 71.0)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 301.0)
+    assert guard.allow(HEAD_A, 68.0, 71.0, F_GRID, 360.0) == "dropped"
+
+
+def test_mxz_running_the_head_after_a_shown_write_lets_it_be_written_again() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.active(HEAD_A)
+    # Parked again later, showing the setpoint MXZ ran it at: a fresh write, not a drop.
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 600.0) == "send"
+
+
+def test_a_head_run_after_a_shown_write_does_not_read_as_a_drop_when_parked_again() -> None:
+    """A person turns the head on well after the write and back to its old setpoint; MXZ parks
+    it. Not a drop, and the same value is not sent again."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 120.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 200.0) is False
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 260.0) == "hold"
+    assert guard.stop(HEAD_A) is True
+
+
+def test_a_dropout_after_a_shown_write_does_not_read_as_a_drop() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.observe(HEAD_A, "unavailable", None, F_GRID, 30.0)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 90.0) == "hold"
+    assert guard.stop(HEAD_A) is True

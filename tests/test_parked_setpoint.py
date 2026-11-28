@@ -760,3 +760,104 @@ async def test_allow_dry_parked_for_heat_sends_no_setpoint_with_the_park(hass: H
     assert ("set_hvac_mode", {"hvac_mode": "off"}) in house.sent()
     sent_with_the_park = house.sent()[: house.sent().index(("set_hvac_mode", {"hvac_mode": "off"})) + 1]
     assert all("hvac_mode" in data for _service, data in sent_with_the_park)
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: a head that drops a write it showed; MXZ's own commands outside a delivery
+# ---------------------------------------------------------------------------
+
+
+class RevertHead(ParkedHead):
+    """Shows a parked write at once, then its next poll shows the setpoint from before it.
+
+    An integration that shows what it was sent before the unit confirms it, on a unit that
+    drops a setpoint while off, would look like this. Invented; no head is known to.
+    """
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.before: float | None = None
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        self.before = self._attr_native_target_temperature
+        await super().async_set_temperature(**kwargs)
+
+    def poll(self) -> None:
+        if self.before is not None and self._attr_hvac_mode == HVACMode.OFF:
+            self._attr_native_target_temperature = self.before
+        self.async_write_ha_state()
+
+
+async def test_a_head_that_shows_a_parked_write_then_drops_it_is_asked_once(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Half an hour of polls and room readings: one write, one warning, the target kept."""
+    head = RevertHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    for minute in range(30):
+        head.poll()
+        await hass.async_block_till_done()
+        await house.later(60)
+        await set_room(hass, SENSORS[0], TARGET + (0.1 if minute % 2 else 0.0))
+        await house.later(1)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 74.3)
+    _honest(house)
+    assert _degraded(caplog) == []
+    notes = _notes(caplog)
+    assert len(notes) == 1 and "went back" in notes[0], notes
+    # The head going back is not a person's change: the room's target is still 70.
+    assert float(hass.states.get(house.eid("_primary_target")).state) == TARGET
+    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    assert all(copies == 0 for _value, copies in memory), memory
+    # A new target is not sent either: the head is stopped until the next start.
+    await house.target(66.0, temp=66.0)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.reload()
+    assert house.parked_writes()[-1] == _bare(66.0)
+
+
+async def test_a_vane_kick_soon_after_a_parked_write_is_mxz_not_a_wake(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A swing pick seconds after the head was synced: MXZ runs it in fan_only to move the vane."""
+    house = await _house(hass, freezer)
+    assert house.parked_writes() == [_bare(TARGET)]
+
+    async def _vane(_call: Any) -> None:
+        return None
+
+    hass.services.async_register("select", "select_option", _vane)
+    coord = house.coord
+    coord._vane_kick_spinup = 0
+    coord._vane_kick_apply = 0
+    await house.later(3)
+    await coord.async_apply_vane(house.head.entity_id, "select.invented_vane", "SWING")
+    await hass.async_block_till_done()
+    await house.later(1)
+    assert ("set_hvac_mode", {"hvac_mode": "fan_only"}) in house.head.received
+    assert house.shows()[0] == "off"
+    assert _notes(caplog) == []
+    # Still synced on the next target change.
+    await house.later(60)
+    await house.target(66.0, temp=66.0)
+    assert house.parked_writes()[-1] == _bare(66.0)
+    assert _notes(caplog) == []
+
+
+async def test_a_dry_pick_soon_after_a_parked_write_is_mxz_not_a_wake(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    house = await _house(hass, freezer, room={ZONE_ALLOW_DRY: True})
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(3)
+    await hass.services.async_call(
+        "climate", "set_hvac_mode",
+        {"entity_id": house.eid("_primary_thermostat"), "hvac_mode": "dry"}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    await house.later(1)
+    assert house.shows()[0] == "dry"
+    assert _notes(caplog) == []
