@@ -763,15 +763,17 @@ class HeadDrivers:
             )
         return woke
 
-    def note_write(self, climate_id: str, payload: Mapping[str, Any], state: State | None) -> None:
-        """MXZ is sending a head showing ``state`` a call with ``payload``, from any path.
+    def note_write(self, climate_id: str, payload: Mapping[str, Any]) -> None:
+        """MXZ is sending a head a call with ``payload``, from any path.
 
-        A call that leaves the head in a mode other than off (its own ``hvac_mode``, or the
-        mode it shows) is MXZ running it: a vane kick, a Dry pick, a delivery. Its report is
-        then no wake from a parked setpoint (``ParkedSetpointGuard.active``).
+        A call that sends a mode other than off is MXZ running the head: a vane kick, a Dry
+        pick, a delivery. Its report is then no wake from a parked setpoint
+        (``ParkedSetpointGuard.active``). A call with no mode (a fan or setpoint write, or a
+        fan's hand-back on the way to off) is not: it neither runs an off head nor may let a
+        head that keeps turning on after its parked writes be written again.
         """
-        mode = payload.get(HEAD_WRITE_MODE, state.state if state is not None else None)
-        if mode is not None and mode != MODE_OFF and mode not in UNAVAILABLE_STATES:
+        mode = payload.get(HEAD_WRITE_MODE)
+        if mode is not None and mode != MODE_OFF:
             self._parked.active(climate_id)
 
     def cloud(self, climate_id: str) -> CloudHead | None:

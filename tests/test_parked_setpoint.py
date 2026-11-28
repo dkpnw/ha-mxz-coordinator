@@ -38,6 +38,7 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
+    CONF_ACCEPT_HEAD_CHANGES,
     CONF_IDLE_ACTION,
     CONF_INHIBIT_ACTION,
     CONF_INHIBIT_ACTIVE_STATE,
@@ -861,3 +862,26 @@ async def test_a_dry_pick_soon_after_a_parked_write_is_mxz_not_a_wake(
     await house.later(1)
     assert house.shows()[0] == "dry"
     assert _notes(caplog) == []
+
+
+async def test_a_head_that_turns_on_well_after_each_parked_write_is_not_written_again(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A head that turns on 20 s after a write, outside the wake window, back at its old
+    setpoint, and is parked again: the same target is not written again, so there is no
+    write-wake-park cycle. Only a new target, or MXZ running the head, starts a new one."""
+    house = await _house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
+    assert house.parked_writes() == [_bare(TARGET)]
+    for _ in range(5):
+        await house.later(WAKE_WINDOW + 5)
+        house.head.person(mode="heat", setpoint=23.5)
+        await hass.async_block_till_done()
+        await house.later(HELD)
+        await house.recompute()
+        assert house.shows() == ("off", 74.3)
+        await house.later(30)
+        await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert _notes(caplog) == []
+    await house.target(69.0, temp=69.0)
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]

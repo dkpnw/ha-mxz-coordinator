@@ -2943,7 +2943,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         :meth:`take_back_head_write`.
         """
         state = self.hass.states.get(climate_id)
-        self.heads.note_write(climate_id, payload, state)
+        self.heads.note_write(climate_id, payload)
         counted = remember_writes(
             self._head_writes.setdefault(climate_id, {}), payload,
             mode=state.state if state is not None else None,
