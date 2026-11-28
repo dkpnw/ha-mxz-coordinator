@@ -331,13 +331,12 @@ class LocalDriver:
         if entry is None or entry.platform != "esphome":
             return
         state = host.hass.states.get(climate_id)
-        if state is None:
-            return
         grid = self._grid.read(climate_id)
         call = parked_setpoint_call(
-            target, mode=state.state, attributes=state.attributes, grid=grid,
+            target, mode=state.state if state is not None else None,
+            attributes=state.attributes if state is not None else None, grid=grid,
         )
-        if call is None:
+        if call is None or state is None:
             return
         value = call.data["temperature"]
         shown = as_float(state.attributes.get("temperature"))
