@@ -1,0 +1,722 @@
+"""A parked ESPHome head shows its room's current target (Discussion #166, Ask 2).
+
+The report: a head MXZ has parked ``off`` keeps the setpoint of its last run, so a person who
+turns it on at its wall controller sees a stale number (the room target had moved from 74 to
+66; the head woke showing 74). The hardware test on the thread: a CN105 head through
+ESPHome, off, sent ``climate.set_temperature`` with ``temperature`` and no ``hvac_mode``,
+stayed off with no error and woke at the wall showing the new setpoint.
+
+So a single-setpoint head on ESPHome that shows ``off``, in an enabled room MXZ parks there
+(a satisfied room or a standoff loser), is sent that bare call when it shows something other
+than the room's target on its own grid: the target in a single-target room, Heat to or
+Cool to (the shared mode's edge) in a dual-setpoint room. A park from heat or cool sends
+only the mode; the setpoint follows once the head shows ``off``. A head that refuses the
+call, wakes from it or never shows it is not written again until the next start, and its
+room carries on as before: no degraded zone, no ``rejected`` command status, no retry loop.
+No other head or state is sent one.
+
+``ParkedHead`` models only what the rule needs: a CN105 as ESPHome presents it (°C native,
+0.5 °C steps, 16 to 31 °C, one setpoint, the mode inside ``set_temperature`` applied), plus
+the ways another head could answer a parked write. Every room, head, sensor and value is
+invented; nothing here is a hardware result.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from datetime import timedelta
+from typing import Any, ClassVar
+
+import pytest
+from homeassistant.components.climate import ClimateEntityFeature, HVACMode
+from homeassistant.const import EVENT_CALL_SERVICE, PRECISION_TENTHS, UnitOfTemperature
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+from custom_components.mxz_coordinator.const import (
+    ADOPT_DELAY,
+    CONF_IDLE_ACTION,
+    CONF_INHIBIT_ACTION,
+    CONF_INHIBIT_ACTIVE_STATE,
+    CONF_INHIBIT_ENTITY,
+    CONF_MODE_HYSTERESIS,
+    HEAD_TYPE_CLOUD,
+    HEAD_TYPE_GENERIC,
+    IDLE_ACTION_FAN_ONLY,
+    IDLE_ACTION_OFF,
+    INHIBIT_ACTION_ECO,
+    INHIBIT_ACTION_OFF,
+    ZONE_ALLOW_DRY,
+    ZONE_DUAL_SETPOINT,
+    ZONE_HANDS_OFF,
+    ZONE_HEAD_TYPE,
+    ZONE_OPENING_ENTITY,
+    ZONE_OPENING_OPEN_DELAY,
+    ZONE_OPENING_PAUSE,
+)
+from custom_components.mxz_coordinator.coordinator import MXZCoordinator
+from tests.cloud_heads import (
+    COMFORT,
+    ESPHOME,
+    SENSORS,
+    past_startup,
+    record,
+    register,
+    row,
+    set_room,
+    setup_rooms,
+    writes,
+)
+from tests.ha_test import MockConfigEntry, async_fire_time_changed
+from tests.head_entity import HeadEntity
+from tests.test_drive import MockHead, _eid, _set_target
+
+TARGET = 70.0
+COLD = 65.0
+HOT = 76.0
+HELD = ADOPT_DELAY + 1
+INVENTED = "invented_house"
+HOLD_SENSOR = "binary_sensor.invented_hold"
+WINDOW = "binary_sensor.invented_window"
+
+
+def _latched(value: float) -> float:
+    """A setpoint on the head's 0.5 °C grid, half up, as the CN105 latches it."""
+    return math.floor(value / 0.5 + 0.5) * 0.5
+
+
+class ParkedHead(HeadEntity):
+    """A single-setpoint head with the CN105's grid (see the module docstring).
+
+    ``parked`` is how it answers a setpoint while off with no mode: None takes it and stays
+    off, as the hardware test found; ``"refuse"`` raises; ``"wake"`` takes it and turns on in
+    ``woke_to`` at once; ``"ignore"`` drops it without a word. ``received`` is every call
+    that reached it, in order, in its own unit.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = False
+    _enable_turn_on_off_backwards_compatibility = False
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    # Shown to a tenth, as ESPHome shows a 0.5 °C head: 21.0 °C reads 69.8 °F.
+    _attr_precision = PRECISION_TENTHS
+    _attr_target_temperature_step = 0.5
+    _attr_min_temp = 16.0
+    _attr_max_temp = 31.0
+    _attr_hvac_modes: ClassVar[list[HVACMode]] = [
+        HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.DRY, HVACMode.FAN_ONLY,
+    ]
+    _attr_fan_modes: ClassVar[list[str]] = ["auto", "quiet", "low", "medium", "middle", "high"]
+    _attr_supported_features = (
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.FAN_MODE
+        | ClimateEntityFeature.TURN_ON
+        | ClimateEntityFeature.TURN_OFF
+    )
+
+    def __init__(
+        self, suffix: str, *, setpoint: float | None = 23.5, unique: bool = True,
+        mode: HVACMode = HVACMode.OFF,
+    ) -> None:
+        self._attr_unique_id = f"parked_head_{suffix}" if unique else None
+        self._attr_name = f"Parked Head {suffix}"
+        self._attr_hvac_mode = mode
+        self._attr_fan_mode = "auto"
+        self._attr_native_target_temperature = setpoint
+        self.parked: str | None = None
+        self.woke_to = HVACMode.HEAT
+        self.received: list[tuple[str, dict[str, Any]]] = []
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        self.received.append(("set_hvac_mode", {"hvac_mode": hvac_mode}))
+        self._attr_hvac_mode = hvac_mode
+        self.async_write_ha_state()
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        self.received.append(("set_fan_mode", {"fan_mode": fan_mode}))
+        self._attr_fan_mode = fan_mode
+        self.async_write_ha_state()
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        self.received.append(("set_temperature", dict(kwargs)))
+        parked = kwargs.get("hvac_mode") is None and self._attr_hvac_mode == HVACMode.OFF
+        if parked and self.parked == "refuse":
+            raise HomeAssistantError("invented refusal: no setpoint while off")
+        if parked and self.parked == "ignore":
+            return
+        if (mode := kwargs.get("hvac_mode")) is not None:
+            self._attr_hvac_mode = mode
+        if (temperature := kwargs.get("temperature")) is not None:
+            self._attr_native_target_temperature = _latched(temperature)
+        if parked and self.parked == "wake":
+            self._attr_hvac_mode = self.woke_to
+        self.async_write_ha_state()
+
+    def person(self, *, mode: str | None = None, setpoint: float | None = None, fan: str | None = None) -> None:
+        """A person at the wall controller (not a service call): °C, on the head's grid."""
+        if mode is not None:
+            self._attr_hvac_mode = mode
+        if setpoint is not None:
+            self._attr_native_target_temperature = setpoint
+        if fan is not None:
+            self._attr_fan_mode = fan
+        self.async_write_ha_state()
+
+
+class House:
+    """Two rooms: the parked head's (first) and a cold room that keeps the house in heat."""
+
+    def __init__(self, hass: HomeAssistant, freezer: Any, entry: MockConfigEntry, heads: list[Any]) -> None:
+        self.hass = hass
+        self.freezer = freezer
+        self.entry = entry
+        self.head, self.runner = heads
+        self.calls = record(hass)
+        # Each set_temperature to the parked head with no mode, and the mode the head showed
+        # as the call went out (the event fires before the head's handler runs).
+        self._bare: list[tuple[dict[str, Any], str | None]] = []
+
+        @callback
+        def _note(event: Event[Any]) -> None:
+            data = event.data.get("service_data", {})
+            if (
+                event.data.get("domain") == "climate" and event.data.get("service") == "set_temperature"
+                and data.get("entity_id") == self.head.entity_id and "hvac_mode" not in data
+            ):
+                shown = hass.states.get(self.head.entity_id)
+                self._bare.append((
+                    {k: v for k, v in data.items() if k != "entity_id"},
+                    shown.state if shown is not None else None,
+                ))
+
+        hass.bus.async_listen(EVENT_CALL_SERVICE, _note)
+
+    @property
+    def coord(self) -> MXZCoordinator:
+        return self.entry.runtime_data
+
+    def eid(self, suffix: str) -> str:
+        return _eid(self.hass, self.entry, suffix)
+
+    def row(self, index: int = 0) -> dict[str, Any]:
+        return row(self.hass, self.entry, index)
+
+    def sent(self) -> list[tuple[str, dict[str, Any]]]:
+        """Every write to the parked head since setup, fan writes left out."""
+        return [w for w in writes(self.calls, self.head.entity_id) if w[0] != "set_fan_mode"]
+
+    def parked_writes(self) -> list[dict[str, Any]]:
+        """Every set_temperature with no mode sent to the parked head while it showed off."""
+        return [data for data, shown in self._bare if shown == "off"]
+
+    def shows(self) -> tuple[str, float | None]:
+        state = self.hass.states.get(self.head.entity_id)
+        return state.state, state.attributes.get("temperature")
+
+    async def recompute(self) -> None:
+        await self.coord.async_refresh()
+        await self.hass.async_block_till_done()
+
+    async def later(self, seconds: float) -> None:
+        """Time passes on both clocks; any wakeup that falls due fires."""
+        self.freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(self.hass, dt_util.utcnow())
+        await self.hass.async_block_till_done()
+        await self.hass.async_block_till_done()
+
+    async def target(self, value: float, *, temp: float | None = None, suffix: str = "_primary_target") -> None:
+        """The room's target is set in Home Assistant (a schedule); the room sits at ``temp``."""
+        if temp is not None:
+            await set_room(self.hass, SENSORS[0], temp)
+        await _set_target(self.hass, self.eid(suffix), value)
+        await self.recompute()
+
+    async def switch(self, suffix: str, on: bool) -> None:
+        await self.hass.services.async_call(
+            "switch", "turn_on" if on else "turn_off", {"entity_id": self.eid(suffix)}, blocking=True,
+        )
+        await self.hass.async_block_till_done()
+
+    async def reload(self) -> None:
+        assert await self.hass.config_entries.async_reload(self.entry.entry_id)
+        await self.hass.async_block_till_done()
+        await self.recompute()
+
+
+async def _house(
+    hass: HomeAssistant,
+    freezer: Any,
+    *,
+    head: Any = None,
+    platform: str = ESPHOME,
+    room: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
+    temps: tuple[float, float] = (TARGET, COLD),
+    enable_room: bool = True,
+    before_enable: Any = None,
+) -> House:
+    """Both targets set to 70 in Home Assistant, then the coordinator and rooms enabled.
+
+    The parked head starts off at 23.5 °C (74.3 °F), a stale setpoint from an earlier run.
+    The runner's room sits at 65, so the house heats and the parked room is satisfied.
+    """
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    head = head if head is not None else ParkedHead("a")
+    runner = ParkedHead("b", setpoint=21.0)
+    groups: dict[str, list[Any]] = {ESPHOME: [runner]}
+    groups.setdefault(platform, []).insert(0, head)
+    await register(hass, groups)
+    entry = await setup_rooms(
+        hass, [(head, room or {}), (runner, {})], temps=temps,
+        options={CONF_IDLE_ACTION: IDLE_ACTION_OFF, **(options or {})}, enable=False,
+    )
+    for slug in ("primary", "secondary"):
+        await _set_target(hass, _eid(hass, entry, f"_{slug}_target"), TARGET)
+    house = House(hass, freezer, entry, [head, runner])
+    if before_enable is not None:
+        await before_enable(house)
+    for suffix in (
+        *(("_primary_enable",) if enable_room else ()), "_secondary_enable", "_coordinator_enable",
+    ):
+        await house.switch(suffix, True)
+    await house.recompute()
+    return house
+
+
+def _bare(value: float) -> dict[str, Any]:
+    return {"temperature": value}
+
+
+# ---------------------------------------------------------------------------
+# The rule
+# ---------------------------------------------------------------------------
+
+
+async def test_a_parked_head_already_off_is_sent_the_room_target_and_stays_off(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    house = await _house(hass, freezer)
+    assert house.coord.data.state == "heat"
+    assert house.row()["engage"] == "satisfied"
+    # One bare setpoint, no mode; the head is still off and shows 70 on its grid (21.0 °C).
+    assert house.sent() == [("set_temperature", _bare(TARGET))]
+    assert house.head.received[-1] == ("set_temperature", {"temperature": pytest.approx(21.11, abs=0.01)})
+    assert house.shows() == ("off", 69.8)
+    # Shown: nothing more, however often MXZ computes.
+    for _ in range(3):
+        await house.recompute()
+    assert house.sent() == [("set_temperature", _bare(TARGET))]
+    # The runner is untouched by any of this: heat, with its mode inside the call.
+    assert writes(house.calls, house.runner.entity_id)[0] == (
+        "set_temperature", {"hvac_mode": "heat", "temperature": TARGET},
+    )
+
+
+async def test_a_target_change_while_parked_follows_once_per_change(hass: HomeAssistant, freezer: Any) -> None:
+    """The report's case: a schedule moves the target while the head is parked."""
+    house = await _house(hass, freezer)
+    await house.target(66.0, temp=66.0)
+    await house.target(68.0, temp=68.0)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET), _bare(66.0), _bare(68.0)]
+    assert house.shows() == ("off", 68.0)
+    assert house.head.received.count(("set_hvac_mode", {"hvac_mode": "off"})) == 0
+
+
+async def test_on_the_heads_half_degree_grid_a_target_it_holds_is_not_sent_again(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """64 °F latches as 18.0 °C and shows as 64.4 °F: held, so nothing is re-sent."""
+    house = await _house(hass, freezer)
+    await house.target(64.0, temp=64.0)
+    assert house.shows() == ("off", 64.4)
+    for _ in range(3):
+        await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET), _bare(64.0)]
+
+
+async def test_a_standoff_loser_parked_off_shows_its_own_target(hass: HomeAssistant, freezer: Any) -> None:
+    """The parked room wants cool while the mode-change hold keeps the house in heat: its head
+    is parked off, and shows its target (in heat, the target itself)."""
+    house = await _house(hass, freezer, options={CONF_MODE_HYSTERESIS: 600})
+    assert house.parked_writes() == [_bare(TARGET)]
+    await set_room(hass, SENSORS[0], HOT)
+    await house.target(72.0)
+    plan = house.coord.data
+    assert plan.state == "heat"
+    assert plan.room("primary").demand == "cool"
+    assert house.shows()[0] == "off"
+    assert house.parked_writes() == [_bare(TARGET), _bare(72.0)]
+
+
+async def test_a_dual_setpoint_room_shows_heat_to_in_heat_and_cool_to_in_cool(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    async def _range(house: House) -> None:
+        await _set_target(hass, house.eid("_primary_target_low"), 66)
+        await _set_target(hass, house.eid("_primary_target_high"), 74)
+
+    house = await _house(hass, freezer, room={ZONE_DUAL_SETPOINT: True}, before_enable=_range)
+    assert house.coord.data.state == "heat"
+    assert house.parked_writes() == [_bare(66.0)]
+    # The runner's room turns hot: the house flips to cool and the parked head shows Cool to.
+    await set_room(hass, SENSORS[1], HOT + 2)
+    await house.recompute()
+    assert house.coord.data.state == "cool"
+    assert house.shows()[0] == "off"
+    assert house.parked_writes() == [_bare(66.0), _bare(74.0)]
+    # Cool to moves while parked: it follows.
+    await house.target(73.0, suffix="_primary_target_high")
+    assert house.parked_writes() == [_bare(66.0), _bare(74.0), _bare(73.0)]
+
+
+def _by_delivery(house: House, monkeypatch: pytest.MonkeyPatch) -> list[list[tuple[str, dict[str, Any]]]]:
+    """What the parked head receives, grouped by the delivery that sent it (filled as it runs)."""
+    heads = house.coord.heads
+    original = heads.async_deliver
+    groups: list[list[tuple[str, dict[str, Any]]]] = []
+
+    async def marked(climate_id: str, delivery: Any, act: str, *args: Any, **kwargs: Any) -> None:
+        if climate_id != house.head.entity_id:
+            await original(climate_id, delivery, act, *args, **kwargs)
+            return
+        start = len(house.head.received)
+        try:
+            await original(climate_id, delivery, act, *args, **kwargs)
+        finally:
+            groups.append([
+                call for call in house.head.received[start:] if call[0] != "set_fan_mode"
+            ])
+
+    monkeypatch.setattr(heads, "async_deliver", marked)
+    return groups
+
+
+async def test_a_park_from_heat_sends_the_mode_alone_and_the_setpoint_once_the_head_is_off(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    house = await _house(hass, freezer, temps=(COLD, COLD))
+    assert house.shows() == ("heat", 69.8)
+    assert house.parked_writes() == []
+    deliveries = _by_delivery(house, monkeypatch)
+    coasts = len(house.coord.clock.armed("coast"))
+    # The target drops below the room: satisfied, parked off.
+    await house.target(64.0)
+    assert house.coord.data.room("primary").engage == "satisfied"
+    await house.recompute()
+    # The delivery that parks it is the mode alone; a later one, which found it off, syncs it.
+    off = ("set_hvac_mode", {"hvac_mode": "off"})
+    parks = [group for group in deliveries if off in group]
+    assert parks == [[off]]
+    syncs = [group for group in deliveries if any(c[0] == "set_temperature" for c in group)]
+    assert len(syncs) == 1
+    assert deliveries.index(syncs[0]) > deliveries.index(parks[0])
+    assert syncs[0][0][0] == "set_temperature" and "hvac_mode" not in syncs[0][0][1]
+    assert house.parked_writes() == [_bare(64.0)]
+    assert house.shows() == ("off", 64.4)
+    # The park is one the coast wakeup follows.
+    assert len(house.coord.clock.armed("coast")) > coasts
+
+
+async def test_the_write_memory_catches_up_and_a_press_at_the_head_is_still_adopted(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """MXZ's own parked write is never a person's; a person's press after it is."""
+    house = await _house(hass, freezer)
+    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    assert all(copies == 0 for _value, copies in memory), memory
+    assert house.row()["target"] == TARGET
+    # The wall controller turned on in heat, and the stale old setpoint (23.5 °C) pressed.
+    house.head.person(mode="heat", setpoint=23.5)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    assert house.row()["target"] == 74
+    assert house.row()["target_source"] == "head"
+
+
+async def test_a_parked_write_shown_by_the_head_is_not_adopted(hass: HomeAssistant, freezer: Any) -> None:
+    house = await _house(hass, freezer)
+    before = (house.row()["target"], house.row()["target_source"], house.row()["target_set_at"])
+    await house.later(HELD)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"], house.row()["target_set_at"]) == before
+    assert before[1] == "home_assistant"
+
+
+async def test_a_manual_fan_pick_survives_the_park_and_the_parked_write(hass: HomeAssistant, freezer: Any) -> None:
+    house = await _house(hass, freezer, temps=(COLD, COLD))
+    assert house.shows()[0] == "heat"
+    house.head.person(fan="quiet")
+    await hass.async_block_till_done()
+    await house.recompute()
+    assert house.row()["fan_hold"] is True
+    fans_before = [w for w in writes(house.calls, house.head.entity_id) if w[0] == "set_fan_mode"]
+    await house.target(64.0)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(64.0)]
+    assert [w for w in writes(house.calls, house.head.entity_id) if w[0] == "set_fan_mode"] == fans_before
+    assert house.row()["fan_hold"] is True
+    assert house.hass.states.get(house.head.entity_id).attributes["fan_mode"] == "quiet"
+
+
+async def test_a_reload_finds_the_head_synced_and_sends_nothing(hass: HomeAssistant, freezer: Any) -> None:
+    house = await _house(hass, freezer)
+    await house.reload()
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET)]
+    # A change after the reload still follows.
+    await house.target(67.0, temp=67.0)
+    assert house.parked_writes() == [_bare(TARGET), _bare(67.0)]
+
+
+# ---------------------------------------------------------------------------
+# Heads that answer a parked write badly
+# ---------------------------------------------------------------------------
+
+
+def _degraded(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "zone degraded" in r.getMessage()]
+
+
+def _notes(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage() for r in caplog.records
+        if r.levelno >= logging.WARNING and "parked" in r.getMessage()
+    ]
+
+
+def _honest(house: House) -> None:
+    """The room carries on: no rejected status, no degraded plan, still satisfied and off."""
+    assert house.row()["command_status"] != "rejected"
+    assert not any("rejected" in reason.get("reason", "") for reason in house.row()["control_reasons"])
+    assert house.coord.last_update_success is True
+    assert house.row()["engage"] == "satisfied"
+
+
+async def _more_targets(house: House) -> None:
+    """Three schedule steps of 1 °F, the room following: never far enough off to call heat or cool."""
+    for value in (69.0, 68.0, 67.0):
+        await house.target(value, temp=value)
+        await house.later(90)
+
+
+async def test_a_head_that_refuses_a_parked_write_is_asked_once(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 74.3)
+    _honest(house)
+    await _more_targets(house)
+    assert house.parked_writes() == [_bare(TARGET)]
+    _honest(house)
+    assert _degraded(caplog) == []
+    assert len(_notes(caplog)) == 1
+    # The refused write left no copy waiting in MXZ's write memory.
+    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    assert all(copies == 0 for _value, copies in memory), memory
+    # The next start asks once more, and only once.
+    await house.reload()
+    await _more_targets(house)
+    assert len(house.parked_writes()) == 2
+
+
+async def test_a_head_that_wakes_from_a_parked_write_is_put_back_off_and_left_alone(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    head = ParkedHead("a")
+    head.parked = "wake"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(HELD)
+    await house.recompute()
+    assert house.shows()[0] == "off"
+    assert ("set_hvac_mode", {"hvac_mode": "off"}) in house.sent()
+    await _more_targets(house)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows()[0] == "off"
+    _honest(house)
+    assert _degraded(caplog) == []
+    assert len(_notes(caplog)) == 1
+
+
+async def test_a_head_that_turns_on_soon_after_a_parked_write_is_left_alone(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The wake reported a few seconds later, on the head's next poll."""
+    house = await _house(hass, freezer)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(5)
+    house.head.person(mode="cool")
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert house.shows()[0] == "off"
+    await _more_targets(house)
+    assert house.parked_writes() == [_bare(TARGET)]
+    _honest(house)
+    assert len(_notes(caplog)) == 1
+
+
+async def test_a_head_that_never_shows_a_parked_write_is_asked_once(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    head = ParkedHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    for _ in range(4):
+        await house.later(30)
+        await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET)]
+    await _more_targets(house)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 74.3)
+    _honest(house)
+    assert len(_notes(caplog)) == 1
+
+
+async def test_a_head_with_no_setpoint_shown_is_sent_nothing(hass: HomeAssistant, freezer: Any) -> None:
+    house = await _house(hass, freezer, head=ParkedHead("a", setpoint=None))
+    assert house.shows() == ("off", None)
+    await _more_targets(house)
+    assert house.parked_writes() == []
+    _honest(house)
+
+
+async def test_a_head_that_turns_on_later_is_a_person_and_parking_carries_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Well after the write, a person turning the head on is not a wake: later parks still sync."""
+    house = await _house(hass, freezer)
+    await house.later(120)
+    house.head.person(mode="heat")
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert house.shows()[0] == "off"
+    await house.target(66.0, temp=66.0)
+    await house.recompute()
+    assert house.parked_writes()[-1] == _bare(66.0)
+    assert _notes(caplog) == []
+
+
+# ---------------------------------------------------------------------------
+# Every other head and state: no parked write
+# ---------------------------------------------------------------------------
+
+
+class RangeHead(MockHead):
+    """A range head on ESPHome, off, showing a stale pair."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self._attr_native_target_temperature_low = 74.0
+        self._attr_native_target_temperature_high = 76.0
+
+
+async def _hold_on(house: House) -> None:
+    hass = house.hass
+    hass.states.async_set(HOLD_SENSOR, "on")
+    await hass.async_block_till_done()
+
+
+async def _window_open(house: House) -> None:
+    house.hass.states.async_set(WINDOW, "on")
+    await house.hass.async_block_till_done()
+
+
+EXCLUDED = [
+    pytest.param({"options": {CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY}}, "fan_only", id="parked_in_fan_only"),
+    pytest.param({"head": RangeHead("a")}, "off", id="range_head"),
+    pytest.param({"platform": INVENTED}, "off", id="local_head_off_esphome"),
+    pytest.param({"head": ParkedHead("a", unique=False)}, "off", id="no_registry_entry"),
+    pytest.param(
+        {"platform": COMFORT, "room": {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD}}, "off", id="cloud_head",
+    ),
+    pytest.param(
+        {"platform": INVENTED, "room": {ZONE_HEAD_TYPE: HEAD_TYPE_GENERIC}}, "off", id="generic_head",
+    ),
+    pytest.param({"enable_room": False}, "off", id="disabled_room"),
+    pytest.param({"enable_room": False, "room": {ZONE_HANDS_OFF: True}}, "off", id="hands_off_room"),
+    pytest.param(
+        {
+            "options": {
+                CONF_INHIBIT_ENTITY: HOLD_SENSOR, CONF_INHIBIT_ACTIVE_STATE: "on",
+                CONF_INHIBIT_ACTION: INHIBIT_ACTION_OFF,
+            },
+            "before_enable": _hold_on,
+        },
+        "off", id="standby_off",
+    ),
+    pytest.param(
+        {
+            "options": {
+                CONF_INHIBIT_ENTITY: HOLD_SENSOR, CONF_INHIBIT_ACTIVE_STATE: "on",
+                CONF_INHIBIT_ACTION: INHIBIT_ACTION_ECO,
+            },
+            "before_enable": _hold_on,
+        },
+        "off", id="standby_eco",
+    ),
+]
+
+
+@pytest.mark.parametrize(("kwargs", "mode"), EXCLUDED)
+async def test_no_other_head_or_state_is_sent_a_parked_write(
+    hass: HomeAssistant, freezer: Any, kwargs: dict[str, Any], mode: str,
+) -> None:
+    house = await _house(hass, freezer, **kwargs)
+    if kwargs.get("room", {}).get(ZONE_HEAD_TYPE):
+        await past_startup(hass, house.entry)
+    await _more_targets(house)
+    assert house.shows()[0] == mode
+    assert house.parked_writes() == []
+    # Not vacuous: the head shows a setpoint other than its room's target the whole time.
+    shown = house.hass.states.get(house.head.entity_id).attributes
+    assert shown.get("temperature", shown.get("target_temp_low")) not in (None, 67.0)
+
+
+async def test_eco_sends_no_parked_write(hass: HomeAssistant, freezer: Any) -> None:
+    house = await _house(hass, freezer, before_enable=lambda h: h.switch("_eco_idle", True))
+    await _more_targets(house)
+    assert house.shows()[0] == "off"
+    assert house.parked_writes() == []
+
+
+async def test_a_door_window_pause_sends_no_parked_write(hass: HomeAssistant, freezer: Any) -> None:
+    room = {ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True, ZONE_OPENING_OPEN_DELAY: 60}
+    house = await _house(hass, freezer, room=room, temps=(COLD, COLD), before_enable=_window_open)
+    await house.later(61)
+    await house.recompute()
+    assert house.shows()[0] == "off"
+    assert house.row()["engage"] != "satisfied" or house.coord.openings.paused(house.coord.zones[0])
+    await _more_targets(house)
+    assert house.coord.openings.paused(house.coord.zones[0])
+    assert house.parked_writes() == []
+
+
+async def test_allow_dry_held_sends_no_parked_write(hass: HomeAssistant, freezer: Any) -> None:
+    """A person's Dry on an Allow Dry room's head is left alone: no setpoint either."""
+    head = ParkedHead("a", mode=HVACMode.DRY)
+    house = await _house(hass, freezer, head=head, room={ZONE_ALLOW_DRY: True}, temps=(TARGET, TARGET))
+    assert house.row()["dry"] == "held"
+    await _more_targets(house)
+    assert house.shows()[0] == "dry"
+    assert house.parked_writes() == []
+
+
+async def test_allow_dry_parked_for_heat_sends_no_setpoint_with_the_park(hass: HomeAssistant, freezer: Any) -> None:
+    """Another room wins heat: the dry head is parked off, with the mode alone."""
+    head = ParkedHead("a", mode=HVACMode.DRY)
+    house = await _house(hass, freezer, head=head, room={ZONE_ALLOW_DRY: True})
+    assert house.coord.data.state == "heat"
+    assert house.shows()[0] == "off"
+    assert ("set_hvac_mode", {"hvac_mode": "off"}) in house.sent()
+    sent_with_the_park = house.sent()[: house.sent().index(("set_hvac_mode", {"hvac_mode": "off"})) + 1]
+    assert all("hvac_mode" in data for _service, data in sent_with_the_park)

@@ -1,0 +1,328 @@
+"""The parked-head setpoint (Discussion #166, Ask 2) without Home Assistant.
+
+Three pure parts, each tested on its own rule:
+
+* ``planner.head_command`` says which parked heads get the room's target and which edge: a
+  head parked ``off`` in an enabled room whose engage is not ``off``, outside a floor run, eco,
+  a standby hold and an Allow Dry park. A single-target room's target is both edges; a
+  dual-setpoint room's is Heat to in heat and Cool to in cool.
+* ``grid.parked_setpoint_call`` is the one call such a head is sent: a bare
+  ``set_temperature`` with the target held to the head's band, only to a single-setpoint head
+  that shows ``off`` and a numeric setpoint, and nothing once it holds the target on its grid.
+* ``parked_setpoint.ParkedSetpointGuard`` stops the writes at a head that refuses one, wakes
+  from one or never shows one, and never lets a write repeat while the last one is unshown.
+
+Each expectation is the rule stated here, worked out by hand, not read from the code. Every
+head, room and value is invented.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from custom_components.mxz_coordinator.const import (
+    ENGAGE_SATISFIED,
+    MODE_COOL,
+    MODE_FAN_ONLY,
+    MODE_HEAT,
+    MODE_OFF,
+)
+from custom_components.mxz_coordinator.grid import Call, Grid, parked_setpoint_call
+from custom_components.mxz_coordinator.parked_setpoint import (
+    ECHO_TIMEOUT,
+    WAKE_WINDOW,
+    ParkedSetpointGuard,
+)
+from custom_components.mxz_coordinator.planner import SetpointSettings, head_command
+
+SETTINGS = SetpointSettings(
+    clamp_min=50.0, clamp_max=90.0, band=2.0, step=1.0,
+    eco_cool=(76.0, 78.0), eco_heat=(59.0, 61.0),
+)
+
+# ClimateEntityFeature: TARGET_TEMPERATURE 1, TARGET_TEMPERATURE_RANGE 2, FAN_MODE 8,
+# TURN_OFF 128, TURN_ON 256. Written out so the oracle does not read MXZ's constants.
+SINGLE = 1 | 8 | 128 | 256
+RANGE = 1 | 2 | 8 | 128 | 256
+RANGE_ONLY = 2 | 8 | 128 | 256
+NO_SETPOINT = 8 | 128 | 256
+
+HEAD_A = "climate.invented_a"
+HEAD_B = "climate.invented_b"
+
+
+def _command(**changes: Any) -> Any:
+    """A satisfied, enabled single-target room at 70 in a heat house, parked off."""
+    args: dict[str, Any] = {
+        "engage": ENGAGE_SATISFIED, "floor_run": None, "temp": 70.0, "enabled": True,
+        "mode": MODE_HEAT, "idle": MODE_OFF, "eco": False, "target": 70.0,
+        "heat_target": 70.0, "cool_target": 70.0, "taken": None, "settings": SETTINGS,
+    }
+    args.update(changes)
+    return head_command(**args)
+
+
+# ---------------------------------------------------------------------------
+# planner.head_command: which parked heads get a target, and which edge
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_satisfied_room_parked_off_gets_its_target(mode: str) -> None:
+    command = _command(mode=mode)
+    assert (command.mode, command.parked_target) == (MODE_OFF, 70.0)
+
+
+@pytest.mark.parametrize(("mode", "engage"), [(MODE_HEAT, MODE_COOL), (MODE_COOL, MODE_HEAT)])
+def test_a_standoff_loser_parked_off_gets_its_target(mode: str, engage: str) -> None:
+    """A room that wants the other mode is parked at its idle action; its head still shows the target."""
+    command = _command(mode=mode, engage=engage)
+    assert (command.mode, command.parked_target) == (MODE_OFF, 70.0)
+
+
+@pytest.mark.parametrize(("mode", "edge"), [(MODE_HEAT, 66.0), (MODE_COOL, 76.0)])
+def test_a_dual_setpoint_room_gets_the_edge_of_the_shared_mode(mode: str, edge: float) -> None:
+    """Heat to while the house heats, Cool to while it cools, as a running head gets it."""
+    command = _command(mode=mode, heat_target=66.0, cool_target=76.0)
+    assert command.parked_target == edge
+
+
+def test_the_target_is_held_to_the_clamp_band() -> None:
+    assert _command(target=95.0, heat_target=95.0, cool_target=95.0).parked_target == 90.0
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"idle": MODE_FAN_ONLY}, id="parked_in_fan_only"),
+        pytest.param({"engage": MODE_HEAT}, id="running_heat"),
+        pytest.param({"engage": MODE_COOL, "mode": MODE_COOL}, id="running_cool"),
+        pytest.param({"enabled": False}, id="disabled_room"),
+        pytest.param({"engage": MODE_OFF}, id="engage_off"),
+        pytest.param({"eco": True}, id="eco"),
+        pytest.param({"inhibited": True}, id="standby_hold"),
+        pytest.param({"dry": True}, id="allow_dry_parked"),
+        pytest.param({"floor_run": (MODE_HEAT, 55.0), "mode": MODE_COOL}, id="floor_run"),
+        pytest.param({"enabled": False, "floor_run": (MODE_HEAT, 55.0)}, id="floor_disabled"),
+    ],
+)
+def test_no_other_head_or_state_gets_a_parked_target(changes: dict[str, Any]) -> None:
+    assert _command(**changes).parked_target is None
+
+
+def test_the_parked_target_changes_nothing_else_of_the_command() -> None:
+    """The mode, setpoints, delta and fan step are what they were before the parked target."""
+    with_target = _command()
+    without = _command(eco=False, dry=True)
+    assert (with_target.mode, with_target.low, with_target.high, with_target.delta, with_target.fan) == (
+        without.mode, without.low, without.high, without.delta, without.fan,
+    )
+
+
+# ---------------------------------------------------------------------------
+# grid.parked_setpoint_call: the one call a parked head is sent
+# ---------------------------------------------------------------------------
+
+F_GRID = Grid(system_unit="°F", target_step=1.0, clamp_min=50.0, clamp_max=90.0)
+# A CN105 as ESPHome presents it in a °F house: °C native, 0.5 °C steps, 16 to 31 °C.
+CN105 = Grid(
+    system_unit="°F", target_step=1.0, clamp_min=50.0, clamp_max=90.0,
+    native=(16.0, 31.0, "°C"), native_step=0.5, native_unit="°C",
+)
+
+
+def _call(target: float, *, mode: str | None = MODE_OFF, grid: Grid = F_GRID, **attributes: Any) -> Call | None:
+    shown: dict[str, Any] = {"supported_features": SINGLE, "temperature": 74.5, **attributes}
+    return parked_setpoint_call(target, mode=mode, attributes=shown, grid=grid)
+
+
+def test_an_off_single_setpoint_head_gets_a_bare_setpoint() -> None:
+    """The hardware report on #166: 74.5 shown, 68 wanted, one set_temperature and no mode."""
+    assert _call(68.0) == Call("set_temperature", {"temperature": 68.0})
+
+
+def test_a_head_that_holds_the_target_gets_nothing() -> None:
+    assert _call(68.0, temperature=68.0) is None
+
+
+def test_on_a_cn105_grid_the_target_compares_on_the_heads_own_steps() -> None:
+    """64 °F is 17.78 °C, which the head latches as 18.0 °C and shows as 64.4 °F."""
+    assert _call(64.0, grid=CN105, temperature=64.4) is None
+    # One 0.5 °C step off (17.5 °C shows as 63.5 °F) is not there yet.
+    assert _call(64.0, grid=CN105, temperature=63.5) == Call("set_temperature", {"temperature": 64.0})
+
+
+@pytest.mark.parametrize(("target", "sent"), [(90.0, 87.0), (55.0, 61.0)])
+def test_the_target_is_held_to_the_heads_own_band(target: float, sent: float) -> None:
+    """16 to 31 °C is 60.8 to 87.8 °F; whole °F inside it are 61 to 87."""
+    assert _call(target, grid=CN105, temperature=70.0) == Call("set_temperature", {"temperature": sent})
+
+
+@pytest.mark.parametrize(
+    ("mode", "attributes"),
+    [
+        pytest.param(MODE_HEAT, {}, id="heating"),
+        pytest.param(MODE_COOL, {}, id="cooling"),
+        pytest.param(MODE_FAN_ONLY, {}, id="fan_only"),
+        pytest.param("dry", {}, id="dry"),
+        pytest.param("unavailable", {}, id="unavailable"),
+        pytest.param(None, {}, id="no_state"),
+        pytest.param(MODE_OFF, {"supported_features": RANGE}, id="range_head"),
+        pytest.param(MODE_OFF, {"supported_features": RANGE_ONLY}, id="range_only_head"),
+        pytest.param(MODE_OFF, {"supported_features": NO_SETPOINT}, id="no_setpoint_feature"),
+        pytest.param(MODE_OFF, {"supported_features": None}, id="features_missing"),
+        pytest.param(MODE_OFF, {"temperature": None}, id="temperature_none"),
+        pytest.param(MODE_OFF, {"temperature": "unknown"}, id="temperature_not_a_number"),
+    ],
+)
+def test_no_other_head_gets_a_parked_call(mode: str | None, attributes: dict[str, Any]) -> None:
+    assert _call(68.0, mode=mode, **attributes) is None
+
+
+def test_a_head_with_no_attributes_gets_nothing() -> None:
+    assert parked_setpoint_call(68.0, mode=MODE_OFF, attributes=None, grid=F_GRID) is None
+
+
+# ---------------------------------------------------------------------------
+# parked_setpoint.ParkedSetpointGuard
+# ---------------------------------------------------------------------------
+
+
+def _sent(guard: ParkedSetpointGuard, value: float = 68.0, at: float = 0.0, head: str = HEAD_A) -> None:
+    assert guard.allow(head, value, 74.5, F_GRID, at) == "send"
+    guard.sent(head, value, at)
+
+
+def test_the_timings_are_the_designed_ones() -> None:
+    assert (WAKE_WINDOW, ECHO_TIMEOUT) == (15.0, 60.0)
+
+
+def test_a_first_write_is_sent() -> None:
+    assert ParkedSetpointGuard().allow(HEAD_A, 68.0, 74.5, F_GRID, 0.0) == "send"
+
+
+def test_a_write_waiting_for_its_echo_is_not_sent_again() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 10.0) == "hold"
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT - 0.1) == "hold"
+
+
+def test_a_write_never_shown_stops_the_head_once() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
+    # Stopped for good, and said only once.
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT + 1) == "hold"
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 10 * ECHO_TIMEOUT) == "hold"
+    assert guard.stop(HEAD_A) is False
+
+
+def test_a_new_target_while_the_last_write_is_unshown_still_times_from_the_first() -> None:
+    """A head that ignores every write is caught however often the target moves."""
+    guard = ParkedSetpointGuard()
+    _sent(guard, 68.0, at=0.0)
+    _sent(guard, 67.0, at=30.0)
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
+
+
+def test_an_echo_in_off_clears_the_write() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0) is False
+    # Long after, the head shows something else (someone set it in Home Assistant): one write.
+    assert guard.allow(HEAD_A, 68.0, 71.0, F_GRID, 500.0) == "send"
+
+
+def test_an_echo_on_the_heads_grid_clears_the_write() -> None:
+    guard = ParkedSetpointGuard()
+    assert guard.allow(HEAD_A, 64.0, 70.0, CN105, 0.0) == "send"
+    guard.sent(HEAD_A, 64.0, 0.0)
+    guard.observe(HEAD_A, MODE_OFF, 64.4, CN105, 1.0)
+    assert guard.allow(HEAD_A, 64.0, 70.0, CN105, ECHO_TIMEOUT + 1) == "send"
+
+
+def test_a_report_of_something_else_leaves_the_write_waiting() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 1.0)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
+
+
+def test_allow_reads_the_shown_setpoint_as_an_echo() -> None:
+    """An echo whose report was missed is still an echo: the head shows the write."""
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.allow(HEAD_A, 67.0, 68.0, F_GRID, ECHO_TIMEOUT + 10) == "send"
+
+
+@pytest.mark.parametrize("mode", ["unavailable", "unknown", None])
+def test_a_dropout_forgets_the_wait_but_never_resends_the_same_value(mode: str | None) -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, mode, None, F_GRID, 3.0) is False
+    # Back, still showing the old value: the same write is not tried again, and nothing stops.
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 10 * ECHO_TIMEOUT) == "hold"
+    # A new target is a new write.
+    assert guard.allow(HEAD_A, 67.0, 74.5, F_GRID, 10 * ECHO_TIMEOUT) == "send"
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL, MODE_FAN_ONLY])
+def test_a_head_that_leaves_off_just_after_a_write_woke_from_it(mode: str) -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, mode, 68.0, F_GRID, WAKE_WINDOW) is True
+    assert guard.observe(HEAD_A, mode, 68.0, F_GRID, WAKE_WINDOW) is False
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 1000.0) == "hold"
+
+
+def test_a_head_that_shows_the_write_then_turns_on_in_the_window_woke_from_it() -> None:
+    """A head can take the setpoint, report it off, and turn itself on a poll later."""
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 1.0) is False
+    assert guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 6.0) is True
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 1000.0) == "hold"
+
+
+def test_a_head_turned_on_after_the_wake_window_did_not_wake_from_the_write() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, WAKE_WINDOW + 0.1) is False
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 1000.0) == "send"
+
+
+def test_a_head_mxz_turns_on_did_not_wake() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    guard.active(HEAD_A)
+    assert guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 1.0) is False
+    # Parked again later, showing the old value: the same write may go once more.
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 300.0) == "send"
+
+
+def test_a_report_with_no_write_waiting_wakes_nothing() -> None:
+    guard = ParkedSetpointGuard()
+    assert guard.observe(HEAD_A, MODE_HEAT, 70.0, F_GRID, 0.0) is False
+    assert guard.allow(HEAD_A, 68.0, 70.0, F_GRID, 0.0) == "send"
+
+
+def test_stop_is_said_once_and_holds() -> None:
+    guard = ParkedSetpointGuard()
+    assert guard.stop(HEAD_A) is True
+    assert guard.stop(HEAD_A) is False
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 0.0) == "hold"
+    # MXZ driving the head again does not lift it.
+    guard.active(HEAD_A)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 0.0) == "hold"
+
+
+def test_each_head_is_guarded_on_its_own() -> None:
+    guard = ParkedSetpointGuard()
+    guard.stop(HEAD_A)
+    _sent(guard, head=HEAD_B)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 0.0) == "hold"
+    assert guard.observe(HEAD_B, MODE_OFF, 68.0, F_GRID, 1.0) is False
+    assert guard.allow(HEAD_B, 67.0, 68.0, F_GRID, 2.0) == "send"
