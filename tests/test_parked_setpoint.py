@@ -2558,8 +2558,8 @@ async def test_a_wake_reported_in_two_steps_is_not_adopted(
 
 # ---------------------------------------------------------------------------
 # A person's press at the value of a parked write the head never showed is the person's
-# (review 6, finding 1a). These need MXZ's write memory to forget a write it gave up on
-# (``logic.HeadWriteMemory``), which is outside this lane: see BLOCKED.md.
+# (review 6, finding 1a). MXZ's write memory forgets a write it gave up on
+# (``HeadWriteMemory.abandoned``, fix round 7, under Owner amendment 2).
 # ---------------------------------------------------------------------------
 
 
@@ -2628,8 +2628,9 @@ async def test_a_press_at_the_value_a_head_woke_before_showing_is_adopted(
 
 # ---------------------------------------------------------------------------
 # Review fix 7 (review 6, finding 1a): a setpoint MXZ gave up on is forgotten once a late report
-# of it can no longer come, ECHO_TIMEOUT after the guard first finds it given up, on a head MXZ
-# parks with a setpoint; a reload starts that window again at the first park after it
+# of it can no longer come, on a head MXZ parks with a setpoint. Since fix round 8 that is
+# ECHO_TIMEOUT after MXZ last sent it (after the start, for one sent before a reload); fix 7
+# timed it from the first look that found it given up
 # ---------------------------------------------------------------------------
 
 
@@ -2637,7 +2638,7 @@ async def test_a_press_at_a_refused_value_after_a_reload_inside_its_late_window_
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The head refuses its parked write of 70 and is stopped with one warning. Ten seconds
-    later the entry reloads, so the late window starts again at the first park after it. An
+    later the entry reloads; a value kept from before the start is timed from the start. An
     hour later a press at 70 is a person's: adopted."""
     head = ParkedHead("a")
     head.parked = "refuse"
@@ -2720,7 +2721,7 @@ async def test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """Not only parked writes: on an ESPHome head MXZ parks with a setpoint, every setpoint it
-    gave up on, a refused run's included, is forgotten once its late window ends, so the
+    gave up on, a refused run's included, is forgotten once no write of it can land, so the
     person's turn-on at 72 two minutes after the park is adopted. (MXZ's write memory took
     back each refused copy and kept the value, so before this the turn-on read as MXZ's.)"""
     house = await _house(hass, freezer, head=RefusesRunsHead("a"))
