@@ -57,10 +57,11 @@ COVERS = {
 # rule moves into its config's INVARIANTS (docs/formal/PARKED-FINDINGS.md).
 # SM-10's QueuedWriteNeverAdopted was here until Nov 17, 2026. Its paths (b) and (c) are now
 # an accepted known cost, so it is checked neither way; QueuedWriteKept is the checked rule.
-# SM-11 (Nov 29, 2026), found when the model gained refused calls and given-up writes: its two
-# paths are QueuedWriteKept without one of its two give-up excuses each.
+# SM-11 (Nov 29, 2026), found when the model gained refused calls and given-up writes. Path (i),
+# a copy taken back while its write could still land, is closed since fix round 8 and checked
+# as QueuedWriteKept itself (mutants A11 and A12 break it). Path (ii) is SM-10 (b) for a write
+# the head no longer has queued, inside its echo wait: QueuedWriteKept without its one excuse.
 FINDINGS: dict[str, str] = {
-    "QueuedWriteKeptOnceACopyIsTakenBack": "ci-adopt-giveup",
     "QueuedWriteKeptOnAPressOfAnUnqueuedWrite": "ci-adopt-giveup",
 }
 
@@ -133,15 +134,24 @@ MUTANTS = {
     "A5": ("a person's value replaces a value with copies still to come",
            "ELSE IF mem[1].n > 0 THEN <<[v |-> v, n |-> 0]>> \\o mem",
            "ELSE IF FALSE THEN <<[v |-> v, n |-> 0]>> \\o mem", "ci-adopt", "QueuedWriteKept"),
-    "A7": ("a given-up value is forgotten at once, a refused call's too", "Gone(mem) == spDue \\cap GivenUp(mem)",
-           "Gone(mem) == GivenUp(mem)", "ci-adopt-giveup", "ForgottenWriteNeverAdopted"),
-    "A8": ("a given-up value is never forgotten, as on main", "Gone(mem) == spDue \\cap GivenUp(mem)",
+    "A7": ("a value is forgotten before its echo wait ends, while a write of it is still queued",
+           "    /\\ ~InQueue(spQueue, v)\n    /\\ spDue' = spDue \\cup {v}",
+           "    /\\ TRUE\n    /\\ spDue' = spDue \\cup {v}", "ci-adopt-giveup", "ForgottenWriteNeverAdopted"),
+    "A8": ("a given-up value is never forgotten, as on main", "Gone(mem) == spDue \\cap Outstanding(mem)",
            "Gone(mem) == {}", "ci-adopt-giveup", "GivenUpPressIsAPerson"),
     "A9": ("a report is read before the guard looks", "    LET mem == Look(spMem)\n        own == Own(mem, v)",
            "    LET mem == spMem\n        own == Own(mem, v)", "ci-adopt-giveup", "GivenUpPressIsAPerson"),
-    "A10": ("a value written again keeps its old late window",
-            "/\\ spDue' = (spDue \\ {target}) \\cap GivenUp(m2)",
-            "/\\ spDue' = spDue \\cap GivenUp(m2)", "ci-adopt-giveup", "ForgottenWriteNeverAdopted"),
+    "A10": ("a value written again keeps its old echo wait",
+            "/\\ spDue' = (spDue \\ {target}) \\cap Outstanding(m2)",
+            "/\\ spDue' = spDue \\cap Outstanding(m2)", "ci-adopt-giveup", "ForgottenWriteNeverAdopted"),
+    "A11": ("a refused call's copy is taken back at once, as on main (SM-11 path (i))",
+            "        m2 == m1\n",
+            "        m2 == IF outcome = \"taken\" THEN m1 ELSE Refused(m1, target)\n",
+            "ci-adopt-giveup", "QueuedWriteKept"),
+    "A12": ("a parked write the guard stops waiting for is handed back at once, as in fix round 7",
+            "    /\\ WithGiveUp /\\ WithAdopt /\\ (~spLooked \\/ Gone(spMem) # {})\n    /\\ spMem' = Look(spMem) /\\ spQueue'",
+            "    /\\ WithGiveUp /\\ WithAdopt\n    /\\ \\E v \\in Setpoints \\cup {0} : spMem' = IF v = 0 THEN Look(spMem) ELSE Refused(Look(spMem), v)\n    /\\ spQueue'",
+            "ci-adopt-giveup", "QueuedWriteKept"),
 }
 
 def java() -> list[str]:

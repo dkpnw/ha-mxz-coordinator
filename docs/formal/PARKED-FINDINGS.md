@@ -5,8 +5,9 @@ to the latest, apart from one narrow case at a start. A head that does anything 
 covered. [F1's limits](#f1-limits) has both.
 This page keeps what F1 was and how it was fixed, the one accepted exception on cloud heads,
 and three findings on changes made at a head: one fixed; one fixed in part, with the rest an
-accepted known cost apart from one narrow case still open in the tests only; and SM-11, open in
-`tools/formal_tlc.py` (`FINDINGS`), found by the model and replayed on `HeadWriteMemory` alone.
+accepted known cost apart from one narrow case still open in the tests only; and SM-11, found by
+the model: path (i) fixed, and path (ii) SM-10 (b)'s known cost for a write the head refused or
+lost, its strict rule in `tools/formal_tlc.py` (`FINDINGS`).
 
 ## Changes made at a head that adopted MXZ's own write
 
@@ -101,42 +102,46 @@ The model's own shortest path to SM-1 does not happen on the real code: it has a
 target between a start and MXZ's first write after it.
 [STATECHART.md](STATECHART.md#a-pre-restart-write-after-startup-quiet) has both paths.
 
-## SM-11: a write MXZ took back, or a press of a value it no longer has queued (open)
+## SM-11: a write MXZ took back, or a press of a value it no longer has queued
 
 Found on Nov 29, 2026 (fix round 7 of the parked-setpoint lane, Discussion #166 Ask 2), when
 `ci-adopt-giveup` gave the model refused setpoint calls and writes the parked setpoint guard
 gives up. Until then the model had no refused call. Both paths are QueuedWriteKept's: a write
 still queued at the head leaves the memory and is adopted when it lands, with no press of a
-value MXZ has queued. TLC found them, and both replay on `HeadWriteMemory` alone, each
-with a control that passes (fix round 7, scratch only). **Neither has been replayed through the
-integration**, so it is not known whether MXZ's real write pattern, or a real head, reaches them. Each must break in `ci-adopt-giveup`,
-and `QueuedWriteKept` there excuses both.
+value MXZ has queued. Review 8 of that lane replayed both through the integration on invented
+lagging heads (no hardware check). Fix round 8 fixed path (i); path (ii) is SM-10 (b).
 
-- **Path (i), `QueuedWriteKeptOnceACopyIsTakenBack`.** MXZ takes back the copy of a write the
-  head may still show. That happens on main for a call the head refused
-  (`HeadWriteMemory.refused`: "a refused call can still have gone through"), and on this branch
-  also for a parked write the guard gives up before its late window ends (the head woke, left off
-  or was run first). Review 6 finding 1b required that hand-back, so that no copy waits for a
-  report that never comes, and `test_an_ignoring_head_that_drops_out_before_the_echo_wait_ends_hands_back_both_copies`
-  requires it 25 s after the write. If the write lands anyway, it uses up the copy of a later
-  write of the same value. A person's adopted press of another value can then drop that later
-  write from the memory while it is still queued, and it is adopted when it lands. TLC's
-  shortest path: MXZ writes 2 twice, gives up one copy, the head shows the first 2, a person
-  presses 3 and it is adopted, and the second 2 lands and is adopted over it. It needs a head
-  that shows two writes of the same value with a person's adopted press between them.
-- **Path (ii), `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`.** A press of a value the memory still
-  holds as a write to come, which the head no longer has queued (it refused or ignored it, or MXZ
-  gave it up), reads as that write landing late. The memory then passes MXZ's earlier writes
-  still queued, and one is adopted when it lands. On main a refused value is never forgotten, so
-  this has no end. Since this branch, a value given up on an ESPHome head MXZ parks with a
-  setpoint is forgotten once its late window ends (`ForgottenWriteNeverAdopted` and
-  `GivenUpPressIsAPerson` hold in `ci-adopt-giveup`). After that, a press of it is a press and
-  passes nothing. Inside the window MXZ cannot tell the press from its refused call landing,
-  the same ambiguity as SM-10 (b).
-
-Both paths can be closed only in `HeadWriteMemory`'s rule for a report of a copy-less value, or
-by keeping a copy until its write can no longer land, which review 6's finding 1b test forbids.
-Either is a decision for the owner, outside the parked-setpoint lane.
+- **Path (i), fixed in fix round 8.** MXZ took back the copy of a write the head may still show:
+  on main for a call the head refused (`HeadWriteMemory.refused`: "a refused call can still have
+  gone through"), and, until fix round 8, for a parked write the guard gave up before it could no
+  longer land (the head woke, left off or was run first). If the write landed anyway, it used up
+  the copy of a later write of the same value; a person's adopted press of another value then
+  dropped that later write from the memory, and it was adopted when it landed. On an ESPHome
+  head MXZ parks with a setpoint, MXZ now takes back no setpoint's copy before ECHO_TIMEOUT after
+  it last sent that value, a refused call's and a parked write's included, and then takes back
+  every copy left and forgets the value unless the head shows it (`ParkedSetpointGuard.due`,
+  `head_writes.writes_expired`, on a wakeup of the guard's own). `QueuedWriteKept` holds in
+  `ci-adopt-giveup` with no excuse for it; mutant A11 (a refused copy taken back at once, as on
+  main) and A12 (a given-up parked write's copy handed back at once, as in fix round 7) break it.
+  `test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_is_not_adopted_later`
+  (review 8's replay) and
+  `test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_no_longer_land` fail on
+  the code before the fix. A head MXZ does not park with a setpoint (cloud, generic, another
+  integration, or an ESPHome head that shows no setpoint while off) keeps main's rule for a
+  refused call.
+- **Path (ii), `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, SM-10 (b).** A press of a value the
+  memory holds as a write still to come, which the head no longer has queued (it refused or
+  ignored the write, or lost it), reads as that write landing late and passes MXZ's earlier
+  writes still queued; one is adopted when it lands. MXZ cannot tell the press from its write
+  landing, which is SM-10 (b) for a write still on its way, an accepted known cost (the owner's
+  decision, Nov 17, 2026): no rule that reads only reports can give both answers. On main a
+  refused value is never forgotten, so on main this has no end. On a head MXZ parks with a
+  setpoint it ends with the value's echo wait, ECHO_TIMEOUT after MXZ last sent it (after the
+  start, for a value kept from before it); after that the value is forgotten, so a press of it
+  passes nothing (`ForgottenWriteNeverAdopted` and `GivenUpPressIsAPerson` hold in
+  `ci-adopt-giveup`). Its strict rule stays in `FINDINGS` and must break.
+  `test_known_cost_a_press_of_a_refused_value_within_its_echo_wait_reads_as_mxzs` pins it, and
+  `test_a_press_of_another_value_after_a_refusal_keeps_the_write_still_queued` is its negative.
 
 ## Accepted: a re-pick of the same speed on a cloud head
 
