@@ -1011,3 +1011,23 @@ def test_a_shown_write_is_not_handed_back() -> None:
     guard.observe(HEAD_A, "unavailable", None, F_GRID, 10.0)
     guard.active(HEAD_A)
     assert guard.unshown(HEAD_A) == ()
+
+
+def test_a_new_run_starts_with_no_excuse() -> None:
+    """A turn-on in doubt that ends at the old setpoint is excused there, but a new run
+    before MXZ looks again (outside the wake window, with no setpoint wanted) is someone's
+    run of its own: back at the old setpoint after it is the second doubt."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 30.0)
+    guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 40.0)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 50.0)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "dropped"
+    same = ParkedSetpointGuard()
+    _shown(same)
+    same.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0)
+    same.observe(HEAD_A, MODE_HEAT, 73.0, F_GRID, 20.0)
+    same.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 25.0)
+    same.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 30.0)
+    assert same.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "send"
