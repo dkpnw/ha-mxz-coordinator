@@ -2811,8 +2811,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         startup seed, a floor run or a paused room a person takes back, and the band, off and
         adopt holds, then asks for the compute the report needs. A report of a run a parked
         setpoint woke (``HeadDrivers.observe_parked``, read first, told whether the room holds
-        the report's Dry) is MXZ's doing, not a person's change: nothing in it is adopted, its
-        Dry is not one the room holds, and it asks for a compute, which parks the head again.
+        the report's Dry) is MXZ's doing, not a person's change: nothing in it is adopted, and
+        it asks for a compute, which parks the head again (its Dry is no Dry the plan holds).
         """
         entity_id: str = event.data["entity_id"]
         new_state = event.data.get("new_state")
@@ -2822,7 +2822,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         woke = self.heads.observe_parked(
             entity_id, new_state, self.clock(), held=dry_allowed, old=old_state,
         )
-        dry_allowed = dry_allowed and not woke
         zone = self._zone_of(entity_id)
         sight = self._sight.get(entity_id)
         active = self.deliveries.current(entity_id)
@@ -2927,7 +2926,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         refresh = heal_due(
             kind, mode,
             hands_off_head=partial(self._hands_off_head, entity_id),
-            dry_allowed=partial(self._dry_held, entity_id, mode),
+            dry_allowed=partial(self.dry.allowed, entity_id, mode),
             enabled=self._enable_for(entity_id),
             eco_idle=self.eco_idle,
             planned=partial(self._planned_act_for, entity_id),
@@ -2937,11 +2936,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
         if refresh is not None:
             self.hass.async_create_task(self._heal_and_notify(entity_id, kind, mode, refresh))
-
-    def _dry_held(self, entity_id: str, mode: str | None) -> bool:
-        """A head in dry its room lets stay there (``DryMode.allowed``), unless a parked setpoint
-        woke it into that run (``HeadDrivers.waking``): then it is parked again."""
-        return self.dry.allowed(entity_id, mode) and not self.heads.waking(entity_id)
 
     def _off_while_enabled(self, entity_id: str, mode: str | None) -> bool:
         """Off while its room is enabled and the plan wants it on (``planner.off_while_enabled``)."""
