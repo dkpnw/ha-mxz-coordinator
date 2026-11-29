@@ -73,6 +73,9 @@ if TYPE_CHECKING:
     from .fan_hold import FanHold
 
 _LOGGER = logging.getLogger(__package__)
+# Why an apply gave a head no delivery, when that also means its room wants no setpoint of it
+# (``HeadDrivers.undelivered``).
+_UNDELIVERED_NO_SETPOINT = frozenset({"coordinator_off", "landed", "handback", "dry"})
 
 # HA 2026.11 renamed ClimateEntity.temperature_unit native_temperature_unit. The
 # old name answers until 2027.11, but reading it logs a deprecation against this
@@ -784,6 +787,19 @@ class HeadDrivers:
                 climate_id, mode,
             )
         return woke
+
+    def undelivered(self, climate_id: str, why: str | None) -> None:
+        """The apply gave this head no delivery, because of ``why``: a gate of the whole
+        apply (``planner.apply_gate``) or the head's own skip (``planner.HeadApply.skip``).
+
+        For the Coordinator switch off, a disabled hands-off room's head (``landed``,
+        ``handback``) and a person's Dry held (``dry``), the room wants no setpoint of the
+        head, as it wants none of a head it parks for eco, a standby hold or a pause: the
+        guard is told (``ParkedSetpointGuard.target``), so a press at the head in that time,
+        which is not adopted, is replaced with the target at the next park. Nothing is sent.
+        """
+        if why in _UNDELIVERED_NO_SETPOINT:
+            self._parked.target(climate_id, None, self.grid.read(climate_id))
 
     def note_write(self, climate_id: str, payload: Mapping[str, Any]) -> None:
         """MXZ is sending a head a call with ``payload``, from any path.

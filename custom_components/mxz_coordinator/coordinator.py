@@ -2248,6 +2248,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         shared = self._apply_shared()
         gate = apply_gate(plan, shared)
         if gate not in (None, "standby"):
+            for zone in self.zones:
+                self.heads.undelivered(zone.climate_id, gate)
             return
         zones = iter(self.zones)
         tasks = []
@@ -2260,6 +2262,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 self._write_back_mode(part)
                 continue
             task = self._perform_head(next(zones), part, plan.state, handbacks)
+            self.heads.undelivered(part.climate_id, part.skip)
             if task is not None:
                 tasks.append(task)
         await self.deliveries.async_wait(tasks)

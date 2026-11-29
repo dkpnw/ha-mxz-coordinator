@@ -1337,3 +1337,38 @@ async def test_r4_allow_dry_wall_press_then_off(
     await _twenty_quiet_minutes(house)
     assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
     assert _notes(caplog) == []
+
+
+@pytest.mark.parametrize("why", ["coordinator_off", "landed", "handback", "dry"])
+async def test_only_a_state_that_wants_no_setpoint_reopens_a_parked_write(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, why: str,
+) -> None:
+    """Accept changes made at the head off. A head that turned on at its old setpoint after
+    its parked write is held (it may be one that turns itself on). An apply that skips it for
+    any other reason (a vane kick, a change settling, no state, a standby park, no plan yet)
+    keeps that hold; one of the four reasons that mean the room wants no setpoint of the head
+    lets one write go, and a second time the same reason comes adds nothing."""
+    house = await _house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(WAKE_WINDOW + 5)
+    await _press_at_the_wall(house, 23.5)
+    assert house.shows() == ("off", 74.3)
+    cid = house.head.entity_id
+    for other in ("vane_kick", "settling", "unavailable", "standby", "not_ready", "retired", None):
+        house.coord.heads.undelivered(cid, other)
+        await house.later(60)
+        await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 74.3)
+    house.coord.heads.undelivered(cid, why)
+    await house.later(60)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    assert house.shows() == ("off", 69.8)
+    house.coord.heads.undelivered(cid, why)
+    await house.later(60)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    assert _notes(caplog) == []
+    assert _degraded(caplog) == []
+    _honest(house)

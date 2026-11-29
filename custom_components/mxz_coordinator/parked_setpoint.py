@@ -9,10 +9,12 @@ head that does any of those is written once and then left alone for the rest of 
 coordinator's run, and a value is written once per parked spell: not again while it is
 unshown, nor after the head has shown it, until the target moves or MXZ runs the head. The
 driver tells the guard the setpoint the room wants of the head on every delivery
-(:meth:`ParkedSetpointGuard.target`), also when the head needs no write: so a target that
-moves and comes back is written again, and so is one the room stopped wanting of the head
-for a while (eco, a standby hold, a door/window pause), when a press at the wall in that
-time was not adopted. A reload or restart starts every head afresh.
+(:meth:`ParkedSetpointGuard.target`), also when the head needs no write, and the head
+drivers tell it when an apply gives the head no delivery because its room wants no setpoint
+of it: so a target that moves and comes back is written again, and so is one the room
+stopped wanting of the head for a while (eco, a standby hold, a door/window pause, the
+Coordinator switch off, a disabled hands-off room, a person's Dry held), when a press at the
+wall in that time was not adopted. A reload or restart starts every head afresh.
 """
 
 from __future__ import annotations
@@ -109,10 +111,11 @@ class ParkedSetpointGuard:
         """The setpoint the room wants of this head, running or parked off, is ``target``.
 
         None when it wants none: the head is off for another reason (eco, a standby hold, a
-        door/window pause, a disabled room) or in fan_only. Held to the head's band as
-        ``grid.parked_setpoint_call`` holds it. None, or a value other than the last one
-        attempted, is a moved target and starts a new parked spell: any value may be written
-        again. Only ``attempted`` changes; an unshown write is still waited for and timed, a
+        door/window pause, a disabled room), in fan_only, or given no delivery at all (the
+        Coordinator switch off, a disabled hands-off room, a person's Dry held). Held to the
+        head's band as ``grid.parked_setpoint_call`` holds it. None, or a value other than the
+        last one attempted, is a moved target and starts a new parked spell: any value may be
+        written again. Only ``attempted`` changes; an unshown write is still waited for and timed, a
         shown one still checked for a drop, and a stopped head stays stopped.
         """
         head = self._heads.get(climate_id)
