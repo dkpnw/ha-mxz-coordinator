@@ -1167,3 +1167,173 @@ async def test_a_late_waking_head_gets_one_write_per_eco_spell_and_none_per_tick
         assert len(house.parked_writes()) == 2 + spell
     assert _notes(caplog) == []
     assert _degraded(caplog) == []
+
+
+# ---------------------------------------------------------------------------
+# Review 4: states whose head gets no delivery at all (Coordinator enable off, a disabled
+# hands-off room, Allow Dry held at the wall) also end the parked spell
+# ---------------------------------------------------------------------------
+
+
+def _resynced_and_quiet(house: House, caplog: pytest.LogCaptureFixture) -> None:
+    """One more parked write of the target, never to a head that was not off; no warning,
+    no buildup, no degraded zone, and the press was not adopted."""
+    assert house.row()["target"] == TARGET
+    assert house.shows() == ("off", 69.8), (house.shows(), house.parked_writes())
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    assert [mode for _data, mode in house._bare if mode != "off"] == []
+    memory = house.coord._head_writes_record().get(house.head.entity_id, {}).get("temperature", [])
+    assert all(copies == 0 for _value, copies in memory), memory
+    assert _notes(caplog) == []
+    assert _degraded(caplog) == []
+
+
+async def _twenty_quiet_minutes(house: House) -> None:
+    """Twenty minutes of room readings and computes send the parked head nothing."""
+    received = len(house.head.received)
+    for minute in range(20):
+        await house.later(60)
+        await set_room(house.hass, SENSORS[0], TARGET + (0.1 if minute % 2 else 0.0))
+        await house.recompute()
+    assert house.head.received[received:] == []
+
+
+@pytest.mark.parametrize("turn_off_at_wall", [True, False])
+async def test_r4_coordinator_off_wall_press_then_coordinator_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, turn_off_at_wall: bool,
+) -> None:
+    """Default settings. Synced at 70, Coordinator enable goes off, a person runs the head at
+    72 (not adopted: the heads are theirs), then Coordinator enable goes back on while the room
+    is satisfied. Nothing is written while it is off; once it is back on and the head is parked
+    off, the head is sent the target once."""
+    house = await _house(hass, freezer)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 69.8)
+    await house.later(WAKE_WINDOW + 60)
+    await house.switch("_coordinator_enable", False)
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+    received = len(house.head.received)
+    house.head.person(mode="heat", setpoint=22.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert house.row()["target"] == TARGET
+    if turn_off_at_wall:
+        house.head.person(mode="off")
+        await hass.async_block_till_done()
+        await house.later(30)
+        await house.recompute()
+    # While the coordinator is off, the head is not written at all.
+    for _ in range(5):
+        await house.later(60)
+        await house.recompute()
+    assert house.head.received[received:] == []
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.switch("_coordinator_enable", True)
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+    _resynced_and_quiet(house, caplog)
+    await _twenty_quiet_minutes(house)
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    _honest(house)
+
+
+@pytest.mark.parametrize("turn_off_at_wall", [True, False])
+@pytest.mark.parametrize("accept", [True, False])
+async def test_r4_hands_off_disabled_room_wall_press_then_reenable(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    turn_off_at_wall: bool, accept: bool,
+) -> None:
+    """A hands-off room ("Let its own remote run it while disabled") synced at 70 is disabled
+    while its head is already off (no delivery: it lands and is released), a person runs the
+    head at 72 (not adopted), and the room is enabled again while satisfied. Nothing is written
+    while it is disabled; once it is parked off again, the head is sent the target once."""
+    house = await _house(
+        hass, freezer, room={ZONE_HANDS_OFF: True}, options={CONF_ACCEPT_HEAD_CHANGES: accept},
+    )
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 69.8)
+    await house.later(WAKE_WINDOW + 60)
+    await house.switch("_primary_enable", False)
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+    assert house.row()["hands_off"] == "released"
+    received = len(house.head.received)
+    house.head.person(mode="heat", setpoint=22.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert house.row()["target"] == TARGET
+    assert house.shows() == ("heat", 71.6)
+    if turn_off_at_wall:
+        house.head.person(mode="off")
+        await hass.async_block_till_done()
+        await house.later(30)
+        await house.recompute()
+        assert house.shows() == ("off", 71.6)
+    # While the room is disabled and handed back, the head is not written at all.
+    for _ in range(5):
+        await house.later(60)
+        await house.recompute()
+    assert house.head.received[received:] == []
+    await house.switch("_primary_enable", True)
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+    _resynced_and_quiet(house, caplog)
+    await _twenty_quiet_minutes(house)
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    _honest(house)
+
+
+async def test_r4_allow_dry_wall_press_then_off(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Default settings, an Allow Dry room in a cooling house, synced at 70. A person switches
+    the head to Dry at 72 at the wall (held: not adopted, nothing written), then back off. The
+    head is sent the target once; a second Dry spell at the target sends nothing more."""
+    house = await _house(hass, freezer, room={ZONE_ALLOW_DRY: True}, temps=(TARGET, HOT + 4))
+    assert house.coord.data.state == "cool"
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 69.8)
+    await house.later(WAKE_WINDOW + 60)
+    received = len(house.head.received)
+    house.head.person(mode="dry", setpoint=22.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert house.row()["dry"] == "held"
+    assert house.row()["target"] == TARGET
+    # While Dry is held, the head is not written at all.
+    for _ in range(5):
+        await house.later(60)
+        await house.recompute()
+    assert house.head.received[received:] == []
+    house.head.person(mode="off")
+    await hass.async_block_till_done()
+    await house.later(30)
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+    _resynced_and_quiet(house, caplog)
+    await _twenty_quiet_minutes(house)
+    # Dry again at the target it shows, and off: the head already shows it, so nothing goes.
+    house.head.person(mode="dry")
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    house.head.person(mode="off")
+    await hass.async_block_till_done()
+    await house.later(30)
+    await house.recompute()
+    await _twenty_quiet_minutes(house)
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    assert _notes(caplog) == []
