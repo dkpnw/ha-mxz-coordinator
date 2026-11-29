@@ -3376,3 +3376,48 @@ async def test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_
 
 async def _lag_from_the_start(house: House) -> None:
     house.head.lagging = True
+
+
+class RefusedButLandsHead(LaggingHead):
+    """While lagging, raises on a bare setpoint while off and still takes it: a refused call
+    that went through."""
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        bare = self.lagging and kwargs.get("hvac_mode") is None and self._attr_hvac_mode == HVACMode.OFF
+        await super().async_set_temperature(**kwargs)
+        if bare:
+            raise HomeAssistantError("invented refusal that still went through")
+
+
+async def test_a_refused_parked_write_that_went_through_keeps_its_copy_for_a_later_write_of_its_value(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """SM-11 path (i) through a refused call. The parked write of 74 is refused (one warning)
+    but still lands late; 5 s later MXZ runs the head at 74. Both can land, so MXZ's write
+    memory keeps both copies: the first lands, a person's 22.0 °C (72) is adopted, and the
+    second 74 landing after it is MXZ's own. (On main a refused call's copy is taken back at
+    once, and the second 74 was adopted over the person's 72.)"""
+    head = RefusedButLandsHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert house.shows() == ("off", 69.8)
+    await _parked_write_then_run_at_that_value(house, head)
+    notes = _notes(caplog)
+    assert len(notes) == 1 and "refused" in notes[0], notes
+    assert len(head.queue) == 2 and "hvac_mode" not in head.queue[0][1]
+    assert _copies(house) == 2
+    head.show_next()
+    await hass.async_block_till_done()
+    assert house.shows() == ("off", 74.3)
+    head.person(mode="heat", setpoint=22.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    head.show_next()
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+        house.coord._head_writes_record().get(head.entity_id)
+    )
+    assert _degraded(caplog) == []
