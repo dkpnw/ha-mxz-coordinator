@@ -245,7 +245,8 @@ def _room_edge(act: str, low: float, high: float, parked_target: float | None) -
 
     Heat's low edge, cool's high edge (the setpoint ``grid.local_calls`` sends), and a parked
     head's ``parked_target``, which is the same edge in the shared mode. None for any other
-    off and for fan_only, where the head is not the room's.
+    off (eco, a standby hold, a door/window pause, a disabled room) and for fan_only, where
+    the room wants no setpoint of the head.
     """
     if act == MODE_HEAT:
         return low
@@ -280,9 +281,10 @@ class LocalDriver:
         After the mode and setpoints of an off, the parked target, if the head
         showed off as the delivery started (``_async_park_setpoint``); a park from
         heat or cool waits for the next delivery, which finds the head off. Each
-        heat, cool or parked off tells the guard the setpoint the room wants of the
-        head (``_room_edge``), also when nothing is sent, so a target that moves,
-        while the head is parked or running, and comes back is sent again.
+        delivery tells the guard the setpoint the room wants of the head
+        (``_room_edge``, None for none), also when nothing is sent, so a target that
+        moves, while the head is parked or running, and comes back is sent again, and
+        so is one the room wanted no setpoint for in between.
         """
         host = self._host
         climate_id = self.climate_id
@@ -298,9 +300,9 @@ class LocalDriver:
             elif step == "setpoints":
                 await self._async_apply(act, low, high)
                 host.floor.accepted(climate_id, delivery)
-                edge = _room_edge(act, low, high, parked_target)
-                if edge is not None:
-                    self._parked.target(climate_id, edge, self._grid.read(climate_id))
+                self._parked.target(
+                    climate_id, _room_edge(act, low, high, parked_target), self._grid.read(climate_id),
+                )
                 if (
                     act == MODE_OFF and parked_target is not None
                     and start is not None and start.state == MODE_OFF

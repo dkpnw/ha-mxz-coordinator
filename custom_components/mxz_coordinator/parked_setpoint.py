@@ -8,9 +8,11 @@ keeps one record per head, timed on MXZ's monotonic clock with no wakeup of its 
 head that does any of those is written once and then left alone for the rest of the
 coordinator's run, and a value is written once per parked spell: not again while it is
 unshown, nor after the head has shown it, until the target moves or MXZ runs the head. The
-driver tells the guard the setpoint the room wants of the head on every delivery that runs
-it in heat or cool or parks it (:meth:`ParkedSetpointGuard.target`), also when the head needs
-no write, so a target that moves and comes back is written again. A reload or restart starts every head afresh.
+driver tells the guard the setpoint the room wants of the head on every delivery
+(:meth:`ParkedSetpointGuard.target`), also when the head needs no write: so a target that
+moves and comes back is written again, and so is one the room stopped wanting of the head
+for a while (eco, a standby hold, a door/window pause), when a press at the wall in that
+time was not adopted. A reload or restart starts every head afresh.
 """
 
 from __future__ import annotations
@@ -38,8 +40,8 @@ class _Head:
     ``pending``: the last value sent, when the oldest write the head has not shown went out,
     and the setpoint the head showed as it went. ``kept``: the last value sent once the head
     has shown it, and that setpoint from before it. ``attempted``: the last value sent, kept
-    until the room's target moves, MXZ runs the head or the head is set to some other value,
-    so the same value is not written twice in one parked spell. ``wake_until``: the end of the last write's wake window.
+    until the room's target moves or it wants no setpoint of the head, MXZ runs the head or
+    the head is set to some other value, so the same value is not written twice in one parked spell. ``wake_until``: the end of the last write's wake window.
     ``stopped``: no more parked writes this run.
     """
 
@@ -103,19 +105,21 @@ class ParkedSetpointGuard:
             return "hold"
         return "send"
 
-    def target(self, climate_id: str, target: float, grid: Grid) -> None:
+    def target(self, climate_id: str, target: float | None, grid: Grid) -> None:
         """The setpoint the room wants of this head, running or parked off, is ``target``.
 
-        Held to the head's band as ``grid.parked_setpoint_call`` holds it. A value other than
-        the last one attempted is a moved target and starts a new parked spell: any value may
-        be written again. Only ``attempted`` changes; an unshown write is still waited for and
-        timed, a shown one still checked for a drop, and a stopped head stays stopped.
+        None when it wants none: the head is off for another reason (eco, a standby hold, a
+        door/window pause, a disabled room) or in fan_only. Held to the head's band as
+        ``grid.parked_setpoint_call`` holds it. None, or a value other than the last one
+        attempted, is a moved target and starts a new parked spell: any value may be written
+        again. Only ``attempted`` changes; an unshown write is still waited for and timed, a
+        shown one still checked for a drop, and a stopped head stays stopped.
         """
         head = self._heads.get(climate_id)
-        if head is not None and head.attempted is not None:
-            value, _ = grid.clamp(target, target)
-            if value != head.attempted:
-                head.attempted = None
+        if head is None or head.attempted is None:
+            return
+        if target is None or grid.clamp(target, target)[0] != head.attempted:
+            head.attempted = None
 
     def sent(self, climate_id: str, value: float, clock: float, before: float | None) -> None:
         """``value`` went out at ``clock`` to a head showing ``before``: it waits for the head

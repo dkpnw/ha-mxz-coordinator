@@ -1049,15 +1049,25 @@ async def test_a_wall_press_during_eco_a_standby_hold_or_a_pause_is_not_left_on_
     await house.later(WAKE_WINDOW + 60)
     await _enter(house, state)
     await _press_at_the_wall(house)
-    # The state itself is as it was: the head is off, the press is not the target, and no
-    # parked write went while the state held.
-    assert house.shows() == ("off", 71.6)
+    # The head is off again and the press is not the target.
     assert house.row()["target"] == TARGET
+    assert house.shows()[0] == "off"
+    if state == "pause":
+        # A person's change at the head takes the room over from the pause until the window
+        # reads closed (``OpeningPause.take_over``): the room is parked as any satisfied room,
+        # and that park is the one that sends the target.
+        assert not house.coord.openings.paused(house.coord.zones[0])
+        assert house.shows() == ("off", 69.8)
+        assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    else:
+        # Eco and the standby hold still hold: no parked write goes while they do.
+        assert house.shows() == ("off", 71.6)
+        assert house.parked_writes() == [_bare(TARGET)]
     # The schedule sets the target it already had (the reviewer's probe does this).
     await house.target(TARGET)
     await house.later(30)
     await house.recompute()
-    assert house.parked_writes() == [_bare(TARGET)]
+    assert len(house.parked_writes()) == (2 if state == "pause" else 1)
     await _leave(house, state)
     assert house.row()["target"] == TARGET
     assert house.shows() == ("off", 69.8)
