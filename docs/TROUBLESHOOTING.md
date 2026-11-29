@@ -222,22 +222,29 @@ Usually expected:
   [Setpoints on °C-native heads](MIGRATION.md#setpoints-on-c-native-heads-in-a-f-system-341).
 - While eco/away is on, heads get fixed eco setpoints instead of the room target.
 - A parked head is sent its mode. A single-setpoint head on ESPHome (such as a CN105) that
-  MXZ parks `off` is also sent its room's target, as a setpoint with no mode, once it shows
-  `off`, and again whenever the target changes while it stays parked. Someone who turns it on
-  at its wall controller then sees the current target, not the one from its last run. In a
-  dual-setpoint room it gets Heat to while the house heats and Cool to while it cools. Every
-  other head keeps its last setpoint while parked: range heads, cloud and generic heads,
-  local heads on other integrations, heads parked in `fan_only`, and heads that are off for
-  eco, a standby hold, a door/window pause, a freeze floor, Allow Dry or a disabled room.
-  A setpoint someone presses at the wall during eco or a standby hold is not adopted, and MXZ
-  turns the head off; once that state ends, the head is sent the target again. A press during
-  a door/window pause takes the room over from the pause, so the head is sent the target as
-  soon as MXZ parks it. With Accept changes made at the head off, a head someone ran at the
-  wall keeps their setpoint after MXZ parks it, until the target changes, MXZ runs the head
-  again, or one of those states comes and goes. If a head refuses that setpoint, turns on
-  after it, still doesn't show it a minute later, or
-  shows it and then goes back to the setpoint it had, MXZ logs one warning and sends that head no more parked setpoints until the integration
-  next starts (a reload or a Home Assistant restart).
+  MXZ parks `off` is also sent its room's target, as a setpoint with no mode, on the next
+  compute after it shows `off`, and again whenever the target changes while it stays parked.
+  Someone who turns it on at its wall controller then sees the current target, not the one
+  from its last run. In a dual-setpoint room it gets Heat to while the house heats and Cool
+  to while it cools. Every other head keeps its last setpoint while parked: range heads,
+  cloud and generic heads, local heads on other integrations, heads parked in `fan_only`,
+  and heads that are off for eco, a standby hold, a door/window pause, a freeze floor, Allow
+  Dry, a disabled room or Coordinator enable turned off.
+  MXZ does not adopt a setpoint someone presses at the wall during eco, a standby hold, Dry
+  held at the head in an Allow Dry room, Coordinator enable off or a disabled hands-off room,
+  nor in any disabled room with Accept changes made at the head off. Once that state ends and
+  MXZ parks the head `off`, the head is sent the target on the next compute. A press during
+  a door/window pause takes the room over from the pause, and the head is sent the target on
+  the next compute after MXZ parks it.
+  Some presses outside those states are not adopted either, and stay on the head until the
+  target changes, MXZ runs the head, or one of those states comes and goes: with Accept
+  changes made at the head off, any setpoint someone ran the head at; with it on, a press
+  turned back off within 5 seconds, or one made in `fan_only` or `auto`.
+  If a head refuses the parked setpoint, turns on within 15 seconds of it, still doesn't
+  show it a minute later, or shows it and then goes back to the setpoint it had, MXZ logs
+  one warning and sends that head no more parked setpoints until the integration next
+  starts (a reload or a Home Assistant restart). That includes a person who turns the head
+  on again within 15 seconds of the setpoint MXZ sent after their earlier press.
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).
