@@ -481,3 +481,47 @@ def test_a_target_neither_blocks_a_first_write_nor_lifts_a_stop() -> None:
     guard.target(HEAD_A, 66.0, F_GRID)
     assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 1.0) == "hold"
     assert guard.stop(HEAD_A) is False
+
+
+# The room wanting no setpoint of the parked head (eco, a standby hold, a door/window pause, a
+# disabled room) ends the parked spell, as a moved target does.
+
+
+def test_no_target_while_the_head_ran_lets_the_last_value_go_again() -> None:
+    """68 was written and shown; eco started and a person ran the head at 72, not adopted;
+    MXZ parked it showing 72. Once eco ends, 68 is written again."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.target(HEAD_A, None, F_GRID)
+    assert guard.observe(HEAD_A, MODE_HEAT, 72.0, F_GRID, 120.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 72.0, F_GRID, 200.0) is False
+    guard.target(HEAD_A, None, F_GRID)
+    guard.target(HEAD_A, 68.0, F_GRID)
+    assert guard.allow(HEAD_A, 68.0, 72.0, F_GRID, 260.0) == "send"
+
+
+def test_no_target_keeps_the_wait_for_an_unshown_write() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard, 68.0, at=0.0)
+    guard.target(HEAD_A, None, F_GRID)
+    guard.target(HEAD_A, 68.0, F_GRID)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 10.0) == "hold"
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
+
+
+def test_no_target_keeps_a_drop_check_and_a_stop() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.target(HEAD_A, None, F_GRID)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 30.0) == "dropped"
+    guard.target(HEAD_A, None, F_GRID)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "hold"
+
+
+def test_no_target_neither_blocks_a_first_write_nor_lifts_a_stop() -> None:
+    guard = ParkedSetpointGuard()
+    guard.target(HEAD_B, None, F_GRID)
+    assert guard.allow(HEAD_B, 66.0, 74.5, F_GRID, 0.0) == "send"
+    assert guard.stop(HEAD_A) is True
+    guard.target(HEAD_A, None, F_GRID)
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 1.0) == "hold"

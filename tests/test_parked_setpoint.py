@@ -965,3 +965,195 @@ async def test_a_target_moved_back_during_the_run_and_parked_is_sent(
     ] == [("set_hvac_mode", "off"), ("set_temperature", None)]
     assert _notes(caplog) == []
     _honest(house)
+
+
+# ---------------------------------------------------------------------------
+# Review fix 3: a wall press while the room is in eco, a standby hold or a door/window pause
+# ---------------------------------------------------------------------------
+
+STANDBY = {
+    CONF_INHIBIT_ENTITY: HOLD_SENSOR, CONF_INHIBIT_ACTIVE_STATE: "on",
+    CONF_INHIBIT_ACTION: INHIBIT_ACTION_OFF,
+}
+PAUSING = {ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True, ZONE_OPENING_OPEN_DELAY: 60}
+
+
+async def _state_house(hass: HomeAssistant, freezer: Any, state: str, head: Any = None) -> House:
+    """A house whose parked head is synced to 70, with the option or room ``state`` needs."""
+    if state == "standby":
+        return await _house(hass, freezer, head=head, options=STANDBY)
+    if state == "pause":
+        hass.states.async_set(WINDOW, "off")
+        return await _house(hass, freezer, head=head, room=PAUSING)
+    return await _house(hass, freezer, head=head)
+
+
+async def _enter(house: House, state: str) -> None:
+    """Eco, a standby hold (off) or a door/window pause starts, and MXZ has acted on it."""
+    hass = house.hass
+    if state == "eco":
+        await house.switch("_eco_idle", True)
+    elif state == "standby":
+        hass.states.async_set(HOLD_SENSOR, "on")
+        await hass.async_block_till_done()
+    else:
+        hass.states.async_set(WINDOW, "on")
+        await hass.async_block_till_done()
+        await house.later(61)
+        assert house.coord.openings.paused(house.coord.zones[0])
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+
+
+async def _leave(house: House, state: str) -> None:
+    """The state ends and MXZ has acted on it."""
+    hass = house.hass
+    if state == "eco":
+        await house.switch("_eco_idle", False)
+    elif state == "standby":
+        hass.states.async_set(HOLD_SENSOR, "off")
+        await hass.async_block_till_done()
+    else:
+        hass.states.async_set(WINDOW, "off")
+        await hass.async_block_till_done()
+        await house.later(120)
+        assert not house.coord.openings.paused(house.coord.zones[0])
+    await house.recompute()
+    await house.later(30)
+    await house.recompute()
+
+
+async def _press_at_the_wall(house: House, setpoint: float = 22.0) -> None:
+    """A person turns the parked head on at the wall and presses ``setpoint`` °C; MXZ turns
+    it off again once the adopt hold has run."""
+    house.head.person(mode="heat", setpoint=setpoint)
+    await house.hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+
+
+STATES = ["eco", "standby", "pause"]
+
+
+@pytest.mark.parametrize("state", STATES)
+async def test_a_wall_press_during_eco_a_standby_hold_or_a_pause_is_not_left_on_the_parked_head(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, state: str,
+) -> None:
+    """Review 3: synced at 70, the state starts, a person presses 72 at the wall; MXZ turns
+    the head off and does not adopt the press. Once the state ends and the head is parked in
+    an ordinary state again, it is sent the target once, so it no longer shows 72."""
+    house = await _state_house(hass, freezer, state)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 69.8)
+    await house.later(WAKE_WINDOW + 60)
+    await _enter(house, state)
+    await _press_at_the_wall(house)
+    # The state itself is as it was: the head is off, the press is not the target, and no
+    # parked write went while the state held.
+    assert house.shows() == ("off", 71.6)
+    assert house.row()["target"] == TARGET
+    # The schedule sets the target it already had (the reviewer's probe does this).
+    await house.target(TARGET)
+    await house.later(30)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET)]
+    await _leave(house, state)
+    assert house.row()["target"] == TARGET
+    assert house.shows() == ("off", 69.8)
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    # No bare setpoint ever went to a head that was not off.
+    assert [mode for _data, mode in house._bare if mode != "off"] == []
+    # Twenty minutes of room readings and computes add nothing.
+    received = len(house.head.received)
+    for minute in range(20):
+        await house.later(60)
+        await set_room(hass, SENSORS[0], TARGET + (0.1 if minute % 2 else 0.0))
+        await house.recompute()
+    assert house.head.received[received:] == []
+    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    assert all(copies == 0 for _value, copies in memory), memory
+    assert _notes(caplog) == []
+    assert _degraded(caplog) == []
+    _honest(house)
+
+
+@pytest.mark.parametrize("state", STATES)
+async def test_a_head_left_at_the_target_through_the_state_is_sent_nothing_after_it(
+    hass: HomeAssistant, freezer: Any, state: str,
+) -> None:
+    """No press: the head still shows the target when the state ends, so nothing is sent."""
+    house = await _state_house(hass, freezer, state)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(WAKE_WINDOW + 60)
+    await _enter(house, state)
+    await _leave(house, state)
+    assert house.shows() == ("off", 69.8)
+    assert house.parked_writes() == [_bare(TARGET)]
+
+
+@pytest.mark.parametrize("state", STATES)
+async def test_an_ignoring_head_is_still_stopped_once_however_often_the_state_comes_and_goes(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, state: str,
+) -> None:
+    """A head that never shows a parked write: the state ending does not let the same unshown
+    write go again, and it is stopped at the echo timeout with one warning."""
+    head = ParkedHead("a")
+    head.parked = "ignore"
+    house = await _state_house(hass, freezer, state, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    for _ in range(3):
+        await _enter(house, state)
+        await _leave(house, state)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert len(_notes(caplog)) == 1
+    assert _degraded(caplog) == []
+    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    assert sum(copies for _value, copies in memory) == 1, memory
+    _honest(house)
+
+
+async def test_a_head_that_drops_a_shown_write_is_still_stopped_once_across_eco(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Shown, then dropped while eco held: the first parked delivery after eco sees the drop
+    and stops the head, with one warning and no second write."""
+    head = RevertHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(WAKE_WINDOW + 60)
+    await _enter(house, "eco")
+    head.poll()
+    await hass.async_block_till_done()
+    assert house.shows() == ("off", 74.3)
+    for _ in range(3):
+        await _leave(house, "eco")
+        await _enter(house, "eco")
+    await _leave(house, "eco")
+    assert house.parked_writes() == [_bare(TARGET)]
+    notes = _notes(caplog)
+    assert len(notes) == 1 and "went back" in notes[0], notes
+    assert _degraded(caplog) == []
+
+
+async def test_a_late_waking_head_gets_one_write_per_eco_spell_and_none_per_tick(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Accept changes made at the head off. A head that turns on at its old setpoint 20 s
+    after every parked write: between eco spells it is not written again, however long, and
+    each eco spell that ends lets one write go, no more."""
+    house = await _house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
+    assert house.parked_writes() == [_bare(TARGET)]
+    for spell in range(3):
+        await house.later(WAKE_WINDOW + 5)
+        await _press_at_the_wall(house, 23.5)
+        assert house.shows() == ("off", 74.3)
+        for _ in range(5):
+            await house.later(60)
+            await house.recompute()
+        assert len(house.parked_writes()) == 1 + spell
+        await _enter(house, "eco")
+        await _leave(house, "eco")
+        assert len(house.parked_writes()) == 2 + spell
+    assert _notes(caplog) == []
+    assert _degraded(caplog) == []
