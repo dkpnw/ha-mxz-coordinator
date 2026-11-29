@@ -228,8 +228,14 @@ Usually expected:
   dual-setpoint room it gets Heat to while the house heats and Cool to while it cools. Every
   other head keeps its last setpoint while parked: range heads, cloud and generic heads,
   local heads on other integrations, heads parked in `fan_only`, and heads that are off for
-  eco, a standby hold, a door/window pause, a freeze floor, Allow Dry or a disabled room. If
-  a head refuses that setpoint, turns on after it, still doesn't show it a minute later, or
+  eco, a standby hold, a door/window pause, a freeze floor, Allow Dry or a disabled room.
+  A setpoint someone presses at the wall during eco or a standby hold is not adopted, and MXZ
+  turns the head off; once that state ends, the head is sent the target again. A press during
+  a door/window pause takes the room over from the pause, so the head is sent the target as
+  soon as MXZ parks it. With Accept changes made at the head off, a head someone ran at the
+  wall keeps their setpoint after MXZ parks it, until the target changes, MXZ runs the head
+  again, or one of those states comes and goes. If a head refuses that setpoint, turns on
+  after it, still doesn't show it a minute later, or
   shows it and then goes back to the setpoint it had, MXZ logs one warning and sends that head no more parked setpoints until the integration
   next starts (a reload or a Home Assistant restart).
 
