@@ -525,3 +525,110 @@ def test_no_target_neither_blocks_a_first_write_nor_lifts_a_stop() -> None:
     assert guard.stop(HEAD_A) is True
     guard.target(HEAD_A, None, F_GRID)
     assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 1.0) == "hold"
+
+
+# A head that leaves off and comes back (review fix 4, second part). Back at the last write,
+# nothing is owed; back at the setpoint it had before that write, it may be a head that went
+# back by itself, so the value is held; back at any third setpoint, someone set it, and the
+# value goes once more. Inside the wake window, a head that had shown the write and turns on
+# at another setpoint was set by someone too, and is not stopped.
+
+
+@pytest.mark.parametrize("leave", [MODE_HEAT, MODE_FAN_ONLY, "auto", "unavailable"])
+def test_a_head_back_off_at_a_third_setpoint_after_leaving_off_is_written_once_more(leave: str) -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, leave, 72.0, F_GRID, 120.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 72.0, F_GRID, 125.0) is False
+    assert guard.allow(HEAD_A, 68.0, 72.0, F_GRID, 185.0) == "send"
+    guard.sent(HEAD_A, 68.0, 185.0, 72.0)
+    assert guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 186.0) is False
+    assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, 300.0) == "hold"
+    assert guard.stop(HEAD_A) is True
+
+
+def test_a_head_back_at_the_setpoint_from_before_the_write_after_leaving_off_is_held() -> None:
+    """The second write went over 72; a run back at 72 is held, not written again and not
+    stopped, however often it comes."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.observe(HEAD_A, MODE_HEAT, 72.0, F_GRID, 120.0)
+    guard.observe(HEAD_A, MODE_OFF, 72.0, F_GRID, 125.0)
+    assert guard.allow(HEAD_A, 68.0, 72.0, F_GRID, 185.0) == "send"
+    guard.sent(HEAD_A, 68.0, 185.0, 72.0)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 186.0)
+    for at in (300.0, 600.0, 900.0):
+        assert guard.observe(HEAD_A, MODE_HEAT, 72.0, F_GRID, at) is False
+        assert guard.observe(HEAD_A, MODE_OFF, 72.0, F_GRID, at + 10) is False
+        assert guard.allow(HEAD_A, 68.0, 72.0, F_GRID, at + 60) == "hold"
+    assert guard.stop(HEAD_A) is True
+
+
+def test_a_run_with_the_write_never_shown_is_judged_on_the_same_two_setpoints() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 72.0, F_GRID, WAKE_WINDOW + 1) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 72.0, F_GRID, WAKE_WINDOW + 5) is False
+    assert guard.allow(HEAD_A, 68.0, 72.0, F_GRID, 100.0) == "send"
+    other = ParkedSetpointGuard()
+    _sent(other)
+    other.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, WAKE_WINDOW + 1)
+    other.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, WAKE_WINDOW + 5)
+    assert other.allow(HEAD_A, 68.0, 74.5, F_GRID, 100.0) == "hold"
+
+
+def test_a_head_back_off_at_the_last_write_after_leaving_off_is_judged_as_before() -> None:
+    """Back off showing the write, the head is as it was before it left: going back to the
+    setpoint from before the write is then a drop, and a third setpoint is written once."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 120.0)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 125.0)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 130.0)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 190.0) == "dropped"
+    other = ParkedSetpointGuard()
+    _shown(other)
+    other.observe(HEAD_A, "unavailable", None, F_GRID, 120.0)
+    other.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 125.0)
+    other.observe(HEAD_A, MODE_OFF, 71.0, F_GRID, 130.0)
+    assert other.allow(HEAD_A, 68.0, 71.0, F_GRID, 190.0) == "send"
+
+
+@pytest.mark.parametrize("shown", [72.0, 74.5])
+def test_a_head_that_showed_the_write_and_turns_on_at_another_setpoint_in_the_window_was_set(
+    shown: float,
+) -> None:
+    """A person's press seconds after a write the head showed: not a wake, so not stopped,
+    whether at a new setpoint or at the one from before the write."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, shown, F_GRID, 5.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, shown, F_GRID, 30.0) is False
+    assert guard.allow(HEAD_A, 66.0, shown, F_GRID, 90.0) == "send"
+    assert guard.stop(HEAD_A) is True
+
+
+@pytest.mark.parametrize(
+    ("shown", "woke"),
+    [
+        pytest.param(68.0, True, id="the_write"),
+        pytest.param(74.5, True, id="the_setpoint_before"),
+        pytest.param(None, True, id="no_setpoint"),
+        pytest.param(72.0, False, id="a_third_setpoint"),
+    ],
+)
+def test_a_head_that_turns_on_in_the_window_before_showing_the_write(
+    shown: float | None, woke: bool,
+) -> None:
+    """Woke from the write: it shows the write, the setpoint it had, or none. A third
+    setpoint is someone's press."""
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, shown, F_GRID, 5.0) is woke
+    assert guard.stop(HEAD_A) is (not woke)
+
+
+def test_a_head_that_showed_the_write_and_turns_on_in_the_window_with_no_setpoint_woke() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, None, F_GRID, 5.0) is True
