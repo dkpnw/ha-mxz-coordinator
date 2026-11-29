@@ -800,3 +800,214 @@ def test_an_ignoring_head_hands_back_its_unshown_writes_once() -> None:
     assert shown.allow(HEAD_A, 66.0, 67.0, F_GRID, ECHO_TIMEOUT) == "send"
     assert shown.unshown(HEAD_A) == ()
     assert guard.unshown(HEAD_B) == ()
+
+
+# Review fix 6. A turn-on while the room wants no setpoint of the head is its person's, inside a
+# wake window too; a Dry the room holds is that from its first report, outside a wake window.
+# An excuse covers the head where its run left it, at the setpoint from before the write, and
+# ends when a run ends anywhere else (outside a no-setpoint spell) or MXZ finds the head at the
+# target. Every report of a run a parked write woke is a wake. Every write given up before the
+# head showed it is handed back once, except one the head refused.
+
+
+def test_a_turn_on_in_the_wake_window_while_no_setpoint_is_wanted_puts_nothing_in_doubt() -> None:
+    """Shown, then the room wants no setpoint, then a turn-on at the write 5 s after it: the
+    person's run. The head's one doubt is unused, so a later drop is sent once more, and only
+    the drop after that stops the head."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.wants(HEAD_A, False)
+    assert guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 5.0) is False
+    assert guard.waking(HEAD_A) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 30.0) is False
+    guard.wants(HEAD_A, True)
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 100.0) == "send"
+    guard.sent(HEAD_A, 66.0, 100.0, 68.0)
+    guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 101.0)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 200.0)
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 260.0) == "send"
+    guard.sent(HEAD_A, 66.0, 260.0, 68.0)
+    guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 261.0)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 400.0)
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 460.0) == "dropped"
+
+
+def test_a_turn_on_before_the_echo_while_no_setpoint_is_wanted_is_not_a_wake() -> None:
+    """An unshown write, then the room wants no setpoint, then a turn-on at the old setpoint
+    5 s after the write: not a wake (one that came with a setpoint wanted would be)."""
+    guard = ParkedSetpointGuard()
+    _sent(guard, 68.0, at=0.0)
+    guard.wants(HEAD_A, False)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is False
+    assert guard.stop(HEAD_A) is True
+    wanted = ParkedSetpointGuard()
+    _sent(wanted, 68.0, at=0.0)
+    assert wanted.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is True
+
+
+def test_a_turn_on_in_doubt_that_ends_at_the_write_leaves_no_excuse() -> None:
+    """The one doubt is a turn-on at the write 5 s after it; the run ends off at the write.
+    An hour later the head is off at its old setpoint: the second doubt, which stops it."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 5.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 30.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 3600.0) is False
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 3660.0) == "dropped"
+
+
+def test_a_turn_on_in_doubt_that_ends_at_the_old_setpoint_is_excused_there_once() -> None:
+    """The negative: the run that used the doubt ends off at the old setpoint. That is where
+    the person left it: sent once more with no second doubt. Back there after that write is
+    the second doubt."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 30.0) is False
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "send"
+    guard.sent(HEAD_A, 68.0, 60.0, 74.5)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 61.0)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 3600.0)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 3660.0) == "dropped"
+
+
+def test_an_excused_run_that_ends_at_the_write_does_not_excuse_a_later_drop() -> None:
+    """The doubt used, then a run while the room wants no setpoint that ends off at the write;
+    MXZ then finds the head at the target. Hours later, off at the old setpoint: stopped."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 5.0)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 30.0)
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 100.0) == "send"
+    guard.sent(HEAD_A, 66.0, 100.0, 68.0)
+    guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 101.0)
+    guard.wants(HEAD_A, False)
+    guard.observe(HEAD_A, MODE_HEAT, 66.0, F_GRID, 200.0)
+    guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 230.0)
+    guard.wants(HEAD_A, True)
+    assert guard.allow(HEAD_A, 66.0, 66.0, F_GRID, 260.0) == "hold"
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 3600.0)
+    assert guard.allow(HEAD_A, 66.0, 68.0, F_GRID, 3660.0) == "dropped"
+
+
+def test_a_head_found_at_the_target_keeps_no_excuse() -> None:
+    """A run in doubt left the head excused at its old setpoint; MXZ then finds it showing the
+    target with nothing to send (``settled``): a later drop there is the second doubt. Without
+    that look it would be sent once more."""
+    for looked, verdict in ((True, "dropped"), (False, "send")):
+        guard = ParkedSetpointGuard()
+        _shown(guard)
+        guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0)
+        guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 30.0)
+        if looked:
+            guard.settled(HEAD_A)
+        assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == verdict
+    guard.settled(HEAD_B)
+    assert guard.allow(HEAD_B, 68.0, 74.5, F_GRID, 0.0) == "send"
+
+
+def test_a_dry_the_room_holds_is_its_persons_outside_the_wake_window_only() -> None:
+    """Outside the wake window, a report of a Dry the room holds starts a run that puts nothing
+    in doubt: back at the old setpoint after it, sent once more, and the doubt still unused.
+    Inside the window it is any turn-on: a head can wake in its last mode."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, "dry", 74.5, F_GRID, 100.0, held=True) is False
+    guard.wants(HEAD_A, False)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 400.0)
+    guard.wants(HEAD_A, True)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 460.0) == "send"
+    guard.sent(HEAD_A, 68.0, 460.0, 74.5)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 461.0)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 900.0)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 960.0) == "send"
+    unheld = ParkedSetpointGuard()
+    _shown(unheld)
+    unheld.observe(HEAD_A, "dry", 74.5, F_GRID, 100.0)
+    unheld.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 400.0)
+    assert unheld.allow(HEAD_A, 68.0, 74.5, F_GRID, 460.0) == "send"
+    unheld.sent(HEAD_A, 68.0, 460.0, 74.5)
+    unheld.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 461.0)
+    unheld.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 900.0)
+    assert unheld.allow(HEAD_A, 68.0, 74.5, F_GRID, 960.0) == "dropped"
+    soon = ParkedSetpointGuard()
+    _shown(soon)
+    assert soon.observe(HEAD_A, "dry", 68.0, F_GRID, 5.0, held=True) is False
+    soon.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 30.0)
+    assert soon.allow(HEAD_A, 66.0, 68.0, F_GRID, 100.0) == "send"
+    soon.sent(HEAD_A, 66.0, 100.0, 68.0)
+    soon.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 101.0)
+    assert soon.observe(HEAD_A, "dry", 66.0, F_GRID, 105.0, held=True) is True
+
+
+def test_every_report_of_a_woken_run_is_a_wake_until_the_run_ends() -> None:
+    """The report that stops a woken head and every later one of that run are a wake; once
+    the head is off, gone, or run by MXZ, a report is a person's again."""
+    for end in (MODE_OFF, "unavailable", "active"):
+        guard = ParkedSetpointGuard()
+        _sent(guard, 68.0, at=0.0)
+        assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is True
+        assert guard.waking(HEAD_A) is True
+        assert guard.observe(HEAD_A, MODE_HEAT, 72.0, F_GRID, 6.0) is False
+        assert guard.waking(HEAD_A) is True
+        if end == "active":
+            guard.active(HEAD_A)
+        else:
+            guard.observe(HEAD_A, end, None, F_GRID, 30.0)
+        assert guard.waking(HEAD_A) is False
+        assert guard.observe(HEAD_A, MODE_HEAT, 72.0, F_GRID, 3600.0) is False
+        assert guard.waking(HEAD_A) is False
+    assert ParkedSetpointGuard().waking(HEAD_B) is False
+
+
+@pytest.mark.parametrize(
+    "gone",
+    ["dropout", "woke", "run", "active", "person_in_window", "no_setpoint"],
+)
+def test_a_write_given_up_before_it_was_shown_is_handed_back_once(gone: str) -> None:
+    """Two writes the head never showed, 68 then 67. However the guard stops waiting for them
+    (the head drops out, wakes, is run by someone, is run by MXZ, is turned on at a third
+    setpoint in the window, or is run while no setpoint is wanted), both are handed back once."""
+    guard = ParkedSetpointGuard()
+    _sent(guard, 68.0, at=0.0)
+    assert guard.allow(HEAD_A, 67.0, 74.5, F_GRID, 2.0) == "send"
+    guard.sent(HEAD_A, 67.0, 2.0, 74.5)
+    assert guard.unshown(HEAD_A) == ()
+    if gone == "dropout":
+        guard.observe(HEAD_A, "unavailable", None, F_GRID, 10.0)
+    elif gone == "woke":
+        assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is True
+    elif gone == "run":
+        guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 30.0)
+    elif gone == "active":
+        guard.active(HEAD_A)
+    elif gone == "person_in_window":
+        guard.observe(HEAD_A, MODE_HEAT, 71.0, F_GRID, 5.0)
+    else:
+        guard.wants(HEAD_A, False)
+        guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0)
+    assert guard.unshown(HEAD_A) == (68.0, 67.0)
+    assert guard.unshown(HEAD_A) == ()
+
+
+def test_a_refused_write_is_not_handed_back_and_an_earlier_unshown_one_is() -> None:
+    """A refused write's copy is its call's to take back; a write before it the head never
+    showed is handed back when the refusal stops the head."""
+    guard = ParkedSetpointGuard()
+    _sent(guard, 68.0, at=0.0)
+    assert guard.allow(HEAD_A, 67.0, 74.5, F_GRID, 2.0) == "send"
+    guard.sent(HEAD_A, 67.0, 2.0, 74.5)
+    assert guard.stop(HEAD_A) is True
+    assert guard.unshown(HEAD_A) == (68.0,)
+    assert guard.unshown(HEAD_A) == ()
+    assert guard.stop(HEAD_A) is False
+    assert guard.unshown(HEAD_A) == ()
+
+
+def test_a_shown_write_is_not_handed_back() -> None:
+    """The head showed the last write: nothing is given up, however it leaves off later."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.observe(HEAD_A, "unavailable", None, F_GRID, 10.0)
+    guard.active(HEAD_A)
+    assert guard.unshown(HEAD_A) == ()
