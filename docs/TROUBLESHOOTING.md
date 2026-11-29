@@ -264,6 +264,14 @@ Usually expected:
   the wall in a room with Allow Dry counts for nothing from its start, unless it comes within
   15 seconds of a parked setpoint: a head that a parked setpoint wakes can wake in Dry, so
   that Dry counts as any other turn-on.
+  A setpoint MXZ gave up on for such a head (one the head refused, never showed, or turned
+  on before showing, and a setpoint it refused while MXZ was running it) stays MXZ's own
+  for a minute after MXZ finds it given up, because a refused call can still have gone
+  through and show late. A turn-on at that setpoint in that minute is read as MXZ's write and
+  is not adopted. After the minute MXZ forgets the setpoint, so a person who turns the head
+  on at it later is adopted as any other press. A reload or restart starts the minute again
+  at the next park. A head MXZ does not park with a setpoint keeps the old rule: a setpoint
+  it refused stays MXZ's own until a later write of MXZ's shows.
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).
