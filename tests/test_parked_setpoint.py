@@ -2545,9 +2545,14 @@ async def test_a_wake_reported_in_two_steps_is_not_adopted(
 
 async def _press_at_the_given_up_value(house: House) -> None:
     """An hour later the schedule sets 68, and a person turns the head on at 21.0 °C (70, the
-    value MXZ wrote and the head never showed)."""
+    value MXZ wrote and the head never showed). The target moves before the room reads 68: the
+    other way round, a compute between the two sees the room 2 below 70 and MXZ runs the head
+    at 70 itself, so it shows 70 and a turn-on there is no press."""
     await house.later(3600)
-    await house.target(68.0, temp=68.0)
+    await _set_target(house.hass, house.eid("_primary_target"), 68.0)
+    await set_room(house.hass, SENSORS[0], 68.0)
+    await house.recompute()
+    assert house.shows()[0] == "off", house.shows()
     house.head.person(mode="heat", setpoint=21.0)
     await house.hass.async_block_till_done()
     await house.later(HELD)
