@@ -4,9 +4,9 @@ No finding is open for a head that shows MXZ's fan writes in the order it got th
 to the latest, apart from one narrow case at a start. A head that does anything else isn't
 covered. [F1's limits](#f1-limits) has both.
 This page keeps what F1 was and how it was fixed, the one accepted exception on cloud heads,
-and two findings on changes made at a head: one fixed, and one fixed in part, with the rest an
-accepted known cost apart from one narrow case still open. No finding is open in
-`tools/formal_tlc.py` (`FINDINGS` is empty); the open case is in the tests only.
+and three findings on changes made at a head: one fixed; one fixed in part, with the rest an
+accepted known cost apart from one narrow case still open in the tests only; and SM-11, open in
+`tools/formal_tlc.py` (`FINDINGS`), found by the model and not replayed on the real code.
 
 ## Changes made at a head that adopted MXZ's own write
 
@@ -100,6 +100,42 @@ left 74.
 The model's own shortest path to SM-1 does not happen on the real code: it has a person set the
 target between a start and MXZ's first write after it.
 [STATECHART.md](STATECHART.md#a-pre-restart-write-after-startup-quiet) has both paths.
+
+## SM-11: a write MXZ took back, or a press of a value it no longer has queued (open)
+
+Found on Nov 29, 2026 (fix round 7 of the parked-setpoint lane, Discussion #166 Ask 2), when
+`ci-adopt-giveup` gave the model refused setpoint calls and writes the parked setpoint guard
+gives up. Until then the model had no refused call. Both paths are QueuedWriteKept's: a write
+still queued at the head leaves the memory and is adopted when it lands, with no press of a
+value MXZ has queued. TLC found them; **neither has been replayed on the real code**, so it is
+not known whether MXZ's real write pattern reaches them. Each must break in `ci-adopt-giveup`,
+and `QueuedWriteKept` there excuses both.
+
+- **Path (i), `QueuedWriteKeptOnceACopyIsTakenBack`.** MXZ takes back the copy of a write the
+  head may still show. That happens on main for a call the head refused
+  (`HeadWriteMemory.refused`: "a refused call can still have gone through"), and on this branch
+  also for a parked write the guard gives up before its late window ends (the head woke, left off
+  or was run first). Review 6 finding 1b required that hand-back, so that no copy waits for a
+  report that never comes, and `test_an_ignoring_head_that_drops_out_before_the_echo_wait_ends_hands_back_both_copies`
+  requires it 25 s after the write. If the write lands anyway, it uses up the copy of a later
+  write of the same value. A person's adopted press of another value can then drop that later
+  write from the memory while it is still queued, and it is adopted when it lands. TLC's
+  shortest path: MXZ writes 2 twice, gives up one copy, the head shows the first 2, a person
+  presses 3 and it is adopted, and the second 2 lands and is adopted over it. It needs a head
+  that shows two writes of the same value with a person's adopted press between them.
+- **Path (ii), `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`.** A press of a value the memory still
+  holds as a write to come, which the head no longer has queued (it refused or ignored it, or MXZ
+  gave it up), reads as that write landing late. The memory then passes MXZ's earlier writes
+  still queued, and one is adopted when it lands. On main a refused value is never forgotten, so
+  this has no end. Since this branch, a value given up on an ESPHome head MXZ parks with a
+  setpoint is forgotten once its late window ends (`ForgottenWriteNeverAdopted` and
+  `GivenUpPressIsAPerson` hold in `ci-adopt-giveup`). After that, a press of it is a press and
+  passes nothing. Inside the window MXZ cannot tell the press from its refused call landing,
+  the same ambiguity as SM-10 (b).
+
+Both paths can be closed only in `HeadWriteMemory`'s rule for a report of a copy-less value, or
+by keeping a copy until its write can no longer land, which review 6's finding 1b test forbids.
+Either is a decision for the owner, outside the parked-setpoint lane.
 
 ## Accepted: a re-pick of the same speed on a cloud head
 

@@ -57,8 +57,9 @@ AREAS: dict[str, Area] = {
     ),
     "adopt": Area(
         "verify-mxz-head-changes",
-        ("ci-adopt", "ci-adopt-restart"),
-        ("tests/test_accept_head_changes.py",),
+        ("ci-adopt", "ci-adopt-restart", "ci-adopt-giveup"),
+        ("tests/test_accept_head_changes.py", "tests/test_head_writes.py", "tests/test_parked_setpoint_logic.py",
+         "tests/test_parked_setpoint.py"),
         ("C44", "C45", "C46", "C47", "C48", "C49", "C50", "C51", "C52", "C53", "C54", "C55", "C56", "C57"),
     ),
     "apply": Area(

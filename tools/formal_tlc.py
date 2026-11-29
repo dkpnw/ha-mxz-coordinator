@@ -32,7 +32,7 @@ TLA2TOOLS_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e05
 CONFIGS = (
     "ci-fan", "ci-fan-crash", "ci-fan-lag", "ci-window", "ci-window-fan",
     "ci-arbitration", "ci-arbitration-rest-heat", "ci-arbitration-window",
-    "ci-apply", "ci-adopt", "ci-adopt-restart",
+    "ci-apply", "ci-adopt", "ci-adopt-restart", "ci-adopt-giveup",
 )
 
 # Each goal must break in its config: a path to the behavior exists.
@@ -50,13 +50,19 @@ COVERS = {
     "NeverCutShort": "ci-apply",
     "NeverAdopts": "ci-adopt",
     "NeverLatePreStartWrite": "ci-adopt-restart",
+    "NeverForgets": "ci-adopt-giveup",
 }
 
 # An open finding's rule, which must keep breaking until the finding is fixed and the
-# rule moves into its config's INVARIANTS (docs/formal/PARKED-FINDINGS.md). None is open.
+# rule moves into its config's INVARIANTS (docs/formal/PARKED-FINDINGS.md).
 # SM-10's QueuedWriteNeverAdopted was here until Nov 17, 2026. Its paths (b) and (c) are now
 # an accepted known cost, so it is checked neither way; QueuedWriteKept is the checked rule.
-FINDINGS: dict[str, str] = {}
+# SM-11 (Nov 29, 2026), found when the model gained refused calls and given-up writes: its two
+# paths are QueuedWriteKept without one of its two give-up excuses each.
+FINDINGS: dict[str, str] = {
+    "QueuedWriteKeptOnceACopyIsTakenBack": "ci-adopt-giveup",
+    "QueuedWriteKeptOnAPressOfAnUnqueuedWrite": "ci-adopt-giveup",
+}
 
 # id: (what breaks, exact text once in the spec, its replacement, config, rule that must break).
 MUTANTS = {
@@ -113,10 +119,10 @@ MUTANTS = {
            "/\\ storedMode' = IF changed /\\ ~WithSplit THEN state ELSE storedMode", "ci-apply", "RecordLeadsHeads"),
     "P2": ("an apply an input overtook counts as a decision", "/\\ decided' = (left' = {} /\\ fresh)",
            "/\\ decided' = (left' = {})", "ci-apply", "HeadsFollowMode"),
-    "A1": ("a setpoint write isn't remembered", "/\\ spMem' = Wrote(spMem, target, spShown)", "/\\ spMem' = spMem",
+    "A1": ("a setpoint write isn't remembered", "m1 == Wrote(m0, target, spShown)", "m1 == m0",
            "ci-adopt", "OwnWriteNeverAdopted"),
-    "A2": ("a hold doesn't stop the write", "/\\ WithAdopt /\\ ~holding /\\ spShown # target",
-           "/\\ WithAdopt /\\ spShown # target", "ci-adopt", "HoldBlocksWrite"),
+    "A2": ("a hold doesn't stop the write", "/\\ ~holding /\\ spShown # target /\\ Len(spQueue) < QueueMax",
+           "/\\ spShown # target /\\ Len(spQueue) < QueueMax", "ci-adopt", "HoldBlocksWrite"),
     "A3": ("a start loses the memory", "/\\ spMem' = spMem\n", "/\\ spMem' = <<>>\n",
            "ci-adopt", "StartWriteNeverAdopted"),
     "A6": ("a process start loses the memory, as before the store kept it", "/\\ spMem' = spMem\n",
@@ -127,6 +133,15 @@ MUTANTS = {
     "A5": ("a person's value replaces a value with copies still to come",
            "ELSE IF mem[1].n > 0 THEN <<[v |-> v, n |-> 0]>> \\o mem",
            "ELSE IF FALSE THEN <<[v |-> v, n |-> 0]>> \\o mem", "ci-adopt", "QueuedWriteKept"),
+    "A7": ("a given-up value is forgotten at once, a refused call's too", "Gone(mem) == spDue \\cap GivenUp(mem)",
+           "Gone(mem) == GivenUp(mem)", "ci-adopt-giveup", "ForgottenWriteNeverAdopted"),
+    "A8": ("a given-up value is never forgotten, as on main", "Gone(mem) == spDue \\cap GivenUp(mem)",
+           "Gone(mem) == {}", "ci-adopt-giveup", "GivenUpPressIsAPerson"),
+    "A9": ("a report is read before the guard looks", "    LET mem == Look(spMem)\n        own == Own(mem, v)",
+           "    LET mem == spMem\n        own == Own(mem, v)", "ci-adopt-giveup", "GivenUpPressIsAPerson"),
+    "A10": ("a value written again keeps its old late window",
+            "/\\ spDue' = (spDue \\ {target}) \\cap GivenUp(m2)",
+            "/\\ spDue' = spDue \\cap GivenUp(m2)", "ci-adopt-giveup", "ForgottenWriteNeverAdopted"),
 }
 
 def java() -> list[str]:

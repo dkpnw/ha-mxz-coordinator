@@ -42,7 +42,9 @@ stay as they are, and this model doesn't repeat them.
 | A change made at a head is never MXZ's own write: the target never takes a value only MXZ put on the head, apart from the open findings below. | `OwnWriteNeverAdopted`, in `ci-adopt` and `ci-adopt-restart` | `test_no_person_no_adoption_however_a_head_lags`, `test_every_report_of_a_head_showing_writes_in_order_reads_as_own` in `tests/test_accept_head_changes.py` |
 | A reload or a restart keeps MXZ's record of its writes (the room state store), so a write from before it is never adopted, inside startup quiet or after it (SM-1). | `StartWriteNeverAdopted`, in `ci-adopt` and `ci-adopt-restart` | `test_the_memory_rides_a_reload_with_the_head_still_behind`, `test_a_late_own_write_inside_startup_quiet_is_not_adopted`, `test_a_pre_restart_write_shown_late_is_not_adopted` |
 | MXZ doesn't write a head's setpoint while a change made there holds. | `HoldBlocksWrite`, in `ci-adopt` | `test_a_change_must_hold_and_isnt_overwritten_while_it_does`, `test_a_press_while_mxzs_command_waits_for_the_head_is_adopted` |
-| A write still queued at a head stays in the memory, each copy of a rewrite too, so it is never adopted when it lands, unless a person has pressed a value MXZ still had queued (SM-10, the part a report can tell apart). A call the head refused counts no copy. | `QueuedWriteKept`, in `ci-adopt` and `ci-adopt-restart` | `test_a_rewrite_still_queued_is_not_adopted_over_a_later_press`, `test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value`; a refused call (not in the model): `test_a_refused_write_leaves_no_copy_to_take_a_later_press` |
+| A write still queued at a head stays in the memory, each copy of a rewrite too, so it is never adopted when it lands, unless a person has pressed a value MXZ still had queued (SM-10, the part a report can tell apart). A call the head refused counts no copy. In `ci-adopt-giveup`, which has refused calls and given-up writes, it has two more excuses, the two paths of the open finding SM-11 ([PARKED-FINDINGS.md](PARKED-FINDINGS.md#sm-11-a-write-mxz-took-back-or-a-press-of-a-value-it-no-longer-has-queued-open)). | `QueuedWriteKept`, in `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup`; SM-11's paths `QueuedWriteKeptOnceACopyIsTakenBack` and `QueuedWriteKeptOnAPressOfAnUnqueuedWrite` must break in `ci-adopt-giveup` | `test_a_rewrite_still_queued_is_not_adopted_over_a_later_press`, `test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value`; a refused call: `test_a_refused_write_leaves_no_copy_to_take_a_later_press` |
+| A setpoint MXZ gave up on (every copy taken back: a call the head refused, or a parked write the head never showed) and then forgot is never adopted when it lands. MXZ forgets one only once its late window has ended, `ECHO_TIMEOUT` after the parked setpoint guard first found it given up: by then a write the head will still show has shown, the guard's own assumption for an ignored write. A refused call can still have landed, so a refused value waits out its window too. | `ForgottenWriteNeverAdopted`, in `ci-adopt-giveup` | `test_a_press_at_a_refused_value_inside_its_late_window_still_reads_as_mxzs`, `test_a_value_written_again_has_no_window_until_it_is_given_up_again` and `test_a_given_up_value_is_forgotten_once_its_late_window_ends` in `tests/test_parked_setpoint.py` and `tests/test_parked_setpoint_logic.py` |
+| Once a given-up value's late window has ended, a person's press of it is a press, across reloads and restarts: MXZ's memory no longer reads it as MXZ's own. A reload or restart starts the window again at the guard's first look after it; a press inside the window still reads as MXZ's (the bound). | `GivenUpPressIsAPerson`, in `ci-adopt-giveup` | `test_a_press_at_the_value_a_head_never_showed_is_adopted`, `test_a_press_at_the_value_a_head_woke_before_showing_is_adopted`, `test_a_press_at_a_refused_value_after_a_reload_inside_its_late_window_is_adopted`, `test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too` |
 
 ## Documented exceptions
 
@@ -76,8 +78,10 @@ across a unit switch, and a live unit switch. `test_a_target_is_converted_on_a_u
 and `test_a_live_unit_switch_reloads_with_a_held_fan_and_the_hold_kept` hold those now.
 
 F1, a slow head read as a person's pick, is fixed for a head that shows its writes in order or
-jumps to the latest, and is described in [PARKED-FINDINGS.md](PARKED-FINDINGS.md). No finding is
-open beyond the limits listed there.
+jumps to the latest, and is described in [PARKED-FINDINGS.md](PARKED-FINDINGS.md). One finding is
+open in the model: SM-11, which `ci-adopt-giveup` found once it had refused calls and given-up
+writes. It has not been replayed on the real code. Nothing else is open beyond the limits listed
+there.
 
 ## What is modeled, and what isn't
 
@@ -95,6 +99,23 @@ cost, so its strict rule `QueuedWriteNeverAdopted` is not checked). The memory c
 each value's copies, so a rewrite is not a way past it (`QueuedWriteKept`). The enable (on and off at the head), the heat/cool choice and every gate
 but startup quiet are not in it; the tests in `tests/test_accept_head_changes.py` hold those.
 [STATECHART.md](STATECHART.md#changes-made-at-a-head) charts it.
+
+**Writes MXZ gives up on, in `ci-adopt-giveup`.** The same machine with process starts and
+reloads, plus `WithGiveUp` (a definition the config overrides, so `ci-adopt` and
+`ci-adopt-restart` are the machine they were). A setpoint write can be refused, and the refused
+call may still have landed or not. The parked setpoint guard can give up a write the head hasn't
+shown, which may still be queued. To the memory, a write a head ignores past `ECHO_TIMEOUT` is a
+refusal that never landed, so it has no step of its own. Each given-up value has a late window,
+from the guard's first look that found it to `ECHO_TIMEOUT` later. The window's end is a step
+(`LateEnds`) that TLC takes only once no write of the value is still queued: that is the timing
+assumption, the same one the guard makes for an ignored write. A look at the head forgets each
+value whose window has ended (`heads._hand_back`, `ParkedSetpointGuard.late`,
+`HeadWriteMemory.abandoned`). A report is looked at before it is read, a write before it is
+remembered, and a refusal after it. A start clears every window. The model writes only while the
+memory holds at most `QueueMax + 1` entries. Without `WithGiveUp` no write is ever enabled with
+more, so the bound cuts nothing there, and the code's bound of 26 entries is never near. The
+checks cover the memory rule, not which heads the code parks: in the code the forget step runs
+only on an ESPHome head that MXZ parks with a setpoint.
 
 **The apply as steps, in `ci-apply`.** With `WithSplit`, a Decide is the compute and the mode's
 record (`_write_back_mode` runs with the heads' commands queued and none run yet), and each head's
@@ -183,6 +204,7 @@ By hand, from `docs/formal/tla/`: `java -cp "$TLA2TOOLS" tlc2.TLC -workers auto 
 | `ci-apply` | Two rooms, the apply as steps with refused commands, picks, readings, reloads and restarts between them |
 | `ci-adopt` | Room 1's setpoint: a head up to two writes behind, presses at the head, targets set in Home Assistant, reloads |
 | `ci-adopt-restart` | The same with process starts and startup quiet instead of only reloads |
+| `ci-adopt-giveup` | `ci-adopt-restart` with reloads too, refused setpoint calls (landed or not), writes the parked setpoint guard gives up, their late windows and the forget step. About 12.3 million distinct states: 10 minutes with 4 TLC workers and a 2 GB heap |
 
 ## Run the property tests
 

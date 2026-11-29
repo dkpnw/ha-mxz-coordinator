@@ -84,7 +84,12 @@ PickKinds == {"strict", "echo", "outage", "crash", "seed", "inflight"}
 \* Home Assistant; 3 is pressed only at the head, so a target of 3 was adopted.
 Targets == {1, 2}
 Setpoints == {1, 2, 3}
-WriteKinds == {"mxz", "start", "echo", "seen"}
+\* The steps by which a write is given up: a refused call, a parked write the guard gives up,
+\* its late window, and the forget step. Off here; ci-adopt-giveup turns it on (its CONSTANTS
+\* say WithGiveUp <- On), so ci-adopt and ci-adopt-restart stay the machine they were.
+WithGiveUp == FALSE
+On == TRUE
+WriteKinds == {"mxz", "start", "echo", "seen", "forgot"}
 
 VARIABLES
     real, boot,         \* true time, this coordinator's start
@@ -147,11 +152,18 @@ VARIABLES
     shownKind,          \* ghost: what put spShown there: "person", or a queued write's kind
     adopted,            \* ghost: the kinds of MXZ's own writes the target took
     writeInHold,        \* ghost: MXZ wrote room 1's setpoint while a hold counted
-    pressedQueued       \* ghost: a person pressed a value MXZ still had queued at the head
+    pressedQueued,      \* ghost: a person pressed a value MXZ still had queued at the head
+    \* WithAdopt: writes MXZ gives up on (refused, or parked and never shown).
+    spLooked,           \* the parked setpoint guard has looked at the head since this start
+    spDue,              \* given-up values whose late window has ended (ParkedSetpointGuard.late)
+    stolen,             \* ghost: a press of such a value was read as MXZ's own
+    pressedUnqueued,    \* ghost: a press of a value the memory holds as to come, not queued
+    takenBackQueued     \* ghost: MXZ took back the copy of a write still queued at the head
 
 splitVars == <<phase, want, left, refused, fresh, picked, trailing, cutShort>>
+lateVars == <<spLooked, spDue, stolen, pressedUnqueued, takenBackQueued>>
 adoptVars == <<target, spShown, spQueue, spMem, holding, quiet, shownKind, adopted, writeInHold,
-               pressedQueued>>
+               pressedQueued, lateVars>>
 fanVars == <<fanShown, fanSent, fanCmd, fanPrev, fanOlder, fanIdx, fanLatched, fanRestore, saved>>
 winVars == <<winRead, winChanged, winState, winOverride, storedWin, storedOverride>>
 ghosts == <<lastChange, decided, pick, pickKind, pickSeen, gesture, flipInDwell, flipLate,
@@ -318,6 +330,30 @@ CaughtUp(mem, v) ==
     ELSE IF mem[1].v = v THEN [mem EXCEPT ![1].n = IF @ > 0 THEN @ - 1 ELSE 0]
     ELSE CaughtUp(Tail(mem), v)
 
+\* HeadWriteMemory.refused: a write's copy is taken back, from the last entry of v that counts
+\* one. The head refused the call (DeliveryQueue._async_call), or the parked setpoint guard
+\* gave the write up before the head showed it (ParkedSetpointGuard.unshown, heads._hand_back).
+RECURSIVE LastCopy(_, _, _)
+LastCopy(mem, v, i) == IF i = 0 THEN 0 ELSE IF mem[i].v = v /\ mem[i].n > 0 THEN i ELSE LastCopy(mem, v, i - 1)
+Refused(mem, v) == LET i == LastCopy(mem, v, Len(mem)) IN IF i = 0 THEN mem ELSE [mem EXCEPT ![i].n = @ - 1]
+\* HeadWriteMemory.given_up: the values MXZ wrote and has given up on, every copy taken back,
+\* other than what the head last showed (the first entry).
+NoCopy(mem, v) == \A i \in 1..Len(mem) : mem[i].v = v => mem[i].n = 0
+GivenUp(mem) == IF Len(mem) = 0 THEN {}
+                ELSE {v \in Setpoints : v # mem[1].v /\ NoCopy(mem, v) /\ \E i \in 2..Len(mem) : mem[i].v = v}
+\* HeadWriteMemory.abandoned, for each value in vs (each given up): forgotten, the first entry kept.
+Abandon(mem, vs) == IF Len(mem) = 0 THEN mem ELSE <<mem[1]>> \o SelectSeq(Tail(mem), LAMBDA e : e.v \notin vs)
+InQueue(queue, v) == \E i \in 1..Len(queue) : queue[i].v = v
+\* The queued writes of values the memory forgot (ghost).
+Forgot(queue, vs) == [i \in 1..Len(queue) |-> IF queue[i].kind = "mxz" /\ queue[i].v \in vs
+                                             THEN [queue[i] EXCEPT !.kind = "forgot"] ELSE queue[i]]
+\* A look at the head: heads._hand_back after each call to the parked setpoint guard (a report,
+\* a write, a refusal, a write given up, a park with nothing to send). Each given-up value whose
+\* late window has ended is forgotten (ParkedSetpointGuard.late, HeadWriteMemory.abandoned),
+\* and every value given up has a late window running from the first look that found it.
+Gone(mem) == spDue \cap GivenUp(mem)
+Look(mem) == Abandon(mem, Gone(mem))
+
 \* A process start: the writes still queued are from before it (ghost).
 Prior(queue) == [i \in 1..Len(queue) |-> [queue[i] EXCEPT !.pre = TRUE]]
 
@@ -347,6 +383,8 @@ TypeOK ==
     /\ target \in Setpoints /\ spShown \in Setpoints /\ Len(spQueue) <= QueueMax
     /\ shownKind \in WriteKinds \cup {"person"} /\ adopted \subseteq WriteKinds
     /\ pressedQueued \in BOOLEAN
+    /\ spLooked \in BOOLEAN /\ spDue \subseteq Setpoints /\ stolen \in BOOLEAN
+    /\ pressedUnqueued \in BOOLEAN /\ takenBackQueued \in BOOLEAN
 
 Init ==
     /\ real = 0 /\ boot = 0
@@ -371,6 +409,8 @@ Init ==
     /\ target = 1 /\ spShown = 1 /\ spQueue = <<>> /\ spMem = <<>> /\ holding = FALSE
     /\ quiet = FALSE /\ shownKind = "mxz" /\ adopted = {} /\ writeInHold = FALSE
     /\ pressedQueued = FALSE
+    /\ spLooked = FALSE /\ spDue = {} /\ stolen = FALSE /\ pressedUnqueued = FALSE
+    /\ takenBackQueued = FALSE
 
 (***************************************************************************)
 (* Decide: MXZCoordinator._compute then _apply.                            *)
@@ -719,7 +759,10 @@ Start(process, crash, outage) ==
     /\ holding' = FALSE
     /\ quiet' = (WithAdopt /\ process)
     /\ spQueue' = Orphan(IF process THEN Prior(spQueue) ELSE spQueue, spMem', "start")
-    /\ UNCHANGED <<target, spShown, shownKind, adopted, writeInHold, pressedQueued>>
+    \* The parked setpoint guard starts afresh: no late window runs until it next looks.
+    /\ spLooked' = FALSE /\ spDue' = {}
+    /\ UNCHANGED <<target, spShown, shownKind, adopted, writeInHold, pressedQueued, stolen,
+                   pressedUnqueued, takenBackQueued>>
     /\ UNCHANGED <<real, pos, head, storedMode, storedStamp, winRead, winChanged, storedWin, storedOverride>>
     /\ UNCHANGED <<lastChange, flipInDwell, flipLate, fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind,
                    pauseBroken, overrideBroken>>
@@ -743,45 +786,102 @@ Crash == WithCrash /\ \E t \in (IF WithFan THEN Tokens ELSE {fanShown}) : Start(
 others == <<real, boot, pos, latch, head, mode, stamp, storedMode, storedStamp, restoredOn,
             fanVars, winVars, ghosts, splitVars>>
 
-\* A report that moves the setpoint (_on_head_change): the memory catches up, then the
-\* hold is armed if the report is a change to adopt, and dropped if not.
+\* A report that moves the setpoint (_on_head_change): the parked setpoint guard looks first
+\* (HeadDrivers.observe_parked runs before report_steps), the memory catches up, then the hold
+\* is armed if the report is a change to adopt, and dropped if not.
 Report(v, by) ==
-    LET own == Own(spMem, v)
+    LET mem == Look(spMem)
+        own == Own(mem, v)
     IN /\ spShown' = v /\ shownKind' = by
-       /\ spMem' = IF own THEN CaughtUp(spMem, v) ELSE spMem
+       /\ spMem' = IF own THEN CaughtUp(mem, v) ELSE mem
        /\ holding' = (~own /\ v # target /\ ~quiet)
+       /\ spLooked' = WithGiveUp /\ spDue' = spDue \cap GivenUp(spMem')
 
 \* number.async_set_native_value: a person sets the target in Home Assistant, which
 \* ends a hold (target_written): the later change wins.
 SetTarget == WithAdopt /\ \E v \in Targets :
     /\ v # target /\ target' = v /\ holding' = FALSE
     /\ UNCHANGED <<spShown, spQueue, spMem, quiet, shownKind, adopted, writeInHold, pressedQueued,
-                   others>>
+                   lateVars, others>>
 
-\* The apply's setpoint write (LocalDriver._async_apply, DeliveryQueue._async_issue): skipped while a hold
-\* counts (_head_change_settling), remembered before it goes out.
-WriteSp ==
-    /\ WithAdopt /\ ~holding /\ spShown # target /\ Len(spQueue) < QueueMax
-    /\ spMem' = Wrote(spMem, target, spShown)
-    /\ spQueue' = Append(Orphan(spQueue, spMem', "seen"), [v |-> target, kind |-> "mxz", pre |-> FALSE])
+\* The apply's setpoint write (LocalDriver._async_apply, DeliveryQueue._async_issue; a parked
+\* one, LocalDriver._async_park_setpoint): skipped while a hold counts (_head_change_settling),
+\* looked at first (HeadDrivers.note_write, ParkedSetpointGuard.allow), remembered before it
+\* goes out, and no longer given up once written again (ParkedSetpointGuard.rewritten). The
+\* head takes the call, or refuses it and MXZ takes back its copy; a refused call may still
+\* have landed ("landed") or not ("lost").
+WriteSp == WithAdopt /\ \E outcome \in IF WithGiveUp THEN {"taken", "landed", "lost"} ELSE {"taken"} :
+    LET m0 == Look(spMem)
+        m1 == Wrote(m0, target, spShown)
+        m2 == IF outcome = "taken" THEN m1 ELSE Refused(m1, target)
+        q1 == Orphan(Forgot(spQueue, Gone(spMem)), m2, "seen")
+    IN
+    /\ ~holding /\ spShown # target /\ Len(spQueue) < QueueMax
+    \* The model writes only while the memory holds at most QueueMax + 1 entries. Without
+    \* WithGiveUp no write is ever enabled with more, so this cuts nothing there; with it, a
+    \* lost refusal leaves an entry that only its late window ends, and this keeps the model
+    \* finite. The code's bound (HEAD_WRITES_REMEMBERED, 26 entries) is never near.
+    /\ Len(spMem) <= QueueMax + 1
+    /\ spMem' = m2
+    /\ spQueue' = IF outcome = "lost" THEN q1 ELSE Append(q1, [v |-> target, kind |-> "mxz", pre |-> FALSE])
+    /\ spLooked' = WithGiveUp /\ spDue' = (spDue \ {target}) \cap GivenUp(m2)
+    /\ takenBackQueued' = (takenBackQueued \/ outcome = "landed")
     /\ writeInHold' = (writeInHold \/ holding)
-    /\ UNCHANGED <<target, spShown, holding, quiet, shownKind, adopted, pressedQueued, others>>
+    /\ UNCHANGED <<target, spShown, holding, quiet, shownKind, adopted, pressedQueued, stolen,
+                   pressedUnqueued, others>>
 
 \* The lagging head shows the oldest write it hasn't shown yet.
 HeadShows ==
     /\ WithAdopt /\ Len(spQueue) > 0
-    /\ spQueue' = Tail(spQueue)
     /\ IF Head(spQueue).v = spShown
-       THEN UNCHANGED <<spShown, spMem, holding, shownKind>>
-       ELSE Report(Head(spQueue).v, Head(spQueue).kind)
-    /\ UNCHANGED <<target, quiet, adopted, writeInHold, pressedQueued, others>>
+       THEN /\ spQueue' = Tail(spQueue)
+            /\ UNCHANGED <<spShown, spMem, holding, shownKind, spLooked, spDue>>
+       ELSE /\ spQueue' = Tail(Forgot(spQueue, Gone(spMem)))
+            /\ Report(Head(spQueue).v, Head(spQueue).kind)
+    /\ UNCHANGED <<target, quiet, adopted, writeInHold, pressedQueued, stolen, pressedUnqueued,
+                   takenBackQueued, others>>
+
+\* The parked setpoint guard gives up one write of v the head hasn't shown (it left off, woke
+\* or was stopped first, or MXZ ran it: ParkedSetpointGuard.unshown), which may still be queued.
+\* heads._hand_back takes its copy back, then looks. A write the head ignored past ECHO_TIMEOUT
+\* is given up the same way once it can no longer show; to the memory that is a lost refusal
+\* (the copy taken back, the write never shown), so it has no step of its own.
+GiveUp == WithGiveUp /\ WithAdopt /\ \E v \in Setpoints :
+    /\ \E i \in 2..Len(spMem) : spMem[i].v = v /\ spMem[i].n > 0
+    /\ LET m == Refused(spMem, v)
+       IN /\ spMem' = Look(m) /\ spQueue' = Forgot(spQueue, Gone(m))
+          /\ spLooked' = WithGiveUp /\ spDue' = spDue \cap GivenUp(spMem')
+          /\ takenBackQueued' = (takenBackQueued \/ InQueue(spQueue, v))
+    /\ UNCHANGED <<target, spShown, holding, quiet, shownKind, adopted, writeInHold,
+                   pressedQueued, stolen, pressedUnqueued, others>>
+
+\* The guard looks with nothing to send (a park that finds the head at the target, a head it
+\* has stopped): LocalDriver._async_park_setpoint, heads._hand_back.
+ParkLook ==
+    /\ WithGiveUp /\ WithAdopt /\ (~spLooked \/ Gone(spMem) # {})
+    /\ spMem' = Look(spMem) /\ spQueue' = Forgot(spQueue, Gone(spMem))
+    /\ spLooked' = WithGiveUp /\ spDue' = spDue \cap GivenUp(spMem')
+    /\ UNCHANGED <<target, spShown, holding, quiet, shownKind, adopted, writeInHold,
+                   pressedQueued, stolen, pressedUnqueued, takenBackQueued, others>>
+
+\* A given-up value's late window ends, ECHO_TIMEOUT after the look that found it given up. The
+\* guard's own assumption, as for an ignored write: by then a write the head will show has
+\* shown, so none of the value is still queued.
+LateEnds == WithGiveUp /\ WithAdopt /\ spLooked /\ \E v \in GivenUp(spMem) \ spDue :
+    /\ ~InQueue(spQueue, v)
+    /\ spDue' = spDue \cup {v}
+    /\ UNCHANGED <<target, spShown, spQueue, spMem, holding, quiet, shownKind, adopted, writeInHold,
+                   pressedQueued, spLooked, stolen, pressedUnqueued, takenBackQueued, others>>
 
 \* A person at the head's remote. Writes still queued at the head can land after it.
 PersonPress == WithAdopt /\ \E v \in Setpoints :
     /\ v # spShown /\ Report(v, "person")
-    /\ spQueue' = Orphan(spQueue, spMem', "echo")
+    /\ spQueue' = Orphan(Forgot(spQueue, Gone(spMem)), spMem', "echo")
     /\ pressedQueued' = (pressedQueued \/ \E i \in 1..Len(spQueue) : spQueue[i].v = v)
-    /\ UNCHANGED <<target, quiet, adopted, writeInHold, others>>
+    /\ stolen' = (stolen \/ (v \in spDue /\ Own(spMem', v)))
+    /\ pressedUnqueued' = (pressedUnqueued \/ (WithGiveUp /\ ~InQueue(spQueue, v)
+                                              /\ \E i \in 2..Len(Look(spMem)) : Look(spMem)[i].v = v))
+    /\ UNCHANGED <<target, quiet, adopted, writeInHold, takenBackQueued, others>>
 
 \* The hold ends (ADOPT_DELAY): a change that still counts becomes the room's target.
 \* The ghost files an adopted write of MXZ's by how it got past the memory.
@@ -794,14 +894,14 @@ AdoptFires ==
             /\ spQueue' = Orphan(spQueue, spMem', "seen")
             /\ adopted' = adopted \cup (IF shownKind = "person" THEN {} ELSE {shownKind})
        ELSE UNCHANGED <<target, spMem, spQueue, adopted>>
-    /\ UNCHANGED <<spShown, quiet, shownKind, writeInHold, pressedQueued, others>>
+    /\ UNCHANGED <<spShown, quiet, shownKind, writeInHold, pressedQueued, lateVars, others>>
 
 \* coordinator._on_startup_timer, STARTUP_RECOVER_DELAY after Home Assistant starts.
 QuietEnds ==
     /\ WithAdopt /\ quiet
     /\ quiet' = FALSE
     /\ UNCHANGED <<target, spShown, spQueue, spMem, holding, shownKind, adopted, writeInHold,
-                   pressedQueued, others>>
+                   pressedQueued, lateVars, others>>
 
 Next ==
     \/ Decide \/ Reading \/ Tick \/ Select
@@ -810,6 +910,7 @@ Next ==
     \/ Reload \/ Restart \/ Crash
     \/ Deliver \/ Refuse
     \/ SetTarget \/ WriteSp \/ HeadShows \/ PersonPress \/ AdoptFires \/ QuietEnds
+    \/ GiveUp \/ ParkLook \/ LateEnds
 
 Spec == Init /\ [][Next]_vars
 
@@ -873,11 +974,35 @@ StartWriteNeverAdopted == "start" \notin adopted
 QueuedWriteNeverAdopted == adopted \cap {"echo", "seen"} = {}
 
 \* The part of SM-10 a report can tell apart: until a person presses a value MXZ still has
-\* queued at the head, no queued write leaves the memory and is adopted.
-QueuedWriteKept == pressedQueued \/ QueuedWriteNeverAdopted
+\* queued at the head, no queued write leaves the memory and is adopted. The steps a head or
+\* MXZ can drop a write by (a refused call, GiveUp: WithGiveUp) bring SM-11's two excuses, and
+\* only they set them: with WithGiveUp ungated, neither is ever set in ci-adopt or ci-adopt-restart.
+QueuedWriteKept == pressedQueued \/ pressedUnqueued \/ takenBackQueued \/ QueuedWriteNeverAdopted
+
+\* SM-11 (docs/formal/PARKED-FINDINGS.md), open, from main: before these steps the model had no
+\* refused call. Each rule must break. (i) MXZ takes back the copy of a write the head may still
+\* show: a call it refused, as on main, or a parked write the guard gives up before its late
+\* window ends (it woke, left off or was run first), as review 6's finding 1b requires. When it
+\* lands it uses up the copy of a later write of the same value, which a person's press can
+\* then drop from the memory and which is adopted when it lands. (ii) A press of a value the
+\* memory holds as a write still to come that the head no longer has queued (it refused it,
+\* ignored it, or MXZ gave it up) reads as that write landing and passes MXZ's earlier writes
+\* still queued. The forget step ends (ii) for a value given up once its late window is over;
+\* on main a refused value is never forgotten.
+QueuedWriteKeptOnceACopyIsTakenBack == pressedQueued \/ pressedUnqueued \/ QueuedWriteNeverAdopted
+QueuedWriteKeptOnAPressOfAnUnqueuedWrite == pressedQueued \/ takenBackQueued \/ QueuedWriteNeverAdopted
 
 \* No setpoint write to a head while a change made at it holds.
 HoldBlocksWrite == ~writeInHold
+
+\* (a) A write MXZ gave up on and forgot is never adopted when it lands: the memory forgets a
+\* value only once its late window has ended.
+ForgottenWriteNeverAdopted == "forgot" \notin adopted
+
+\* (b) Once a given-up value's late window has ended, a person's press of it is never read as
+\* MXZ's own, across reloads and restarts. Inside the window, or after a start before the
+\* guard's first look and a window after it, the press still reads as MXZ's: the bound.
+GivenUpPressIsAPerson == ~stolen
 
 (***************************************************************************)
 (* Reachability. Each of these is expected to BREAK, in the config named   *)
@@ -897,4 +1022,5 @@ NeverRefused == refused = {}
 NeverCutShort == ~cutShort
 NeverAdopts == target \in Targets
 NeverLatePreStartWrite == ~(~quiet /\ \E i \in 1..Len(spQueue) : spQueue[i].pre)
+NeverForgets == ~(spLooked /\ Gone(spMem) # {})
 =============================================================================
