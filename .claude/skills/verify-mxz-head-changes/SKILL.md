@@ -1,6 +1,6 @@
 ---
 name: verify-mxz-head-changes
-description: "Formal checks of MXZ Coordinator's Accept changes made at the head (on by default): a person's change at a head's remote becomes the room's target, and MXZ's own setpoint writes, which a lagging head shows late, never do. A TLA+ model checked with TLC (ci-adopt, ci-adopt-restart), the integration tests in tests/test_accept_head_changes.py, and broken copies of both that each check must catch. Use before and after any change to logic.HeadWriteMemory, coordinator.py remember_head_write, _on_head_change, _perform_head_report, _head_adoption, _head_change_settling, _async_adopt_head_change, planner.py head_moved and adopt_head_change, startup quiet, or where the head write memory is kept, and when the model or a replay reports a break."
+description: "Formal checks of MXZ Coordinator's Accept changes made at the head (on by default): a person's change at a head's remote becomes the room's target, and MXZ's own setpoint writes, which a lagging head shows late, never do. A TLA+ model checked with TLC (ci-adopt, ci-adopt-restart, and ci-adopt-giveup for an ESPHome head's refused and lost setpoint writes and each value's echo wait), the tests in tests/test_accept_head_changes.py, tests/test_head_writes.py, tests/test_parked_setpoint_logic.py and tests/test_parked_setpoint.py, and broken copies of both that each check must catch. Use before and after any change to logic.HeadWriteMemory, head_writes.py, parked_setpoint.py ParkedSetpointGuard, heads.py _look and HeadDrivers (unsent, landing, start, note_write, observe_parked), coordinator.py remember_head_write, take_back_head_write, _head_writes_caught_up, _on_head_change, _perform_head_report, _head_adoption, _head_change_settling, _async_adopt_head_change, planner.py head_moved and adopt_head_change, startup quiet, or where the head write memory is kept, and when the model or a replay reports a break."
 ---
 
 # Verify changes made at a head
@@ -28,16 +28,34 @@ Model rules (`docs/formal/tla/MXZCoordinator.tla` with `WithAdopt`, room 1's set
   fixed).
 - **QueuedWriteKept.** Until a person presses a value MXZ still has queued at the head, no
   queued write leaves the memory and is adopted; each copy of a rewrite is counted. Passes in
-  `ci-adopt` and `ci-adopt-restart`.
+  `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup`. In `ci-adopt-giveup` it also goes by
+  SM-11 path (ii)'s name, **QueuedWriteKeptOnAPressOfAnUnqueuedWrite**: a press of a value whose
+  write the head refused or lost passes no write still queued.
 - **QueuedWriteNeverAdopted.** A write still queued at the head that the memory has dropped is
   never adopted, also after such a press. Not checked: SM-10 paths (b) and (c) break it, an
   accepted known cost. It stays in the spec as the form `QueuedWriteKept` is built from.
+- In `ci-adopt-giveup` only (`WithGiveUp`: an ESPHome head, which MXZ parks with a setpoint):
+  - **ForgottenWriteNeverAdopted.** A setpoint MXZ forgot is never adopted when a write of it
+    lands: it is forgotten only once its echo wait has ended. Harm: MXZ's own late write moves
+    the target.
+  - **GivenUpPressIsAPerson.** Once a value's echo wait has ended, a press of it is a person's,
+    across reloads and restarts. Harm: a person's press is swallowed long after MXZ wrote.
+  - **RefusedLeavesNoCopy.** A call the head refused leaves no copy in the memory (main's store
+    rule). Harm: the copy waits for a report that never comes and takes a later press.
+  - **RefusedPressIsAPerson.** A press of a value whose only write was refused is a person's at
+    once: Home Assistant's ESPHome integration raises only before it sends.
+  - **LookForgetsEveryDueValue.** A look forgets every value whose echo wait has ended, all but
+    the entry the head last showed. Harm: a leftover entry takes a press after a reload.
 - Reachability goals, which must break so the rules above aren't vacuous: `NeverAdopts` (a
   press is adopted at all) and `NeverLatePreStartWrite` (a write queued before a start is still
-  queued after startup quiet ends).
+  queued after startup quiet ends); in `ci-adopt-giveup`, `NeverForgets` (a value's echo wait
+  ends and it is forgotten), `NeverPressesUnqueued` (a person presses a value the memory holds
+  as a write still to come that the head does not have queued) and `NeverPressesARefusedValue`
+  (a person presses a value whose write was refused).
 
-Code checks (`tests/test_accept_head_changes.py`, in CI on every lane): the integration on
-invented heads, including the Hypothesis tests
+Code checks (`tests/test_accept_head_changes.py`, `tests/test_head_writes.py`,
+`tests/test_parked_setpoint_logic.py` and `tests/test_parked_setpoint.py`, in CI on every lane):
+the integration on invented heads, including the Hypothesis tests
 `test_no_person_no_adoption_however_a_head_lags` and
 `test_every_report_of_a_head_showing_writes_in_order_reads_as_own`, the hold
 (`test_a_change_must_hold_and_isnt_overwritten_while_it_does`), a reload and a restart
@@ -46,7 +64,11 @@ invented heads, including the Hypothesis tests
 `test_a_pre_restart_write_shown_late_is_not_adopted`), the copies of a rewrite
 (`test_a_rewrite_still_queued_is_not_adopted_over_a_later_press`,
 `test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value`, and the cost,
-`test_a_press_back_to_a_rewritten_value_reads_as_mxzs_once`), and the gates the model leaves out.
+`test_a_press_back_to_a_rewritten_value_reads_as_mxzs_once`), and the gates the model leaves out;
+and for an ESPHome head, the memory's refused, lost and expired writes, the guard's echo waits and
+wakeup, and their replays across reloads and restarts (`tests/test_parked_setpoint.py`, from
+`test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_later_press_of_it_is_adopted`
+on).
 
 ## Coverage record
 
@@ -62,6 +84,7 @@ them, and run both commands under Run.
 | Model `AdoptFires` | `coordinator.py` `_on_heal_timer`, `_async_adopt_head_change`, `_perform_adopt_step`, `_head_change_seen`; `planner.py` `hold_end`, `adopt_end`, `off_heal_recheck`; `head_writes.py` `writes_pressed`; `logic.py` `HeadWriteMemory.pressed`, `HeadWriteMemory.seen` |
 | Model `SetTarget` | `number.py` `MXZTargetNumber.async_set_native_value`; `coordinator.py` `reset_engage_latch`, `_perform_room_steps`; `planner.py` `target_written`, `head_dropped` |
 | Model `Reload`, `Restart`, `QuietEnds` | `coordinator.py` `MXZCoordinator.__init__` (`_startup_quiet`), `_resume` and `_head_writes_record` (the ledger in the room state store, `resume.py` `SECTION_HEAD_WRITES`, read back by `resume.py` `resume`), `_on_startup_timer` (`timing.py` `startup_quiet`); `logic.py` `HeadWriteMemory.record`, `HeadWriteMemory.restored` |
+| Model `WriteSp`'s `refused` and `lost` outcomes, `Report`'s `CaughtUp`, `ParkLook`, `LateEnds` (`ci-adopt-giveup`, from the parked-setpoint lane; not yet at a sync commit) | `heads.py` `_on_esphome`, `_look`, `_arm`, `_on_parked_due`, `HeadDrivers.start`, `HeadDrivers.unsent`, `HeadDrivers.landing`, `HeadDrivers.note_write`, `HeadDrivers.observe_parked`; `parked_setpoint.py` `ParkedSetpointGuard.watch`, `wrote`, `landing`, `due`, `expire`, `next_due`; `coordinator.py` `take_back_head_write`, `_head_writes_caught_up`, `_head_write_landing`, `head_setpoints`, `expire_head_write`; `head_writes.py` `writes_withdrawn`, `writes_caught_up`, `writes_outstanding`, `writes_expired`, `writes_abandoned`; `logic.py` `HeadWriteMemory.withdrawn`, `HeadWriteMemory.caught_up` (its `landing`), `HeadWriteMemory.abandoned` |
 | Code mutants C44 to C57 | `remember_writes` (C44), `holds_change` (C45), `resume` (C46), `_resume` (C52), `HeadWriteMemory.caught_up`, `HeadWriteMemory.seen`, `HeadWriteMemory.wrote`, `DeliveryQueue._async_call` (C55, with `head_writes.py` `writes_refused`) |
 
 Does a change touch it?
@@ -69,8 +92,9 @@ Does a change touch it?
 ```sh
 git diff --stat ca78324aca3d5402252a585693ae98193cee24ca -- \
   custom_components/mxz_coordinator/coordinator.py custom_components/mxz_coordinator/delivery.py \
-  custom_components/mxz_coordinator/heads.py \
+  custom_components/mxz_coordinator/heads.py custom_components/mxz_coordinator/head_writes.py \
   custom_components/mxz_coordinator/logic.py custom_components/mxz_coordinator/number.py \
+  custom_components/mxz_coordinator/parked_setpoint.py \
   custom_components/mxz_coordinator/planner.py \
   custom_components/mxz_coordinator/resume.py custom_components/mxz_coordinator/room_state.py \
   docs/formal/tla/MXZCoordinator.tla
@@ -93,14 +117,14 @@ other jar), on Java 11 or later. The tests run on a lane venv per `docs/DEVELOPM
 ```sh
 export TLA2TOOLS=/path/to/tla2tools.jar      # and JAVA if java isn't on PATH
 export MXZ_PYTHON=/path/to/lane/bin/python   # a lane venv with hypothesis in it
-python3 tools/formal_area.py check adopt     # about 30 seconds; ends AREA_OK or AREA_FAILED
-python3 tools/formal_area.py mutants adopt   # under a minute
+python3 tools/formal_area.py check adopt     # ci-adopt-giveup's full search takes the longest; ends AREA_OK or AREA_FAILED
+python3 tools/formal_area.py mutants adopt   # each broken copy stops at its first break
 ```
 
-`check` runs TLC on `ci-adopt` and `ci-adopt-restart` (each must pass every rule its config
-lists), requires each reachability goal and each open finding's rule to break in its config,
-then runs `tests/test_accept_head_changes.py`. `mutants` breaks a scratch copy, never the
-checkout: A1 to A6 break the spec, C44 to C57 the code, and each must be caught by its named
+`check` runs TLC on `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup` (each must pass every
+rule its config lists), requires each reachability goal and each open finding's rule to break
+in its config, then runs the four test files above. `mutants` breaks a scratch copy, never the
+checkout: A1 to A17 break the spec, C44 to C57 the code, and each must be caught by its named
 rule or test. `python3 tools/formal_area.py list` prints what each part runs. Output is kept
 in the folder printed on the first line (`--out` chooses it).
 
@@ -136,6 +160,18 @@ No open finding: `FINDINGS` in `tools/formal_tlc.py` is empty. `docs/STATE-MACHI
 sections 4 and 7 have the evidence and the decisions, and `docs/formal/PARKED-FINDINGS.md` the
 short form.
 
+- **SM-11, fixed** (the parked-setpoint lane, Discussion #166 Ask 2). Path (i), a copy MXZ took
+  back while its write could still land, since its fix round 8: `QueuedWriteKept` in
+  `ci-adopt-giveup`, mutant A12. Path (ii), a press of a value whose write the head refused or
+  lost passing MXZ's earlier writes still queued, since its fix round 9: a refused call to an
+  ESPHome head never went out and leaves nothing (`RefusedLeavesNoCopy`,
+  `RefusedPressIsAPerson`, mutants A11 and A14), and a report never passes a write that can
+  still land (`QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, mutant A15). Mutant A16, which reads
+  such a report as a person's press instead, breaks `OwnWriteNeverAdopted`; A17, a refused call
+  that still lands, breaks it too, which is why the refused rule is ESPHome's only. Inside a
+  lost write's echo wait a press of exactly its value still reads as the write: that is SM-10
+  (b) below.
+
 - **SM-10, after a person's press of a value MXZ still has queued: an accepted known cost**
   (the owner's decision, Nov 17, 2026). The press reads as MXZ's write landing, so
   `HeadWriteMemory.caught_up` passes older writes or uses the write's copy, and
@@ -160,8 +196,13 @@ When one is decided and fixed, its rule moves into its config's `INVARIANTS` and
   moves. Targets 1 and 2 are set in Home Assistant; 3 is pressed only at the head. A head up to
   two writes behind (`QueueMax = 2`). No passing time (`MaxReal = 0`). `ci-adopt`: reloads,
   30,733 distinct states. `ci-adopt-restart`: reloads and process starts with startup quiet,
-  152,590 distinct states (TLC 1.7.4, at the sync commit).
-- Not in the model: the enable (on and off at the head), the heat/cool choice, and every gate
+  152,590 distinct states (TLC 1.7.4, at the sync commit). `ci-adopt-giveup`:
+  `ci-adopt-restart` with `WithGiveUp` (refused and lost setpoint writes, each value's echo wait
+  and its end, the guard's look), 30,742,578 distinct states (TLC 1.7.4, at the
+  parked-setpoint lane's fix round 9).
+- Not in the model: the head parked off (the model's head runs; `tests/test_parked_setpoint.py`
+  holds the parked path), time inside an echo wait (its end is one step, taken once none of the
+  value is still queued: the guard's own assumption), the enable (on and off at the head), the heat/cool choice, and every gate
   but startup quiet (eco, standby, Coordinator off, a pause, a floor, a hands-off room, a stale
   cloud report). `tests/test_accept_head_changes.py` holds those.
 - A pass covers the model at these bounds and the tests as drawn, not the whole integration.

@@ -261,25 +261,34 @@ Usually expected:
   Dry in a room with Allow Dry too (that Dry is MXZ's doing, not a person's, so the room does
   not hold it), and nothing the head reports in that run is adopted. A turn-on within those 15 seconds at any
   other setpoint is a person's and never counts. Nor does a run or a dropout while the room
-  wants no setpoint of the head (eco, a standby hold, a door/window pause, a disabled room,
-  Coordinator enable off, a disabled hands-off room, or Dry held at the head), even within
-  those 15 seconds, so a turn-on at the head still enables a disabled room. A Dry picked at
+  wants no setpoint of the head (eco, a standby hold, a door/window pause, also one that
+  starts while the head is unavailable, a disabled room, Coordinator enable off, a disabled
+  hands-off room, or Dry held at the head), even within those 15 seconds, so a turn-on at the
+  head still enables a disabled room. A head that comes back from unavailable running during
+  a pause is put back off by the pause, with no warning, and still takes parked setpoints
+  afterwards. A Dry picked at
   the wall in a room with Allow Dry counts for nothing from its start, unless it comes within
   15 seconds of a parked setpoint: a head that a parked setpoint wakes can wake in Dry, so
   that Dry counts as any other turn-on, and a Dry that is a wake is put back off.
-  Every setpoint MXZ sends such a head can still land and show until a minute after MXZ
-  last sent that value, so until then MXZ counts it as its own write still to come. That
-  includes a setpoint the head refused (a refused call can still have gone through), never
-  showed, or turned on before showing, and one MXZ sent while running the head. A turn-on
-  at that setpoint in that minute is read as MXZ's write and is not adopted, as a press of
-  any write MXZ still has on its way is not. When the minute ends, MXZ looks at the head on
-  a wakeup of its own (no report, compute or later write is needed), takes back what it
-  counted and forgets the setpoint unless the head shows it, so a person who turns the head
-  on at it later is adopted as any other press. A setpoint kept from before a reload or
-  restart is timed from the start. A head is one MXZ parks with a setpoint once MXZ has seen
-  it off with one setpoint shown, at a park, a write or a report; a head that shows no setpoint
-  while off, and every head that is not a single-setpoint ESPHome head, keeps the old rule:
-  a setpoint it refused stays MXZ's own until a later write of MXZ's shows.
+  Every setpoint MXZ sends an ESPHome head and that the head takes with no error can still land
+  and show until a minute after MXZ last sent that value, so until then MXZ counts it as its
+  own write still to come. That includes a setpoint the head never showed or turned on before
+  showing, and one MXZ sent while running the head. A turn-on at that setpoint in that minute
+  is read as MXZ's write and is not adopted, as a press of any write MXZ still has on its way
+  is not: MXZ cannot tell it from the write landing. Such a press never makes MXZ lose an
+  earlier write still on its way to the head: that write stays MXZ's own, so it is not adopted
+  when it lands, and a later press of another value stays the room's target. When the minute
+  ends, MXZ looks at the head on a wakeup of its own (no report, compute or later write is
+  needed), takes back what it counted and forgets the setpoint unless the head shows it, so a
+  person who turns the head on at it later is adopted as any other press. A setpoint kept from
+  before a reload or restart is timed from the start, whatever the head shows then or its room
+  is doing: running, unavailable, disabled or with Coordinator enable off. A setpoint an
+  ESPHome head refused is not waited for at all. Home Assistant's ESPHome integration refuses
+  a call only before it sends it (the device is not connected, or the call is invalid), so
+  MXZ forgets the refused setpoint at once and a turn-on at it, even a second later, is a
+  person's. A setpoint refused by a head that is not on ESPHome, and a refused mode or Heat to /
+  Cool to pair on any head, keep the old rule: the value stays MXZ's own until a later write of
+  MXZ's shows, since another integration may have sent the call before it raised.
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).

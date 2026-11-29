@@ -6,8 +6,7 @@ covered. [F1's limits](#f1-limits) has both.
 This page keeps what F1 was and how it was fixed, the one accepted exception on cloud heads,
 and three findings on changes made at a head: one fixed; one fixed in part, with the rest an
 accepted known cost apart from one narrow case still open in the tests only; and SM-11, found by
-the model: path (i) fixed, and path (ii) SM-10 (b)'s known cost for a write the head refused or
-lost, its strict rule in `tools/formal_tlc.py` (`FINDINGS`).
+the model, with both its paths fixed and checked.
 
 ## Changes made at a head that adopted MXZ's own write
 
@@ -108,40 +107,68 @@ Found on Nov 29, 2026 (fix round 7 of the parked-setpoint lane, Discussion #166 
 `ci-adopt-giveup` gave the model refused setpoint calls and writes the parked setpoint guard
 gives up. Until then the model had no refused call. Both paths are QueuedWriteKept's: a write
 still queued at the head leaves the memory and is adopted when it lands, with no press of a
-value MXZ has queued. Review 8 of that lane replayed both through the integration on invented
-lagging heads (no hardware check). Fix round 8 fixed path (i); path (ii) is SM-10 (b).
+value MXZ has queued. Reviews 8 and 9 of that lane replayed both through the integration on
+invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix round 9 path (ii).
 
-- **Path (i), fixed in fix round 8.** MXZ took back the copy of a write the head may still show:
-  on main for a call the head refused (`HeadWriteMemory.refused`: "a refused call can still have
-  gone through"), and, until fix round 8, for a parked write the guard gave up before it could no
-  longer land (the head woke, left off or was run first). If the write landed anyway, it used up
-  the copy of a later write of the same value; a person's adopted press of another value then
-  dropped that later write from the memory, and it was adopted when it landed. On an ESPHome
-  head MXZ parks with a setpoint, MXZ now takes back no setpoint's copy before ECHO_TIMEOUT after
-  it last sent that value, a refused call's and a parked write's included, and then takes back
-  every copy left and forgets the value unless the head shows it (`ParkedSetpointGuard.due`,
-  `head_writes.writes_expired`, on a wakeup of the guard's own). `QueuedWriteKept` holds in
-  `ci-adopt-giveup` with no excuse for it; mutant A11 (a refused copy taken back at once, as on
-  main) and A12 (a given-up parked write's copy handed back at once, as in fix round 7) break it.
+- **Path (i), fixed in fix round 8.** MXZ took back the copy of a write the head may still show,
+  for a parked write the guard gave up before it could no longer land (the head woke, left off or
+  was run first). If the write landed anyway, it used up the copy of a later write of the same
+  value; a person's adopted press of another value then dropped that later write from the memory,
+  and it was adopted when it landed. On an ESPHome head MXZ now takes back no copy of a write that
+  went out before ECHO_TIMEOUT after it last sent that value, and then takes back every copy left
+  and forgets the value unless the head shows it (`ParkedSetpointGuard.due`,
+  `head_writes.writes_expired`, on a wakeup of the guard's own). Mutant A12 (a given-up parked
+  write's copy handed back at once, as in fix round 7) breaks `QueuedWriteKept`.
   `test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_is_not_adopted_later`
   (review 8's replay) and
   `test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_no_longer_land` fail on
-  the code before the fix. A head MXZ does not park with a setpoint (cloud, generic, another
-  integration, or an ESPHome head that shows no setpoint while off) keeps main's rule for a
-  refused call.
-- **Path (ii), `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, SM-10 (b).** A press of a value the
-  memory holds as a write still to come, which the head no longer has queued (it refused or
-  ignored the write, or lost it), reads as that write landing late and passes MXZ's earlier
-  writes still queued; one is adopted when it lands. MXZ cannot tell the press from its write
-  landing, which is SM-10 (b) for a write still on its way, an accepted known cost (the owner's
-  decision, Nov 17, 2026): no rule that reads only reports can give both answers. On main a
-  refused value is never forgotten, so on main this has no end. On a head MXZ parks with a
-  setpoint it ends with the value's echo wait, ECHO_TIMEOUT after MXZ last sent it (after the
-  start, for a value kept from before it); after that the value is forgotten, so a press of it
-  passes nothing (`ForgottenWriteNeverAdopted` and `GivenUpPressIsAPerson` hold in
-  `ci-adopt-giveup`). Its strict rule stays in `FINDINGS` and must break.
-  `test_known_cost_a_press_of_a_refused_value_within_its_echo_wait_reads_as_mxzs` pins it, and
-  `test_a_press_of_another_value_after_a_refusal_keeps_the_write_still_queued` is its negative.
+  the code before the fix. Fix round 8 also kept a refused call's copy for its echo wait, on the
+  view that a refused call can still have gone through. That broke main's rule that a refused
+  write leaves no copy in the store (review 9 finding 1), and an ESPHome head cannot do it (path
+  (ii) below), so fix round 9 takes it out. Mutant A17 lets a refused call land, as another
+  integration might; `OwnWriteNeverAdopted` breaks, which is why the rule below is ESPHome's only.
+- **Path (ii), `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, fixed in fix round 9.** A press of a
+  value the memory held as a write still to come, which the head no longer had queued, read as
+  that write landing and passed MXZ's earlier writes still queued; one was adopted when it
+  landed. Reports alone cannot tell the press from the write landing (SM-10 (b)). Fix round 9
+  uses two more things MXZ knows:
+  - *Whether the call raised.* Home Assistant's ESPHome integration raises on a call only before
+    it writes the command to the device: the connection is not up, or the call fails validation
+    (`homeassistant/components/esphome/climate.py` and `entity.py` in Home Assistant 2026.11.2;
+    `aioesphomeapi` 46.25.0 `APIConnection.send_messages`; CPython's asyncio transport raises
+    from `writelines` only before it writes). So a refused call never went out, and MXZ's write
+    memory keeps nothing of its setpoint (`HeadWriteMemory.withdrawn`, `HeadDrivers.unsent`): a
+    press of the value is a person's at once and passes nothing. `RefusedLeavesNoCopy` (main's store
+    rule) and `RefusedPressIsAPerson` hold in `ci-adopt-giveup`; mutant A14 (the refused copy
+    kept, as in fix round 8) and A11 (the refused value kept with no copy, as on main) break
+    them.
+  - *Whether the earlier write can still land.* For a write that went out with no error and was
+    lost (the head ignored it, or the call was cancelled before it was sent), the press and the
+    write landing are the same reports, so the press reads as MXZ's write, as SM-10 (b) has it.
+    What changes is that the press no longer passes an earlier write that still counts a copy and
+    whose echo wait has not ended: the reported value goes first, its copy uncounted, and the
+    writes from that one on stay in their order until they show or their wait ends
+    (`HeadWriteMemory.caught_up` with `ParkedSetpointGuard.landing`). Whichever happened, the
+    earlier write is MXZ's own when it lands, and after the waits the memory holds only what the
+    head shows. `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, the same formula as
+    `QueuedWriteKept` now, holds in `ci-adopt-giveup`, and the cover `NeverPressesUnqueued`
+    breaks, so such presses are in the model. Mutant A15 (the report passes the write)
+    breaks it. Mutant A16 reads such a report as a person's press instead, the other way to
+    decide; `OwnWriteNeverAdopted` breaks (MXZ's lost-looking write lands, the target has moved,
+    and the write is adopted), so a report-only rule cannot give the person that press without
+    adopting MXZ's own write in the twin case. Inside that write's echo wait a press of exactly
+    its value is read as the write, which is SM-10 (b) as the owner accepted it on Nov 17, 2026:
+    to MXZ a write that returned with no error is on its way. After the wait it is a person's
+    (`GivenUpPressIsAPerson`).
+
+  `test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued` (formerly the
+  known-cost pin `test_known_cost_a_press_of_a_refused_value_within_its_echo_wait_reads_as_mxzs`)
+  and `test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_still_queued` fail on
+  the code before the fix; `test_a_press_of_another_value_after_a_refusal_keeps_the_write_still_queued`
+  is their control. Main's rule is kept for a setpoint refused by a head that is not on ESPHome,
+  since another integration may have sent the call before it raised, and for a refused mode or
+  Heat to / Cool to pair on any head, which is outside the parked setpoint (the head-change
+  parity recordings, `refused`, pin it): the copy is taken back and the value stays MXZ's.
 
 ## Accepted: a re-pick of the same speed on a cloud head
 
