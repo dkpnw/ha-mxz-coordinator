@@ -241,8 +241,10 @@ def test_a_change_at_the_head_still_holding_skips_it() -> None:
 
 @pytest.mark.parametrize("shown", [None, "unavailable", "unknown"])
 def test_a_paused_head_with_no_state_is_skipped(shown) -> None:
+    """Skipped as paused, not as a start's head with no state: the pause wants no setpoint of
+    the head either way (review 9 finding 3; until fix round 9 both were "unavailable")."""
     head = _one(head=_head(paused=True, head=shown, coil_dry=_never))
-    assert head == HeadApply("climate.a", skip="unavailable")
+    assert head == HeadApply("climate.a", skip="paused")
 
 
 def test_a_paused_head_goes_straight_to_off_with_its_fan_only_read() -> None:

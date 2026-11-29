@@ -284,3 +284,128 @@ def test_an_expired_value_has_every_copy_taken_back_and_is_forgotten_unless_show
     assert head_writes.writes_expired({"temperature": shown}, "target_temp_low", 66.0) is False
     assert head_writes.writes_expired({}, "temperature", 66.0) is False
     assert shown.record() == [[68.0, 0], [66.0, 1]]
+
+
+# Review 9. A call that never went out leaves nothing of its own (``HeadWriteMemory.withdrawn``);
+# a forgotten value leaves no entry but the first, as the model's Abandon (finding 2); and a
+# report never passes a write that still counts a copy and can still land (SM-11 path (ii)).
+
+
+def test_a_call_that_never_went_out_leaves_no_entry_of_its_own() -> None:
+    memory = HeadWriteMemory(8)
+    memory.wrote(70.0, 74.0)
+    assert memory.record() == [[74.0, 0], [70.0, 1]]
+    memory.withdrawn(70.0)
+    assert memory.record() == [[74.0, 0]]
+    assert not memory.own(70.0)
+    # A rewrite of a value still waited for takes back its own copy only.
+    memory.wrote(70.0, 74.0)
+    memory.wrote(70.0, 74.0)
+    memory.withdrawn(70.0)
+    assert memory.record() == [[74.0, 0], [70.0, 1]]
+    # The value behind a later write: the entry the call added goes, the earlier one stays.
+    memory.wrote(68.0, 74.0)
+    memory.wrote(70.0, 74.0)
+    assert memory.record() == [[74.0, 0], [70.0, 1], [68.0, 1], [70.0, 1]]
+    memory.withdrawn(70.0)
+    assert memory.record() == [[74.0, 0], [70.0, 1], [68.0, 1]]
+    # What the head last showed stays, its copy taken back; a value never counted: nothing.
+    shown = HeadWriteMemory.restored(8, [[70.0, 1]])
+    assert shown is not None
+    shown.withdrawn(70.0)
+    shown.withdrawn(66.0)
+    assert shown.record() == [[70.0, 0]]
+
+
+def test_a_call_that_never_went_out_leaves_nothing_in_any_field() -> None:
+    memories: dict[str, HeadWriteMemory] = {}
+    counted = remember_writes(
+        memories, {"hvac_mode": "heat", "temperature": 70.0}, mode="off",
+        attributes={"temperature": 74.0}, grid=PLAIN, size=4,
+    )
+    head_writes.writes_withdrawn(memories, counted)
+    assert memories[HEAD_WRITE_MODE].record() == [["off", 0]]
+    assert memories["temperature"].record() == [[74.0, 0]]
+    # A field the call did not count, or with no memory: nothing.
+    head_writes.writes_withdrawn(memories, {"target_temp_low": 68.0})
+    assert "target_temp_low" not in memories
+
+
+def test_a_forgotten_value_leaves_no_entry_but_the_first_even_when_the_head_shows_it() -> None:
+    """Review 9 finding 2: the model's Abandon keeps the first entry and drops every later one of
+    the value. At 49bd1a8 the value the head showed kept its later entries."""
+    memory = HeadWriteMemory.restored(8, [[70.0, 0], [72.0, 0], [70.0, 0]])
+    assert memory is not None
+    assert memory.abandoned(70.0) is True
+    assert memory.record() == [[70.0, 0], [72.0, 0]]
+    assert memory.abandoned(72.0) is True
+    assert memory.record() == [[70.0, 0]]
+    # Only the first is left: nothing to forget.
+    assert memory.abandoned(70.0) is False
+    # A value one entry of which still counts a copy is never forgotten.
+    waited = HeadWriteMemory.restored(8, [[70.0, 0], [70.0, 1]])
+    assert waited is not None
+    assert waited.abandoned(70.0) is False
+    assert waited.record() == [[70.0, 0], [70.0, 1]]
+
+
+def test_an_expired_write_of_the_shown_value_leaves_only_the_shown_entry() -> None:
+    """Review 9 finding 2a on the memory alone: the head shows 70, a parked 72 was ignored and MXZ
+    ran the head at 70. Both echo waits end: only the 70 the head shows is left."""
+    memory = HeadWriteMemory.restored(8, [[70.0, 0], [72.0, 1], [70.0, 1]])
+    assert memory is not None
+    memories = {"temperature": memory}
+    for value in head_writes.writes_outstanding(memories, "temperature"):
+        head_writes.writes_expired(memories, "temperature", value)
+    assert memory.record() == [[70.0, 0]]
+    assert head_writes.writes_outstanding(memories, "temperature") == ()
+
+
+def test_a_report_keeps_an_earlier_write_that_can_still_land() -> None:
+    """A report of 72 would pass MXZ's 70, which still counts a copy. While a write of 70 can
+    still land it is kept, right after 72, and is MXZ's own when it lands; without the check,
+    or once it cannot land, it is passed as before."""
+    record = [[74.0, 0], [70.0, 1], [68.0, 0], [72.0, 1], [66.0, 1]]
+    kept = HeadWriteMemory.restored(8, record)
+    assert kept is not None
+    kept.caught_up(72.0, landing=lambda value: True)
+    assert kept.record() == [[72.0, 0], [70.0, 1], [66.0, 1]]
+    kept.caught_up(70.0, landing=lambda value: True)
+    assert kept.record() == [[70.0, 0], [66.0, 1]]
+    passed = HeadWriteMemory.restored(8, record)
+    assert passed is not None
+    passed.caught_up(72.0)
+    assert passed.record() == [[72.0, 0], [66.0, 1]]
+    gone = HeadWriteMemory.restored(8, record)
+    assert gone is not None
+    gone.caught_up(72.0, landing=lambda value: value != 70.0)
+    assert gone.record() == [[72.0, 0], [66.0, 1]]
+
+
+def test_a_report_checks_only_the_field_it_is_told_to() -> None:
+    memories: dict[str, HeadWriteMemory] = {}
+    remember_writes(memories, {"hvac_mode": "cool", "temperature": 70.0}, mode="heat",
+                    attributes={"temperature": 74.0}, grid=PLAIN, size=8)
+    remember_writes(memories, {"hvac_mode": "dry", "temperature": 72.0}, mode="heat",
+                    attributes={"temperature": 74.0}, grid=PLAIN, size=8)
+    writes_caught_up(
+        memories, old_mode="heat", old_attributes={"temperature": 74.0}, mode="dry",
+        attributes={"temperature": 72.0}, grid=PLAIN,
+        landing=lambda name, value: name == "temperature",
+    )
+    assert memories["temperature"].record() == [[72.0, 0], [70.0, 1]]
+    assert memories[HEAD_WRITE_MODE].record() == [["dry", 0]]
+
+
+def test_a_full_memory_keeps_its_newest_entries() -> None:
+    """Review 9 finding 2b: a memory is a fixed number of entries. Full, a write drops the oldest
+    entry, as on main; a report that keeps a write that can still land puts it back in the room
+    the passed entries left, so it never grows past its size."""
+    memory = HeadWriteMemory(3)
+    for value in (70.0, 72.0, 74.0):
+        memory.wrote(value, 68.0)
+    assert memory.record() == [[70.0, 1], [72.0, 1], [74.0, 1]]
+    memory.caught_up(74.0, landing=lambda value: True)
+    assert memory.record() == [[74.0, 0], [70.0, 1], [72.0, 1]]
+    restored = HeadWriteMemory.restored(3, [[66.0, 0], *memory.record()])
+    assert restored is not None and restored.record() == memory.record()

@@ -1177,9 +1177,10 @@ def test_the_next_look_is_the_earliest_of_an_unshown_write_and_a_due_value() -> 
 
 def test_a_due_value_the_head_also_shows_asks_for_no_wakeup_again() -> None:
     """The head shows 70 and MXZ's write memory also holds a later 70 with no copy left. Once
-    70's echo wait has ended, the look cannot forget that later entry (the head shows the
-    value), so the wakeup it asks for is the next end still to come, never one already past:
-    a wakeup that could act on nothing must not run again at once, in a loop."""
+    70's echo wait has ended, the look forgets that later entry and keeps the first (review 9
+    finding 2, as the model's Abandon; until fix round 9 the later entry was left), and the
+    wakeup it asks for is the next end still to come, never one already past: a wakeup that
+    could act on nothing must not run again at once, in a loop."""
     memory = HeadWriteMemory.restored(8, [[70.0, 0], [68.0, 1], [70.0, 0]])
     assert memory is not None
     memories = {"temperature": memory}
@@ -1190,7 +1191,26 @@ def test_a_due_value_the_head_also_shows_asks_for_no_wakeup_again() -> None:
     outstanding = writes_outstanding(memories, "temperature")
     assert outstanding == (68.0, 70.0)
     assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT) == (70.0,)
-    assert writes_expired(memories, "temperature", 70.0) is False
-    assert memory.record() == [[70.0, 0], [68.0, 1], [70.0, 0]]
-    assert guard.next_due(HEAD_A, outstanding, ECHO_TIMEOUT) == 50.0 + ECHO_TIMEOUT
-    assert guard.next_due(HEAD_A, outstanding, 50.0 + ECHO_TIMEOUT) is None
+    assert writes_expired(memories, "temperature", 70.0) is True
+    assert memory.record() == [[70.0, 0], [68.0, 1]]
+    # Asked with what was outstanding before the look, or with what is left: the same answer.
+    left = writes_outstanding(memories, "temperature")
+    assert left == (68.0,)
+    for values in (outstanding, left):
+        assert guard.next_due(HEAD_A, values, ECHO_TIMEOUT) == 50.0 + ECHO_TIMEOUT
+        assert guard.next_due(HEAD_A, values, 50.0 + ECHO_TIMEOUT) is None
+
+
+def test_a_value_can_land_until_its_echo_wait_ends_and_only_on_a_watched_head() -> None:
+    """SM-11 path (ii): a report does not pass a write of a value that can still land
+    (``ParkedSetpointGuard.landing``), ECHO_TIMEOUT after MXZ last sent it, or after the start
+    for one sent before it; never on a head the guard does not watch."""
+    guard = ParkedSetpointGuard(100.0)
+    guard.wrote(HEAD_A, 70.0, 110.0)
+    assert guard.landing(HEAD_A, 70.0, 111.0) is False
+    guard.watch(HEAD_A)
+    assert guard.landing(HEAD_A, 70.0, 110.0 + ECHO_TIMEOUT - 1) is True
+    assert guard.landing(HEAD_A, 70.0, 110.0 + ECHO_TIMEOUT) is False
+    # A value from before the start.
+    assert guard.landing(HEAD_A, 72.0, 100.0 + ECHO_TIMEOUT - 1) is True
+    assert guard.landing(HEAD_A, 72.0, 100.0 + ECHO_TIMEOUT) is False

@@ -51,19 +51,17 @@ COVERS = {
     "NeverAdopts": "ci-adopt",
     "NeverLatePreStartWrite": "ci-adopt-restart",
     "NeverForgets": "ci-adopt-giveup",
+    "NeverPressesUnqueued": "ci-adopt-giveup",
+    "NeverPressesARefusedValue": "ci-adopt-giveup",
 }
 
 # An open finding's rule, which must keep breaking until the finding is fixed and the
-# rule moves into its config's INVARIANTS (docs/formal/PARKED-FINDINGS.md).
+# rule moves into its config's INVARIANTS (docs/formal/PARKED-FINDINGS.md). None is open.
 # SM-10's QueuedWriteNeverAdopted was here until Nov 17, 2026. Its paths (b) and (c) are now
 # an accepted known cost, so it is checked neither way; QueuedWriteKept is the checked rule.
-# SM-11 (Nov 29, 2026), found when the model gained refused calls and given-up writes. Path (i),
-# a copy taken back while its write could still land, is closed since fix round 8 and checked
-# as QueuedWriteKept itself (mutants A11 and A12 break it). Path (ii) is SM-10 (b) for a write
-# the head no longer has queued, inside its echo wait: QueuedWriteKept without its one excuse.
-FINDINGS: dict[str, str] = {
-    "QueuedWriteKeptOnAPressOfAnUnqueuedWrite": "ci-adopt-giveup",
-}
+# SM-11's path (ii), QueuedWriteKeptOnAPressOfAnUnqueuedWrite, was here from Nov 29, 2026 until
+# fix round 9 of the parked-setpoint lane, which fixed it; it is checked in ci-adopt-giveup.
+FINDINGS: dict[str, str] = {}
 
 # id: (what breaks, exact text once in the spec, its replacement, config, rule that must break).
 MUTANTS = {
@@ -122,8 +120,8 @@ MUTANTS = {
            "/\\ decided' = (left' = {})", "ci-apply", "HeadsFollowMode"),
     "A1": ("a setpoint write isn't remembered", "m1 == Wrote(m0, target, spShown)", "m1 == m0",
            "ci-adopt", "OwnWriteNeverAdopted"),
-    "A2": ("a hold doesn't stop the write", "/\\ ~holding /\\ spShown # target /\\ Len(spQueue) < QueueMax",
-           "/\\ spShown # target /\\ Len(spQueue) < QueueMax", "ci-adopt", "HoldBlocksWrite"),
+    "A2": ("a hold doesn't stop the write", "/\\ ~holding /\\ (spShown # target \\/",
+           "/\\ (spShown # target \\/", "ci-adopt", "HoldBlocksWrite"),
     "A3": ("a start loses the memory", "/\\ spMem' = spMem\n", "/\\ spMem' = <<>>\n",
            "ci-adopt", "StartWriteNeverAdopted"),
     "A6": ("a process start loses the memory, as before the store kept it", "/\\ spMem' = spMem\n",
@@ -148,6 +146,10 @@ MUTANTS = {
             "        m2 == m1\n",
             "        m2 == IF outcome = \"taken\" THEN m1 ELSE Refused(m1, target)\n",
             "ci-adopt-giveup", "QueuedWriteKept"),
+    "A13": ("a forgotten value keeps its later entries while the head shows it, as at 49bd1a8",
+            "Abandon(mem, vs) == IF Len(mem) = 0 THEN mem ELSE <<mem[1]>> \\o SelectSeq(Tail(mem), LAMBDA e : e.v \\notin vs)",
+            "Abandon(mem, vs) == IF Len(mem) = 0 THEN mem ELSE <<mem[1]>> \\o SelectSeq(Tail(mem), LAMBDA e : e.v \\notin vs \\/ e.v = mem[1].v)",
+            "ci-adopt-giveup", "LookForgetsEveryDueValue"),
     "A12": ("a parked write the guard stops waiting for is handed back at once, as in fix round 7",
             "    /\\ WithGiveUp /\\ WithAdopt /\\ (~spLooked \\/ Gone(spMem) # {})\n    /\\ spMem' = Look(spMem) /\\ spQueue'",
             "    /\\ WithGiveUp /\\ WithAdopt\n    /\\ \\E v \\in Setpoints \\cup {0} : spMem' = IF v = 0 THEN Look(spMem) ELSE Refused(Look(spMem), v)\n    /\\ spQueue'",
