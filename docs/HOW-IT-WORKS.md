@@ -169,18 +169,27 @@ neither to decide anything. Automations can use them; see
   the next compute after MXZ parks it.
   Other presses MXZ does not adopt are replaced too, once MXZ parks the head `off` again:
   with Accept changes made at the head off, any setpoint someone ran the head at; with it
-  on, a press turned back off within 5 seconds, or one made in `fan_only` or `auto`. So is
-  a setpoint the head comes back with after it was unavailable. The head is sent the target
-  once. One value is not replaced: the setpoint the head showed just before MXZ's last
-  parked write. MXZ cannot tell a head back at that value after a run or a dropout from one
-  that went back to it by itself, so it sends that head the target again only once the
-  target changes, MXZ runs the head, or one of those states comes and goes.
-  If a head refuses the parked setpoint, turns on within 15 seconds of it at the setpoint MXZ
-  sent or the one it showed just before, still doesn't show it a minute later, or shows it
-  and then, still off, goes back to the setpoint it had, MXZ logs one warning and sends that
-  head no more parked setpoints until the integration next starts (a reload or a Home
-  Assistant restart). A head turned on at any other setpoint within those 15 seconds was set
-  by a person, and its press is handled as any other.
+  on, a press turned back off within 5 seconds, or one made in `fan_only` or `auto`, or in
+  `dry` in a room without Allow Dry. So is a setpoint the head comes back with after it was
+  unavailable. Each time, the head is sent the target once.
+  MXZ logs one warning and sends a head no more parked setpoints until the integration next
+  starts (a reload or a Home Assistant restart) if the head refuses a parked setpoint, still
+  doesn't show it a minute later, or turns on within 15 seconds of one it has not shown yet,
+  at that setpoint or at the one it had before (or with no setpoint shown). Two other things
+  may be the head reacting to a parked setpoint or may be a person, and MXZ cannot tell
+  which: the head turning on within 15 seconds of a parked setpoint it has shown, at that
+  setpoint or at the one it had before; and the head off at the setpoint it had before MXZ's
+  last parked write, after someone ran it, after it was unavailable, or after it went back to
+  it while still off. The first time either happens in
+  a run, MXZ takes it as a person's: the turn-on is handled as any press (with Accept changes
+  made at the head on, a new setpoint in it is adopted), and a head back at its old setpoint
+  is sent the target once more. A turn-on taken that way that leaves the head parked at its
+  old setpoint counts once, not twice. The second time, MXZ logs one warning and sends that
+  head no more parked setpoints until the next start; a turn-on that second time is put back
+  off, and nothing in it is adopted. A turn-on within those 15 seconds at any other setpoint
+  is a person's and never counts, and neither does a run or a dropout while the room wants no
+  setpoint of the head (eco, a standby hold, a door/window pause, a disabled room,
+  Coordinator enable off, a disabled hands-off room, or Dry held at the head).
 
 ## More scenarios
 
