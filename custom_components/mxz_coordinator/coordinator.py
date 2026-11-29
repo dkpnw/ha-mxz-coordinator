@@ -2806,12 +2806,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
         It tracks the head's inputs (its fan echo, MXZ's write memory, its sight), its
         startup seed, a floor run or a paused room a person takes back, and the band, off and
-        adopt holds, then asks for the compute the report needs. A head a parked setpoint woke
-        (``HeadDrivers.observe_parked``) asks for one as well, which parks it again.
+        adopt holds, then asks for the compute the report needs. A report of a head a parked
+        setpoint woke (``HeadDrivers.observe_parked``, read first) is MXZ's doing, not a
+        person's change: nothing in it is adopted, and it asks for a compute, which parks the
+        head again.
         """
         entity_id: str = event.data["entity_id"]
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
+        woke = self.heads.observe_parked(entity_id, new_state, self.clock())
         zone = self._zone_of(entity_id)
         sight = self._sight.get(entity_id)
         mode = new_state.state if new_state else None
@@ -2825,7 +2828,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             attributes=new_state.attributes if new_state else {},
             old_mode=old_state.state if old_state else None,
             old_attributes=old_state.attributes if old_state else {},
-            accept=self.accept_head_changes,
+            accept=self.accept_head_changes and not woke,
             cloud=cloud is not None,
             sight=sight is not None,
             released_by_action=zone is not None and zone.vote_basis == VOTE_BASIS_ACTION
@@ -2890,7 +2893,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     self._perform_head_report(entity_id, step)
                 case Refresh():
                     self.ask(step)
-        if self.heads.observe_parked(entity_id, new_state, self.clock()):
+        if woke:
             self.ask(Refresh.REQUEST)
 
     @callback

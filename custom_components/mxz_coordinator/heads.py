@@ -99,7 +99,8 @@ class HeadsHost(ControllerHost, Protocol):
     eco (for the fan's hand-back), the delivery queue and the fan hold. Called:
     the publication of the plan's rows, the floor's record of an accepted
     command, the coil-dry dwell's note of what a head is being sent
-    (``planner.delivery_steps`` says what it counts), and the arming of a wakeup.
+    (``planner.delivery_steps`` says what it counts), the arming of a wakeup, and
+    MXZ's write memory taking back the copies of parked setpoints a head never showed.
     """
 
     temp_unit: str
@@ -119,6 +120,7 @@ class HeadsHost(ControllerHost, Protocol):
     def publish_delivery(self) -> None: ...
     def note_head_act(self, climate_id: str, steps: DeliverySteps, act: str, at: float) -> None: ...
     def perform_arm(self, arm: Arm | CancelAll) -> None: ...
+    def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None: ...
 
 
 class HeadGrid:
@@ -243,19 +245,14 @@ def _steps(host: HeadsHost, act: str, engage: str | None, state: State | None) -
     )
 
 
-def _room_edge(act: str, low: float, high: float, parked_target: float | None) -> float | None:
-    """The one setpoint the room wants of a single-setpoint head for this command, or None.
+def _wants_setpoint(act: str, parked_target: float | None) -> bool:
+    """Whether the room wants a setpoint of a single-setpoint head for this command.
 
-    Heat's low edge, cool's high edge (the setpoint ``grid.local_calls`` sends), and a parked
-    head's ``parked_target``, which is the same edge in the shared mode. None for any other
-    off (eco, a standby hold, a door/window pause, a disabled room) and for fan_only, where
-    the room wants no setpoint of the head.
+    Heat and cool (the setpoint ``grid.local_calls`` sends), and a parked head that has a
+    ``parked_target``. Not any other off (eco, a standby hold, a door/window pause, a disabled
+    room) nor fan_only.
     """
-    if act == MODE_HEAT:
-        return low
-    if act == MODE_COOL:
-        return high
-    return parked_target
+    return act in (MODE_HEAT, MODE_COOL) or parked_target is not None
 
 
 class LocalDriver:
@@ -284,10 +281,9 @@ class LocalDriver:
         After the mode and setpoints of an off, the parked target, if the head
         showed off as the delivery started (``_async_park_setpoint``); a park from
         heat or cool waits for the next delivery, which finds the head off. Each
-        delivery tells the guard the setpoint the room wants of the head
-        (``_room_edge``, None for none), also when nothing is sent, so a target that
-        moves, while the head is parked or running, and comes back is sent again, and
-        so is one the room wanted no setpoint for in between.
+        delivery tells the guard whether the room wants a setpoint of the head
+        (``_wants_setpoint``), also when nothing is sent: while it wants none, a run at
+        the head is its person's (``ParkedSetpointGuard.wants``).
         """
         host = self._host
         climate_id = self.climate_id
@@ -303,9 +299,7 @@ class LocalDriver:
             elif step == "setpoints":
                 await self._async_apply(act, low, high)
                 host.floor.accepted(climate_id, delivery)
-                self._parked.target(
-                    climate_id, _room_edge(act, low, high, parked_target), self._grid.read(climate_id),
-                )
+                self._parked.wants(climate_id, _wants_setpoint(act, parked_target))
                 if (
                     act == MODE_OFF and parked_target is not None
                     and start is not None and start.state == MODE_OFF
@@ -366,6 +360,9 @@ class LocalDriver:
         shown = as_float(state.attributes.get("temperature"))
         verdict = self._parked.allow(climate_id, value, shown, grid, host.clock())
         if verdict == "ignored":
+            # Never shown: the copies its write memory counted will not show either.
+            for unshown in self._parked.unshown(climate_id):
+                host.take_back_head_write(climate_id, {"temperature": unshown})
             _LOGGER.warning(
                 "MXZ: %s never showed the setpoint MXZ sent it while parked off; "
                 "MXZ sends it no more parked setpoints until the next start",
@@ -373,8 +370,9 @@ class LocalDriver:
             )
         elif verdict == "dropped":
             _LOGGER.warning(
-                "MXZ: %s showed the setpoint MXZ sent it while parked off, then went back "
-                "to %s; MXZ sends it no more parked setpoints until the next start",
+                "MXZ: %s went back to %s, the setpoint it had before MXZ sent it one while "
+                "parked off, for the second time this run; MXZ sends it no more parked "
+                "setpoints until the next start",
                 climate_id, state.attributes.get("temperature"),
             )
         if verdict != "send":
@@ -795,11 +793,12 @@ class HeadDrivers:
         For the Coordinator switch off, a disabled hands-off room's head (``landed``,
         ``handback``) and a person's Dry held (``dry``), the room wants no setpoint of the
         head, as it wants none of a head it parks for eco, a standby hold or a pause: the
-        guard is told (``ParkedSetpointGuard.target``), so a press at the head in that time,
-        which is not adopted, is replaced with the target at the next park. Nothing is sent.
+        guard is told (``ParkedSetpointGuard.wants``), so a person's run at the head in that
+        time puts nothing in doubt, and a press it leaves there, which is not adopted, is
+        replaced with the target at the next park. Nothing is sent.
         """
         if why in _UNDELIVERED_NO_SETPOINT:
-            self._parked.target(climate_id, None, self.grid.read(climate_id))
+            self._parked.wants(climate_id, False)
 
     def note_write(self, climate_id: str, payload: Mapping[str, Any]) -> None:
         """MXZ is sending a head a call with ``payload``, from any path.
