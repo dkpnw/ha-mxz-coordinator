@@ -2806,18 +2806,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
         It tracks the head's inputs (its fan echo, MXZ's write memory, its sight), its
         startup seed, a floor run or a paused room a person takes back, and the band, off and
-        adopt holds, then asks for the compute the report needs. A report of a head a parked
-        setpoint woke (``HeadDrivers.observe_parked``, read first) is MXZ's doing, not a
-        person's change: nothing in it is adopted, and it asks for a compute, which parks the
-        head again.
+        adopt holds, then asks for the compute the report needs. A report of a run a parked
+        setpoint woke (``HeadDrivers.observe_parked``, read first, told whether the room holds
+        the report's Dry) is MXZ's doing, not a person's change: nothing in it is adopted, and
+        it asks for a compute, which parks the head again.
         """
         entity_id: str = event.data["entity_id"]
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
-        woke = self.heads.observe_parked(entity_id, new_state, self.clock())
+        mode = new_state.state if new_state else None
+        dry_allowed = self.dry.allowed(entity_id, mode)
+        woke = self.heads.observe_parked(entity_id, new_state, self.clock(), held=dry_allowed)
         zone = self._zone_of(entity_id)
         sight = self._sight.get(entity_id)
-        mode = new_state.state if new_state else None
         active = self.deliveries.current(entity_id)
         stale = self.heads.stale_report(entity_id, mode=mode)
         key = (entity_id, "adopt")
@@ -2841,7 +2842,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             paused=zone is not None and self.openings.paused(zone),
             stale=stale,
             allow_dry=zone is not None and zone.allow_dry,
-            dry_allowed=self.dry.allowed(entity_id, mode),
+            dry_allowed=dry_allowed,
             enabled=self._enable_for(entity_id),
             eco_idle=self.eco_idle,
             inhibited=self.inhibited,

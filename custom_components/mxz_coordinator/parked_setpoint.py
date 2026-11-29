@@ -23,13 +23,20 @@ things are in doubt:
 
 The first time in a run either happens, it is taken as a person's: the turn-on is not a wake,
 and a head back at its old setpoint is sent the target once more. The second time, the head
-is stopped with one warning (and a turn-on is a wake, which MXZ does not adopt and parks
-again). One person's action counts once: a head that a turn-on in doubt took off is not in
-doubt again when it is parked back at that setpoint. While the room wants no setpoint of the
-head (eco, a standby hold, a door/window pause, a disabled room, the Coordinator switch off, a
-disabled hands-off room, a person's Dry held: :meth:`ParkedSetpointGuard.wants`), the head is
-its person's, so a run in that time puts nothing in doubt. Off at any third setpoint, someone
-set it, and it is sent the target once more. A reload or restart starts every head afresh.
+is stopped with one warning (and a turn-on is a wake: no report of that run is adopted, and
+MXZ parks the head again). One person's action counts once: a head that a turn-on in doubt
+took off is not in doubt again when that run ends at that setpoint; a run that ends anywhere
+else leaves nothing excused. While the room wants no setpoint of the head (eco, a standby
+hold, a door/window pause, a disabled room, the Coordinator switch off, a disabled hands-off
+room, a person's Dry held: :meth:`ParkedSetpointGuard.wants`), the head is its person's: a
+run or a setpoint set on it in that time puts nothing in doubt, also inside a wake window. A
+Dry the room holds, picked at the head outside a wake window, is such a run from its first
+report. Off at any third setpoint, someone set it, and it is sent the target once more.
+
+Every write the guard stops waiting for before the head showed it (the head left off, woke,
+was stopped, or MXZ ran it) is handed back once (:meth:`ParkedSetpointGuard.unshown`), so
+MXZ's write memory takes back the copy it counted. A reload or restart starts every head
+afresh.
 """
 
 from __future__ import annotations
@@ -58,26 +65,30 @@ class _Head:
 
     ``pending``: the last value sent, when the oldest write the head has not shown went out,
     and the setpoint the head showed as it went; ``unshown`` every value sent since that
-    oldest one. ``kept``: the last value sent once the head has shown it, or has left off
-    before showing it, and that setpoint from before it. ``seen``: the head has shown the last
-    write while off. ``left``: it has left off since (someone's run or a dropout), and
-    ``excused`` that leaving puts nothing in doubt (a person's run while the room wanted no
-    setpoint of the head, or a turn-on already judged). ``idle``: the room wants no setpoint
-    of the head now. ``wake_until``: the end of the last write's wake window. ``doubted``: one
-    thing in doubt was taken as a person's this run. ``stopped``: no more parked writes this
-    run.
+    oldest one; ``given_up`` the unshown writes no longer waited for, not yet handed back.
+    ``kept``: the last value sent once the head has shown it, or has left off before showing
+    it, and that setpoint from before it. ``seen``: the head has shown the last write while
+    off. ``running``: it is away from off now, not run by MXZ (someone's run or a dropout).
+    ``excused``: the head back at the setpoint from before the last write puts nothing in
+    doubt (it got there in a person's run, or while the room wanted no setpoint of it).
+    ``idle``: the room wants no setpoint of the head now. ``wake_until``: the end of the last
+    write's wake window. ``doubted``: one thing in doubt was taken as a person's this run.
+    ``stopped``: no more parked writes this run. ``waking``: the run a parked write woke is
+    still on (from its stop until the head is off or gone, or MXZ runs it).
     """
 
     stopped: bool = False
     doubted: bool = False
     pending: tuple[float, float, float | None] | None = None
     unshown: tuple[float, ...] = ()
+    given_up: tuple[float, ...] = ()
     kept: tuple[float, float | None] | None = None
     seen: bool = False
-    left: bool = False
+    running: bool = False
     excused: bool = False
     idle: bool = False
     wake_until: float | None = None
+    waking: bool = False
 
     def last(self) -> tuple[float, float | None] | None:
         """The last value sent and the setpoint from before it, or None."""
@@ -94,20 +105,43 @@ class _Head:
             self.kept = (written, before)
             self.seen = True
 
+    def give_up(self) -> None:
+        """The writes the head has not shown are no longer waited for: they are handed back."""
+        self.given_up = (*self.given_up, *self.unshown)
+        self.unshown = ()
+
     def leave(self, *, excused: bool) -> None:
         """The head left off, not run by MXZ: the last write is no longer waited for, and the
         setpoint the head shows once it is off again is judged (:meth:`ParkedSetpointGuard.allow`).
-        ``excused``: this leaving puts nothing in doubt; a later report of the same run keeps
-        an earlier excuse."""
+        ``excused``: this run puts nothing in doubt; a later report of the same run keeps an
+        earlier excuse, and a new run starts with none."""
         if self.pending is not None:
             written, _since, before = self.pending
             self.pending = None
-            self.unshown = ()
+            self.give_up()
             self.kept = (written, before)
         if self.kept is None:
             return
-        self.excused = excused or (self.left and self.excused)
-        self.left = True
+        self.excused = excused or (self.running and self.excused)
+        self.running = True
+
+    def off_at(self, shown: float | None, grid: Grid) -> None:
+        """Off again, showing ``shown``: a run has ended. An excuse covers the head at the
+        setpoint from before the last write, where the run left it. A run that ends anywhere
+        else leaves nothing to excuse, unless the room wants no setpoint of the head now: what
+        a person does with it in that time, up to MXZ's next look (:meth:`settle`), is one use
+        of it."""
+        self.running = False
+        if self.pending is not None or self.kept is None or self.idle:
+            return
+        before = self.kept[1]
+        if before is None or not grid.already_at(shown, before):
+            self.excused = False
+
+    def settle(self) -> None:
+        """MXZ parks the head with a setpoint wanted and finds it at the target: whatever it
+        did before is behind it, so no excuse is left for later."""
+        self.excused = False
 
     def turned_on(self, shown: float | None, grid: Grid) -> TurnOn:
         """How a turn-on showing ``shown`` inside the wake window reads (module docstring)."""
@@ -121,13 +155,11 @@ class _Head:
             return "person"
         return "doubt" if self.seen else "woke"
 
-    def stop(self, *, keep_unshown: bool = False) -> None:
-        """No more parked writes. ``keep_unshown``: the head ignored them, and the writes it
-        never showed are kept for :meth:`ParkedSetpointGuard.unshown`."""
+    def stop(self) -> None:
+        """No more parked writes; the writes the head never showed are given up."""
         self.stopped = True
         self.pending = self.kept = self.wake_until = None
-        if not keep_unshown:
-            self.unshown = ()
+        self.give_up()
 
 
 class ParkedSetpointGuard:
@@ -160,18 +192,19 @@ class ParkedSetpointGuard:
             if grid.already_at(shown, written):
                 head.take()
             elif clock - since >= ECHO_TIMEOUT:
-                head.stop(keep_unshown=True)
+                head.stop()
                 return "ignored"
             elif written == desired:
                 return "hold"
             else:
                 return "send"
         if grid.already_at(shown, desired):
+            head.settle()
             return "hold"
         if head.kept is not None:
             _written, before = head.kept
             back = before is not None and grid.already_at(shown, before)
-            if back and not (head.left and head.excused):
+            if back and not head.excused:
                 if head.doubted:
                     head.stop()
                     return "dropped"
@@ -196,32 +229,55 @@ class ParkedSetpointGuard:
         head.pending = (value, since, before)
         head.unshown = (*head.unshown, value)
         head.kept = None
-        head.seen = head.left = head.excused = False
+        head.seen = head.running = head.excused = False
         head.wake_until = clock + WAKE_WINDOW
 
-    def unshown(self, climate_id: str) -> tuple[float, ...]:
-        """The writes an ignoring head never showed, once (for its write memory to take back)."""
+    def settled(self, climate_id: str) -> None:
+        """MXZ parked the head off with a setpoint wanted and it needs no write: it shows the
+        target (``_Head.settle``)."""
         head = self._heads.get(climate_id)
-        if head is None or not head.stopped:
+        if head is not None:
+            head.settle()
+
+    def unshown(self, climate_id: str) -> tuple[float, ...]:
+        """The writes given up before the head showed them, each once, for its write memory to
+        take back the copy it counted: the head left off, woke or was stopped, or MXZ ran it.
+        Never a write still waited for, nor one the head refused (:meth:`stop`)."""
+        head = self._heads.get(climate_id)
+        if head is None:
             return ()
-        values, head.unshown = head.unshown, ()
+        values, head.given_up = head.given_up, ()
         return values
+
+    def waking(self, climate_id: str) -> bool:
+        """Whether the head is in a run a parked write woke (:meth:`observe` said so), until it
+        is off or gone again or MXZ runs it: no report of that run is a person's."""
+        head = self._heads.get(climate_id)
+        return head is not None and head.waking
 
     def observe(
         self, climate_id: str, mode: str | None, shown: float | None, grid: Grid, clock: float,
+        *, held: bool = False,
     ) -> bool:
         """A head's report: ``mode`` and its setpoint ``shown``. True when it woke from a write.
 
-        Off and showing the last write for the first time: taken. Unavailable, unknown or
-        gone: the head left off. Any other mode inside the last write's wake window, with no
-        command of MXZ's since (:meth:`active`), reads as ``_Head.turned_on`` says: a wake
-        stops the head, and so does a second thing in doubt this run; the first is a person's
-        run, as a third setpoint is. Outside the window, the head left off. A run or dropout
-        while the room wants no setpoint of the head (:meth:`wants`) puts nothing in doubt.
-        True only for the report that stops it.
+        Off and showing the last write for the first time: taken; off at all, a run has ended
+        (``_Head.off_at``). Unavailable, unknown or gone: the head left off. Any other mode
+        while the room wants no setpoint of the head (:meth:`wants`) is its person's run, and
+        puts nothing in doubt. Otherwise, inside the last write's wake window, with no command
+        of MXZ's since (:meth:`active`), it reads as ``_Head.turned_on`` says: a wake stops the
+        head, and so does a second thing in doubt this run; the first is a person's run, as a
+        third setpoint is. Outside the window, the head left off; ``held``: the report is of a
+        mode its room holds as its person's (a Dry the room allows), so that run puts nothing
+        in doubt either. True only for the report that stops the head; :meth:`waking` says
+        whether a later report is of the same run.
         """
         head = self._heads.get(climate_id)
-        if head is None or head.stopped:
+        if head is None:
+            return False
+        if head.stopped:
+            if mode is None or mode in UNAVAILABLE_STATES or mode == MODE_OFF:
+                head.waking = False
             return False
         if mode is None or mode in UNAVAILABLE_STATES:
             head.leave(excused=head.idle)
@@ -230,19 +286,24 @@ class ParkedSetpointGuard:
             last = head.last()
             if last is not None and grid.already_at(shown, last[0]):
                 head.take()
+            head.off_at(shown, grid)
             return False
-        if head.wake_until is not None and clock <= head.wake_until:
-            head.wake_until = None
+        window = head.wake_until is not None and clock <= head.wake_until
+        head.wake_until = None
+        if head.idle:
+            head.leave(excused=True)
+            return False
+        if window:
             reading = head.turned_on(shown, grid)
             if reading == "woke" or (reading == "doubt" and head.doubted):
                 head.stop()
+                head.waking = True
                 return True
             if reading == "doubt":
                 head.doubted = True
             head.leave(excused=True)
             return False
-        head.wake_until = None
-        head.leave(excused=head.idle)
+        head.leave(excused=held)
         return False
 
     def active(self, climate_id: str) -> None:
@@ -250,14 +311,17 @@ class ParkedSetpointGuard:
         follows is MXZ's, not a wake, and the last write is behind it."""
         head = self._heads.get(climate_id)
         if head is not None:
+            head.give_up()
             head.pending = head.kept = head.wake_until = None
-            head.unshown = ()
-            head.seen = head.left = head.excused = False
+            head.seen = head.running = head.excused = head.waking = False
 
     def stop(self, climate_id: str) -> bool:
-        """No more parked writes to this head this run. True the first time, to be said once."""
+        """The head refused the last write: no more parked writes to it this run. The refused
+        write's copy is its call's to take back, so only the writes before it that the head
+        never showed are given up (:meth:`unshown`). True the first time, to be said once."""
         head = self._head(climate_id)
         if head.stopped:
             return False
+        head.unshown = head.unshown[:-1]
         head.stop()
         return True
