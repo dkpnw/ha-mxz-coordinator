@@ -2595,3 +2595,117 @@ async def test_a_press_at_the_value_a_head_woke_before_showing_is_adopted(
     assert house.shows()[0] == "off"
     await _press_at_the_given_up_value(house)
     assert (house.row()["target"], house.row()["target_source"]) == (70, "head")
+
+
+# ---------------------------------------------------------------------------
+# Review fix 7 (review 6, finding 1a): a setpoint MXZ gave up on is forgotten once a late report
+# of it can no longer come, ECHO_TIMEOUT after the guard first finds it given up, on a head MXZ
+# parks with a setpoint; a reload starts that window again at the first park after it
+# ---------------------------------------------------------------------------
+
+
+async def test_a_press_at_a_refused_value_after_a_reload_inside_its_late_window_is_adopted(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The head refuses its parked write of 70 and is stopped with one warning. Ten seconds
+    later the entry reloads, so the late window starts again at the first park after it. An
+    hour later a press at 70 is a person's: adopted."""
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert len(_notes(caplog)) == 1
+    await house.later(10)
+    await house.reload()
+    await _press_at_the_given_up_value(house)
+    assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
+        house.coord._head_writes_record().get(house.head.entity_id)
+    )
+
+
+async def test_a_press_at_a_refused_value_inside_its_late_window_still_reads_as_mxzs(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The bound. A refused call can still have landed, and its report comes late. 30 s after
+    the refusal, with the schedule at 68, the head turns on at 21.0 °C (70): that may be the
+    refused write showing, so it reads as MXZ's and is not adopted. A minute after the
+    refusal it would be a person's (the tests above)."""
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert len(_notes(caplog)) == 1
+    await house.later(20)
+    await house.target(68.0, temp=68.0)
+    head.person(mode="heat", setpoint=21.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"]) == (68, "home_assistant")
+
+
+class RefusesRunsHead(ParkedHead):
+    """A parked head that refuses any setpoint MXZ sends while running it (with a mode, or
+    while not off), and takes a bare setpoint while off as the hardware does. ``refused`` is
+    each refused setpoint, in the head's own unit."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.refused: list[float] = []
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if kwargs.get("hvac_mode") is not None or self._attr_hvac_mode != HVACMode.OFF:
+            self.received.append(("set_temperature", dict(kwargs)))
+            self.refused.append(kwargs["temperature"])
+            raise HomeAssistantError("invented refusal: no setpoint while running")
+        await super().async_set_temperature(**kwargs)
+
+
+async def _refused_run_then_parked(house: House) -> None:
+    """The room calls for heat at a target of 72, and the head refuses each setpoint MXZ sends
+    it to run. The target goes back to 70 before the room warms, so no parked setpoint is ever
+    72. The room reaches 70 and MXZ parks the head. Two minutes later a person turns the head
+    on at 22.0 °C (72, the refused runs' value)."""
+    head = house.head
+    await house.target(72.0, temp=COLD)
+    # In the head's own unit: 72 °F is 22.2 °C.
+    assert any(math.isclose(value, 22.222, abs_tol=0.01) for value in head.refused), head.refused
+    await house.target(TARGET)
+    await set_room(house.hass, SENSORS[0], TARGET)
+    await house.recompute()
+    for _ in range(2):
+        await house.later(60)
+        await house.recompute()
+    assert house.shows()[0] == "off"
+    assert not any(math.isclose(data["temperature"], 72.0) for data in house.parked_writes())
+    head.person(mode="heat", setpoint=22.0)
+    await house.hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+
+
+async def test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Not only parked writes: on an ESPHome head MXZ parks with a setpoint, every setpoint it
+    gave up on, a refused run's included, is forgotten once its late window ends, so the
+    person's turn-on at 72 two minutes after the park is adopted. (MXZ's write memory took
+    back each refused copy and kept the value, so before this the turn-on read as MXZ's.)"""
+    house = await _house(hass, freezer, head=RefusesRunsHead("a"))
+    await _refused_run_then_parked(house)
+    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+        house.coord._head_writes_record().get(house.head.entity_id)
+    )
+
+
+async def test_a_refused_setpoint_on_a_head_mxz_does_not_park_with_one_stays_remembered(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A head off ESPHome is never sent a parked setpoint, so it keeps the rule MXZ has always
+    had: a refused setpoint stays remembered until a later write of MXZ's shows, and the
+    person's turn-on at 72 reads as MXZ's own."""
+    house = await _house(hass, freezer, head=RefusesRunsHead("a"), platform="invented_local")
+    await _refused_run_then_parked(house)
+    assert house.parked_writes() == []
+    assert (house.row()["target"], house.row()["target_source"]) == (TARGET, "home_assistant"), (
+        house.coord._head_writes_record().get(house.head.entity_id)
+    )

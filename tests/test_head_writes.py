@@ -18,7 +18,9 @@ from custom_components.mxz_coordinator.head_writes import (
     remember_writes,
     same_as,
     write_is_own,
+    writes_abandoned,
     writes_caught_up,
+    writes_given_up,
     writes_pressed,
     writes_refused,
 )
@@ -130,3 +132,112 @@ def test_own_reads_the_fields_memory_on_its_grid() -> None:
     assert write_is_own(memories, "target_temp_low", 64.6, CN105)
     assert not write_is_own(memories, "target_temp_low", 64.6, PLAIN)
     assert not write_is_own(memories, "target_temp_high", 70.0, CN105)
+
+
+# ---------------------------------------------------------------------------
+# Writes MXZ gave up on (Discussion #166 Ask 2, review 6 finding 1a): a value whose every copy
+# was taken back, a refused call's or a parked write the head never showed, is given up, and
+# once nothing of it can still show it is forgotten, so a person's press of it is a press.
+# ---------------------------------------------------------------------------
+
+
+def _refused_after(memory: HeadWriteMemory, value: float, shown: float) -> None:
+    """MXZ writes ``value`` while the head shows ``shown``, and takes the copy back."""
+    assert memory.wrote(value, shown)
+    memory.refused(value)
+
+
+def test_a_value_every_copy_of_which_was_taken_back_is_given_up() -> None:
+    memory = HeadWriteMemory(8)
+    _refused_after(memory, 70.0, 74.0)
+    assert memory.record() == [[74.0, 0], [70.0, 0]]
+    assert memory.given_up() == (70.0,)
+    # A later write still waited for is not given up, and 70 still is.
+    memory.wrote(68.0, 74.0)
+    assert memory.given_up() == (70.0,)
+    # Written again, 70 counts a copy: it is no longer given up.
+    memory.wrote(70.0, 74.0)
+    assert memory.record() == [[74.0, 0], [70.0, 0], [68.0, 1], [70.0, 1]]
+    assert memory.given_up() == ()
+
+
+def test_what_the_head_last_showed_is_never_given_up() -> None:
+    memory = HeadWriteMemory(8)
+    memory.wrote(70.0, 74.0)
+    memory.caught_up(70.0)
+    assert memory.record() == [[70.0, 0]]
+    assert memory.given_up() == ()
+    # The first entry stays given-up-proof even with a copy-less write of it behind another.
+    memory.wrote(68.0, 70.0)
+    _refused_after(memory, 70.0, 70.0)
+    assert memory.record() == [[70.0, 0], [68.0, 1], [70.0, 0]]
+    assert memory.given_up() == ()
+    assert HeadWriteMemory(8).given_up() == ()
+
+
+def test_each_value_given_up_is_listed_once_oldest_first() -> None:
+    memory = HeadWriteMemory(8)
+    _refused_after(memory, 70.0, 74.0)
+    _refused_after(memory, 71.0, 74.0)
+    _refused_after(memory, 70.0, 74.0)
+    assert memory.record() == [[74.0, 0], [70.0, 0], [71.0, 0], [70.0, 0]]
+    assert memory.given_up() == (70.0, 71.0)
+
+
+def test_a_value_given_up_is_forgotten_and_the_rest_keep_their_order() -> None:
+    memory = HeadWriteMemory(8)
+    _refused_after(memory, 70.0, 74.0)
+    memory.wrote(68.0, 74.0)
+    _refused_after(memory, 70.0, 74.0)
+    assert memory.abandoned(70.0) is True
+    assert memory.record() == [[74.0, 0], [68.0, 1]]
+    assert not memory.own(70.0)
+    assert memory.own(68.0) and memory.own(74.0)
+    # Forgotten once; a second call has nothing to forget.
+    assert memory.abandoned(70.0) is False
+    # The memory a store keeps is what is left, and reads back the same.
+    restored = HeadWriteMemory.restored(8, memory.record())
+    assert restored is not None and restored.record() == [[74.0, 0], [68.0, 1]]
+
+
+def test_only_a_value_given_up_is_forgotten() -> None:
+    memory = HeadWriteMemory(8)
+    memory.wrote(70.0, 74.0)
+    # A write still waited for, what the head last showed, and a value never written stay.
+    for value in (70.0, 74.0, 66.0):
+        assert memory.abandoned(value) is False
+    assert memory.record() == [[74.0, 0], [70.0, 1]]
+    # A value with a copy-less entry and a copy in another stays too.
+    _refused_after(memory, 68.0, 74.0)
+    memory.wrote(70.0, 74.0)
+    memory.refused(70.0)
+    assert memory.record() == [[74.0, 0], [70.0, 1], [68.0, 0], [70.0, 0]]
+    assert memory.abandoned(70.0) is False
+    assert memory.record() == [[74.0, 0], [70.0, 1], [68.0, 0], [70.0, 0]]
+
+
+def test_a_report_after_a_value_is_forgotten_passes_what_is_left() -> None:
+    memory = HeadWriteMemory(8)
+    _refused_after(memory, 70.0, 74.0)
+    memory.wrote(68.0, 74.0)
+    memory.abandoned(70.0)
+    memory.caught_up(68.0)
+    assert memory.record() == [[68.0, 0]]
+
+
+def test_the_fields_given_up_values_are_its_own() -> None:
+    memories: dict[str, HeadWriteMemory] = {}
+    counted = remember_writes(
+        memories, {"hvac_mode": "heat", "temperature": 70.0}, mode="off",
+        attributes={"temperature": 74.0}, grid=PLAIN, size=4,
+    )
+    writes_refused(memories, counted)
+    assert writes_given_up(memories, "temperature") == (70.0,)
+    assert writes_given_up(memories, HEAD_WRITE_MODE) == ("heat",)
+    assert writes_given_up(memories, "target_temp_low") == ()
+    assert writes_abandoned(memories, "temperature", 70.0) is True
+    assert memories["temperature"].record() == [[74.0, 0]]
+    # The mode's memory is its own: forgetting a setpoint leaves it as it was.
+    assert memories[HEAD_WRITE_MODE].record() == [["off", 0], ["heat", 0]]
+    assert writes_abandoned(memories, "temperature", 70.0) is False
+    assert writes_abandoned(memories, "target_temp_low", 70.0) is False

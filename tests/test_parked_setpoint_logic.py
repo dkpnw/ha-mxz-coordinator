@@ -1031,3 +1031,77 @@ def test_a_new_run_starts_with_no_excuse() -> None:
     same.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 25.0)
     same.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 30.0)
     assert same.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "send"
+
+
+# ---------------------------------------------------------------------------
+# Review fix 7 (review 6, finding 1a): a setpoint MXZ gave up on is forgotten once its late
+# window has ended, ECHO_TIMEOUT after the first look that found it given up
+# ---------------------------------------------------------------------------
+
+
+def test_a_given_up_value_is_forgotten_once_its_late_window_ends() -> None:
+    guard = ParkedSetpointGuard()
+    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
+    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT - 1, park=False) == ()
+    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT, park=False) == (70.0,)
+    # Each value once.
+    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT + 1, park=False) == ()
+
+
+def test_only_a_head_mxz_parks_has_a_late_window() -> None:
+    """A head MXZ never looked at for a parked setpoint this run (a cloud or generic head,
+    one off ESPHome) keeps every value it gave up on, as MXZ's write memory always has."""
+    guard = ParkedSetpointGuard()
+    for clock in (0.0, ECHO_TIMEOUT, 10 * ECHO_TIMEOUT):
+        assert guard.late(HEAD_B, (70.0,), clock) == ()
+    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
+    assert guard.late(HEAD_B, (70.0,), 20 * ECHO_TIMEOUT) == ()
+    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
+
+
+def test_each_value_has_its_own_window_from_the_look_that_found_it() -> None:
+    guard = ParkedSetpointGuard()
+    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
+    assert guard.late(HEAD_A, (70.0, 68.0), 30.0) == ()
+    assert guard.late(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT) == (70.0,)
+    assert guard.late(HEAD_A, (68.0,), 30.0 + ECHO_TIMEOUT - 1) == ()
+    assert guard.late(HEAD_A, (68.0,), 30.0 + ECHO_TIMEOUT) == (68.0,)
+
+
+def test_a_value_no_longer_given_up_starts_a_new_window_when_given_up_again() -> None:
+    """Shown or written again, a value is no longer given up and its window ends; given up
+    again, its window runs from that look."""
+    guard = ParkedSetpointGuard()
+    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
+    assert guard.late(HEAD_A, (), 10.0) == ()
+    assert guard.late(HEAD_A, (70.0,), 50.0) == ()
+    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT + 10) == ()
+    assert guard.late(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
+
+
+def test_a_value_written_again_has_no_window_until_it_is_given_up_again() -> None:
+    """MXZ writes 70 again 30 s into its window and the head refuses that call too: the
+    window runs from the look after the refusal, so a late report of the second call is
+    still MXZ's."""
+    guard = ParkedSetpointGuard()
+    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
+    guard.rewritten(HEAD_A, 70.0)
+    assert guard.late(HEAD_A, (70.0,), 30.0, park=True) == ()
+    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT) == ()
+    assert guard.late(HEAD_A, (70.0,), 30.0 + ECHO_TIMEOUT) == (70.0,)
+    # A write of a value with no window, or to a head never looked at, changes nothing.
+    guard.rewritten(HEAD_A, 66.0)
+    guard.rewritten(HEAD_B, 70.0)
+    assert guard.late(HEAD_B, (70.0,), 100 * ECHO_TIMEOUT) == ()
+
+
+def test_a_new_guard_has_no_window_until_its_first_park_look() -> None:
+    """A reload or restart starts the guard afresh: a value given up before it is found at the
+    first park look after it, and its window runs from there."""
+    before = ParkedSetpointGuard()
+    assert before.late(HEAD_A, (70.0,), 0.0, park=True) == ()
+    after = ParkedSetpointGuard()
+    assert after.late(HEAD_A, (70.0,), ECHO_TIMEOUT) == ()
+    assert after.late(HEAD_A, (70.0,), 2 * ECHO_TIMEOUT, park=True) == ()
+    assert after.late(HEAD_A, (70.0,), 3 * ECHO_TIMEOUT - 1) == ()
+    assert after.late(HEAD_A, (70.0,), 3 * ECHO_TIMEOUT) == (70.0,)
