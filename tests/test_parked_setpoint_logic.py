@@ -34,6 +34,11 @@ from custom_components.mxz_coordinator.const import (
     MODE_OFF,
 )
 from custom_components.mxz_coordinator.grid import Call, Grid, parked_setpoint_call
+from custom_components.mxz_coordinator.head_writes import (
+    writes_expired,
+    writes_outstanding,
+)
+from custom_components.mxz_coordinator.logic import HeadWriteMemory
 from custom_components.mxz_coordinator.parked_setpoint import (
     ECHO_TIMEOUT,
     WAKE_WINDOW,
@@ -1162,7 +1167,30 @@ def test_the_next_look_is_the_earliest_of_an_unshown_write_and_a_due_value() -> 
     guard.wrote(HEAD_A, 68.0, 20.0)
     assert guard.next_due(HEAD_A, (70.0, 68.0), 30.0) == ECHO_TIMEOUT
     assert guard.next_due(HEAD_A, (68.0,), 30.0) == 20.0 + ECHO_TIMEOUT
-    # Past due: now.
-    assert guard.next_due(HEAD_A, (70.0,), 100.0) == 100.0
+    # Past due: the look that asks has already acted on it, so it asks for no wakeup for it
+    # (one it could not act on must not wake the head again at once, in a loop).
+    assert guard.next_due(HEAD_A, (70.0,), 100.0) is None
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 70.0) == 20.0 + ECHO_TIMEOUT
     assert guard.expire(HEAD_A, 20.0 + ECHO_TIMEOUT) is True
     assert guard.next_due(HEAD_A, (), 20.0 + ECHO_TIMEOUT) is None
+
+
+def test_a_due_value_the_head_also_shows_asks_for_no_wakeup_again() -> None:
+    """The head shows 70 and MXZ's write memory also holds a later 70 with no copy left. Once
+    70's echo wait has ended, the look cannot forget that later entry (the head shows the
+    value), so the wakeup it asks for is the next end still to come, never one already past:
+    a wakeup that could act on nothing must not run again at once, in a loop."""
+    memory = HeadWriteMemory.restored(8, [[70.0, 0], [68.0, 1], [70.0, 0]])
+    assert memory is not None
+    memories = {"temperature": memory}
+    guard = ParkedSetpointGuard()
+    guard.watch(HEAD_A)
+    guard.wrote(HEAD_A, 70.0, 0.0)
+    guard.wrote(HEAD_A, 68.0, 50.0)
+    outstanding = writes_outstanding(memories, "temperature")
+    assert outstanding == (68.0, 70.0)
+    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT) == (70.0,)
+    assert writes_expired(memories, "temperature", 70.0) is False
+    assert memory.record() == [[70.0, 0], [68.0, 1], [70.0, 0]]
+    assert guard.next_due(HEAD_A, outstanding, ECHO_TIMEOUT) == 50.0 + ECHO_TIMEOUT
+    assert guard.next_due(HEAD_A, outstanding, 50.0 + ECHO_TIMEOUT) is None
