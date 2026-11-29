@@ -1418,9 +1418,18 @@ async def test_a_press_in_fan_only_or_auto_is_replaced_with_the_target(
     await house.recompute()
     await house.later(30)
     await house.recompute()
+    # auto is healed after the band-drift wait, and that heal is logged; it is not a warning
+    # about parked setpoints (the invented head's id has "parked" in it).
+    heals = [note for note in _notes(caplog) if note.startswith("MXZ heal:")]
+    assert len(heals) == (1 if mode == "auto" else 0), heals
+    assert all("band drift, reported auto" in note for note in heals)
+    for entry in list(caplog.records):
+        if entry.getMessage() in heals:
+            caplog.records.remove(entry)
     _resynced_and_quiet(house, caplog)
     await _twenty_quiet_minutes(house)
     assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    assert _notes(caplog) == []
     _honest(house)
 
 
