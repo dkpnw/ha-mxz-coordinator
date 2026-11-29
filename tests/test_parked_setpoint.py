@@ -885,3 +885,63 @@ async def test_a_head_that_turns_on_well_after_each_parked_write_is_not_written_
     assert _notes(caplog) == []
     await house.target(69.0, temp=69.0)
     assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
+
+
+async def _a_wall_run_that_moves_the_target(house: House, pressed: float, adopted: int, reached: float) -> int:
+    """A person turns the synced parked head on at the wall and presses ``pressed`` °C, which
+    becomes the room's target ``adopted``; the room then reaches ``reached`` and MXZ parks the
+    head. Returns how many calls the head had received when the park went out."""
+    await house.later(WAKE_WINDOW + 60)
+    house.head.person(mode="heat", setpoint=pressed)
+    await house.hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"]) == (adopted, "head")
+    assert house.shows()[0] == "heat"
+    await set_room(house.hass, SENSORS[0], reached)
+    await house.recompute()
+    assert house.shows()[0] == "off"
+    return len(house.head.received)
+
+
+@pytest.mark.parametrize(("pressed", "adopted", "reached"), [(22.0, 72, 72.0), (21.5, 71, 71.0)])
+async def test_a_target_back_at_the_last_parked_value_after_a_wall_run_is_sent(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    pressed: float, adopted: int, reached: float,
+) -> None:
+    """Review 2: the target was 70 and the parked head showed it; a person's run at the wall
+    moved it to the setpoint they pressed; once MXZ has parked the head again, a schedule
+    that moves the target back to 70 is sent, as any target change while parked is."""
+    house = await _house(hass, freezer)
+    assert house.parked_writes() == [_bare(TARGET)]
+    parked = await _a_wall_run_that_moves_the_target(house, pressed, adopted, reached)
+    # The head is parked showing the person's setpoint, which is the target: nothing to send.
+    await house.later(30)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.target(TARGET)
+    await house.later(30)
+    await house.recompute()
+    assert house.row()["target"] == TARGET
+    assert house.shows() == ("off", 69.8)
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    # MXZ did not run the head after the park: only the one bare setpoint went to it.
+    assert house.head.received[parked:] == [("set_temperature", _bare(TARGET))]
+    assert _notes(caplog) == []
+    _honest(house)
+
+
+async def test_a_target_moved_back_right_after_the_park_is_sent(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The same, with the schedule moving the target back before any later delivery has found
+    the head off showing the person's setpoint: the park itself carries the moved target."""
+    house = await _house(hass, freezer)
+    parked = await _a_wall_run_that_moves_the_target(house, 22.0, 72, 72.0)
+    await house.target(TARGET)
+    await house.later(30)
+    await house.recompute()
+    assert house.shows() == ("off", 69.8)
+    assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
+    assert house.head.received[parked:] == [("set_temperature", _bare(TARGET))]
+    assert _notes(caplog) == []

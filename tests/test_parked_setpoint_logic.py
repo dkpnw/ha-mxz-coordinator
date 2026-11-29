@@ -414,3 +414,70 @@ def test_a_dropout_after_a_shown_write_does_not_read_as_a_drop() -> None:
     guard.observe(HEAD_A, "unavailable", None, F_GRID, 30.0)
     assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 90.0) == "hold"
     assert guard.stop(HEAD_A) is True
+
+
+# The room's target, told on every parked delivery (review fix 2). A parked spell lasts while
+# the target stays put; a moved target starts a new one, so a later move back to the last
+# value written is written again.
+
+
+def test_a_target_moved_while_the_head_ran_lets_the_last_value_go_again() -> None:
+    """68 was written and shown; a person ran the head at 72, which became the target; MXZ
+    parked it showing 72. A schedule back to 68 is a target change, and is written."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 72.0, F_GRID, 120.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 72.0, F_GRID, 600.0) is False
+    guard.target(HEAD_A, 72.0, F_GRID)
+    assert guard.allow(HEAD_A, 68.0, 72.0, F_GRID, 900.0) == "send"
+
+
+def test_an_unmoved_target_still_holds_the_last_value() -> None:
+    """The late wake: a head that turns on at its old setpoint after the window and is parked
+    again, with the target still 68, is not written 68 again."""
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 120.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 200.0) is False
+    guard.target(HEAD_A, 68.0, F_GRID)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 260.0) == "hold"
+
+
+def test_a_target_compares_on_the_heads_band() -> None:
+    """90 and 95 °F both send 87 to a CN105 (its top whole °F): the target has not moved."""
+    guard = ParkedSetpointGuard()
+    assert guard.allow(HEAD_A, 87.0, 70.0, CN105, 0.0) == "send"
+    guard.sent(HEAD_A, 87.0, 0.0, 70.0)
+    assert guard.observe(HEAD_A, MODE_HEAT, 70.0, CN105, 120.0) is False
+    guard.target(HEAD_A, 95.0, CN105)
+    assert guard.allow(HEAD_A, 87.0, 70.0, CN105, 200.0) == "hold"
+
+
+def test_a_moved_target_keeps_the_wait_for_an_unshown_write() -> None:
+    """A moved target re-opens the value only: an unshown write still holds, and still times
+    out from when it went."""
+    guard = ParkedSetpointGuard()
+    _sent(guard, 68.0, at=0.0)
+    guard.target(HEAD_A, 66.0, F_GRID)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 10.0) == "hold"
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
+
+
+def test_a_moved_target_keeps_a_drop_check_and_a_stop() -> None:
+    guard = ParkedSetpointGuard()
+    _shown(guard)
+    guard.target(HEAD_A, 66.0, F_GRID)
+    # Back at the setpoint from before the write: still a drop.
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 30.0) == "dropped"
+    guard.target(HEAD_A, 64.0, F_GRID)
+    assert guard.allow(HEAD_A, 64.0, 74.5, F_GRID, 60.0) == "hold"
+
+
+def test_a_target_neither_blocks_a_first_write_nor_lifts_a_stop() -> None:
+    guard = ParkedSetpointGuard()
+    guard.target(HEAD_B, 66.0, F_GRID)
+    assert guard.allow(HEAD_B, 66.0, 74.5, F_GRID, 0.0) == "send"
+    assert guard.stop(HEAD_A) is True
+    guard.target(HEAD_A, 66.0, F_GRID)
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 1.0) == "hold"
+    assert guard.stop(HEAD_A) is False
