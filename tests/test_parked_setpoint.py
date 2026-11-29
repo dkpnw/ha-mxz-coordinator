@@ -2640,7 +2640,11 @@ async def test_a_press_at_a_refused_value_inside_its_late_window_still_reads_as_
     house = await _house(hass, freezer, head=head)
     assert len(_notes(caplog)) == 1
     await house.later(20)
-    await house.target(68.0, temp=68.0)
+    # The target moves before the room reads 68, so MXZ never runs the head at 70 itself.
+    await _set_target(hass, house.eid("_primary_target"), 68.0)
+    await set_room(hass, SENSORS[0], 68.0)
+    await house.recompute()
+    assert house.shows() == ("off", 74.3)
     head.person(mode="heat", setpoint=21.0)
     await hass.async_block_till_done()
     await house.later(HELD)
