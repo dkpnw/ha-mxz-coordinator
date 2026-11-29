@@ -2110,3 +2110,34 @@ async def test_a_head_that_turns_on_at_its_old_setpoint_after_each_shown_write_i
     _only_off_bare(house)
     assert _degraded(caplog) == []
     assert _copies(house) == 0
+
+
+async def test_a_head_that_turns_on_at_its_old_setpoint_after_every_write_is_stopped_under_a_flapping_target(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Accept off. The head turns on at 23.5 °C 20 s after every parked write, and the target
+    flips between 72 and 70 every 3 minutes for an hour, so each schedule write goes out over
+    a different setpoint. The head is still stopped, with one warning, and the writes stop
+    growing after the first ten minutes: no write per target change, none per compute."""
+    house = await _house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
+    seen, due, counts = len(house.parked_writes()), None, []
+    for clock in range(10, 3601, 10):
+        await house.later(10)
+        if len(house.parked_writes()) > seen:
+            seen, due = len(house.parked_writes()), clock + 20
+        if due is not None and clock >= due:
+            due = None
+            house.head.person(mode="heat", setpoint=23.5)
+            await hass.async_block_till_done()
+        if clock % 60 == 0:
+            await house.recompute()
+        if clock % 180 == 0:
+            await house.target(72.0 if (clock // 180) % 2 else TARGET, temp=73.0)
+        if clock % 600 == 0:
+            counts.append(len(house.parked_writes()))
+    assert counts == [counts[0]] * 6, counts
+    assert counts[0] <= 4, counts
+    notes = _notes(caplog)
+    assert len(notes) == 1 and "went back" in notes[0], notes
+    _only_off_bare(house)
+    assert _degraded(caplog) == []
