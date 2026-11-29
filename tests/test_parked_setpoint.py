@@ -2534,3 +2534,64 @@ async def test_a_wake_reported_in_two_steps_is_not_adopted(
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
     assert _degraded(caplog) == []
+
+
+# ---------------------------------------------------------------------------
+# A person's press at the value of a parked write the head never showed is the person's
+# (review 6, finding 1a). These need MXZ's write memory to forget a write it gave up on
+# (``logic.HeadWriteMemory``), which is outside this lane: see BLOCKED.md.
+# ---------------------------------------------------------------------------
+
+
+async def _press_at_the_given_up_value(house: House) -> None:
+    """An hour later the schedule sets 68, and a person turns the head on at 21.0 °C (70, the
+    value MXZ wrote and the head never showed)."""
+    await house.later(3600)
+    await house.target(68.0, temp=68.0)
+    house.head.person(mode="heat", setpoint=21.0)
+    await house.hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+
+
+@pytest.mark.parametrize("answer", ["ignore", "refuse"])
+async def test_a_press_at_the_value_a_head_never_showed_is_adopted(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, answer: str,
+) -> None:
+    """A head that ignores or refuses its parked write of 70 is stopped with one warning. A
+    later press at 70 is a person's: adopted, as any other press is."""
+    head = ParkedHead("a")
+    head.parked = answer
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    if answer == "ignore":
+        await house.later(ECHO_TIMEOUT + 5)
+        await house.recompute()
+    assert len(_notes(caplog)) == 1
+    assert _copies(house) == 0
+    await _press_at_the_given_up_value(house)
+    assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
+        house.coord._head_writes_record().get(house.head.entity_id)
+    )
+
+
+@pytest.mark.parametrize("kind", ["soon", "at_once"])
+async def test_a_press_at_the_value_a_head_woke_before_showing_is_adopted(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, kind: str,
+) -> None:
+    """The head woke before it showed the write of 70 and is stopped with one warning. A later
+    press at 70 is a person's: adopted."""
+    head: ParkedHead = WakeAtOnceHead("a") if kind == "at_once" else ParkedHead("a")
+    if kind == "soon":
+        head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    if kind == "soon":
+        await house.later(5)
+        head.person(mode="heat")
+        await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert len(_notes(caplog)) == 1
+    assert house.shows()[0] == "off"
+    await _press_at_the_given_up_value(house)
+    assert (house.row()["target"], house.row()["target_source"]) == (70, "head")
