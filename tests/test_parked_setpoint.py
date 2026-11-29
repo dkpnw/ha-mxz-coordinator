@@ -3421,3 +3421,29 @@ async def test_a_refused_parked_write_that_went_through_keeps_its_copy_for_a_lat
         house.coord._head_writes_record().get(head.entity_id)
     )
     assert _degraded(caplog) == []
+
+
+async def test_a_value_kept_from_before_a_reload_leaves_the_store_a_minute_after_the_start_with_no_report(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The head refuses its parked write of 70, so its copy stays for the minute after it. The
+    target moves to 74, which the head already shows, and the entry reloads. The head reports
+    nothing and is sent nothing after the start; the first park after it finds the head taking
+    a parked setpoint and arms the guard's wakeup, so a minute after the start 70 is gone from
+    MXZ's write memory and from the room state store, with no report to look at."""
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert len(_notes(caplog)) == 1
+    await set_room(hass, SENSORS[0], 74.0)
+    await _set_target(hass, house.eid("_primary_target"), 74.0)
+    await house.recompute()
+    await house.reload()
+    sent = len(house.parked_writes())
+    memory = house.coord._head_writes_record()[head.entity_id]["temperature"]
+    assert any(value == 70.0 for value, _copies in memory), memory
+    await house.later(ECHO_TIMEOUT + 1)
+    memory = house.coord._head_writes_record()[head.entity_id]["temperature"]
+    assert not any(value == 70.0 for value, _copies in memory), memory
+    assert len(house.parked_writes()) == sent
+    assert house.shows() == ("off", 74.3)
