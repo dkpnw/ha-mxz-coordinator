@@ -363,15 +363,20 @@ def test_an_expired_write_of_the_shown_value_leaves_only_the_shown_entry() -> No
 
 def test_a_report_keeps_an_earlier_write_that_can_still_land() -> None:
     """A report of 72 would pass MXZ's 70, which still counts a copy. While a write of 70 can
-    still land it is kept, right after 72, and is MXZ's own when it lands; without the check,
-    or once it cannot land, it is passed as before."""
+    still land, the report is not taken as MXZ's 72 landing: 72 goes first as what the head
+    shows, and 70 and every write after it stay, in their order, 72's copy uncounted. The 68
+    between, which counts no copy, is passed. Without the check, or once 70 cannot land, the
+    report passes 70 as before."""
     record = [[74.0, 0], [70.0, 1], [68.0, 0], [72.0, 1], [66.0, 1]]
     kept = HeadWriteMemory.restored(8, record)
     assert kept is not None
     kept.caught_up(72.0, landing=lambda value: True)
-    assert kept.record() == [[72.0, 0], [70.0, 1], [66.0, 1]]
+    assert kept.record() == [[72.0, 0], [70.0, 1], [72.0, 1], [66.0, 1]]
+    # 70 lands: it passes the 72 the head showed, and MXZ's 72 and 66 are still to come.
     kept.caught_up(70.0, landing=lambda value: True)
-    assert kept.record() == [[70.0, 0], [66.0, 1]]
+    assert kept.record() == [[70.0, 0], [72.0, 1], [66.0, 1]]
+    kept.caught_up(72.0, landing=lambda value: True)
+    assert kept.record() == [[72.0, 0], [66.0, 1]]
     passed = HeadWriteMemory.restored(8, record)
     assert passed is not None
     passed.caught_up(72.0)
@@ -393,19 +398,19 @@ def test_a_report_checks_only_the_field_it_is_told_to() -> None:
         attributes={"temperature": 72.0}, grid=PLAIN,
         landing=lambda name, value: name == "temperature",
     )
-    assert memories["temperature"].record() == [[72.0, 0], [70.0, 1]]
+    assert memories["temperature"].record() == [[72.0, 0], [70.0, 1], [72.0, 1]]
     assert memories[HEAD_WRITE_MODE].record() == [["dry", 0]]
 
 
 def test_a_full_memory_keeps_its_newest_entries() -> None:
     """Review 9 finding 2b: a memory is a fixed number of entries. Full, a write drops the oldest
-    entry, as on main; a report that keeps a write that can still land puts it back in the room
-    the passed entries left, so it never grows past its size."""
+    entry, as on main, and a report that keeps the writes that can still land keeps the newest of
+    them that fit, so the memory never grows past its size."""
     memory = HeadWriteMemory(3)
     for value in (70.0, 72.0, 74.0):
         memory.wrote(value, 68.0)
     assert memory.record() == [[70.0, 1], [72.0, 1], [74.0, 1]]
     memory.caught_up(74.0, landing=lambda value: True)
-    assert memory.record() == [[74.0, 0], [70.0, 1], [72.0, 1]]
+    assert memory.record() == [[74.0, 0], [72.0, 1], [74.0, 1]]
     restored = HeadWriteMemory.restored(3, [[66.0, 0], *memory.record()])
     assert restored is not None and restored.record() == memory.record()

@@ -1009,8 +1009,10 @@ def test_a_write_given_up_before_it_was_shown_is_due_at_its_echo_wait_not_before
 
 
 def test_a_refused_write_is_due_at_its_echo_wait_as_any_other() -> None:
-    """A refused call can still have gone through, so its copy stays for its echo wait too;
-    the refusal stops the head once."""
+    """The guard times a refused value as any other, and the refusal stops the head once. (On an
+    ESPHome head MXZ's write memory keeps nothing of a refused call, which never went out:
+    HeadDrivers.unsent. The guard's timing is the same either way, so a value the memory does
+    hold, such as an earlier write of it that went out, still ends at its echo wait.)"""
     guard = ParkedSetpointGuard()
     guard.watch(HEAD_A)
     _sent(guard, 68.0, at=0.0)
