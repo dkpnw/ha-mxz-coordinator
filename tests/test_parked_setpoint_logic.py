@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from custom_components.mxz_coordinator import grid as grid_module
 from custom_components.mxz_coordinator.const import (
     ENGAGE_SATISFIED,
     MODE_COOL,
@@ -779,27 +780,29 @@ def test_a_dropout_while_the_room_wants_no_setpoint_is_not_in_doubt() -> None:
     assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 600.0) == "dropped"
 
 
-def test_an_ignoring_head_hands_back_its_unshown_writes_once() -> None:
-    """The writes a head never showed go back to its write memory once it is stopped for
-    ignoring them, each once; a head stopped otherwise, or still waited for, hands back none."""
+def test_an_ignoring_head_is_stopped_at_the_first_look_after_the_echo_wait() -> None:
+    """A write the head has not shown ECHO_TIMEOUT after the oldest unshown one went out stops
+    the head at the first look after that (``expire``), said once, also when no park has
+    anything to send; a head stopped otherwise, one that showed the write, or a head never
+    written is not stopped by it. (Review 8 finding 2: until fix 8 only ``allow`` timed it.)"""
     guard = ParkedSetpointGuard()
     _sent(guard, 68.0, at=0.0)
     _sent(guard, 67.0, at=30.0)
-    assert guard.unshown(HEAD_A) == ()
-    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
-    assert guard.unshown(HEAD_A) == (68.0, 67.0)
-    assert guard.unshown(HEAD_A) == ()
+    assert guard.expire(HEAD_A, ECHO_TIMEOUT - 1) is False
+    assert guard.expire(HEAD_A, ECHO_TIMEOUT) is True
+    assert guard.expire(HEAD_A, ECHO_TIMEOUT + 1) is False
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, ECHO_TIMEOUT + 2) == "hold"
     refused = ParkedSetpointGuard()
     _sent(refused, 68.0)
     assert refused.stop(HEAD_A) is True
-    assert refused.unshown(HEAD_A) == ()
+    assert refused.expire(HEAD_A, 10 * ECHO_TIMEOUT) is False
     shown = ParkedSetpointGuard()
     _sent(shown, 68.0, at=0.0)
     _sent(shown, 67.0, at=30.0)
     shown.observe(HEAD_A, MODE_OFF, 67.0, F_GRID, 31.0)
-    assert shown.allow(HEAD_A, 66.0, 67.0, F_GRID, ECHO_TIMEOUT) == "send"
-    assert shown.unshown(HEAD_A) == ()
-    assert guard.unshown(HEAD_B) == ()
+    assert shown.expire(HEAD_A, 10 * ECHO_TIMEOUT) is False
+    assert shown.allow(HEAD_A, 66.0, 67.0, F_GRID, 10 * ECHO_TIMEOUT) == "send"
+    assert guard.expire(HEAD_B, 10 * ECHO_TIMEOUT) is False
 
 
 # Review fix 6. A turn-on while the room wants no setpoint of the head is its person's, inside a
@@ -964,15 +967,19 @@ def test_every_report_of_a_woken_run_is_a_wake_until_the_run_ends() -> None:
     "gone",
     ["dropout", "woke", "run", "active", "person_in_window", "no_setpoint"],
 )
-def test_a_write_given_up_before_it_was_shown_is_handed_back_once(gone: str) -> None:
+def test_a_write_given_up_before_it_was_shown_is_due_at_its_echo_wait_not_before(gone: str) -> None:
     """Two writes the head never showed, 68 then 67. However the guard stops waiting for them
     (the head drops out, wakes, is run by someone, is run by MXZ, is turned on at a third
-    setpoint in the window, or is run while no setpoint is wanted), both are handed back once."""
+    setpoint in the window, or is run while no setpoint is wanted), each can still land until
+    ECHO_TIMEOUT after it went out, so its copies stay until then (``due``), and not a moment
+    longer. (Review 8 finding 1a, SM-11 path (i): until fix 8 they were handed back at once.)"""
     guard = ParkedSetpointGuard()
+    guard.watch(HEAD_A)
     _sent(guard, 68.0, at=0.0)
+    guard.wrote(HEAD_A, 68.0, 0.0)
     assert guard.allow(HEAD_A, 67.0, 74.5, F_GRID, 2.0) == "send"
     guard.sent(HEAD_A, 67.0, 2.0, 74.5)
-    assert guard.unshown(HEAD_A) == ()
+    guard.wrote(HEAD_A, 67.0, 2.0)
     if gone == "dropout":
         guard.observe(HEAD_A, "unavailable", None, F_GRID, 10.0)
     elif gone == "woke":
@@ -986,31 +993,39 @@ def test_a_write_given_up_before_it_was_shown_is_handed_back_once(gone: str) -> 
     else:
         guard.wants(HEAD_A, False)
         guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0)
-    assert guard.unshown(HEAD_A) == (68.0, 67.0)
-    assert guard.unshown(HEAD_A) == ()
+    outstanding = (68.0, 67.0)
+    assert guard.due(HEAD_A, outstanding, 30.0) == ()
+    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT - 1) == ()
+    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT) == (68.0,)
+    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT + 2) == (68.0, 67.0)
+    assert guard.next_due(HEAD_A, outstanding, 30.0) == ECHO_TIMEOUT
+    # Given up is no different from waited for: the expiry is the write's own.
+    assert guard.expire(HEAD_A, ECHO_TIMEOUT + 2) is False
 
 
-def test_a_refused_write_is_not_handed_back_and_an_earlier_unshown_one_is() -> None:
-    """A refused write's copy is its call's to take back; a write before it the head never
-    showed is handed back when the refusal stops the head."""
+def test_a_refused_write_is_due_at_its_echo_wait_as_any_other() -> None:
+    """A refused call can still have gone through, so its copy stays for its echo wait too;
+    the refusal stops the head once."""
     guard = ParkedSetpointGuard()
+    guard.watch(HEAD_A)
     _sent(guard, 68.0, at=0.0)
+    guard.wrote(HEAD_A, 68.0, 0.0)
     assert guard.allow(HEAD_A, 67.0, 74.5, F_GRID, 2.0) == "send"
     guard.sent(HEAD_A, 67.0, 2.0, 74.5)
+    guard.wrote(HEAD_A, 67.0, 2.0)
     assert guard.stop(HEAD_A) is True
-    assert guard.unshown(HEAD_A) == (68.0,)
-    assert guard.unshown(HEAD_A) == ()
     assert guard.stop(HEAD_A) is False
-    assert guard.unshown(HEAD_A) == ()
+    assert guard.due(HEAD_A, (68.0, 67.0), ECHO_TIMEOUT + 1) == (68.0,)
+    assert guard.due(HEAD_A, (68.0, 67.0), ECHO_TIMEOUT + 2) == (68.0, 67.0)
 
 
-def test_a_shown_write_is_not_handed_back() -> None:
-    """The head showed the last write: nothing is given up, however it leaves off later."""
+def test_a_shown_write_stops_nothing_however_the_head_leaves_off_later() -> None:
+    """The head showed the last write: nothing waits for it, so nothing expires it."""
     guard = ParkedSetpointGuard()
     _shown(guard)
     guard.observe(HEAD_A, "unavailable", None, F_GRID, 10.0)
     guard.active(HEAD_A)
-    assert guard.unshown(HEAD_A) == ()
+    assert guard.expire(HEAD_A, 10 * ECHO_TIMEOUT) is False
 
 
 def test_a_new_run_starts_with_no_excuse() -> None:
@@ -1033,75 +1048,121 @@ def test_a_new_run_starts_with_no_excuse() -> None:
     assert same.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "send"
 
 
+@pytest.mark.parametrize(
+    ("mode", "attributes", "takes"),
+    [
+        (MODE_OFF, {"supported_features": SINGLE, "temperature": 74.5}, True),
+        (MODE_OFF, {"supported_features": SINGLE, "temperature": "74.5"}, True),
+        (MODE_OFF, {"supported_features": SINGLE, "temperature": None}, False),
+        (MODE_OFF, {"supported_features": SINGLE}, False),
+        (MODE_OFF, {"supported_features": RANGE, "temperature": 74.5}, False),
+        (MODE_OFF, {"supported_features": RANGE_ONLY, "temperature": 74.5}, False),
+        (MODE_OFF, {"supported_features": NO_SETPOINT, "temperature": 74.5}, False),
+        (MODE_HEAT, {"supported_features": SINGLE, "temperature": 74.5}, False),
+        (MODE_FAN_ONLY, {"supported_features": SINGLE, "temperature": 74.5}, False),
+        (None, {"supported_features": SINGLE, "temperature": 74.5}, False),
+        (MODE_OFF, None, False),
+    ],
+)
+def test_only_a_single_setpoint_head_off_and_showing_a_setpoint_takes_a_parked_one(
+    mode: str | None, attributes: dict[str, Any] | None, takes: bool,
+) -> None:
+    """The heads the parked setpoint and its write deadlines are for (review 8 finding 5a): a
+    head that shows no setpoint while off is never sent one, so it is not one of them."""
+    assert grid_module.takes_parked_setpoint(mode, attributes) is takes
+    if not takes:
+        assert parked_setpoint_call(68.0, mode=mode, attributes=attributes, grid=F_GRID) is None
+
+
 # ---------------------------------------------------------------------------
-# Review fix 7 (review 6, finding 1a): a setpoint MXZ gave up on is forgotten once its late
-# window has ended, ECHO_TIMEOUT after the first look that found it given up
+# Review fix 8 (review 8, findings 1 to 3 and A): a setpoint MXZ sent a head it parks with one is
+# due ECHO_TIMEOUT after MXZ last sent it, or after the start for one sent before it, whatever
+# later look finds it (until fix 8, ECHO_TIMEOUT after the first look that found it given up)
 # ---------------------------------------------------------------------------
 
 
-def test_a_given_up_value_is_forgotten_once_its_late_window_ends() -> None:
+def test_a_value_is_due_echo_timeout_after_mxz_last_sent_it() -> None:
     guard = ParkedSetpointGuard()
-    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
-    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT - 1, park=False) == ()
-    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT, park=False) == (70.0,)
-    # Each value once.
-    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT + 1, park=False) == ()
+    guard.watch(HEAD_A)
+    guard.wrote(HEAD_A, 70.0, 0.0)
+    assert guard.due(HEAD_A, (70.0,), 0.0) == ()
+    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT - 1) == ()
+    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
+    # Found by a look an hour later, it is due then: the hour does not start a new wait.
+    assert guard.due(HEAD_A, (70.0,), 60 * ECHO_TIMEOUT) == (70.0,)
 
 
-def test_only_a_head_mxz_parks_has_a_late_window() -> None:
-    """A head MXZ never looked at for a parked setpoint this run (a cloud or generic head,
-    one off ESPHome) keeps every value it gave up on, as MXZ's write memory always has."""
+def test_only_a_watched_head_has_due_values() -> None:
+    """A head MXZ never found taking a parked setpoint this run (a cloud or generic head, one off
+    ESPHome, one that shows no setpoint while off) keeps every value, as MXZ's write memory
+    always has."""
     guard = ParkedSetpointGuard()
+    guard.wrote(HEAD_B, 70.0, 0.0)
     for clock in (0.0, ECHO_TIMEOUT, 10 * ECHO_TIMEOUT):
-        assert guard.late(HEAD_B, (70.0,), clock) == ()
-    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
-    assert guard.late(HEAD_B, (70.0,), 20 * ECHO_TIMEOUT) == ()
-    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
+        assert guard.due(HEAD_B, (70.0,), clock) == ()
+        assert guard.next_due(HEAD_B, (70.0,), clock) is None
+    assert guard.watching(HEAD_B) is False
+    guard.watch(HEAD_A)
+    assert guard.watching(HEAD_A) is True
+    guard.wrote(HEAD_A, 70.0, 0.0)
+    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
+    assert guard.due(HEAD_B, (70.0,), 20 * ECHO_TIMEOUT) == ()
 
 
-def test_each_value_has_its_own_window_from_the_look_that_found_it() -> None:
+def test_each_value_is_timed_from_its_own_last_write() -> None:
     guard = ParkedSetpointGuard()
-    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
-    assert guard.late(HEAD_A, (70.0, 68.0), 30.0) == ()
-    assert guard.late(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT) == (70.0,)
-    assert guard.late(HEAD_A, (68.0,), 30.0 + ECHO_TIMEOUT - 1) == ()
-    assert guard.late(HEAD_A, (68.0,), 30.0 + ECHO_TIMEOUT) == (68.0,)
+    guard.watch(HEAD_A)
+    guard.wrote(HEAD_A, 70.0, 0.0)
+    guard.wrote(HEAD_A, 68.0, 30.0)
+    assert guard.due(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT - 1) == ()
+    assert guard.due(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT) == (70.0,)
+    assert guard.due(HEAD_A, (70.0, 68.0), 30.0 + ECHO_TIMEOUT - 1) == (70.0,)
+    assert guard.due(HEAD_A, (70.0, 68.0), 30.0 + ECHO_TIMEOUT) == (70.0, 68.0)
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 10.0) == ECHO_TIMEOUT
+    assert guard.next_due(HEAD_A, (68.0,), 10.0) == 30.0 + ECHO_TIMEOUT
 
 
-def test_a_value_no_longer_given_up_starts_a_new_window_when_given_up_again() -> None:
-    """Shown or written again, a value is no longer given up and its window ends; given up
-    again, its window runs from that look."""
+def test_a_value_written_again_is_timed_from_the_later_write() -> None:
+    """MXZ writes 70 again 50 s after the first: either can still land until ECHO_TIMEOUT after
+    the second. A write to another head changes nothing here."""
     guard = ParkedSetpointGuard()
-    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
-    assert guard.late(HEAD_A, (), 10.0) == ()
-    assert guard.late(HEAD_A, (70.0,), 50.0) == ()
-    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT + 10) == ()
-    assert guard.late(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
+    guard.watch(HEAD_A)
+    guard.wrote(HEAD_A, 70.0, 0.0)
+    guard.wrote(HEAD_A, 70.0, 50.0)
+    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT) == ()
+    assert guard.due(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT - 1) == ()
+    assert guard.due(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
+    guard.wrote(HEAD_B, 70.0, 100.0)
+    assert guard.due(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
 
 
-def test_a_value_written_again_has_no_window_until_it_is_given_up_again() -> None:
-    """MXZ writes 70 again 30 s into its window and the head refuses that call too: the
-    window runs from the look after the refusal, so a late report of the second call is
-    still MXZ's."""
+def test_a_value_from_before_the_start_is_timed_from_the_start() -> None:
+    """A reload or restart starts the guard afresh: a value MXZ's write memory kept from before
+    it was sent before the start, so it is due ECHO_TIMEOUT after the start, whenever the head
+    is first found taking a parked setpoint; one sent again after the start is timed from that
+    write."""
+    guard = ParkedSetpointGuard(started=100.0)
+    guard.watch(HEAD_A)
+    assert guard.due(HEAD_A, (70.0,), 100.0 + ECHO_TIMEOUT - 1) == ()
+    assert guard.due(HEAD_A, (70.0,), 100.0 + ECHO_TIMEOUT) == (70.0,)
+    guard.wrote(HEAD_A, 68.0, 150.0)
+    assert guard.due(HEAD_A, (70.0, 68.0), 100.0 + ECHO_TIMEOUT) == (70.0,)
+    assert guard.due(HEAD_A, (70.0, 68.0), 150.0 + ECHO_TIMEOUT) == (70.0, 68.0)
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 120.0) == 100.0 + ECHO_TIMEOUT
+
+
+def test_the_next_look_is_the_earliest_of_an_unshown_write_and_a_due_value() -> None:
+    """The guard's one wakeup per head: the first moment a value is due or the parked write
+    waited for has gone unshown for ECHO_TIMEOUT; None when nothing waits."""
     guard = ParkedSetpointGuard()
-    assert guard.late(HEAD_A, (70.0,), 0.0, park=True) == ()
-    guard.rewritten(HEAD_A, 70.0)
-    assert guard.late(HEAD_A, (70.0,), 30.0, park=True) == ()
-    assert guard.late(HEAD_A, (70.0,), ECHO_TIMEOUT) == ()
-    assert guard.late(HEAD_A, (70.0,), 30.0 + ECHO_TIMEOUT) == (70.0,)
-    # A write of a value with no window, or to a head never looked at, changes nothing.
-    guard.rewritten(HEAD_A, 66.0)
-    guard.rewritten(HEAD_B, 70.0)
-    assert guard.late(HEAD_B, (70.0,), 100 * ECHO_TIMEOUT) == ()
-
-
-def test_a_new_guard_has_no_window_until_its_first_park_look() -> None:
-    """A reload or restart starts the guard afresh: a value given up before it is found at the
-    first park look after it, and its window runs from there."""
-    before = ParkedSetpointGuard()
-    assert before.late(HEAD_A, (70.0,), 0.0, park=True) == ()
-    after = ParkedSetpointGuard()
-    assert after.late(HEAD_A, (70.0,), ECHO_TIMEOUT) == ()
-    assert after.late(HEAD_A, (70.0,), 2 * ECHO_TIMEOUT, park=True) == ()
-    assert after.late(HEAD_A, (70.0,), 3 * ECHO_TIMEOUT - 1) == ()
-    assert after.late(HEAD_A, (70.0,), 3 * ECHO_TIMEOUT) == (70.0,)
+    guard.watch(HEAD_A)
+    assert guard.next_due(HEAD_A, (), 0.0) is None
+    guard.wrote(HEAD_A, 70.0, 0.0)
+    _sent(guard, 68.0, at=20.0)
+    guard.wrote(HEAD_A, 68.0, 20.0)
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 30.0) == ECHO_TIMEOUT
+    assert guard.next_due(HEAD_A, (68.0,), 30.0) == 20.0 + ECHO_TIMEOUT
+    # Past due: now.
+    assert guard.next_due(HEAD_A, (70.0,), 100.0) == 100.0
+    assert guard.expire(HEAD_A, 20.0 + ECHO_TIMEOUT) is True
+    assert guard.next_due(HEAD_A, (), 20.0 + ECHO_TIMEOUT) is None

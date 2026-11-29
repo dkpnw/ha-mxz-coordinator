@@ -8,6 +8,7 @@ adopt hold took). Each expectation is worked by hand from invented values.
 
 from __future__ import annotations
 
+from custom_components.mxz_coordinator import head_writes
 from custom_components.mxz_coordinator.grid import Grid
 from custom_components.mxz_coordinator.head_writes import (
     HEAD_WRITE_MODE,
@@ -241,3 +242,45 @@ def test_the_fields_given_up_values_are_its_own() -> None:
     assert memories[HEAD_WRITE_MODE].record() == [["off", 0], ["heat", 0]]
     assert writes_abandoned(memories, "temperature", 70.0) is False
     assert writes_abandoned(memories, "target_temp_low", 70.0) is False
+
+
+# Review fix 8: a value whose write can no longer land (``ParkedSetpointGuard.due``) has every
+# copy still counted taken back and is forgotten, unless the head shows it.
+
+
+def test_the_outstanding_values_are_each_after_the_shown_one_and_the_shown_one_with_copies() -> None:
+    memories: dict[str, HeadWriteMemory] = {}
+    assert head_writes.writes_outstanding(memories, "temperature") == ()
+    remember_writes(memories, {"temperature": 70.0}, mode="off", attributes={"temperature": 74.0}, grid=PLAIN, size=8)
+    remember_writes(memories, {"temperature": 68.0}, mode="off", attributes={"temperature": 74.0}, grid=PLAIN, size=8)
+    remember_writes(memories, {"temperature": 70.0}, mode="off", attributes={"temperature": 74.0}, grid=PLAIN, size=8)
+    assert memories["temperature"].record() == [[74.0, 0], [70.0, 1], [68.0, 1], [70.0, 1]]
+    # Each value once, oldest first; the shown 74 counts no copy, so nothing waits on it.
+    assert head_writes.writes_outstanding(memories, "temperature") == (70.0, 68.0)
+    memories["temperature"].caught_up(70.0)
+    assert memories["temperature"].record() == [[70.0, 0], [68.0, 1], [70.0, 1]]
+    assert head_writes.writes_outstanding(memories, "temperature") == (68.0, 70.0)
+    shown_twice = HeadWriteMemory.restored(8, [[70.0, 1]])
+    assert shown_twice is not None
+    assert head_writes.writes_outstanding({"temperature": shown_twice}, "temperature") == (70.0,)
+
+
+def test_an_expired_value_has_every_copy_taken_back_and_is_forgotten_unless_shown() -> None:
+    memory = HeadWriteMemory.restored(8, [[74.0, 0], [70.0, 2], [68.0, 1], [70.0, 1]])
+    assert memory is not None
+    memories = {"temperature": memory}
+    assert head_writes.writes_expired(memories, "temperature", 70.0) is True
+    assert memory.record() == [[74.0, 0], [68.0, 1]]
+    assert not memory.own(70.0)
+    # Nothing left to do: unchanged.
+    assert head_writes.writes_expired(memories, "temperature", 70.0) is False
+    # The value the head shows stays, its copies taken back.
+    shown = HeadWriteMemory.restored(8, [[68.0, 2], [66.0, 1]])
+    assert shown is not None
+    assert head_writes.writes_expired({"temperature": shown}, "temperature", 68.0) is True
+    assert shown.record() == [[68.0, 0], [66.0, 1]]
+    # A value never written, another field, or no memory: nothing.
+    assert head_writes.writes_expired({"temperature": shown}, "temperature", 60.0) is False
+    assert head_writes.writes_expired({"temperature": shown}, "target_temp_low", 66.0) is False
+    assert head_writes.writes_expired({}, "temperature", 66.0) is False
+    assert shown.record() == [[68.0, 0], [66.0, 1]]
