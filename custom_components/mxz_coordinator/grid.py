@@ -255,6 +255,18 @@ def local_calls(
     return (Call("set_hvac_mode", {"hvac_mode": act}),)
 
 
+def takes_parked_setpoint(mode: str | None, attributes: Mapping[str, Any] | None) -> bool:
+    """Whether a head showing ``mode`` and ``attributes`` (None for no state) is one a parked
+    setpoint is for: off, with one setpoint (TARGET_TEMPERATURE without
+    TARGET_TEMPERATURE_RANGE) and a numeric ``temperature``."""
+    if mode != MODE_OFF or attributes is None:
+        return False
+    features = int(attributes.get("supported_features") or 0)
+    if not features & _TARGET_TEMP or features & _RANGE:
+        return False
+    return as_float(attributes.get("temperature")) is not None
+
+
 def parked_setpoint_call(
     target: float,
     *,
@@ -265,20 +277,15 @@ def parked_setpoint_call(
     """The call that has a head parked off show ``target``; None when it needs none or can't take one.
 
     ``mode`` and ``attributes`` are what the head shows (None for no state). Only a head that
-    shows ``off`` with one setpoint (TARGET_TEMPERATURE without TARGET_TEMPERATURE_RANGE) and a
-    numeric ``temperature`` gets one. ``target`` is held to the band the head accepts, as a
-    running head's is, and nothing is sent once the head holds it on its own grid. The call is a
-    bare ``set_temperature`` with no ``hvac_mode``, so the head stays off (Discussion #166: a
-    CN105 through ESPHome took it, stayed off and woke at the wall showing it).
+    takes a parked setpoint (:func:`takes_parked_setpoint`) gets one. ``target`` is held to the
+    band the head accepts, as a running head's is, and nothing is sent once the head holds it on
+    its own grid. The call is a bare ``set_temperature`` with no ``hvac_mode``, so the head stays
+    off (Discussion #166: a CN105 through ESPHome took it, stayed off and woke at the wall
+    showing it).
     """
-    if mode != MODE_OFF or attributes is None:
-        return None
-    features = int(attributes.get("supported_features") or 0)
-    if not features & _TARGET_TEMP or features & _RANGE:
+    if attributes is None or not takes_parked_setpoint(mode, attributes):
         return None
     shown = as_float(attributes.get("temperature"))
-    if shown is None:
-        return None
     setpoint, _ = grid.clamp(target, target)
     if grid.already_at(shown, setpoint):
         return None

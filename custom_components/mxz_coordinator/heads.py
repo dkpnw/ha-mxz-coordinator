@@ -3,7 +3,9 @@
 A local head (ESPHome/CN105, or any head not set as cloud or generic) is sent
 each command at once, skipped where it already shows it; a single-setpoint
 ESPHome head parked off is also sent its room's target, through a guard that
-stops at a head that refuses, wakes or ignores it (``parked_setpoint``). A cloud head (beta) is
+stops at a head that refuses, wakes or ignores it, and that says when each
+setpoint MXZ sent such a head can no longer land (``parked_setpoint``): MXZ
+looks at the head then, on a wakeup of its own (``_look``). A cloud head (beta) is
 written in batches through its ``cloud.CloudHead`` record, and a generic head
 (beta) takes the same path with ``generic`` set (see ``cloud``). Both read what
 the head accepts, its native band and its setpoint grid, through ``HeadGrid``.
@@ -56,7 +58,13 @@ from .const import (
     VOTE_BASIS_MODE,
     WRITE_INTERVAL_BOUNDS,
 )
-from .grid import Grid, convert, local_calls, parked_setpoint_call
+from .grid import (
+    Grid,
+    convert,
+    local_calls,
+    parked_setpoint_call,
+    takes_parked_setpoint,
+)
 from .head_writes import HEAD_WRITE_MODE
 from .host import ControllerHost, Effect
 from .logic import as_float, bounded
@@ -100,8 +108,8 @@ class HeadsHost(ControllerHost, Protocol):
     the publication of the plan's rows, the floor's record of an accepted
     command, the coil-dry dwell's note of what a head is being sent
     (``planner.delivery_steps`` says what it counts), the arming of a wakeup, and
-    MXZ's write memory: taking back the copies of parked setpoints a head never showed, and
-    reading and forgetting the setpoints it gave up on.
+    MXZ's write memory: the setpoints it still waits on or holds for a head, and taking back
+    and forgetting one no write of which can land any more.
     """
 
     temp_unit: str
@@ -121,9 +129,8 @@ class HeadsHost(ControllerHost, Protocol):
     def publish_delivery(self) -> None: ...
     def note_head_act(self, climate_id: str, steps: DeliverySteps, act: str, at: float) -> None: ...
     def perform_arm(self, arm: Arm | CancelAll) -> None: ...
-    def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None: ...
-    def given_up_head_writes(self, climate_id: str) -> tuple[float, ...]: ...
-    def forget_head_write(self, climate_id: str, value: float) -> None: ...
+    def head_setpoints(self, climate_id: str) -> tuple[float, ...]: ...
+    def expire_head_write(self, climate_id: str, value: float) -> None: ...
 
 
 class HeadGrid:
@@ -248,20 +255,67 @@ def _steps(host: HeadsHost, act: str, engage: str | None, state: State | None) -
     )
 
 
-def _hand_back(
-    host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str, *, park: bool = False,
+# The one wakeup per head the parked setpoint guard asks for (``ParkedSetpointGuard.next_due``).
+_PARKED_WAIT = "parked_setpoint"
+
+
+def _warn_ignored(climate_id: str) -> None:
+    _LOGGER.warning(
+        "MXZ: %s never showed the setpoint MXZ sent it while parked off; "
+        "MXZ sends it no more parked setpoints until the next start",
+        climate_id,
+    )
+
+
+def _takes_parked(host: HeadsHost, climate_id: str, state: State | None) -> bool:
+    """Whether this state is of a head a parked setpoint is for: a local ESPHome head (one with
+    no registry entry can't be identified) off with one setpoint shown
+    (``grid.takes_parked_setpoint``)."""
+    if state is None or not takes_parked_setpoint(state.state, state.attributes):
+        return False
+    entry = er.async_get(host.hass).async_get(climate_id)
+    return entry is not None and entry.platform == "esphome"
+
+
+def _look(host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str, *states: State | None) -> None:
+    """MXZ looks at a head, before what it does with a report, a write or a park, and on the
+    guard's wakeup. A head seen in ``states`` taking a parked setpoint is watched from now on
+    (``ParkedSetpointGuard.watch``). On a watched head, a parked write unshown ECHO_TIMEOUT
+    stops it with one warning, and each setpoint no write of which can land any more has its
+    copies taken back and is forgotten (``_arm`` then times the next look)."""
+    if not parked.watching(climate_id) and any(_takes_parked(host, climate_id, s) for s in states):
+        parked.watch(climate_id)
+    if not parked.watching(climate_id):
+        return
+    clock = host.clock()
+    if parked.expire(climate_id, clock):
+        _warn_ignored(climate_id)
+    for value in parked.due(climate_id, host.head_setpoints(climate_id), clock):
+        host.expire_head_write(climate_id, value)
+
+
+def _arm(
+    host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str, also: tuple[float, ...] = (),
 ) -> None:
-    """After each call to the guard: the parked writes it gave up before the head showed them
-    (``ParkedSetpointGuard.unshown``) are taken back, the copy each counted, from MXZ's write
-    memory. Then each setpoint the memory holds as given up whose late window has ended is
-    forgotten (``ParkedSetpointGuard.late``), on a head MXZ parks with a setpoint (``park``:
-    this look is one of those parks)."""
-    for value in parked.unshown(climate_id):
-        host.take_back_head_write(climate_id, {"temperature": value})
-    if park or parked.watching(climate_id):
-        given_up = host.given_up_head_writes(climate_id)
-        for value in parked.late(climate_id, given_up, host.clock(), park=park):
-            host.forget_head_write(climate_id, value)
+    """Arm the guard's wakeup for this head at the next look it asks for
+    (``ParkedSetpointGuard.next_due``), counting ``also``, a setpoint going out now that MXZ's
+    write memory does not hold yet; none when nothing waits."""
+    clock = host.clock()
+    at = parked.next_due(climate_id, (*host.head_setpoints(climate_id), *also), clock)
+    if at is None:
+        if host.clock.waiting(_PARKED_WAIT, climate_id):
+            host.clock.cancel(_PARKED_WAIT, climate_id)
+    else:
+        host.clock.call_later(
+            at - clock, partial(_on_parked_due, host, parked, climate_id),
+            name=_PARKED_WAIT, key=climate_id,
+        )
+
+
+def _on_parked_due(host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str) -> None:
+    """The guard's wakeup: look at the head as it shows now, and arm the next."""
+    _look(host, parked, climate_id, host.hass.states.get(climate_id))
+    _arm(host, parked, climate_id)
 
 
 def _wants_setpoint(act: str, parked_target: float | None) -> bool:
@@ -355,12 +409,11 @@ class LocalDriver:
         """Have this head, parked off, show ``target``: one bare setpoint, if it needs one.
 
         Only an ESPHome head (one with no registry entry can't be identified), and
-        only what ``grid.parked_setpoint_call`` says, when the guard lets it go. A
-        refusal is this step's alone: the head is stopped and it is logged once,
-        and the room and the head's command status are as they were. Each park
-        first looks at the setpoints MXZ gave up on for the head (``_hand_back``).
-        A head that
-        turns on because of the call is caught by its report
+        only what ``grid.parked_setpoint_call`` says, when the guard lets it go. Each
+        park first looks at the head (``_look``), which watches it once it takes a
+        parked setpoint. A refusal is this step's alone: the head is stopped and it is
+        logged once, and the room and the head's command status are as they were. A
+        head that turns on because of the call is caught by its report
         (``HeadDrivers.observe_parked``), which Home Assistant delivers while the
         call is still running if the head reports at once.
         """
@@ -369,8 +422,9 @@ class LocalDriver:
         entry = er.async_get(host.hass).async_get(climate_id)
         if entry is None or entry.platform != "esphome":
             return
-        _hand_back(host, self._parked, climate_id, park=True)
         state = host.hass.states.get(climate_id)
+        _look(host, self._parked, climate_id, state)
+        _arm(host, self._parked, climate_id)
         grid = self._grid.read(climate_id)
         call = parked_setpoint_call(
             target, mode=state.state if state is not None else None,
@@ -386,13 +440,8 @@ class LocalDriver:
         value = call.data["temperature"]
         shown = as_float(state.attributes.get("temperature"))
         verdict = self._parked.allow(climate_id, value, shown, grid, host.clock())
-        _hand_back(host, self._parked, climate_id, park=True)
         if verdict == "ignored":
-            _LOGGER.warning(
-                "MXZ: %s never showed the setpoint MXZ sent it while parked off; "
-                "MXZ sends it no more parked setpoints until the next start",
-                climate_id,
-            )
+            _warn_ignored(climate_id)
         elif verdict == "dropped":
             _LOGGER.warning(
                 "MXZ: %s went back to %s, the setpoint it had before MXZ sent it one while "
@@ -412,7 +461,6 @@ class LocalDriver:
                     "more parked setpoints until the next start",
                     climate_id, err,
                 )
-            _hand_back(host, self._parked, climate_id, park=True)
             return
 
 
@@ -699,7 +747,7 @@ class HeadDrivers:
         """
         self._host = host
         self.grid = HeadGrid(host)
-        self._parked = ParkedSetpointGuard()
+        self._parked = ParkedSetpointGuard(host.clock())
         self._drivers: dict[str, HeadDriver] = {}
         # Cloud heads (beta), by head. A local head is never in here.
         self._clouds: dict[str, CloudDriver] = {}
@@ -797,15 +845,16 @@ class HeadDrivers:
 
     def observe_parked(
         self, climate_id: str, state: State | None, clock: float, *, held: bool = False,
+        old: State | None = None,
     ) -> bool:
         """A head's report, for its parked setpoints. True for each report of a run a parked
-        setpoint woke (``ParkedSetpointGuard.waking``), until the head is off or gone again or
-        MXZ runs it.
+        setpoint woke (:meth:`waking`), until the head is off or gone again or MXZ runs it.
 
         The first such report stops the head's parked setpoints (logged once); the caller
         adopts nothing from any of them and asks for the compute that parks the head again.
         ``held``: the report is of a mode the room holds as its person's (a Dry it allows).
-        A write the guard gives up here goes back to MXZ's write memory (``_hand_back``).
+        Then MXZ looks at the head (``_look``), as the report (``state``, and ``old``, the state
+        before it) shows it, before the report is read.
         """
         mode = state.state if state is not None else None
         shown = as_float(state.attributes.get("temperature")) if state is not None else None
@@ -818,8 +867,24 @@ class HeadDrivers:
                 "sends it no more parked setpoints until the next start",
                 climate_id, mode,
             )
-        _hand_back(self._host, self._parked, climate_id)
+        _look(self._host, self._parked, climate_id, state, old)
+        _arm(self._host, self._parked, climate_id)
         return self._parked.waking(climate_id)
+
+    def waking(self, climate_id: str) -> bool:
+        """Whether the head is in a run a parked setpoint woke (``ParkedSetpointGuard.waking``):
+        that run is MXZ's doing, so its Dry is no person's either, and it is parked again."""
+        return self._parked.waking(climate_id)
+
+    def refused(self, climate_id: str, counted: dict[str, Any]) -> dict[str, Any]:
+        """The head refused a call that counted ``counted`` in MXZ's write memory: the fields
+        whose copies are taken back now. On a head that takes a parked setpoint, a setpoint's
+        copy stays until no write of it can land (``_look``), as every other one's does: a
+        refused call can still have gone through, and a later write of the same value must not
+        be used up by it."""
+        if not self._parked.watching(climate_id):
+            return counted
+        return {name: value for name, value in counted.items() if name != "temperature"}
 
     def undelivered(self, climate_id: str, why: str | None) -> None:
         """The apply gave this head no delivery, because of ``why``: a gate of the whole
@@ -836,22 +901,25 @@ class HeadDrivers:
             self._parked.wants(climate_id, False)
 
     def note_write(self, climate_id: str, payload: Mapping[str, Any]) -> None:
-        """MXZ is sending a head a call with ``payload``, from any path.
+        """MXZ is sending a head a call with ``payload``, from any path, before it is remembered.
 
-        A call that sends a mode other than off is MXZ running the head: a vane kick, a Dry
-        pick, a delivery. Its report is then no wake from a parked setpoint
-        (``ParkedSetpointGuard.active``). A call with no mode (a fan or setpoint write, or a
-        fan's hand-back on the way to off) is not: it neither runs an off head nor may let a
-        head that keeps turning on after its parked writes be written again. A setpoint it
-        sends is no longer one MXZ gave up on (``ParkedSetpointGuard.rewritten``).
+        MXZ looks at the head first (``_look``). A setpoint it sends can land until
+        ECHO_TIMEOUT after this (``ParkedSetpointGuard.wrote``). A call that sends a mode other
+        than off is MXZ running the head: a vane kick, a Dry pick, a delivery. Its report is
+        then no wake from a parked setpoint (``ParkedSetpointGuard.active``). A call with no
+        mode (a fan or setpoint write, or a fan's hand-back on the way to off) is not: it
+        neither runs an off head nor may let a head that keeps turning on after its parked
+        writes be written again.
         """
+        host = self._host
         written = as_float(payload.get("temperature"))
+        _look(host, self._parked, climate_id, host.hass.states.get(climate_id))
         if written is not None:
-            self._parked.rewritten(climate_id, written)
+            self._parked.wrote(climate_id, written, host.clock())
         mode = payload.get(HEAD_WRITE_MODE)
         if mode is not None and mode != MODE_OFF:
             self._parked.active(climate_id)
-            _hand_back(self._host, self._parked, climate_id)
+        _arm(host, self._parked, climate_id, () if written is None else (written,))
 
     def cloud(self, climate_id: str) -> CloudHead | None:
         """This head's cloud write record; None for a local head."""

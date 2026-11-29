@@ -183,9 +183,9 @@ from .fan_hold import FanHold
 from .floor import FloorGuard
 from .head_writes import (
     remember_writes,
-    writes_abandoned,
     writes_caught_up,
-    writes_given_up,
+    writes_expired,
+    writes_outstanding,
     writes_pressed,
     writes_refused,
 )
@@ -1541,7 +1541,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             head = self.hass.states.get(zone.climate_id)
             # (Evaluated before Dry: a resume can put a Dry back.)
             paused = self.openings.step(zone, now, effects)
-            dry = not paused and self.dry.in_dry(zone)
+            # A Dry a parked setpoint woke is MXZ's doing, not a person's: it is parked again.
+            dry = not paused and self.dry.in_dry(zone) and not self.heads.waking(zone.climate_id)
             floor = self.floor.want(zone, temp, ok, now, effects)
             safety = self._zone_safety(zone)
             vote = self._hands_off_vote(zone, clock, safety=safety)
@@ -2810,15 +2811,18 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         startup seed, a floor run or a paused room a person takes back, and the band, off and
         adopt holds, then asks for the compute the report needs. A report of a run a parked
         setpoint woke (``HeadDrivers.observe_parked``, read first, told whether the room holds
-        the report's Dry) is MXZ's doing, not a person's change: nothing in it is adopted, and
-        it asks for a compute, which parks the head again.
+        the report's Dry) is MXZ's doing, not a person's change: nothing in it is adopted, its
+        Dry is not one the room holds, and it asks for a compute, which parks the head again.
         """
         entity_id: str = event.data["entity_id"]
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
         mode = new_state.state if new_state else None
         dry_allowed = self.dry.allowed(entity_id, mode)
-        woke = self.heads.observe_parked(entity_id, new_state, self.clock(), held=dry_allowed)
+        woke = self.heads.observe_parked(
+            entity_id, new_state, self.clock(), held=dry_allowed, old=old_state,
+        )
+        dry_allowed = dry_allowed and not woke
         zone = self._zone_of(entity_id)
         sight = self._sight.get(entity_id)
         active = self.deliveries.current(entity_id)
@@ -2923,7 +2927,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         refresh = heal_due(
             kind, mode,
             hands_off_head=partial(self._hands_off_head, entity_id),
-            dry_allowed=partial(self.dry.allowed, entity_id, mode),
+            dry_allowed=partial(self._dry_held, entity_id, mode),
             enabled=self._enable_for(entity_id),
             eco_idle=self.eco_idle,
             planned=partial(self._planned_act_for, entity_id),
@@ -2933,6 +2937,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
         if refresh is not None:
             self.hass.async_create_task(self._heal_and_notify(entity_id, kind, mode, refresh))
+
+    def _dry_held(self, entity_id: str, mode: str | None) -> bool:
+        """A head in dry its room lets stay there (``DryMode.allowed``), unless a parked setpoint
+        woke it into that run (``HeadDrivers.waking``): then it is parked again."""
+        return self.dry.allowed(entity_id, mode) and not self.heads.waking(entity_id)
 
     def _off_while_enabled(self, entity_id: str, mode: str | None) -> bool:
         """Off while its room is enabled and the plan wants it on (``planner.off_while_enabled``)."""
@@ -2964,19 +2973,24 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         return counted
 
     def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None:
-        """The head refused the call: the copies it counted will never show."""
+        """The head refused the call: the copies it counted will never show. On a head MXZ parks
+        with a setpoint, a setpoint's copy stays until no write of it can land
+        (``HeadDrivers.refused``, :meth:`expire_head_write`)."""
+        counted = self.heads.refused(climate_id, counted)
         writes_refused(self._head_writes.get(climate_id, {}), counted)
         if counted:
             self.room_state.changed()
 
-    def given_up_head_writes(self, climate_id: str) -> tuple[float, ...]:
-        """The setpoints MXZ gave up on for this head (``head_writes.writes_given_up``)."""
-        return writes_given_up(self._head_writes.get(climate_id, {}), "temperature")
+    def head_setpoints(self, climate_id: str) -> tuple[float, ...]:
+        """The setpoints MXZ's write memory still waits on or holds for this head
+        (``head_writes.writes_outstanding``)."""
+        return writes_outstanding(self._head_writes.get(climate_id, {}), "temperature")
 
-    def forget_head_write(self, climate_id: str, value: float) -> None:
-        """A setpoint MXZ gave up on can no longer land: forget it, so a report of it is a
-        person's (``head_writes.writes_abandoned``, timed by ``HeadDrivers``' parked guard)."""
-        if writes_abandoned(self._head_writes.get(climate_id, {}), "temperature", value):
+    def expire_head_write(self, climate_id: str, value: float) -> None:
+        """No write of this setpoint can land any more (timed by ``HeadDrivers``' parked guard):
+        its copies are taken back and it is forgotten unless the head shows it, so a report of
+        it is a person's (``head_writes.writes_expired``)."""
+        if writes_expired(self._head_writes.get(climate_id, {}), "temperature", value):
             self.room_state.changed()
 
     def _head_writes_caught_up(self, climate_id: str, old_state: Any, state: Any) -> None:

@@ -5,8 +5,11 @@ remembered just before it goes out (:func:`issue_steps`, :func:`remember_writes`
 refuses takes back what it counted (:func:`writes_refused`), a head's report passes the writes
 before it (:func:`writes_caught_up`), a person's change the adopt hold took replaces what the
 head last showed (:func:`writes_pressed`), and a value MXZ gave up on (:func:`writes_given_up`)
-is forgotten once its write can no longer land (:func:`writes_abandoned`). A report of a setpoint compares with a write on the head's own
-grid (``grid.Grid.already_at``); the mode compares as it is.
+is forgotten once its write can no longer land (:func:`writes_abandoned`). On a head MXZ parks with
+a setpoint, a value no write of which can land any more (:func:`writes_outstanding`, timed by the
+parked setpoint guard) has its copies taken back as well (:func:`writes_expired`). A report of a
+setpoint compares with a write on the head's own grid (``grid.Grid.already_at``); the mode
+compares as it is.
 """
 
 from __future__ import annotations
@@ -137,6 +140,33 @@ def writes_abandoned(memories: Mapping[str, HeadWriteMemory], name: str, value: 
     (``HeadWriteMemory.abandoned``); whether it was forgotten."""
     memory = memories.get(name)
     return memory is not None and memory.abandoned(value)
+
+
+def writes_outstanding(memories: Mapping[str, HeadWriteMemory], name: str) -> tuple[Any, ...]:
+    """The values of this field the memory still waits on or holds as MXZ's, each once, oldest
+    first: every one after what the head last showed, and that one while it counts a copy."""
+    memory = memories.get(name)
+    if memory is None:
+        return ()
+    found: list[Any] = []
+    for index, (value, copies) in enumerate(memory.record()):
+        if (index or copies) and value not in found:
+            found.append(value)
+    return tuple(found)
+
+
+def writes_expired(memories: Mapping[str, HeadWriteMemory], name: str, value: Any) -> bool:
+    """No write of this value can land any more: every copy the memory still counts for it is
+    taken back (``HeadWriteMemory.refused``), and it is forgotten unless the head shows it
+    (:func:`writes_abandoned`). Whether anything changed."""
+    memory = memories.get(name)
+    if memory is None:
+        return False
+    took = False
+    while any(kept == value and copies for kept, copies in memory.record()):
+        memory.refused(value)
+        took = True
+    return writes_abandoned(memories, name, value) or took
 
 
 def write_is_own(
