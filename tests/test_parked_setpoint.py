@@ -2718,3 +2718,99 @@ async def test_a_refused_setpoint_on_a_head_mxz_does_not_park_with_one_stays_rem
     assert (house.row()["target"], house.row()["target_source"]) == (TARGET, "home_assistant"), (
         house.coord._head_writes_record().get(house.head.entity_id)
     )
+
+
+async def test_a_value_given_up_before_a_reload_is_forgotten_at_a_park_that_sends_nothing(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The head refuses its parked write of 70 and is stopped. The target moves to 74, which the
+    head already shows (23.5 °C), and the entry reloads. After the reload every park finds the
+    head at the target and sends nothing; that park still looks, so 70 is forgotten a minute
+    after the first one, and a person's turn-on at 21.0 °C (70) is adopted."""
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert len(_notes(caplog)) == 1
+    # The room reads 74 before the target moves there, so it never calls for heat.
+    await set_room(hass, SENSORS[0], 74.0)
+    await _set_target(hass, house.eid("_primary_target"), 74.0)
+    await house.recompute()
+    await house.reload()
+    sent = len(house.parked_writes())
+    for _ in range(2):
+        await house.later(ECHO_TIMEOUT)
+        await house.recompute()
+    assert len(house.parked_writes()) == sent
+    assert house.shows() == ("off", 74.3)
+    head.person(mode="heat", setpoint=21.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
+        house.coord._head_writes_record().get(house.head.entity_id)
+    )
+
+
+async def test_a_refused_parked_value_is_forgotten_at_the_turn_on_that_enables_its_disabled_room(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The head refuses its parked write of 70 and is stopped, and its room is disabled, so MXZ
+    parks it no more. An hour later a person turns the head on at 21.0 °C (70). That report is
+    the first look at the head since the window ended: 70 is forgotten before the report is read,
+    so the turn-on enables the room with 70, a person's setpoint."""
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert len(_notes(caplog)) == 1
+    await _set_target(hass, house.eid("_primary_target"), 68.0)
+    await house.switch("_primary_enable", False)
+    await house.recompute()
+    await house.later(3600)
+    assert house.shows() == ("off", 74.3)
+    head.person(mode="heat", setpoint=21.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert hass.states.get(house.eid("_primary_enable")).state == "on"
+    assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
+        house.coord._head_writes_record().get(house.head.entity_id)
+    )
+
+
+class RefusesEverySetpointHead(RefusesRunsHead):
+    """Refuses every setpoint MXZ sends: a run's, and a bare one while off."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.parked = "refuse"
+
+
+async def test_a_value_written_again_inside_its_window_is_given_a_new_window(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The head refuses the parked write of 70, and 40 s later the refused runs MXZ sends it at 70
+    too. Each refused call can still land late, so 70's window runs again from the last of
+    them, not from the parked write. 65 s after the parked write, with the schedule at 68, the
+    head turns on at 21.0 °C (70): that may be the last run landing, so it is read as MXZ's
+    own and adopts nothing."""
+    head = RefusesEverySetpointHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert len(_notes(caplog)) == 1
+    await house.later(40)
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert any(math.isclose(value, 21.111, abs_tol=0.01) for value in head.refused), head.refused
+    await set_room(hass, SENSORS[0], TARGET)
+    await house.recompute()
+    await house.later(25)
+    await _set_target(hass, house.eid("_primary_target"), 68.0)
+    await set_room(hass, SENSORS[0], 68.0)
+    await house.recompute()
+    assert house.shows() == ("off", 74.3)
+    head.person(mode="heat", setpoint=21.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"]) == (68, "home_assistant"), (
+        house.coord._head_writes_record().get(house.head.entity_id)
+    )
