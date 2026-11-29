@@ -6,7 +6,7 @@ covered. [F1's limits](#f1-limits) has both.
 This page keeps what F1 was and how it was fixed, the one accepted exception on cloud heads,
 and three findings on changes made at a head: one fixed; one fixed in part, with the rest an
 accepted known cost apart from one narrow case still open in the tests only; and SM-11, open in
-`tools/formal_tlc.py` (`FINDINGS`), found by the model and not replayed on the real code.
+`tools/formal_tlc.py` (`FINDINGS`), found by the model and replayed on `HeadWriteMemory` alone.
 
 ## Changes made at a head that adopted MXZ's own write
 
@@ -107,8 +107,9 @@ Found on Nov 29, 2026 (fix round 7 of the parked-setpoint lane, Discussion #166 
 `ci-adopt-giveup` gave the model refused setpoint calls and writes the parked setpoint guard
 gives up. Until then the model had no refused call. Both paths are QueuedWriteKept's: a write
 still queued at the head leaves the memory and is adopted when it lands, with no press of a
-value MXZ has queued. TLC found them; **neither has been replayed on the real code**, so it is
-not known whether MXZ's real write pattern reaches them. Each must break in `ci-adopt-giveup`,
+value MXZ has queued. TLC found them, and both replay on `HeadWriteMemory` alone, each
+with a control that passes (fix round 7, scratch only). **Neither has been replayed through the
+integration**, so it is not known whether MXZ's real write pattern, or a real head, reaches them. Each must break in `ci-adopt-giveup`,
 and `QueuedWriteKept` there excuses both.
 
 - **Path (i), `QueuedWriteKeptOnceACopyIsTakenBack`.** MXZ takes back the copy of a write the

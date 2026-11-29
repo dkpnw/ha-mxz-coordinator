@@ -80,8 +80,8 @@ and `test_a_live_unit_switch_reloads_with_a_held_fan_and_the_hold_kept` hold tho
 F1, a slow head read as a person's pick, is fixed for a head that shows its writes in order or
 jumps to the latest, and is described in [PARKED-FINDINGS.md](PARKED-FINDINGS.md). One finding is
 open in the model: SM-11, which `ci-adopt-giveup` found once it had refused calls and given-up
-writes. It has not been replayed on the real code. Nothing else is open beyond the limits listed
-there.
+writes. Both its paths replay on `HeadWriteMemory` alone; neither has been replayed through the
+integration. Nothing else is open beyond the limits listed there.
 
 ## What is modeled, and what isn't
 
