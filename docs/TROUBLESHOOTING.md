@@ -253,12 +253,17 @@ Usually expected:
   a run, MXZ takes it as a person's: the turn-on is handled as any press (with Accept changes
   made at the head on, a new setpoint in it is adopted), and a head back at its old setpoint
   is sent the target once more. A turn-on taken that way that leaves the head parked at its
-  old setpoint counts once, not twice. The second time, MXZ logs one warning and sends that
-  head no more parked setpoints until the next start; a turn-on that second time is put back
-  off, and nothing in it is adopted. A turn-on within those 15 seconds at any other setpoint
-  is a person's and never counts, and neither does a run or a dropout while the room wants no
-  setpoint of the head (eco, a standby hold, a door/window pause, a disabled room,
-  Coordinator enable off, a disabled hands-off room, or Dry held at the head).
+  old setpoint counts once, not twice; one that ends with the head off at any other setpoint
+  excuses nothing later. The second time, MXZ logs one warning and sends that head no
+  more parked setpoints until the next start; a turn-on that second time is put back off, and
+  nothing the head reports in that run is adopted. A turn-on within those 15 seconds at any
+  other setpoint is a person's and never counts. Nor does a run or a dropout while the room
+  wants no setpoint of the head (eco, a standby hold, a door/window pause, a disabled room,
+  Coordinator enable off, a disabled hands-off room, or Dry held at the head), even within
+  those 15 seconds, so a turn-on at the head still enables a disabled room. A Dry picked at
+  the wall in a room with Allow Dry counts for nothing from its start, unless it comes within
+  15 seconds of a parked setpoint: a head that a parked setpoint wakes can wake in Dry, so
+  that Dry counts as any other turn-on.
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).
