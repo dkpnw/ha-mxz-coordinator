@@ -183,7 +183,9 @@ from .fan_hold import FanHold
 from .floor import FloorGuard
 from .head_writes import (
     remember_writes,
+    writes_abandoned,
     writes_caught_up,
+    writes_given_up,
     writes_pressed,
     writes_refused,
 )
@@ -2965,6 +2967,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """The head refused the call: the copies it counted will never show."""
         writes_refused(self._head_writes.get(climate_id, {}), counted)
         if counted:
+            self.room_state.changed()
+
+    def given_up_head_writes(self, climate_id: str) -> tuple[float, ...]:
+        """The setpoints MXZ gave up on for this head (``head_writes.writes_given_up``)."""
+        return writes_given_up(self._head_writes.get(climate_id, {}), "temperature")
+
+    def forget_head_write(self, climate_id: str, value: float) -> None:
+        """A setpoint MXZ gave up on can no longer land: forget it, so a report of it is a
+        person's (``head_writes.writes_abandoned``, timed by ``HeadDrivers``' parked guard)."""
+        if writes_abandoned(self._head_writes.get(climate_id, {}), "temperature", value):
             self.room_state.changed()
 
     def _head_writes_caught_up(self, climate_id: str, old_state: Any, state: Any) -> None:

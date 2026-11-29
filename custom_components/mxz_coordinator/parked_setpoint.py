@@ -35,8 +35,13 @@ report. Off at any third setpoint, someone set it, and it is sent the target onc
 
 Every write the guard stops waiting for before the head showed it (the head left off, woke,
 was stopped, or MXZ ran it) is handed back once (:meth:`ParkedSetpointGuard.unshown`), so
-MXZ's write memory takes back the copy it counted. A reload or restart starts every head
-afresh.
+MXZ's write memory takes back the copy it counted. The value itself stays remembered while the
+write can still land late, as a refused call's does; the guard times that late window
+(:meth:`ParkedSetpointGuard.late`), ``ECHO_TIMEOUT`` from the first look that found the value
+given up, the same wait after which it takes an unshown write as ignored. Once the window has
+ended, the value is forgotten, so a person's press of it is a press. That covers every setpoint
+MXZ gave up on for a head it parks with a setpoint, a refused run's included. A reload or
+restart starts every head afresh: a window runs again from the first park after it.
 """
 
 from __future__ import annotations
@@ -167,6 +172,8 @@ class ParkedSetpointGuard:
 
     def __init__(self) -> None:
         self._heads: dict[str, _Head] = {}
+        # Per head MXZ parks with a setpoint: each value given up, and when its late window ends.
+        self._late: dict[str, dict[float, float]] = {}
 
     def _head(self, climate_id: str) -> _Head:
         return self._heads.setdefault(climate_id, _Head())
@@ -248,6 +255,42 @@ class ParkedSetpointGuard:
             return ()
         values, head.given_up = head.given_up, ()
         return values
+
+    def late(
+        self, climate_id: str, given_up: tuple[float, ...], clock: float, *, park: bool = False,
+    ) -> tuple[float, ...]:
+        """MXZ looks at a head whose write memory holds ``given_up``, the setpoints it gave up
+        on (every copy taken back). Returns those whose late window has ended, each once, to be
+        forgotten: by then a write the head will still show has shown. Each other one has a
+        window running, ``ECHO_TIMEOUT`` from the first look that found it; a value no longer
+        given up (shown, or written again) has none.
+
+        Only a head looked at for a parked setpoint this run (``park``: a look from
+        ``LocalDriver._async_park_setpoint``, an ESPHome head) has windows; every later look at
+        it keeps them. Any other head keeps what it gave up on, as MXZ's write memory always
+        has: a cloud head's reports can come minutes late.
+        """
+        windows = self._late.get(climate_id)
+        if windows is None:
+            if not park:
+                return ()
+            windows = {}
+        due = tuple(value for value in given_up if value in windows and windows[value] <= clock)
+        self._late[climate_id] = {
+            value: windows.get(value, clock + ECHO_TIMEOUT) for value in given_up if value not in due
+        }
+        return due
+
+    def watching(self, climate_id: str) -> bool:
+        """Whether this head has late windows (:meth:`late`): MXZ has parked it this run."""
+        return climate_id in self._late
+
+    def rewritten(self, climate_id: str, value: float) -> None:
+        """MXZ is writing ``value`` again: it is no longer given up, and its late window ends.
+        Given up again, a window runs from the look that finds it."""
+        windows = self._late.get(climate_id)
+        if windows is not None:
+            windows.pop(value, None)
 
     def waking(self, climate_id: str) -> bool:
         """Whether the head is in a run a parked write woke (:meth:`observe` said so), until it

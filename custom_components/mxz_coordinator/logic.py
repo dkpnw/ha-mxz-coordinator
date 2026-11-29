@@ -889,12 +889,40 @@ class HeadWriteMemory:
 
         The copy is taken back, so no press of the value waits on it. The value
         stays remembered, as the base kept it: a refused call can still have
-        gone through, and its late report is MXZ's own.
+        gone through, and its late report is MXZ's own. Once that report can no
+        longer come, the caller may forget it (``abandoned``).
         """
         for entry in reversed(self._entries):
             if entry[0] == value and entry[1]:
                 entry[1] -= 1
                 return
+
+    def given_up(self) -> tuple[Any, ...]:
+        """The values MXZ gave up on, oldest first: every copy of each taken back (a refused
+        call, or a write the head never showed: ``refused``), and none of them the value the
+        head last showed (the first). A report of one is still MXZ's, as long as its write
+        can still land (``abandoned``)."""
+        entries = list(self._entries)
+        if not entries:
+            return ()
+        waited = {value for value, copies in entries if copies}
+        found: list[Any] = []
+        for value, _copies in entries[1:]:
+            if value != entries[0][0] and value not in waited and value not in found:
+                found.append(value)
+        return tuple(found)
+
+    def abandoned(self, value: Any) -> bool:
+        """Forget a value MXZ gave up on (``given_up``), once its write can no longer land:
+        a report of it is then a person's. Any other value is kept, and so is the order of the
+        rest. Returns whether it was forgotten."""
+        if value not in self.given_up():
+            return False
+        first, *rest = self._entries
+        self._entries = deque(
+            [first, *(entry for entry in rest if entry[0] != value)], maxlen=self._size,
+        )
+        return True
 
     def own(self, reported: Any, same: Callable[[Any, Any], bool] = operator.eq) -> bool:
         """Whether this report can be one of MXZ's writes (or the value before them)."""

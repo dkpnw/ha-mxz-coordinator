@@ -3,8 +3,9 @@
 Each field MXZ writes (``HEAD_WRITE_FIELDS``) has its own ``logic.HeadWriteMemory``. A write is
 remembered just before it goes out (:func:`issue_steps`, :func:`remember_writes`), a call the head
 refuses takes back what it counted (:func:`writes_refused`), a head's report passes the writes
-before it (:func:`writes_caught_up`), and a person's change the adopt hold took replaces what the
-head last showed (:func:`writes_pressed`). A report of a setpoint compares with a write on the head's own
+before it (:func:`writes_caught_up`), a person's change the adopt hold took replaces what the
+head last showed (:func:`writes_pressed`), and a value MXZ gave up on (:func:`writes_given_up`)
+is forgotten once its write can no longer land (:func:`writes_abandoned`). A report of a setpoint compares with a write on the head's own
 grid (``grid.Grid.already_at``); the mode compares as it is.
 """
 
@@ -123,6 +124,19 @@ def writes_pressed(
     for name in names:
         if name in memories:
             memories[name].pressed(field_shown(mode, attributes, name), same_as(name, grid))
+
+
+def writes_given_up(memories: Mapping[str, HeadWriteMemory], name: str) -> tuple[Any, ...]:
+    """The values of this field MXZ gave up on (``HeadWriteMemory.given_up``)."""
+    memory = memories.get(name)
+    return memory.given_up() if memory is not None else ()
+
+
+def writes_abandoned(memories: Mapping[str, HeadWriteMemory], name: str, value: Any) -> bool:
+    """Forget a value of this field MXZ gave up on, now that its write can no longer land
+    (``HeadWriteMemory.abandoned``); whether it was forgotten."""
+    memory = memories.get(name)
+    return memory is not None and memory.abandoned(value)
 
 
 def write_is_own(
