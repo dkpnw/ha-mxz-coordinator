@@ -292,15 +292,18 @@ class ParkedSetpointGuard:
         return head is not None and not head.stopped and head.ignored(clock)
 
     def next_due(self, climate_id: str, values: tuple[float, ...], clock: float) -> float | None:
-        """When MXZ must next look at this head (:meth:`due`, :meth:`expire`), on MXZ's clock and
-        never before ``clock``; None when nothing waits."""
+        """When MXZ must next look at this head (:meth:`due`, :meth:`expire`), asked right after a
+        look at ``clock``: the first end still to come, or None. An end already past was that
+        look's to act on; one it could not (a value the head also shows) waits for the next look,
+        which comes before any report of the head is read or any write remembered."""
         if climate_id not in self._watched:
             return None
         times = [self._lands_until(climate_id, value) for value in values]
         head = self._heads.get(climate_id)
         if head is not None and not head.stopped and head.pending is not None:
             times.append(head.pending[1] + ECHO_TIMEOUT)
-        return max(min(times), clock) if times else None
+        ahead = [at for at in times if at > clock]
+        return min(ahead) if ahead else None
 
     def waking(self, climate_id: str) -> bool:
         """Whether the head is in a run a parked write woke (:meth:`observe` said so), until it
