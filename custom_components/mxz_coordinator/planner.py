@@ -860,9 +860,10 @@ class HeadApply:
     """What one apply does at one head: ``steps``, performed in order.
 
     ``skip`` says why the head gets nothing more than its steps (``vane_kick``, ``settling``,
-    ``unavailable``: a paused head or a startup seed with no state, ``handback``: a released
-    hands-off room's hand-back, if any, is all it gets, ``landed``: a parking hands-off head is
-    off, ``dry``: a person's Dry is held); None for a head that is sent its command.
+    ``paused``: a paused head with no state, ``unavailable``: a startup seed with no state,
+    ``handback``: a released hands-off room's hand-back, if any, is all it gets, ``landed``: a
+    parking hands-off head is off, ``dry``: a person's Dry is held); None for a head that is
+    sent its command.
     """
 
     climate_id: str
@@ -889,7 +890,7 @@ def _head_apply(
         # write), and only to a head that has a state. A person's fan pick on the off head is
         # still read, so it is kept for the resume.
         if head.head is None or head.head in UNAVAILABLE_STATES:
-            return HeadApply(cid, skip="unavailable")
+            return HeadApply(cid, skip="paused")
         return HeadApply(cid, steps=(FanRead(MODE_OFF), Queue(_PAUSE_OFF)))
     if head.hands_off in ("parking", "released") and not shared.inhibited:
         # (A floor run skips all of this: the head is MXZ's for the run. Any standby hold,

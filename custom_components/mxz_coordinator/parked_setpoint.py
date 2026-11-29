@@ -33,19 +33,22 @@ run or a setpoint set on it in that time puts nothing in doubt, also inside a wa
 Dry the room holds, picked at the head outside a wake window, is such a run from its first
 report. Off at any third setpoint, someone set it, and it is sent the target once more.
 
-Every setpoint MXZ sends a head it parks with one (a head that takes a parked setpoint:
+Every setpoint MXZ sends an ESPHome head (one the guard watches from MXZ's start:
 :meth:`ParkedSetpointGuard.watch`) can land until ``ECHO_TIMEOUT`` after MXZ last sent that value,
 the same wait after which the guard takes an unshown parked write as ignored, and never later. So
 MXZ's write memory keeps every copy it counted for the value until then, also once the guard has
-stopped waiting for the write (the head woke, left off or was stopped, or MXZ ran it) and also for
-a call the head refused, which can still have gone through: a write of the same value after it
-keeps its own copy, and is never adopted as a person's when it lands. Once that wait has ended
-(:meth:`ParkedSetpointGuard.due`), the copies are taken back and the value is forgotten unless
-the head shows it, so a person's press of it is a press. A value kept from before a reload or
-restart was sent before the start: its wait ends ``ECHO_TIMEOUT`` after it. The guard's one
-wakeup per head (:meth:`ParkedSetpointGuard.next_due`) is when the next of these waits ends, or
-when the parked write it waits for has gone unshown for ``ECHO_TIMEOUT``, so no copy outlasts
-its wait for want of a later report, compute or write.
+stopped waiting for the write (the head woke, left off or was stopped, or MXZ ran it), and no
+report passes such a write while it can still land (:meth:`ParkedSetpointGuard.landing`): a
+press of a value whose write was lost reads as that write landing, and the writes still on
+their way before it stay MXZ's. Once that wait has ended (:meth:`ParkedSetpointGuard.due`), the
+copies are taken back and the value is forgotten unless the head shows it, so a person's press of
+it is a press. A value kept from before a reload or restart was sent before the start: its wait
+ends ``ECHO_TIMEOUT`` after it. The guard's one wakeup per head
+(:meth:`ParkedSetpointGuard.next_due`) is when the next of these waits ends, or when the parked
+write it waits for has gone unshown for ``ECHO_TIMEOUT``, so no copy outlasts its wait for want
+of a later report, compute or write. A call the head refused has no wait: Home Assistant's
+ESPHome integration raises only before it sends, so the call never went out and MXZ's write
+memory keeps nothing of its setpoint (``HeadDrivers.unsent``).
 """
 
 from __future__ import annotations
@@ -251,13 +254,13 @@ class ParkedSetpointGuard:
             head.settle()
 
     def watch(self, climate_id: str) -> None:
-        """This head takes a parked setpoint (a local ESPHome head seen off with one setpoint
-        shown): from now on, this run, each setpoint MXZ sent it is MXZ's only until it can no
-        longer land (:meth:`due`)."""
+        """This is a local ESPHome head, the only kind MXZ parks with a setpoint: from now on,
+        this run, each setpoint MXZ sent it is MXZ's only until it can no longer land
+        (:meth:`due`)."""
         self._watched.add(climate_id)
 
     def watching(self, climate_id: str) -> bool:
-        """Whether this head takes a parked setpoint (:meth:`watch`). Any other head keeps every
+        """Whether this head is watched (:meth:`watch`). Any other head keeps every
         setpoint MXZ wrote it until a later write shows, as MXZ's write memory always has: a
         cloud head's reports can come minutes late."""
         return climate_id in self._watched
@@ -275,6 +278,11 @@ class ParkedSetpointGuard:
         """When a write of ``value`` to this head can no longer land: ECHO_TIMEOUT after MXZ last
         sent it, or after the start for one sent before it."""
         return self._sent.get(climate_id, {}).get(value, self._started) + ECHO_TIMEOUT
+
+    def landing(self, climate_id: str, value: float, clock: float) -> bool:
+        """Whether a write of ``value`` to this head can still land at ``clock``: a watched head,
+        and its value's echo wait not over. No report passes such a write (SM-11 path (ii))."""
+        return climate_id in self._watched and self._lands_until(climate_id, value) > clock
 
     def due(self, climate_id: str, values: tuple[float, ...], clock: float) -> tuple[float, ...]:
         """Of ``values``, the setpoints MXZ's write memory still waits on or holds for this head,
@@ -372,8 +380,8 @@ class ParkedSetpointGuard:
 
     def stop(self, climate_id: str) -> bool:
         """The head refused the last write: no more parked writes to it this run. True the
-        first time, to be said once. The refused call can still have gone through: its value
-        keeps its copy until it can no longer land, as every other's does (:meth:`due`)."""
+        first time, to be said once. The refused call never went out, so MXZ's write memory
+        keeps nothing of its setpoint (``HeadDrivers.unsent``)."""
         head = self._head(climate_id)
         if head.stopped:
             return False

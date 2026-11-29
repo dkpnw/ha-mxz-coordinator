@@ -188,6 +188,7 @@ from .head_writes import (
     writes_outstanding,
     writes_pressed,
     writes_refused,
+    writes_withdrawn,
 )
 from .heads import HeadDrivers
 from .host import Effect
@@ -1244,6 +1245,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._unsubs.append(self.async_add_listener(self.room_state.changed))
         self.floor.start()  # the switches have restored by now
         self.openings.start()
+        self.heads.start()  # the write memory restored in __init__
         sensors = _distinct(z.sensor_id for z in self.zones)
         self._unsubs.append(
             async_track_state_change_event(self.hass, sensors, self._on_input_change)
@@ -2820,7 +2822,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         mode = new_state.state if new_state else None
         dry_allowed = self.dry.allowed(entity_id, mode)
         woke = self.heads.observe_parked(
-            entity_id, new_state, self.clock(), held=dry_allowed, old=old_state,
+            entity_id, new_state, self.clock(), held=dry_allowed,
         )
         zone = self._zone_of(entity_id)
         sight = self._sight.get(entity_id)
@@ -2967,11 +2969,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         return counted
 
     def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None:
-        """The head refused the call: the copies it counted will never show. On a head MXZ parks
-        with a setpoint, a setpoint's copy stays until no write of it can land
-        (``HeadDrivers.refused``, :meth:`expire_head_write`)."""
-        counted = self.heads.refused(climate_id, counted)
-        writes_refused(self._head_writes.get(climate_id, {}), counted)
+        """The head refused the call: the copies it counted will never show. An ESPHome head's
+        refused setpoint never went out, so the entry it made goes too (``HeadDrivers.unsent``,
+        ``head_writes.writes_withdrawn``)."""
+        memories = self._head_writes.get(climate_id, {})
+        unsent = {name: value for name, value in counted.items() if self.heads.unsent(climate_id, name)}
+        writes_withdrawn(memories, unsent)
+        writes_refused(memories, {name: value for name, value in counted.items() if name not in unsent})
         if counted:
             self.room_state.changed()
 
@@ -2999,8 +3003,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 mode=state.state if state is not None else None,
                 attributes=state.attributes if state is not None else None,
                 grid=self.heads.grid.read(climate_id),
+                landing=partial(self._head_write_landing, climate_id),
             )
             self.room_state.changed()
+
+    def _head_write_landing(self, climate_id: str, name: str, value: Any) -> bool:
+        """Whether MXZ's write of this setpoint can still land, so a report does not pass it
+        (``HeadDrivers.landing``): the guard times the head's setpoint only."""
+        return name == "temperature" and self.heads.landing(climate_id, value)
 
     def _head_setpoint_field(self, climate_id: str, state: Any) -> str | None:
         """The setpoint carrying the room's target in the mode this head shows (``planner.setpoint_field``)."""

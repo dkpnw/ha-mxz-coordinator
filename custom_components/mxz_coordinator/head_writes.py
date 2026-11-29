@@ -2,14 +2,15 @@
 
 Each field MXZ writes (``HEAD_WRITE_FIELDS``) has its own ``logic.HeadWriteMemory``. A write is
 remembered just before it goes out (:func:`issue_steps`, :func:`remember_writes`), a call the head
-refuses takes back what it counted (:func:`writes_refused`), a head's report passes the writes
-before it (:func:`writes_caught_up`), a person's change the adopt hold took replaces what the
-head last showed (:func:`writes_pressed`), and a value MXZ gave up on (:func:`writes_given_up`)
-is forgotten once its write can no longer land (:func:`writes_abandoned`). On a head MXZ parks with
-a setpoint, a value no write of which can land any more (:func:`writes_outstanding`, timed by the
-parked setpoint guard) has its copies taken back as well (:func:`writes_expired`). A report of a
-setpoint compares with a write on the head's own grid (``grid.Grid.already_at``); the mode
-compares as it is.
+refuses takes back what it counted (:func:`writes_refused`; one that never went out leaves
+nothing of its own: :func:`writes_withdrawn`), a head's report passes the writes before it
+(:func:`writes_caught_up`) but one that can still land, a person's change the adopt hold took
+replaces what the head last showed (:func:`writes_pressed`), and a value MXZ gave up on
+(:func:`writes_given_up`) is forgotten once its write can no longer land
+(:func:`writes_abandoned`). On an ESPHome head, a value no write of which can land any more
+(:func:`writes_outstanding`, timed by the parked setpoint guard) has its copies taken back as well
+(:func:`writes_expired`). A report of a setpoint compares with a write on the head's own grid
+(``grid.Grid.already_at``); the mode compares as it is.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import operator
 from collections.abc import Callable, Collection, Mapping, MutableMapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from .const import UNAVAILABLE_STATES
@@ -73,6 +75,14 @@ def writes_refused(memories: Mapping[str, HeadWriteMemory], counted: Mapping[str
             memories[name].refused(value)
 
 
+def writes_withdrawn(memories: Mapping[str, HeadWriteMemory], counted: Mapping[str, Any]) -> None:
+    """The head refused a call that never went out: the copies it counted, and the entries
+    they made, are gone (``HeadWriteMemory.withdrawn``)."""
+    for name, value in counted.items():
+        if name in memories:
+            memories[name].withdrawn(value)
+
+
 @dataclass(frozen=True, slots=True)
 class RememberWrites:
     """MXZ's write memory keeps each mode and setpoint field ``payload`` writes
@@ -101,16 +111,19 @@ def writes_caught_up(
     mode: str | None,
     attributes: Mapping[str, Any] | None,
     grid: Grid,
+    landing: Callable[[str, Any], bool] | None = None,
 ) -> None:
     """A head's report: the writes before what it shows now are behind it for good
     (``HeadWriteMemory.caught_up``), for each field it shows; ``moved`` is whether the field
-    changed since the report before."""
+    changed since the report before. ``landing(name, value)``: a write of that field's value
+    can still land, so the report does not pass it."""
     for name, memory in memories.items():
         shown = field_shown(mode, attributes, name)
         if shown is not None:
             memory.caught_up(
                 shown, same_as(name, grid),
                 moved=shown != field_shown(old_mode, old_attributes, name),
+                landing=None if landing is None else partial(landing, name),
             )
 
 

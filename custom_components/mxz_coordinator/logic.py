@@ -888,13 +888,28 @@ class HeadWriteMemory:
         """The head refused a write that counted a copy: it will never show that copy.
 
         The copy is taken back, so no press of the value waits on it. The value
-        stays remembered, as the base kept it: a refused call can still have
-        gone through, and its late report is MXZ's own. Once that report can no
-        longer come, the caller may forget it (``abandoned``).
+        stays remembered, as the base kept it: on a head whose integration may
+        send a call before it raises, a refused call can still have gone through,
+        and its late report is MXZ's own. Once that report can no longer come, the
+        caller may forget it (``abandoned``). A call that never went out leaves
+        nothing (``withdrawn``).
         """
         for entry in reversed(self._entries):
             if entry[0] == value and entry[1]:
                 entry[1] -= 1
+                return
+
+    def withdrawn(self, value: Any) -> None:
+        """A call that counted a copy of ``value`` never went out (a head whose integration
+        raises only before it sends: ``HeadDrivers.unsent``). Its copy is taken back
+        (``refused``), and so is its place: an entry left with no copy is forgotten, unless it
+        is what the head last showed (the first). No report of the value is MXZ's for it."""
+        for index in range(len(self._entries) - 1, -1, -1):
+            entry = self._entries[index]
+            if entry[0] == value and entry[1]:
+                entry[1] -= 1
+                if index and not entry[1]:
+                    del self._entries[index]
                 return
 
     def given_up(self) -> tuple[Any, ...]:
@@ -913,15 +928,18 @@ class HeadWriteMemory:
         return tuple(found)
 
     def abandoned(self, value: Any) -> bool:
-        """Forget a value MXZ gave up on (``given_up``), once its write can no longer land:
-        a report of it is then a person's. Any other value is kept, and so is the order of the
-        rest. Returns whether it was forgotten."""
-        if value not in self.given_up():
+        """Forget a value MXZ gave up on, every copy of it taken back, once its write can no
+        longer land: a report of it is then a person's. Every entry of it goes but the first
+        (what the head last showed, also when it is the value), as the model's Abandon does.
+        Any other value is kept, and so is the order of the rest. Returns whether an entry was
+        forgotten."""
+        if not self._entries or any(kept == value and copies for kept, copies in self._entries):
             return False
         first, *rest = self._entries
-        self._entries = deque(
-            [first, *(entry for entry in rest if entry[0] != value)], maxlen=self._size,
-        )
+        left = [entry for entry in rest if entry[0] != value]
+        if len(left) == len(rest):
+            return False
+        self._entries = deque([first, *left], maxlen=self._size)
         return True
 
     def own(self, reported: Any, same: Callable[[Any, Any], bool] = operator.eq) -> bool:
@@ -929,7 +947,8 @@ class HeadWriteMemory:
         return any(same(reported, value) for value, _ in self._entries)
 
     def caught_up(
-        self, reported: Any, same: Callable[[Any, Any], bool] = operator.eq, *, moved: bool = True
+        self, reported: Any, same: Callable[[Any, Any], bool] = operator.eq, *, moved: bool = True,
+        landing: Callable[[Any], bool] | None = None,
     ) -> None:
         """A report of a remembered value: the writes older than it are behind the head.
 
@@ -937,8 +956,25 @@ class HeadWriteMemory:
         be that one, with the writes after it still coming. One copy of it is
         shown now, unless the report shows the first value remembered and didn't
         move the setting (``moved``), which shows nothing new.
+
+        ``landing(value)``: a write of that value can still land (on a head whose writes have
+        an echo wait, ``ParkedSetpointGuard.landing``). A report that would pass an older write
+        that still counts a copy and can still land is not taken as MXZ's write of the value
+        landing: it may be a person's press of a value whose write was lost, with that older
+        write still on its way. The value goes first, as what the head shows, with no copy
+        counted, and every write from the first such one on stays in its order, the reported
+        value's own entry included, until it shows or can no longer land. (The writes in
+        between that count no copy, or can no longer land, are passed. Full, the memory keeps
+        the newest of them.)
         """
         if not self.own(reported, same):
+            return
+        entries = list(self._entries)
+        index = next(i for i, (value, _copies) in enumerate(entries) if same(reported, value))
+        kept = [entry for entry in entries[:index] if entry[1] and landing is not None and landing(entry[0])]
+        del kept[: max(0, 1 + len(kept) + len(entries) - index - self._size)]
+        if kept:
+            self._entries = deque([[entries[index][0], 0], *kept, *entries[index:]], maxlen=self._size)
             return
         passed = False
         while not same(reported, self._entries[0][0]):
