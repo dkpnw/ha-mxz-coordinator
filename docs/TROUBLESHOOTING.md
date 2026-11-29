@@ -236,15 +236,20 @@ Usually expected:
   MXZ parks the head `off`, the head is sent the target on the next compute. A press during
   a door/window pause takes the room over from the pause, and the head is sent the target on
   the next compute after MXZ parks it.
-  Some presses outside those states are not adopted either, and stay on the head until the
-  target changes, MXZ runs the head, or one of those states comes and goes: with Accept
-  changes made at the head off, any setpoint someone ran the head at; with it on, a press
-  turned back off within 5 seconds, or one made in `fan_only` or `auto`.
-  If a head refuses the parked setpoint, turns on within 15 seconds of it, still doesn't
-  show it a minute later, or shows it and then goes back to the setpoint it had, MXZ logs
-  one warning and sends that head no more parked setpoints until the integration next
-  starts (a reload or a Home Assistant restart). That includes a person who turns the head
-  on again within 15 seconds of the setpoint MXZ sent after their earlier press.
+  Other presses MXZ does not adopt are replaced too, once MXZ parks the head `off` again:
+  with Accept changes made at the head off, any setpoint someone ran the head at; with it
+  on, a press turned back off within 5 seconds, or one made in `fan_only` or `auto`. So is
+  a setpoint the head comes back with after it was unavailable. The head is sent the target
+  once. One value is not replaced: the setpoint the head showed just before MXZ's last
+  parked write. MXZ cannot tell a head back at that value after a run or a dropout from one
+  that went back to it by itself, so it sends that head the target again only once the
+  target changes, MXZ runs the head, or one of those states comes and goes.
+  If a head refuses the parked setpoint, turns on within 15 seconds of it at the setpoint MXZ
+  sent or the one it showed just before, still doesn't show it a minute later, or shows it
+  and then, still off, goes back to the setpoint it had, MXZ logs one warning and sends that
+  head no more parked setpoints until the integration next starts (a reload or a Home
+  Assistant restart). A head turned on at any other setpoint within those 15 seconds was set
+  by a person, and its press is handled as any other.
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).
