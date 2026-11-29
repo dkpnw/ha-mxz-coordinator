@@ -155,7 +155,6 @@ VARIABLES
     writeInHold,        \* ghost: MXZ wrote room 1's setpoint while a hold counted
     pressedQueued,      \* ghost: a person pressed a value MXZ still had queued at the head
     \* WithGiveUp: a head MXZ parks with a setpoint (ParkedSetpointGuard.watch).
-    spLooked,           \* the parked setpoint guard has looked at the head since this start
     spDue,              \* values whose echo wait has ended, not yet expired (ParkedSetpointGuard.due)
     stolen,             \* ghost: a press of such a value was read as MXZ's own
     pressedUnqueued,    \* ghost: a press of a value the memory holds as to come, not queued
@@ -167,7 +166,7 @@ VARIABLES
 
 splitVars == <<phase, want, left, refused, fresh, picked, trailing, cutShort>>
 refusedVars == <<refusedKept, onlyRefused, refusedStolen, pressedRefused>>
-lateVars == <<spLooked, spDue, stolen, pressedUnqueued, refusedVars>>
+lateVars == <<spDue, stolen, pressedUnqueued, refusedVars>>
 adoptVars == <<target, spShown, spQueue, spMem, holding, quiet, shownKind, adopted, writeInHold,
                pressedQueued, lateVars>>
 fanVars == <<fanShown, fanSent, fanCmd, fanPrev, fanOlder, fanIdx, fanLatched, fanRestore, saved>>
@@ -327,15 +326,21 @@ Seen(mem, v) == IF Len(mem) = 0 THEN <<[v |-> v, n |-> 0]>>
                 ELSE <<[v |-> v, n |-> 0]>> \o Tail(mem)
 Wrote(mem, v, shown) ==
     LET m == IF Own(mem, shown) THEN mem ELSE Seen(mem, shown)
-    IN IF shown = v /\ Len(m) > 0 /\ m[Len(m)].v = v /\ \A i \in 1..Len(m) - 1 : m[i].n = 0 THEN m
-       ELSE IF Len(m) > 0 /\ m[Len(m)].v = v
+    IN IF Len(m) > 0 /\ m[Len(m)].v = v
        THEN [m EXCEPT ![Len(m)].n = IF @ < QueueMax THEN @ + 1 ELSE @]
        ELSE Append(m, [v |-> v, n |-> 1])
-RECURSIVE CaughtUp(_, _)
+\* With WithGiveUp (HeadWriteMemory.caught_up with landing, ParkedSetpointGuard.landing), a report
+\* that would pass an older write that still counts a copy and whose echo wait has not ended
+\* (spDue holds the values whose wait ended) is not taken as MXZ's write of v landing: v goes
+\* first, with no copy counted, and every write from the first such one on stays in its order.
 CaughtUp(mem, v) ==
     IF ~Own(mem, v) THEN mem
-    ELSE IF mem[1].v = v THEN [mem EXCEPT ![1].n = IF @ > 0 THEN @ - 1 ELSE 0]
-    ELSE CaughtUp(Tail(mem), v)
+    ELSE LET i == CHOOSE i \in 1..Len(mem) : mem[i].v = v /\ \A j \in 1..i - 1 : mem[j].v # v
+             kept == IF WithGiveUp THEN SelectSeq(SubSeq(mem, 1, i - 1), LAMBDA e : e.n > 0 /\ e.v \notin spDue)
+                     ELSE <<>>
+         IN IF kept = <<>>
+            THEN <<[mem[i] EXCEPT !.n = IF @ > 0 THEN @ - 1 ELSE 0]>> \o SubSeq(mem, i + 1, Len(mem))
+            ELSE <<[v |-> v, n |-> 0]>> \o kept \o SubSeq(mem, i, Len(mem))
 
 \* HeadWriteMemory.refused: a write's copy is taken back, from the last entry of v that counts
 \* one. On main a refused call's is (DeliveryQueue._async_call); on a head MXZ parks with a
@@ -343,6 +348,12 @@ CaughtUp(mem, v) ==
 RECURSIVE LastCopy(_, _, _)
 LastCopy(mem, v, i) == IF i = 0 THEN 0 ELSE IF mem[i].v = v /\ mem[i].n > 0 THEN i ELSE LastCopy(mem, v, i - 1)
 Refused(mem, v) == LET i == LastCopy(mem, v, Len(mem)) IN IF i = 0 THEN mem ELSE [mem EXCEPT ![i].n = @ - 1]
+\* HeadWriteMemory.withdrawn: a call that never went out. Its copy is taken back, and an entry it
+\* leaves with no copy is forgotten unless it is the first (what the head last showed).
+Withdraw(mem, v) == LET i == LastCopy(mem, v, Len(mem)) IN
+    IF i = 0 THEN mem
+    ELSE IF i > 1 /\ mem[i].n = 1 THEN SubSeq(mem, 1, i - 1) \o SubSeq(mem, i + 1, Len(mem))
+    ELSE [mem EXCEPT ![i].n = @ - 1]
 \* The copies the memory counts for v.
 RECURSIVE CopySum(_, _)
 CopySum(mem, v) == IF Len(mem) = 0 THEN 0 ELSE (IF Head(mem).v = v THEN Head(mem).n ELSE 0) + CopySum(Tail(mem), v)
@@ -393,7 +404,7 @@ TypeOK ==
     /\ target \in Setpoints /\ spShown \in Setpoints /\ Len(spQueue) <= QueueMax
     /\ shownKind \in WriteKinds \cup {"person"} /\ adopted \subseteq WriteKinds
     /\ pressedQueued \in BOOLEAN
-    /\ spLooked \in BOOLEAN /\ spDue \subseteq Setpoints /\ stolen \in BOOLEAN
+    /\ spDue \subseteq Setpoints /\ stolen \in BOOLEAN
     /\ pressedUnqueued \in BOOLEAN
     /\ refusedKept \in BOOLEAN /\ onlyRefused \subseteq Setpoints /\ refusedStolen \in BOOLEAN
     /\ pressedRefused \in BOOLEAN
@@ -421,7 +432,7 @@ Init ==
     /\ target = 1 /\ spShown = 1 /\ spQueue = <<>> /\ spMem = <<>> /\ holding = FALSE
     /\ quiet = FALSE /\ shownKind = "mxz" /\ adopted = {} /\ writeInHold = FALSE
     /\ pressedQueued = FALSE
-    /\ spLooked = FALSE /\ spDue = {} /\ stolen = FALSE /\ pressedUnqueued = FALSE
+    /\ spDue = {} /\ stolen = FALSE /\ pressedUnqueued = FALSE
     /\ refusedKept = FALSE /\ onlyRefused = {} /\ refusedStolen = FALSE /\ pressedRefused = FALSE
 
 (***************************************************************************)
@@ -771,10 +782,11 @@ Start(process, crash, outage) ==
     /\ holding' = FALSE
     /\ quiet' = (WithAdopt /\ process)
     /\ spQueue' = Orphan(IF process THEN Prior(spQueue) ELSE spQueue, spMem', "start")
-    \* The parked setpoint guard starts afresh, watching no head until it next looks. A value kept
-    \* from before the start was sent before it: its echo wait ends once none of it is queued
-    \* (LateEnds), ECHO_TIMEOUT after the start in the code.
-    /\ spLooked' = FALSE /\ spDue' = {}
+    \* The parked setpoint guard starts afresh and looks at the head at once (HeadDrivers.start:
+    \* an ESPHome head is watched from its start, whatever it shows or its room does). A value
+    \* kept from before the start was sent before it: its echo wait ends once none of it is
+    \* queued (LateEnds), ECHO_TIMEOUT after the start in the code.
+    /\ spDue' = {}
     /\ UNCHANGED <<target, spShown, shownKind, adopted, writeInHold, pressedQueued, stolen,
                    pressedUnqueued, refusedVars>>
     /\ UNCHANGED <<real, pos, head, storedMode, storedStamp, winRead, winChanged, storedWin, storedOverride>>
@@ -809,7 +821,7 @@ Report(v, by) ==
     IN /\ spShown' = v /\ shownKind' = by
        /\ spMem' = IF own THEN CaughtUp(mem, v) ELSE mem
        /\ holding' = (~own /\ v # target /\ ~quiet)
-       /\ spLooked' = WithGiveUp /\ spDue' = spDue \cap Outstanding(spMem')
+       /\ spDue' = spDue \cap Outstanding(spMem')
        /\ onlyRefused' = onlyRefused \ {v}
 
 \* number.async_set_native_value: a person sets the target in Home Assistant, which
@@ -823,32 +835,31 @@ SetTarget == WithAdopt /\ \E v \in Targets :
 \* one, LocalDriver._async_park_setpoint): skipped while a hold counts (_head_change_settling),
 \* looked at first (HeadDrivers.note_write, ParkedSetpointGuard.allow), remembered before it
 \* goes out, and timed afresh (ParkedSetpointGuard.wrote): its value's echo wait starts again.
-\* The head takes the call, or (WithGiveUp) refuses it; a refused call may still have landed
-\* ("landed") or not ("lost"), so its copy stays until the value's echo wait ends.
-\* With WithGiveUp MXZ also writes the value the head shows, as a run's call does when the
-\* head is off at that setpoint, while a write before it still counts a copy (so the write
-\* counts one too: HeadWriteMemory.wrote). A write of the shown value that counts no copy, and
-\* lands after a person's press, is SM-10's known cost in the tests only, so it is left out.
-WriteSp == WithAdopt /\ \E outcome \in IF WithGiveUp THEN {"taken", "landed", "lost"} ELSE {"taken"} :
+\* The head takes the call ("taken"), or (WithGiveUp, an ESPHome head) refuses it ("refused"):
+\* Home Assistant's ESPHome integration raises only before the command is written to the
+\* device, so a refused call never went out, and MXZ's write memory keeps nothing of it
+\* (HeadDrivers.unsent, HeadWriteMemory.withdrawn). Or the call goes out with no error and the
+\* head never shows it ("lost": a write it ignores, or one cancelled before it was sent): its
+\* copy stays until the value's echo wait ends, and no report passes it before then.
+WriteSp == WithAdopt /\ \E outcome \in IF WithGiveUp THEN {"taken", "refused", "lost"} ELSE {"taken"} :
     LET m0 == Look(spMem)
         m1 == Wrote(m0, target, spShown)
-        m2 == m1
+        never == outcome = "refused"
+        m2 == IF never /\ CopySum(m1, target) > CopySum(m0, target) THEN Withdraw(m1, target) ELSE m1
         q1 == Orphan(Forgot(spQueue, Gone(spMem)), m2, "seen")
-        never == outcome = "lost"
     IN
-    /\ ~holding /\ (spShown # target \/ (WithGiveUp /\ CopySum(m1, target) > CopySum(m0, target)))
-    /\ Len(spQueue) < QueueMax
+    /\ ~holding /\ spShown # target /\ Len(spQueue) < QueueMax
     \* The model writes only while the memory holds at most QueueMax + 1 entries. Without
     \* WithGiveUp no write is ever enabled with more, so this cuts nothing there; with it, a
-    \* lost refusal leaves an entry that only its echo wait ends, and this keeps the model
+    \* lost write leaves an entry that only its echo wait ends, and this keeps the model
     \* finite. The code's bound (HEAD_WRITES_REMEMBERED, 26 entries) is never near.
     /\ Len(spMem) <= QueueMax + 1
     /\ spMem' = m2
-    /\ spQueue' = IF outcome = "lost" THEN q1 ELSE Append(q1, [v |-> target, kind |-> "mxz", pre |-> FALSE])
-    /\ spLooked' = WithGiveUp /\ spDue' = (spDue \ {target}) \cap Outstanding(m2)
+    /\ spQueue' = IF outcome = "taken" THEN Append(q1, [v |-> target, kind |-> "mxz", pre |-> FALSE]) ELSE q1
+    /\ spDue' = (spDue \ {target}) \cap Outstanding(m2)
     /\ writeInHold' = (writeInHold \/ holding)
     \* Main's store rule: a refused call leaves no copy in the memory.
-    /\ refusedKept' = (refusedKept \/ (outcome # "taken" /\ CopySum(m2, target) > CopySum(m0, target)))
+    /\ refusedKept' = (refusedKept \/ (never /\ CopySum(m2, target) > CopySum(m0, target)))
     \* A call that never went out: its value is held only for it unless the memory held it
     \* before for another reason. A call that went out ends that.
     /\ onlyRefused' = IF never /\ (~Own(m0, target) \/ target \in onlyRefused)
@@ -861,7 +872,7 @@ HeadShows ==
     /\ WithAdopt /\ Len(spQueue) > 0
     /\ IF Head(spQueue).v = spShown
        THEN /\ spQueue' = Tail(spQueue)
-            /\ UNCHANGED <<spShown, spMem, holding, shownKind, spLooked, spDue, onlyRefused>>
+            /\ UNCHANGED <<spShown, spMem, holding, shownKind, spDue, onlyRefused>>
        ELSE /\ spQueue' = Tail(Forgot(spQueue, Gone(spMem)))
             /\ Report(Head(spQueue).v, Head(spQueue).kind)
     /\ UNCHANGED <<target, quiet, adopted, writeInHold, pressedQueued, stolen, pressedUnqueued,
@@ -872,20 +883,20 @@ HeadShows ==
 \* A parked write the guard stops waiting for (the head woke, left off or was stopped, or MXZ
 \* ran it) changes nothing in the memory: its copy stays until its value's echo wait ends.
 ParkLook ==
-    /\ WithGiveUp /\ WithAdopt /\ (~spLooked \/ Gone(spMem) # {})
+    /\ WithGiveUp /\ WithAdopt /\ Gone(spMem) # {}
     /\ spMem' = Look(spMem) /\ spQueue' = Forgot(spQueue, Gone(spMem))
-    /\ spLooked' = WithGiveUp /\ spDue' = spDue \cap Outstanding(spMem')
+    /\ spDue' = spDue \cap Outstanding(spMem')
     /\ UNCHANGED <<target, spShown, holding, quiet, shownKind, adopted, writeInHold,
                    pressedQueued, stolen, pressedUnqueued, refusedVars, others>>
 
 \* A value's echo wait ends, ECHO_TIMEOUT after MXZ last sent it (after the start, for one sent
 \* before it). The guard's own assumption, as for an ignored write: by then a write the head
 \* will show has shown, so none of the value is still queued.
-LateEnds == WithGiveUp /\ WithAdopt /\ spLooked /\ \E v \in Outstanding(spMem) \ spDue :
+LateEnds == WithGiveUp /\ WithAdopt /\ \E v \in Outstanding(spMem) \ spDue :
     /\ ~InQueue(spQueue, v)
     /\ spDue' = spDue \cup {v}
     /\ UNCHANGED <<target, spShown, spQueue, spMem, holding, quiet, shownKind, adopted, writeInHold,
-                   pressedQueued, spLooked, stolen, pressedUnqueued, refusedVars, others>>
+                   pressedQueued, stolen, pressedUnqueued, refusedVars, others>>
 
 \* A person at the head's remote. Writes still queued at the head can land after it.
 PersonPress == WithAdopt /\ \E v \in Setpoints :
@@ -1052,7 +1063,7 @@ NeverRefused == refused = {}
 NeverCutShort == ~cutShort
 NeverAdopts == target \in Targets
 NeverLatePreStartWrite == ~(~quiet /\ \E i \in 1..Len(spQueue) : spQueue[i].pre)
-NeverForgets == ~(spLooked /\ Gone(spMem) # {})
+NeverForgets == Gone(spMem) = {}
 NeverPressesUnqueued == ~pressedUnqueued
 NeverPressesARefusedValue == ~pressedRefused
 =============================================================================
