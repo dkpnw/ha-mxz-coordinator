@@ -2332,14 +2332,25 @@ async def test_a_dry_pick_at_the_wall_soon_after_each_parked_write_is_stopped_th
     """The negative of the two above. A head that a parked write wakes may wake in its last
     mode, Dry, and a room that allows Dry holds it there. So a Dry 5 s after a parked write, at
     the write, reads as any turn-on in the wake window: the first is a person's, the second
-    stops the head with one warning. After that no target is sent, and nothing loops."""
+    stops the head with one warning, and that Dry is MXZ's doing, so the room does not hold it
+    and MXZ parks the head off again. After that no target is sent, and nothing loops. (Review
+    8 finding 4: until fix 8 the room held the second Dry too, and this test asserted that and
+    then turned the head off at the wall.)"""
     house = await _house(hass, freezer, room={ZONE_ALLOW_DRY: True}, temps=(TARGET, HOT + 4))
     assert house.coord.data.state == "cool"
-    for value in (69.0, 68.0):
-        await house.later(3600)
-        await house.target(value, temp=value)
-        await house.later(5)
-        await _dry_at_the_wall(house, None)
+    await house.later(3600)
+    await house.target(69.0, temp=69.0)
+    await house.later(5)
+    await _dry_at_the_wall(house, None)
+    await house.later(3600)
+    await house.target(68.0, temp=68.0)
+    await house.later(5)
+    house.head.person(mode="dry")
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert house.row()["dry"] is None
+    assert house.shows()[0] == "off"
     notes = _notes(caplog)
     assert len(notes) == 1 and "turned on (dry)" in notes[0], notes
     assert house.parked_writes() == [_bare(TARGET), _bare(69.0), _bare(68.0)]
