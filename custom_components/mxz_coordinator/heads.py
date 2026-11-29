@@ -240,6 +240,20 @@ def _steps(host: HeadsHost, act: str, engage: str | None, state: State | None) -
     )
 
 
+def _room_edge(act: str, low: float, high: float, parked_target: float | None) -> float | None:
+    """The one setpoint the room wants of a single-setpoint head for this command, or None.
+
+    Heat's low edge, cool's high edge (the setpoint ``grid.local_calls`` sends), and a parked
+    head's ``parked_target``, which is the same edge in the shared mode. None for any other
+    off and for fan_only, where the head is not the room's.
+    """
+    if act == MODE_HEAT:
+        return low
+    if act == MODE_COOL:
+        return high
+    return parked_target
+
+
 class LocalDriver:
     """A local head: each command sent at once, skipped where the head shows it already.
 
@@ -265,7 +279,10 @@ class LocalDriver:
 
         After the mode and setpoints of an off, the parked target, if the head
         showed off as the delivery started (``_async_park_setpoint``); a park from
-        heat or cool waits for the next delivery, which finds the head off.
+        heat or cool waits for the next delivery, which finds the head off. Each
+        heat, cool or parked off tells the guard the setpoint the room wants of the
+        head (``_room_edge``), also when nothing is sent, so a target that moves,
+        while the head is parked or running, and comes back is sent again.
         """
         host = self._host
         climate_id = self.climate_id
@@ -281,6 +298,9 @@ class LocalDriver:
             elif step == "setpoints":
                 await self._async_apply(act, low, high)
                 host.floor.accepted(climate_id, delivery)
+                edge = _room_edge(act, low, high, parked_target)
+                if edge is not None:
+                    self._parked.target(climate_id, edge, self._grid.read(climate_id))
                 if (
                     act == MODE_OFF and parked_target is not None
                     and start is not None and start.state == MODE_OFF

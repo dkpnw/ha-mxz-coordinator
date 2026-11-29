@@ -925,23 +925,43 @@ async def test_a_target_back_at_the_last_parked_value_after_a_wall_run_is_sent(
     assert house.row()["target"] == TARGET
     assert house.shows() == ("off", 69.8)
     assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
-    # MXZ did not run the head after the park: only the one bare setpoint went to it.
-    assert house.head.received[parked:] == [("set_temperature", _bare(TARGET))]
+    # MXZ did not run the head after the park: the one bare setpoint is all that reached it.
+    assert [(service, "hvac_mode" in data) for service, data in house.head.received[parked:]] == [
+        ("set_temperature", False),
+    ]
     assert _notes(caplog) == []
-    _honest(house)
+    # Honest state; at 72 the room wants cool and is a standoff loser, so not "satisfied".
+    assert house.row()["command_status"] != "rejected"
+    assert house.coord.last_update_success is True
 
 
-async def test_a_target_moved_back_right_after_the_park_is_sent(
+async def test_a_target_moved_back_during_the_run_and_parked_is_sent(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The same, with the schedule moving the target back before any later delivery has found
-    the head off showing the person's setpoint: the park itself carries the moved target."""
+    """The same, with the schedule moving the target back to 70 while the head still runs at
+    the person's 72, which leaves the room satisfied: MXZ parks it with the mode alone, and
+    the parked head, showing 72, is sent 70 though no parked delivery ever had 72."""
     house = await _house(hass, freezer)
-    parked = await _a_wall_run_that_moves_the_target(house, 22.0, 72, 72.0)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(WAKE_WINDOW + 60)
+    house.head.person(mode="heat", setpoint=22.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await set_room(hass, SENSORS[0], 71.0)
+    await house.recompute()
+    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert house.shows() == ("heat", 71.6)
+    parked = len(house.head.received)
     await house.target(TARGET)
+    assert house.row()["engage"] == "satisfied"
     await house.later(30)
     await house.recompute()
     assert house.shows() == ("off", 69.8)
     assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
-    assert house.head.received[parked:] == [("set_temperature", _bare(TARGET))]
+    # The park, then the one bare setpoint (fan hand-backs left out).
+    assert [
+        (service, data.get("hvac_mode")) for service, data in house.head.received[parked:]
+        if service != "set_fan_mode"
+    ] == [("set_hvac_mode", "off"), ("set_temperature", None)]
     assert _notes(caplog) == []
+    _honest(house)
