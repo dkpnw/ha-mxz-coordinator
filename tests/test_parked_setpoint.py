@@ -2586,16 +2586,16 @@ async def test_a_press_at_the_value_a_head_never_showed_is_adopted(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, answer: str,
 ) -> None:
     """A head that ignores or refuses its parked write of 70 is stopped with one warning. A
-    later press at 70 is a person's: adopted, as any other press is. (Review fix 8: a refused
-    call can still have gone through, so its copy, too, stays until ECHO_TIMEOUT after it went
-    out; until fix 8 it was taken back at the refusal, and this test asserted no copy then.)"""
+    later press at 70 is a person's: adopted, as any other press is. A refused call to an
+    ESPHome head never went out, so it leaves no copy at the refusal (fix round 9; fix round 8
+    kept the copy until ECHO_TIMEOUT after the call, and this test asserted one copy then)."""
     head = ParkedHead("a")
     head.parked = answer
     house = await _house(hass, freezer, head=head)
     assert house.parked_writes() == [_bare(TARGET)]
     if answer == "refuse":
         assert len(_notes(caplog)) == 1
-        assert _copies(house) == 1
+        assert _copies(house) == 0
     await house.later(ECHO_TIMEOUT + 5)
     await house.recompute()
     assert len(_notes(caplog)) == 1
@@ -2814,21 +2814,40 @@ class RefusesEverySetpointHead(RefusesRunsHead):
         self.parked = "refuse"
 
 
+class LosesEverySetpointHead(ParkedHead):
+    """Takes every setpoint MXZ sends with no error and never shows it: a bare one while off,
+    and the setpoint of a run, whose mode it does apply. ``lost`` is each, in its own unit."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.lost: list[float] = []
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        self.received.append(("set_temperature", dict(kwargs)))
+        self.lost.append(kwargs["temperature"])
+        if (mode := kwargs.get("hvac_mode")) is not None:
+            self._attr_hvac_mode = mode
+            self.async_write_ha_state()
+
+
 async def test_a_value_written_again_inside_its_window_is_given_a_new_window(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The head refuses the parked write of 70, and 40 s later the refused runs MXZ sends it at 70
-    too. Each refused call can still land late, so 70's window runs again from the last of
-    them, not from the parked write. 65 s after the parked write, with the schedule at 68, the
-    head turns on at 21.0 °C (70): that may be the last run landing, so it is read as MXZ's
-    own and adopts nothing."""
-    head = RefusesEverySetpointHead("a")
+    """The head loses the parked write of 70, and 40 s later the run MXZ sends it at 70 too. Each
+    lost write can still land late, so 70's window runs again from the last of them, not from
+    the parked write. 65 s after the parked write, with the schedule at 68, the head turns on at
+    21.0 °C (70): that may be the run's write landing, so it is read as MXZ's own and adopts
+    nothing. (Until fix round 9 this head refused every setpoint, which fix round 8 took as calls
+    that might still land; a refused call to an ESPHome head never went out, so a lost write is
+    the one that keeps a window.)"""
+    head = LosesEverySetpointHead("a")
     house = await _house(hass, freezer, head=head)
-    assert len(_notes(caplog)) == 1
+    assert house.parked_writes() == [_bare(TARGET)]
     await house.later(40)
     await set_room(hass, SENSORS[0], COLD)
     await house.recompute()
-    assert any(math.isclose(value, 21.111, abs_tol=0.01) for value in head.refused), head.refused
+    assert house.shows() == ("heat", 74.3)
+    assert sum(math.isclose(value, 21.111, abs_tol=0.01) for value in head.lost) == 2, head.lost
     await set_room(hass, SENSORS[0], TARGET)
     await house.recompute()
     await house.later(25)
@@ -3418,7 +3437,8 @@ async def test_a_refused_parked_write_leaves_no_copy_and_the_run_at_its_value_st
     await _parked_write_then_run_at_that_value(house, head)
     notes = _notes(caplog)
     assert len(notes) == 1 and "refused" in notes[0], notes
-    assert [call[0] for call in head.queue] == ["set_hvac_mode", "set_temperature"]
+    # The run's mode and setpoint, one call to an ESPHome head.
+    assert len(head.queue) == 1 and head.queue[0][1].get("hvac_mode") == HVACMode.HEAT
     assert _copies(house) == 1
     while head.queue:
         head.show_next()
@@ -3856,7 +3876,7 @@ async def test_a_head_back_from_unavailable_in_a_pause_is_parked_by_it_with_no_w
     assert _notes(caplog) == []
     hass.states.async_set(WINDOW, "off")
     await hass.async_block_till_done()
-    await house.later(60)
+    await house.later(house.coord.zones[0].opening_close_delay + 1)
     await house.recompute()
     assert not house.coord.openings.paused(house.coord.zones[0])
     assert house.shows() == ("off", 69.8)
