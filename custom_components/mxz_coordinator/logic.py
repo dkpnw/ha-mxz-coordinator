@@ -811,7 +811,9 @@ class HeadWriteMemory:
     mode and each of its setpoints: a head shows its writes in order, so a report
     of a remembered value is MXZ's own and ends every write older than it. A report
     of a value not remembered is a person's. The first value is what the head last
-    showed, and the rest are writes it hasn't shown yet.
+    showed, and the rest are writes it hasn't shown yet. (A write into an empty memory
+    while the head shows nothing sits first, as a write: ``withdrawn`` and ``expired``
+    forget it unless the head shows it.)
 
     Each value also counts its copies: the writes of it the head hasn't been seen
     to show. A head that takes a copy while it already shows the value shows
@@ -899,18 +901,43 @@ class HeadWriteMemory:
                 entry[1] -= 1
                 return
 
-    def withdrawn(self, value: Any) -> None:
+    def withdrawn(self, value: Any, shows: Callable[[Any], bool] | None = None) -> None:
         """A call that counted a copy of ``value`` never went out (a head whose integration
         raises only before it sends: ``HeadDrivers.unsent``). Its copy is taken back
         (``refused``), and so is its place: an entry left with no copy is forgotten, unless it
-        is what the head last showed (the first). No report of the value is MXZ's for it."""
+        is the first and the head shows its value now (``shows``; not given: it is kept). The
+        first entry is what the head last showed, but a write into an empty memory while the
+        head showed no setpoint sits first too, and the head never showed it. No report of the
+        value is MXZ's for it."""
         for index in range(len(self._entries) - 1, -1, -1):
             entry = self._entries[index]
             if entry[0] == value and entry[1]:
                 entry[1] -= 1
-                if index and not entry[1]:
+                if not entry[1] and (index or (shows is not None and not shows(value))):
                     del self._entries[index]
                 return
+
+    def expired(self, value: Any, shows: Callable[[Any], bool] | None = None) -> bool:
+        """No write of ``value`` can land any more (timed by the parked setpoint guard): every
+        copy still counted for it is taken back (``refused``) and the value is forgotten
+        (``abandoned``). The first entry goes too when it was itself a write still waited on (it
+        counted a copy) and the head does not show its value now (``shows``; not given: it
+        stays): a write into an empty memory while the head showed no setpoint sits first, and
+        nothing says the head ever showed it. A first entry that counted no copy is what the
+        head showed, and stays. Returns whether anything changed."""
+        waited_first = (
+            shows is not None and bool(self._entries)
+            and self._entries[0][0] == value and self._entries[0][1] > 0 and not shows(value)
+        )
+        took = False
+        while any(kept == value and copies for kept, copies in self._entries):
+            self.refused(value)
+            took = True
+        forgot = self.abandoned(value)
+        if waited_first:
+            self._entries.popleft()
+            forgot = True
+        return forgot or took
 
     def given_up(self) -> tuple[Any, ...]:
         """The values MXZ gave up on, oldest first: every copy of each taken back (a refused

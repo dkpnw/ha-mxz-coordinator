@@ -182,6 +182,7 @@ from .dry import DryMode
 from .fan_hold import FanHold
 from .floor import FloorGuard
 from .head_writes import (
+    field_shows,
     remember_writes,
     writes_caught_up,
     writes_expired,
@@ -2822,7 +2823,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         mode = new_state.state if new_state else None
         dry_allowed = self.dry.allowed(entity_id, mode)
         woke = self.heads.observe_parked(
-            entity_id, new_state, self.clock(), held=dry_allowed,
+            entity_id, new_state, self.clock(), held=dry_allowed, before=old_state,
         )
         zone = self._zone_of(entity_id)
         sight = self._sight.get(entity_id)
@@ -2970,25 +2971,41 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None:
         """The head refused the call: the copies it counted will never show. An ESPHome head's
-        refused setpoint never went out, so the entry it made goes too (``HeadDrivers.unsent``,
-        ``head_writes.writes_withdrawn``)."""
+        refused setpoint never went out, so the entry it made goes too, unless the head shows
+        it (``HeadDrivers.unsent``, ``head_writes.writes_withdrawn``), and it changes no echo
+        wait (``HeadDrivers.note_refused``)."""
         memories = self._head_writes.get(climate_id, {})
         unsent = {name: value for name, value in counted.items() if self.heads.unsent(climate_id, name)}
-        writes_withdrawn(memories, unsent)
+        shows = self._head_shows(climate_id, self.hass.states.get(climate_id))
+        writes_withdrawn(memories, unsent, shows=shows)
         writes_refused(memories, {name: value for name, value in counted.items() if name not in unsent})
         if counted:
             self.room_state.changed()
+        self.heads.note_refused(climate_id)
+
+    def _head_shows(self, climate_id: str, state: Any) -> Callable[[str, Any], bool]:
+        """Whether ``state``, a state of this head, shows a value of a field
+        (``head_writes.field_shows``)."""
+        return partial(
+            field_shows,
+            state.state if state is not None else None,
+            state.attributes if state is not None else None,
+            self.heads.grid.read(climate_id),
+        )
 
     def head_setpoints(self, climate_id: str) -> tuple[float, ...]:
         """The setpoints MXZ's write memory still waits on or holds for this head
         (``head_writes.writes_outstanding``)."""
         return writes_outstanding(self._head_writes.get(climate_id, {}), "temperature")
 
-    def expire_head_write(self, climate_id: str, value: float) -> None:
+    def expire_head_write(self, climate_id: str, value: float, state: Any) -> None:
         """No write of this setpoint can land any more (timed by ``HeadDrivers``' parked guard):
-        its copies are taken back and it is forgotten unless the head shows it, so a report of
-        it is a person's (``head_writes.writes_expired``)."""
-        if writes_expired(self._head_writes.get(climate_id, {}), "temperature", value):
+        its copies are taken back and it is forgotten unless ``state``, the head as MXZ has read
+        it, shows it, so a report of it is a person's (``head_writes.writes_expired``)."""
+        if writes_expired(
+            self._head_writes.get(climate_id, {}), "temperature", value,
+            shows=self._head_shows(climate_id, state),
+        ):
             self.room_state.changed()
 
     def _head_writes_caught_up(self, climate_id: str, old_state: Any, state: Any) -> None:

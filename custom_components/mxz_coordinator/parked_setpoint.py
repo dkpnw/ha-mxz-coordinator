@@ -34,8 +34,8 @@ Dry the room holds, picked at the head outside a wake window, is such a run from
 report. Off at any third setpoint, someone set it, and it is sent the target once more.
 
 Every setpoint MXZ sends an ESPHome head (one the guard watches from MXZ's start:
-:meth:`ParkedSetpointGuard.watch`) can land until ``ECHO_TIMEOUT`` after MXZ last sent that value,
-the same wait after which the guard takes an unshown parked write as ignored, and never later. So
+:meth:`ParkedSetpointGuard.watch`) can land until ``ECHO_TIMEOUT`` after MXZ last sent that value
+in a call the head did not refuse, the same wait after which the guard takes an unshown parked write as ignored, and never later. So
 MXZ's write memory keeps every copy it counted for the value until then, also once the guard has
 stopped waiting for the write (the head woke, left off or was stopped, or MXZ ran it), and no
 report passes such a write while it can still land (:meth:`ParkedSetpointGuard.landing`): a
@@ -47,8 +47,10 @@ ends ``ECHO_TIMEOUT`` after it. The guard's one wakeup per head
 (:meth:`ParkedSetpointGuard.next_due`) is when the next of these waits ends, or when the parked
 write it waits for has gone unshown for ``ECHO_TIMEOUT``, so no copy outlasts its wait for want
 of a later report, compute or write. A call the head refused has no wait: Home Assistant's
-ESPHome integration raises only before it sends, so the call never went out and MXZ's write
-memory keeps nothing of its setpoint (``HeadDrivers.unsent``).
+ESPHome integration raises only before it sends, so the call never went out, MXZ's write
+memory keeps nothing of its setpoint (``HeadDrivers.unsent``), and the value's echo wait is
+what it was before the call (:meth:`ParkedSetpointGuard.unsent`): a refused retry never keeps
+an earlier lost write of the value waiting longer.
 """
 
 from __future__ import annotations
@@ -183,6 +185,9 @@ class ParkedSetpointGuard:
         # setpoint value it may still show.
         self._watched: set[str] = set()
         self._sent: dict[str, dict[float, float]] = {}
+        # Per head, the value of the last write (:meth:`wrote`) and when MXZ had sent that value
+        # before it (None: not this run), for a refusal of that call (:meth:`unsent`).
+        self._last: dict[str, tuple[float, float | None]] = {}
 
     def _head(self, climate_id: str) -> _Head:
         return self._heads.setdefault(climate_id, _Head())
@@ -267,12 +272,32 @@ class ParkedSetpointGuard:
 
     def wrote(self, climate_id: str, value: float, clock: float) -> None:
         """MXZ is sending the head setpoint ``value`` at ``clock``, from any path: the value can
-        land until ``ECHO_TIMEOUT`` after this. A value whose wait has ended is dropped here, as
-        the start then times it the same (:meth:`due`)."""
+        land until ``ECHO_TIMEOUT`` after this, unless the head refuses the call (:meth:`unsent`).
+        A value whose wait has ended is dropped here, as the start then times it the same
+        (:meth:`due`)."""
         sent = self._sent.get(climate_id, {})
+        self._last[climate_id] = (value, sent.get(value))
         self._sent[climate_id] = {
             other: at for other, at in sent.items() if at + ECHO_TIMEOUT > clock
         } | {value: clock}
+
+    def unsent(self, climate_id: str, value: float) -> None:
+        """The call that sent ``value`` to this head, the last :meth:`wrote` of it, was refused and
+        never went out (``HeadDrivers.unsent``): nothing of it can land, so the value's echo wait
+        is what it was before that call. A write of the value that went out before still lands
+        until ECHO_TIMEOUT after it went out, and one from before the start until ECHO_TIMEOUT after
+        the start; a refused retry never makes it wait longer. Only the last write's call can be
+        the one refused (MXZ sends a head one call at a time), and only once."""
+        last = self._last.get(climate_id)
+        if last is None or last[0] != value:
+            return
+        del self._last[climate_id]
+        sent = self._sent.setdefault(climate_id, {})
+        before = last[1]
+        if before is None:
+            sent.pop(value, None)
+        else:
+            sent[value] = before
 
     def _lands_until(self, climate_id: str, value: float) -> float:
         """When a write of ``value`` to this head can no longer land: ECHO_TIMEOUT after MXZ last

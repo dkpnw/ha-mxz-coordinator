@@ -9,7 +9,9 @@ replaces what the head last showed (:func:`writes_pressed`), and a value MXZ gav
 (:func:`writes_given_up`) is forgotten once its write can no longer land
 (:func:`writes_abandoned`). On an ESPHome head, a value no write of which can land any more
 (:func:`writes_outstanding`, timed by the parked setpoint guard) has its copies taken back as well
-(:func:`writes_expired`). A report of a setpoint compares with a write on the head's own grid
+(:func:`writes_expired`). Either forgets the first entry too when it was itself a write the
+head does not show (:func:`field_shows`): one into an empty memory while the head showed no
+setpoint. A report of a setpoint compares with a write on the head's own grid
 (``grid.Grid.already_at``); the mode compares as it is.
 """
 
@@ -44,6 +46,15 @@ def same_as(name: str, grid: Grid) -> Callable[[Any, Any], bool]:
     return operator.eq if name == HEAD_WRITE_MODE else grid.already_at
 
 
+def field_shows(
+    mode: str | None, attributes: Mapping[str, Any] | None, grid: Grid, name: str, value: Any,
+) -> bool:
+    """Whether a head showing ``mode`` and ``attributes`` shows ``value`` for this field
+    (:func:`field_shown`, compared as :func:`same_as` does); never when it shows nothing."""
+    shown = field_shown(mode, attributes, name)
+    return shown is not None and same_as(name, grid)(shown, value)
+
+
 def remember_writes(
     memories: MutableMapping[str, HeadWriteMemory],
     payload: Mapping[str, Any],
@@ -75,12 +86,16 @@ def writes_refused(memories: Mapping[str, HeadWriteMemory], counted: Mapping[str
             memories[name].refused(value)
 
 
-def writes_withdrawn(memories: Mapping[str, HeadWriteMemory], counted: Mapping[str, Any]) -> None:
+def writes_withdrawn(
+    memories: Mapping[str, HeadWriteMemory], counted: Mapping[str, Any],
+    *, shows: Callable[[str, Any], bool] | None = None,
+) -> None:
     """The head refused a call that never went out: the copies it counted, and the entries
-    they made, are gone (``HeadWriteMemory.withdrawn``)."""
+    they made, are gone (``HeadWriteMemory.withdrawn``). ``shows(name, value)``: whether the
+    head shows that value of the field now (:func:`field_shows`)."""
     for name, value in counted.items():
         if name in memories:
-            memories[name].withdrawn(value)
+            memories[name].withdrawn(value, None if shows is None else partial(shows, name))
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,18 +183,16 @@ def writes_outstanding(memories: Mapping[str, HeadWriteMemory], name: str) -> tu
     return tuple(found)
 
 
-def writes_expired(memories: Mapping[str, HeadWriteMemory], name: str, value: Any) -> bool:
+def writes_expired(
+    memories: Mapping[str, HeadWriteMemory], name: str, value: Any,
+    *, shows: Callable[[str, Any], bool] | None = None,
+) -> bool:
     """No write of this value can land any more: every copy the memory still counts for it is
-    taken back (``HeadWriteMemory.refused``), and it is forgotten unless the head shows it
-    (:func:`writes_abandoned`). Whether anything changed."""
+    taken back, and it is forgotten unless the head shows it (``HeadWriteMemory.expired``).
+    ``shows(name, value)``: whether the head shows that value of the field now
+    (:func:`field_shows`). Whether anything changed."""
     memory = memories.get(name)
-    if memory is None:
-        return False
-    took = False
-    while any(kept == value and copies for kept, copies in memory.record()):
-        memory.refused(value)
-        took = True
-    return writes_abandoned(memories, name, value) or took
+    return memory is not None and memory.expired(value, None if shows is None else partial(shows, name))
 
 
 def write_is_own(
