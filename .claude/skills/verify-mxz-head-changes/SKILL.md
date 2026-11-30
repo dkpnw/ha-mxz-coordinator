@@ -51,13 +51,24 @@ Model rules (`docs/formal/tla/MXZCoordinator.tla` with `WithAdopt`, room 1's set
     it is withdrawn, and once its echo wait has ended it is forgotten unless the head, as MXZ
     has read it (for a report, the state before it), shows it. Harm: a person's turn-on at that
     setpoint is swallowed for good.
+  - **CopiedFirstIsUnshown.** The other way round: a first entry that counts a copy is a write
+    the head never showed. The parked setpoint's memory keeps the value the head showed first
+    with no copy and MXZ's writes of it after it (`HeadWriteMemory` `apart`). Harm: the forget
+    steps read a shown value as an unshown write and take it.
+  - **ShownValueNeverForgotten.** A refusal or an echo wait's end never forgets the value the
+    head showed, also while the head shows no setpoint (`HeadBlanks`: parked off on a head that
+    blanks it, or unknown). Harm: a plain turn-on at the head's old setpoint is adopted over a
+    lowered target.
 - Reachability goals, which must break so the rules above aren't vacuous: `NeverAdopts` (a
   press is adopted at all) and `NeverLatePreStartWrite` (a write queued before a start is still
   queued after startup quiet ends); in `ci-adopt-giveup`, `NeverForgets` (a value's echo wait
   ends and it is forgotten), `NeverPressesUnqueued` (a person presses a value the memory holds
   as a write still to come that the head does not have queued), `NeverPressesARefusedValue`
-  (a person presses a value whose write was refused) and `NeverWritesWithNoSetpointShown` (MXZ
-  writes while the head shows no setpoint).
+  (a person presses a value whose write was refused), `NeverWritesWithNoSetpointShown` (MXZ
+  writes while the head shows no setpoint) and `NeverKeepsAShownValueApart` (MXZ writes the
+  value the head showed while it shows none, so the memory holds the two apart). The two press
+  goals read pulses: ghosts that say what the step just taken was, reset by every other step, so
+  they split no state but the one after the press.
 
 Code checks (`tests/test_accept_head_changes.py`, `tests/test_head_writes.py`,
 `tests/test_parked_setpoint_logic.py` and `tests/test_parked_setpoint.py`, in CI on every lane):
@@ -130,7 +141,7 @@ python3 tools/formal_area.py mutants adopt   # each broken copy stops at its fir
 `check` runs TLC on `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup` (each must pass every
 rule its config lists), requires each reachability goal and each open finding's rule to break
 in its config, then runs the four test files above. `mutants` breaks a scratch copy, never the
-checkout: A1 to A20 break the spec, C44 to C57 the code, and each must be caught by its named
+checkout: A1 to A22 break the spec, C44 to C57 the code, and each must be caught by its named
 rule or test. `python3 tools/formal_area.py list` prints what each part runs. Output is kept
 in the folder printed on the first line (`--out` chooses it).
 
@@ -179,7 +190,11 @@ short form.
   (b) below. Since that lane's fix round 10, a write into an empty memory while the head showed
   no setpoint is withdrawn or forgotten too (`UnshownWriteNotKeptAsShown`, mutant A18;
   `GivenUpPressIsAPerson`, mutants A19 and A20), and a refused call leaves its value's echo wait
-  as it was (timing, so checked by the tests, not by TLC).
+  as it was (timing, so checked by the tests, not by TLC). Since its fix round 11, the value the
+  head showed is never taken with such a write: the parked setpoint's memory keeps them apart
+  (`ShownValueNeverForgotten`, mutant A21; `CopiedFirstIsUnshown`, mutant A22), and a refused
+  call that would run the head leaves the parked guard's record as it was
+  (`ParkedSetpointGuard.refused_run`; guard state, so checked by the tests).
 
 - **SM-10, after a person's press of a value MXZ still has queued: an accepted known cost**
   (the owner's decision, Nov 17, 2026). The press reads as MXZ's write landing, so
@@ -204,12 +219,16 @@ When one is decided and fixed, its rule moves into its config's `INVARIANTS` and
 - One room, always calling for cool (`FarCooling`), its head running, so only the setpoint
   moves. Targets 1 and 2 are set in Home Assistant; 3 is pressed only at the head. A head up to
   two writes behind (`QueueMax = 2`). No passing time (`MaxReal = 0`). `ci-adopt`: reloads,
-  30,733 distinct states. `ci-adopt-restart`: reloads and process starts with startup quiet,
-  152,590 distinct states (TLC 1.7.4, at the sync commit). `ci-adopt-giveup`:
-  `ci-adopt-restart` with `WithGiveUp` (refused and lost setpoint writes, each value's echo wait
-  and its end, the guard's look, and a head that shows no setpoint until its first report),
-  47,935,944 distinct states (TLC 1.7.4, at the parked-setpoint lane's fix round 10; 30,742,578
-  at its fix round 9).
+  10,429 distinct states. `ci-adopt-restart`: reloads and process starts with startup quiet,
+  28,558 distinct states. `ci-adopt-giveup`: `ci-adopt-restart` with `WithGiveUp` (refused and
+  lost setpoint writes, each value's echo wait and its end, the guard's look, the parked
+  setpoint's memory keeping the shown value apart, and a head that shows no setpoint until its
+  first report or goes blank after showing one), 3,971,952 distinct states, under 4 minutes on 4
+  TLC workers (TLC 1.7.4, at the parked-setpoint lane's fix round 11). Since that round the
+  model keeps no ghost value no rule can read: `shownKind` is "person" while no hold counts,
+  `adopted` drops "echo" and "seen" once `pressedQueued` holds, and the two press goals are
+  pulses. At fix round 10, with those kept, the three counts were 43,941, 124,446 and
+  47,935,944.
 - Not in the model: the head parked off (the model's head runs; `tests/test_parked_setpoint.py`
   holds the parked path), time inside an echo wait (its end is one step, taken once none of the
   value is still queued: the guard's own assumption), the enable (on and off at the head), the heat/cool choice, and every gate

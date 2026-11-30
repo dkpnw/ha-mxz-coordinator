@@ -1136,7 +1136,10 @@ integration raises only before it writes the command to the device. So the copy 
 and the value is forgotten too (`HeadWriteMemory.withdrawn`, `HeadDrivers.unsent`), and a
 person's press of it is a press, before or after a reload or restart, whatever the head shows
 then. That includes MXZ's first write into an empty memory while the head showed no setpoint,
-which sits first; it is forgotten unless the head shows it. The refused call also leaves the
+which sits first; it is forgotten unless the head shows it. The setpoint the head did show is
+never taken with it: that memory keeps what the head showed apart from MXZ's writes of the same
+value (`HeadWriteMemory` `apart`; review 11 of the parked-setpoint lane), so a refused or lost
+write of it, made while the head shows no setpoint, leaves it, in the store too. The refused call also leaves the
 value's echo wait as it was, so a refused retry never keeps an earlier lost write of the value
 MXZ's longer (`ParkedSetpointGuard.unsent`; review 10 of the parked-setpoint lane). A refused mode, a refused Heat to / Cool to pair, and every field of a head on another
 integration keep the rule above

@@ -49,6 +49,8 @@ stay as they are, and this model doesn't repeat them.
 | A press of a value whose only write an ESPHome head refused is a person's at once: the call never went out, so the press is never read as that write landing. | `RefusedPressIsAPerson`, in `ci-adopt-giveup` | `test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued`, `test_a_press_at_a_refused_value_inside_its_echo_wait_is_a_persons`, `test_a_running_setpoint_refused_and_left_before_a_reload_is_forgotten_and_a_press_of_it_adopted` |
 | A look forgets every value whose echo wait has ended, every entry of it but the one the head last showed, so none is left to take a press after a reload or to pile up. | `LookForgetsEveryDueValue`, in `ci-adopt-giveup` | `test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_take_a_press_after_a_reload`, `test_ignored_writes_followed_by_a_run_at_the_shown_value_leave_one_entry_however_often`; `test_a_forgotten_value_leaves_no_entry_but_the_first_even_when_the_head_shows_it` in `tests/test_head_writes.py` |
 | A write MXZ made into an empty memory while the head showed no setpoint is never kept as what the head showed: refused, it leaves nothing, and once its echo wait has ended it is forgotten, unless the head, as MXZ had read it, shows it. | `UnshownWriteNotKeptAsShown`, in `ci-adopt-giveup` | `test_a_refused_first_write_while_the_head_shows_no_setpoint_leaves_no_entry`, `test_a_lost_first_write_while_the_head_shows_no_setpoint_is_forgotten_after_its_echo_wait`, `test_a_lost_first_write_kept_across_a_reload_is_forgotten_a_minute_after_the_start`, `test_a_press_read_before_the_wakeup_after_a_lost_first_write_is_adopted`; `test_a_withdrawn_first_write_the_head_never_showed_leaves_nothing`, `test_an_expired_first_write_the_head_never_showed_is_forgotten` in `tests/test_head_writes.py` |
+| The value the head showed is first in the parked setpoint's memory with no copy, and MXZ's writes of it follow it, so a first entry that counts a copy is always a write the head never showed: a write of the shown value while the head shows none, and a report of a value with copies still to come, keep the two apart. | `CopiedFirstIsUnshown`, in `ci-adopt-giveup` | `test_a_write_of_the_shown_value_while_the_head_shows_none_follows_the_shown_entry`, `test_a_report_of_the_shown_value_counts_off_one_copy_of_the_write_after_it`, `test_a_value_the_head_shows_goes_first_with_no_copy_and_its_writes_still_to_come_after_it`, `test_any_other_memory_merges_a_write_of_the_shown_value_as_on_main` in `tests/test_head_writes.py` |
+| A refusal or an echo wait's end never forgets the value the head showed, also while the head shows no setpoint (a head parked off that blanks it, or one gone unknown) and across a reload: a plain turn-on at the head's old setpoint is no change, as on main. | `ShownValueNeverForgotten`, in `ci-adopt-giveup` | `test_a_setpoint_the_head_showed_is_kept_when_a_heat_call_at_it_fails_while_it_shows_none`, `test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_heat_at_it_ends_after`, `test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept`, `test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_it_showed` |
 
 ## Documented exceptions
 
@@ -133,7 +135,15 @@ tests beside it, not by TLC. The head may also show no setpoint until its first 
 write into an empty memory then sits first, where it stands for no value the head showed:
 refused, it is withdrawn, and once its echo wait has ended it is forgotten, unless the head, as
 MXZ has read it, shows it. For the look a report makes, that is the state before the report,
-which may itself be a person's press of the value. The model writes only while the memory
+which may itself be a person's press of the value. The head can also go blank after it has
+shown a setpoint (`HeadBlanks`, with nothing of MXZ's still on its way). The parked setpoint's
+memory keeps the value the head showed first with no copy and MXZ's writes of it after it
+(`HeadWriteMemory` `apart`), so a refusal or an echo wait's end that takes such a write back
+never takes what the head showed (`ShownValueNeverForgotten`, `CopiedFirstIsUnshown`). The
+model keeps no ghost value that no rule can read: `shownKind` is "person" while no hold counts
+(only a firing hold reads it, and only a report arms one), `adopted` drops "echo" and "seen"
+once `pressedQueued` holds (only `QueuedWriteKept` reads them), and the two press goals'
+ghosts are pulses, cleared by every other step. The model writes only while the memory
 holds at most `QueueMax + 1` entries. Without `WithGiveUp` no write is ever enabled with more,
 so the bound cuts nothing there, and the code's bound of 26 entries is never near. The checks
 cover the memory rule, not which heads the code parks: in the code this runs on every local
@@ -227,7 +237,7 @@ By hand, from `docs/formal/tla/`: `java -cp "$TLA2TOOLS" tlc2.TLC -workers auto 
 | `ci-apply` | Two rooms, the apply as steps with refused commands, picks, readings, reloads and restarts between them |
 | `ci-adopt` | Room 1's setpoint: a head up to two writes behind, presses at the head, targets set in Home Assistant, reloads |
 | `ci-adopt-restart` | The same with process starts and startup quiet instead of only reloads |
-| `ci-adopt-giveup` | `ci-adopt-restart` with reloads too, for a head MXZ parks with a setpoint: setpoint calls taken, refused (never sent) or lost, each value's echo wait, the step that then takes back its copies and forgets it, and a head that shows no setpoint until its first report. 47,935,944 distinct states: 45 minutes with 3 TLC workers and a 2 GB heap |
+| `ci-adopt-giveup` | `ci-adopt-restart` with reloads too, for a head MXZ parks with a setpoint: setpoint calls taken, refused (never sent) or lost, each value's echo wait, the step that then takes back its copies and forgets it, the parked setpoint's memory keeping the value the head showed apart from MXZ's writes of it, and a head that shows no setpoint until its first report or goes blank after showing one. 3,971,952 distinct states: under 4 minutes with 4 TLC workers and a 2 GB heap (47,935,944 at fix round 10 of the parked-setpoint lane, before the model stopped keeping ghost values no rule reads) |
 
 ## Run the property tests
 

@@ -195,6 +195,42 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
     (`LocalDriver.async_deliver`), checked by
     `test_a_refused_off_call_still_tells_the_guard_the_room_wants_no_setpoint`.
 
+- **Review 11 of that lane, fixed in fix round 11.** Two gaps, each replayed through the
+  integration on invented heads (no hardware check):
+  - *The round-10 forget step took a setpoint the head had shown.* A write of the value the
+    head last showed, made while it showed no setpoint (parked off on a head that blanks it, or
+    unknown), merged into the shown entry, so the round-10 rule read it as a write the head
+    never showed and forgot both when the write was refused or lost; a plain turn-on at the
+    head's old setpoint was then adopted over a lowered target. A report that left copies on
+    the value it showed did the same. The parked setpoint's memory now keeps what the head showed
+    apart from MXZ's writes of it (`HeadWriteMemory` `apart`, set for the fields
+    `HeadDrivers.unsent` names): a write of the shown value follows it as an entry of its own,
+    and a report puts the value it shows first with no copy. Only a write into an empty memory
+    while the head showed nothing sits first counting a copy, so that is the one first entry the
+    forget steps take. The store keeps the two entries, so it holds across a reload. Every other
+    memory merges, as on main, so the head-change parity recordings are unchanged. In the
+    model, `WithGiveUp` makes the memory the parked setpoint's, the head can go blank after
+    showing a setpoint (`HeadBlanks`), and two rules hold in `ci-adopt-giveup`:
+    `ShownValueNeverForgotten` (mutant A21, the merging write, breaks it) and
+    `CopiedFirstIsUnshown` (mutant A22, the report leaving copies on the shown value, breaks
+    it); the cover `NeverKeepsAShownValueApart` breaks, so the path is in the model.
+  - *A refused call that would run the head cleared the guard's record of it.* The guard is told
+    before the call goes out (`ParkedSetpointGuard.active`), so that a report during the call
+    is not read as a wake; a refusal put nothing back. On an ESPHome head the call never went
+    out, so the record is now put back as it was (`ParkedSetpointGuard.refused_run`, from
+    `HeadDrivers.note_refused`), the same shape as the round-10 fix for the echo wait. That is
+    timing and guard state, outside the model; the tests are
+    `test_a_wake_inside_the_window_after_a_refused_heat_call_still_stops_the_head` and the four
+    beside it, and the unit tests of `refused_run`.
+  - *`ci-adopt-giveup` had grown past CI's 30-minute TLA+ job* (47,935,944 distinct states, 45
+    minutes on 3 workers). Most of it was ghost values no rule can read: `shownKind` kept after a
+    hold ended (only a firing hold reads it, and only a report arms one), "echo" and "seen" kept
+    in `adopted` after `pressedQueued` made `QueuedWriteKept` true for good, and the two press
+    goals' flags kept once set. The model now resets each where it is dead, which merges states
+    that differ only there and checks every rule as before: every cover still breaks and every
+    mutant is still caught. With round 11's additions `ci-adopt-giveup` has 3,971,952 distinct
+    states (under 4 minutes on 4 workers), `ci-adopt` 10,429 and `ci-adopt-restart` 28,558.
+
 ## Accepted: a re-pick of the same speed on a cloud head
 
 On a cloud head, if a person picks the same fan speed MXZ just wrote, MXZ can't tell. It

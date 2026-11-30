@@ -197,7 +197,11 @@ neither to decide anything. Automations can use them; see
   hands-off room, or Dry held at the head), even within those 15 seconds, so a turn-on at the
   head still enables a disabled room. That holds also when the head refuses the off MXZ sends
   it for that state (for example while it reports unknown): what the room wants comes from the
-  state, not from whether the call went through. A head that comes back from unavailable running during
+  state, not from whether the call went through. A call that would run the head and that an
+  ESPHome head refuses never went out either, so it changes none of this: a parked setpoint
+  is still waited for and its 15 seconds still run, a run that a parked setpoint woke is still
+  that run (nothing in it is adopted, and its Dry is put back off), and a head back at its old
+  setpoint a second time is still stopped. A head that comes back from unavailable running during
   a pause is put back off by the pause, with no warning, and still takes parked setpoints
   afterwards. A Dry picked at
   the wall in a room with Allow Dry counts for nothing from its start, unless it comes within
@@ -216,7 +220,11 @@ neither to decide anything. Automations can use them; see
   needed), takes back what it counted and forgets the setpoint unless the head shows it, so a
   person who turns the head on at it later is adopted as any other press. That includes MXZ's
   first write to a head that showed no setpoint (one that blanks it while off, or before its
-  first report): MXZ never takes such a write as the setpoint the head showed. When the report
+  first report): MXZ never takes such a write as the setpoint the head showed. The setpoint the
+  head did show is never forgotten that way: when MXZ writes that same setpoint while the head
+  shows none (parked off on a head that blanks it, or reporting unknown) and the write is
+  refused, or lost and its minute ends, MXZ still holds it as what the head showed, also across
+  a reload or restart, so a plain turn-on at the head's old setpoint is no change. When the report
   that finds the minute over is itself the turn-on at that setpoint, MXZ judges by what the head
   showed before it, so the turn-on is still adopted. A setpoint kept from
   before a reload or restart is timed from the start, whatever the head shows then or its room
