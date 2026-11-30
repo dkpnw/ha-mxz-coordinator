@@ -29,7 +29,12 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
     MODE_OFF,
 )
-from custom_components.mxz_coordinator.fan_latch import FanEcho, FanLatch, FanLimits, fan_step
+from custom_components.mxz_coordinator.fan_latch import (
+    FanEcho,
+    FanLatch,
+    FanLimits,
+    fan_step,
+)
 from custom_components.mxz_coordinator.logic import head_action
 from custom_components.mxz_coordinator.planner import (
     SetpointSettings,

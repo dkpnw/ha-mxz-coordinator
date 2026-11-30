@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
-
 from homeassistant.components.climate import (
     ClimateEntityFeature,
     HVACMode,
@@ -29,6 +28,7 @@ from homeassistant.util.unit_system import (
     US_CUSTOMARY_SYSTEM,
 )
 
+from custom_components.mxz_coordinator.cloud import CloudHead
 from custom_components.mxz_coordinator.const import (
     CONF_ENGAGE_DEADBAND,
     CONF_FAN_BOOST_ENABLE,
@@ -49,7 +49,6 @@ from custom_components.mxz_coordinator.const import (
     INHIBIT_ACTION_FAN_ONLY,
     INHIBIT_ACTION_OFF,
 )
-from custom_components.mxz_coordinator.cloud import CloudHead
 from custom_components.mxz_coordinator.grid import Grid
 from custom_components.mxz_coordinator.heads import CloudDriver
 from tests.dwell import expire_dwell

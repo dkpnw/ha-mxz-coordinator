@@ -22,7 +22,11 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
     MODE_OFF,
 )
-from custom_components.mxz_coordinator.planner import DeliverySteps, delivery_steps, fan_act
+from custom_components.mxz_coordinator.planner import (
+    DeliverySteps,
+    delivery_steps,
+    fan_act,
+)
 
 PARK = {
     "idle_action": IDLE_ACTION_OFF,
