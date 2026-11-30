@@ -3949,12 +3949,14 @@ async def test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_stil
 
 class LosesOneThenRefusesRunsHead(ParkedHead):
     """Takes the next running setpoint with no error and never shows it (``lose_next``), and
-    refuses every running setpoint while ``refuse_runs`` is set (the connection is down)."""
+    refuses every running setpoint while ``refuse_runs`` is set, and every setpoint call while
+    ``refuse_all`` is (the connection is down)."""
 
     def __init__(self, suffix: str) -> None:
         super().__init__(suffix)
         self.lose_next = False
         self.refuse_runs = False
+        self.refuse_all = False
         self.refused_count = 0
         self.lost_count = 0
 
@@ -3964,7 +3966,7 @@ class LosesOneThenRefusesRunsHead(ParkedHead):
             self.received.append(("set_temperature", dict(kwargs)))
             self.lost_count += 1
             return
-        if self._attr_hvac_mode != HVACMode.OFF and self.refuse_runs:
+        if self.refuse_all or (self._attr_hvac_mode != HVACMode.OFF and self.refuse_runs):
             self.received.append(("set_temperature", dict(kwargs)))
             self.refused_count += 1
             raise HomeAssistantError("invented ESPHome refusal: connection down")
@@ -4073,7 +4075,7 @@ async def test_a_refused_retry_after_a_reload_does_not_restart_the_wait_of_a_val
     assert _memory(house) == [[74.3, 0], [70.0, 1]]
     await house.later(40)
     head.parked = None
-    head.refuse_runs = True
+    head.refuse_all = True
     await set_room(hass, SENSORS[0], COLD)
     await _set_target(hass, house.eid("_primary_target"), TARGET)
     await house.recompute()
@@ -4083,7 +4085,7 @@ async def test_a_refused_retry_after_a_reload_does_not_restart_the_wait_of_a_val
     await set_room(hass, SENSORS[0], 74.0)
     await _set_target(hass, house.eid("_primary_target"), 74.0)
     await house.recompute()
-    head.refuse_runs = False
+    head.refuse_all = False
     assert _memory(house) == [[74.3, 0], [70.0, 1]]
     await house.later(20)
     at_65 = _memory(house)
