@@ -62,6 +62,7 @@ from .logic import (
     head_action,
     range_delta,
     room_call,
+    runs,
     setpoints,
 )
 from .plan import Plan, RoomPlan
@@ -282,6 +283,42 @@ def held_back(rooms: Sequence[RoomPlan], *, current: str, resting: str | None) -
     ).direction != current
 
 
+def conditioning(act: str, engage: str | None) -> bool:
+    """Whether MXZ is running a head it sends ``act``: heat or cool for its room's run
+    (``engage`` is that mode) or for a floor run (a floor delivery carries no engage).
+
+    The one test of "the head is in heat or cool, so MXZ is running it": the fan boost, the
+    coil-dry clock's last run and a cloud head's drive offset read it. A fixed standby park,
+    the only other delivery with no engage, never sends heat or cool.
+    """
+    return act in (MODE_COOL, MODE_HEAT) and engage in (act, None)
+
+
+def fan_act(act: str, engage: str | None) -> str:
+    """The mode a head's fan step reads for a delivery of ``act``.
+
+    ``act`` for a run (:func:`conditioning`) and for anything but heat or cool. A head sent
+    heat or cool that MXZ is not running gets fan_only: its fan is handed back to auto, as a
+    head idling in fan_only has it (the convention a cloud batch's hand-back uses).
+    """
+    if act in (MODE_COOL, MODE_HEAT) and not conditioning(act, engage):
+        return MODE_FAN_ONLY
+    return act
+
+
+def head_run(head: str | None, action: Any, *, by_action: bool) -> str | None:
+    """The run a head shows: its mode while in heat or cool, else None.
+
+    With ``by_action``, only while its own hvac_action says it runs that mode
+    (:func:`logic.runs`): a head left in heat or cool at its setpoint, idling, shows no run.
+    """
+    if head not in (MODE_COOL, MODE_HEAT):
+        return None
+    if by_action and not runs(head, action):
+        return None
+    return head
+
+
 def _seed_latch(
     room: RoomInput, shared: Shared, latch: dict[str, str], startup: dict[str, str | None]
 ) -> None:
@@ -296,21 +333,22 @@ def _seed_latch(
     """
     head = room.head
     seen = head is not None and head not in UNAVAILABLE_STATES
+    # The run the head shows, read from its mode alone (no head action is read here yet).
+    run = head_run(head, None, by_action=False)
     if room.slug in startup:
         if not (room.enabled and shared.resume):
             startup.pop(room.slug)
         else:
             if startup[room.slug] is None and seen:
-                startup[room.slug] = head if head in (MODE_COOL, MODE_HEAT) else ""
+                startup[room.slug] = run or ""
             seed = startup[room.slug]
             if room.sensor_ok and seed is not None and seen:
                 latch[room.slug] = seed
                 startup.pop(room.slug)
     elif room.slug not in latch and room.enabled:
         latch[room.slug] = (
-            head
-            if head in (MODE_COOL, MODE_HEAT)
-            and (not shared.accept_head_changes or head == shared.mode)
+            run
+            if run is not None and (not shared.accept_head_changes or run == shared.mode)
             else ""
         )
 
@@ -1136,7 +1174,7 @@ def delivery_steps(
     ``engage`` None is a fixed standby park or a floor: no coil-dry note and no
     fan machinery. ``head_state`` is the state the head shows, None for none.
 
-    Heat or cool is the head's last run, and anything but fan_only ends a
+    A run (:func:`conditioning`) is the head's last run, and anything but fan_only ends a
     coil-dry run's wakeup. The fan goes back to auto before an off only on a
     head that is on now, parked off by the plan (an idle action other than
     fan_only, a room that is not off), outside eco and a standby hold
@@ -1155,7 +1193,7 @@ def delivery_steps(
     )
     return DeliverySteps(
         handback=handback,
-        last_run=act in (MODE_COOL, MODE_HEAT),
+        last_run=conditioning(act, engage),
         ends_coil_dry=act != MODE_FAN_ONLY,
         fan_machinery=True,
     )

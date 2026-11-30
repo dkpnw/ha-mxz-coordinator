@@ -68,7 +68,7 @@ from .head_writes import HEAD_WRITE_MODE
 from .host import ControllerHost, Effect
 from .logic import as_float, bounded
 from .parked_setpoint import ParkedSetpointGuard
-from .planner import DeliverySteps, delivery_steps
+from .planner import DeliverySteps, conditioning, delivery_steps, fan_act
 from .timing import Arm, CancelAll, CloudWaits, cloud_arm
 from .units import clamp, offset_in_unit, snap_to_step
 
@@ -393,7 +393,7 @@ class LocalDriver:
                 if fan == "drop_rung":
                     host.fan.drop_rung(climate_id)
                 elif fan == "boost":
-                    await host.fan.async_apply(climate_id, act, delta)
+                    await host.fan.async_apply(climate_id, fan_act(act, engage), delta)
             if not host.deliveries.owned(delivery):
                 return
 
@@ -499,17 +499,18 @@ class CloudDriver:
         self._started = started
         self._wake = wake
 
-    def setpoint(self, act: str, low: float, high: float) -> float:
+    def setpoint(self, act: str, engage: str | None, low: float, high: float) -> float:
         """The one setpoint a cloud head gets for heat or cool.
 
         The room's target as a single-setpoint head gets it (the high edge in
-        cool, the low one in heat), pushed past by the room's drive offset,
-        on the head's own setpoint grid (its target_temp_step in its own
+        cool, the low one in heat), pushed past by the room's drive offset
+        while MXZ runs the head (``planner.conditioning``; never past the
+        target of a head it is not running), on the head's own setpoint grid (its target_temp_step in its own
         unit; with none, 1 °F or 0.5 °C), then inside the band the head
         accepts.
         """
         host = self._host
-        offset = self.zone.drive_offset or 0.0
+        offset = (self.zone.drive_offset or 0.0) if conditioning(act, engage) else 0.0
         value = drive_setpoint(
             act=act, target=high if act == MODE_COOL else low, offset=offset
         )
@@ -651,7 +652,7 @@ class CloudDriver:
         steps = _steps(host, act, engage, state)
         host.note_head_act(climate_id, steps, act, clock)
         setpoint = (
-            self.setpoint(act, low, high)
+            self.setpoint(act, engage, low, high)
             if act in (MODE_COOL, MODE_HEAT) else None
         )
         waiting = cloud.pending(clock) and (
@@ -674,7 +675,8 @@ class CloudDriver:
         fan = None
         if steps.fan(inhibited=host.inhibited) is not None:
             fan = host.fan.cloud_token(
-                climate_id, cloud, state, MODE_FAN_ONLY if steps.handback else act, delta, clock,
+                climate_id, cloud, state,
+                MODE_FAN_ONLY if steps.handback else fan_act(act, engage), delta, clock,
             )
         cur_mode = state.state
         calls: list[tuple[str, dict[str, Any]]] = []
@@ -709,7 +711,7 @@ class CloudDriver:
             as_float(state.attributes.get("temperature")),
         )
         if fan is not None:
-            if act in (MODE_COOL, MODE_HEAT):
+            if conditioning(act, engage):
                 cloud.fan_at = clock
             host.fan.sent(climate_id, fan)
         _LOGGER.debug("MXZ: cloud head %s batch %s", climate_id, calls)
