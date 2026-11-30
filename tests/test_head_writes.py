@@ -659,10 +659,10 @@ def test_a_call_with_the_shown_setpoint_while_the_head_shows_none_keeps_the_show
 
 
 # Review 12. The memory of the parked setpoint (``apart``) on a head whose grid is not the house's
-# (finding 1), the reading of a record an earlier version saved (finding 4), and a write into an
-# empty memory while the head shows no setpoint, which sits behind a blank first entry (None:
-# the head showed nothing) so that the one shape main's records share, a first entry that counts
-# a copy, never means a write the head never showed.
+# (finding 1), and the reading of a record an earlier version saved (finding 4): such a memory
+# records a write into an empty memory while the head shows no setpoint behind a blank entry
+# (None: the head showed nothing), so a record whose first entry counts a copy is always main's,
+# where that shape is the shown value with a write of it still to come.
 
 
 def test_a_report_on_the_head_grid_counts_off_a_write_of_the_shown_value_after_it() -> None:
@@ -701,11 +701,11 @@ def test_any_other_memory_reads_a_report_on_the_head_grid_as_main_does() -> None
     assert memory.record() == [[69.8, 0], [70.0, 1]]
 
 
-def test_a_write_into_an_empty_memory_while_the_head_shows_nothing_follows_a_blank_entry() -> None:
+def test_a_write_into_an_empty_memory_while_the_head_shows_nothing_is_recorded_behind_a_blank_entry() -> None:
     memory = HeadWriteMemory(8, apart=True)
     assert memory.wrote(70.0, None) is True
     assert memory.record() == [[None, 0], [70.0, 1]]
-    assert memory.values == (None, 70.0)
+    assert memory.values == (70.0,)
     assert memory.own(70.0) is True
     assert head_writes.writes_outstanding({"temperature": memory}, "temperature") == (70.0,)
     # A rewrite is one more copy of it.
@@ -721,7 +721,7 @@ def test_a_write_into_an_empty_memory_while_the_head_shows_nothing_follows_a_bla
     assert memory.record() == [[70.0, 0], [70.0, 1]]
 
 
-def test_a_blank_entry_is_never_a_value_and_goes_with_the_write_after_it() -> None:
+def test_a_blank_entry_is_never_a_value_and_goes_with_the_unshown_write_after_it() -> None:
     withdrawn = HeadWriteMemory(8, apart=True)
     withdrawn.wrote(70.0, None)
     withdrawn.withdrawn(70.0, partial(_shows(None), "temperature"))
@@ -746,8 +746,9 @@ def test_a_blank_entry_is_never_a_value_and_goes_with_the_write_after_it() -> No
     assert not HeadWriteMemory.restored(8, [[None, 0], [70.0, 1]]).own(None)  # type: ignore[union-attr]
 
 
-def test_a_blank_entry_is_restored_only_first_and_with_no_copy() -> None:
+def test_a_blank_entry_is_restored_only_first_with_no_copy_and_before_an_unshown_write() -> None:
     assert HeadWriteMemory.restored(8, [[None, 0]]) is None
+    assert HeadWriteMemory.restored(8, [[None, 0], [70.0, 0]]) is None
     assert HeadWriteMemory.restored(8, [[None, 1], [70.0, 1]]) is None
     assert HeadWriteMemory.restored(8, [[70.0, 0], [None, 0]]) is None
     assert HeadWriteMemory.restored(8, [[None, 0], [None, 0], [70.0, 1]]) is None
@@ -782,7 +783,10 @@ def test_a_full_memory_of_the_parked_setpoint_keeps_what_the_head_showed() -> No
     for value in (70.0, 72.0, 74.0):
         memory.wrote(value, None)
     assert memory.record() == [[68.0, 0], [72.0, 1], [74.0, 1]]
+    # With nothing shown, the oldest write is first, and goes as on main.
     blank = HeadWriteMemory(3, apart=True)
-    for value in (70.0, 72.0, 74.0):
+    for value in (70.0, 72.0, 74.0, 76.0):
         blank.wrote(value, None)
-    assert blank.record() == [[None, 0], [72.0, 1], [74.0, 1]]
+    assert blank.record() == [[None, 0], [72.0, 1], [74.0, 1], [76.0, 1]]
+    restored = HeadWriteMemory.restored(3, blank.record())
+    assert restored is not None and restored.record() == blank.record()
