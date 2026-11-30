@@ -1009,7 +1009,8 @@ class HeadWriteMemory:
         be that one, with the writes after it still coming. One copy of it is
         shown now, unless the report shows the first value remembered and didn't
         move the setting (``moved``), which shows nothing new. A write of the shown
-        value that followed it (``apart``) is that value's copies too. A memory that
+        value that followed it (``apart``: the shown entry counts no copy, and the next is
+        the same value) is that value's copies too. A memory that
         keeps what the head showed apart puts the value first with no copy and the
         copies still to come after it, as one entry; any other keeps them on it.
 
@@ -1036,7 +1037,10 @@ class HeadWriteMemory:
         while not same(reported, self._entries[0][0]):
             self._entries.popleft()
             passed = True
-        if len(self._entries) > 1 and self._entries[1][0] == self._entries[0][0]:
+        if (
+            len(self._entries) > 1 and not self._entries[0][1]
+            and self._entries[1][0] == self._entries[0][0]
+        ):
             self._entries[0][1] += self._entries[1][1]
             del self._entries[1]
         if (passed or moved) and self._entries[0][1]:
