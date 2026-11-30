@@ -1216,3 +1216,61 @@ def test_a_value_can_land_until_its_echo_wait_ends_and_only_on_a_watched_head() 
     # A value from before the start.
     assert guard.landing(HEAD_A, 72.0, 100.0 + ECHO_TIMEOUT - 1) is True
     assert guard.landing(HEAD_A, 72.0, 100.0 + ECHO_TIMEOUT) is False
+
+
+# Review 10 finding 1. A call the head refused never went out (``ParkedSetpointGuard.unsent``): the
+# echo wait of its value is what it was before the call, so a refused retry never keeps an
+# earlier lost write of the value waiting.
+
+
+def test_a_refused_retry_leaves_the_echo_wait_of_an_earlier_write_of_its_value() -> None:
+    guard = ParkedSetpointGuard()
+    guard.watch(HEAD_A)
+    guard.wrote(HEAD_A, 72.0, 0.0)
+    guard.wrote(HEAD_A, 72.0, 40.0)
+    guard.unsent(HEAD_A, 72.0)
+    assert guard.landing(HEAD_A, 72.0, ECHO_TIMEOUT - 1) is True
+    assert guard.landing(HEAD_A, 72.0, ECHO_TIMEOUT) is False
+    assert guard.due(HEAD_A, (72.0,), ECHO_TIMEOUT) == (72.0,)
+    assert guard.next_due(HEAD_A, (72.0,), 40.0) == ECHO_TIMEOUT
+
+
+def test_twenty_refused_retries_leave_the_wait_where_the_write_that_went_out_put_it() -> None:
+    guard = ParkedSetpointGuard()
+    guard.watch(HEAD_A)
+    guard.wrote(HEAD_A, 72.0, 0.0)
+    for retry in range(1, 21):
+        guard.wrote(HEAD_A, 72.0, 30.0 * retry)
+        guard.unsent(HEAD_A, 72.0)
+    assert guard.due(HEAD_A, (72.0,), ECHO_TIMEOUT) == (72.0,)
+
+
+def test_a_refused_first_write_of_a_value_leaves_it_timed_from_the_start() -> None:
+    """A value with no write that went out this run (kept from before the start, or never
+    written) is timed from the start, as before the refused call."""
+    guard = ParkedSetpointGuard(100.0)
+    guard.watch(HEAD_A)
+    guard.wrote(HEAD_A, 70.0, 140.0)
+    guard.unsent(HEAD_A, 70.0)
+    assert guard.landing(HEAD_A, 70.0, 100.0 + ECHO_TIMEOUT - 1) is True
+    assert guard.landing(HEAD_A, 70.0, 100.0 + ECHO_TIMEOUT) is False
+
+
+def test_an_unsent_value_changes_only_the_last_write_and_only_once() -> None:
+    """Only the call just sent can be the one refused: a value other than the last write's, a
+    second refusal of the same call, or another head, changes nothing."""
+    guard = ParkedSetpointGuard()
+    guard.watch(HEAD_A)
+    guard.watch(HEAD_B)
+    guard.wrote(HEAD_A, 70.0, 0.0)
+    guard.wrote(HEAD_A, 72.0, 10.0)
+    guard.unsent(HEAD_A, 70.0)
+    assert guard.landing(HEAD_A, 70.0, ECHO_TIMEOUT - 1) is True
+    assert guard.landing(HEAD_A, 72.0, 10.0 + ECHO_TIMEOUT - 1) is True
+    guard.wrote(HEAD_A, 72.0, 30.0)
+    guard.unsent(HEAD_A, 72.0)
+    guard.unsent(HEAD_A, 72.0)
+    assert guard.landing(HEAD_A, 72.0, 10.0 + ECHO_TIMEOUT - 1) is True
+    assert guard.landing(HEAD_A, 72.0, 10.0 + ECHO_TIMEOUT) is False
+    guard.unsent(HEAD_B, 72.0)
+    assert guard.landing(HEAD_A, 72.0, 10.0 + ECHO_TIMEOUT - 1) is True

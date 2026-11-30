@@ -8,6 +8,9 @@ adopt hold took). Each expectation is worked by hand from invented values.
 
 from __future__ import annotations
 
+from functools import partial
+from typing import Any
+
 from custom_components.mxz_coordinator import head_writes
 from custom_components.mxz_coordinator.grid import Grid
 from custom_components.mxz_coordinator.head_writes import (
@@ -414,3 +417,97 @@ def test_a_full_memory_keeps_its_newest_entries() -> None:
     assert memory.record() == [[74.0, 0], [72.0, 1], [74.0, 1]]
     restored = HeadWriteMemory.restored(3, [[66.0, 0], *memory.record()])
     assert restored is not None and restored.record() == memory.record()
+
+
+# Review 10 finding 2. A write into an empty memory while the head shows no setpoint sits first,
+# where nothing says the head showed it. Taken back, it is forgotten unless the head shows its
+# value now (``shows``); with no ``shows`` given, the first stays, as before.
+
+
+def _shows(value: float | None) -> Any:
+    """What a head showing ``value`` for every field shows (``head_writes.field_shows``)."""
+    return partial(head_writes.field_shows, "heat", {"temperature": value}, PLAIN)
+
+
+def test_a_head_shows_a_field_on_its_grid_and_nothing_with_no_state() -> None:
+    assert head_writes.field_shows("off", {"temperature": 70.0}, PLAIN, "temperature", 70.0) is True
+    assert head_writes.field_shows("off", {"temperature": 70.2}, PLAIN, "temperature", 70.0) is True
+    assert head_writes.field_shows("off", {"temperature": 71.0}, PLAIN, "temperature", 70.0) is False
+    assert head_writes.field_shows("off", {"temperature": None}, PLAIN, "temperature", 70.0) is False
+    assert head_writes.field_shows("unavailable", {"temperature": 70.0}, PLAIN, "temperature", 70.0) is False
+    assert head_writes.field_shows(None, None, PLAIN, "temperature", 70.0) is False
+    assert head_writes.field_shows("heat", {}, PLAIN, HEAD_WRITE_MODE, "heat") is True
+
+
+def test_a_withdrawn_first_write_the_head_never_showed_leaves_nothing() -> None:
+    memory = HeadWriteMemory(8)
+    assert memory.wrote(70.0, None)
+    assert memory.record() == [[70.0, 1]]
+    memory.withdrawn(70.0, partial(_shows(None), "temperature"))
+    assert memory.record() == []
+    assert not memory.own(70.0)
+
+
+def test_a_withdrawn_first_write_stays_while_the_head_shows_it() -> None:
+    memory = HeadWriteMemory.restored(8, [[70.0, 1]])
+    assert memory is not None
+    memory.withdrawn(70.0, partial(_shows(70.0), "temperature"))
+    assert memory.record() == [[70.0, 0]]
+    # No ``shows``: the first stays, as before review 10.
+    kept = HeadWriteMemory.restored(8, [[70.0, 1]])
+    assert kept is not None
+    kept.withdrawn(70.0)
+    assert kept.record() == [[70.0, 0]]
+
+
+def test_a_withdrawn_later_write_goes_whatever_the_head_shows() -> None:
+    memory = HeadWriteMemory(8)
+    memory.wrote(70.0, 74.0)
+    memory.withdrawn(70.0, partial(_shows(70.0), "temperature"))
+    assert memory.record() == [[74.0, 0]]
+
+
+def test_a_withdrawn_call_leaves_nothing_of_an_unshown_first_write_in_any_field() -> None:
+    memories: dict[str, HeadWriteMemory] = {}
+    counted = remember_writes(
+        memories, {"hvac_mode": "heat", "temperature": 70.0}, mode="off",
+        attributes={"temperature": None}, grid=PLAIN, size=4,
+    )
+    assert counted == {"hvac_mode": "heat", "temperature": 70.0}
+    assert memories["temperature"].record() == [[70.0, 1]]
+    shows = partial(head_writes.field_shows, "off", {"temperature": None}, PLAIN)
+    head_writes.writes_withdrawn(memories, {"temperature": 70.0}, shows=shows)
+    assert memories["temperature"].record() == []
+
+
+def test_an_expired_first_write_the_head_never_showed_is_forgotten() -> None:
+    memory = HeadWriteMemory(8)
+    assert memory.wrote(70.0, None)
+    memories = {"temperature": memory}
+    assert head_writes.writes_outstanding(memories, "temperature") == (70.0,)
+    assert head_writes.writes_expired(memories, "temperature", 70.0, shows=_shows(None)) is True
+    assert memory.record() == []
+    assert head_writes.writes_outstanding(memories, "temperature") == ()
+    # The writes after it move up, each still waited on.
+    later = HeadWriteMemory.restored(8, [[70.0, 1], [64.0, 1]])
+    assert later is not None
+    assert head_writes.writes_expired({"temperature": later}, "temperature", 70.0, shows=_shows(None)) is True
+    assert later.record() == [[64.0, 1]]
+
+
+def test_an_expired_first_write_stays_while_the_head_shows_it_and_a_shown_first_always_stays() -> None:
+    shown = HeadWriteMemory.restored(8, [[70.0, 1]])
+    assert shown is not None
+    assert head_writes.writes_expired({"temperature": shown}, "temperature", 70.0, shows=_shows(70.0)) is True
+    assert shown.record() == [[70.0, 0]]
+    # A first entry that counted no copy is what the head showed: a later lost write of its
+    # value is forgotten and the first stays, whatever the head shows now.
+    first = HeadWriteMemory.restored(8, [[70.0, 0], [72.0, 1], [70.0, 1]])
+    assert first is not None
+    assert head_writes.writes_expired({"temperature": first}, "temperature", 70.0, shows=_shows(None)) is True
+    assert first.record() == [[70.0, 0], [72.0, 1]]
+    # No ``shows``: the first stays, as before review 10.
+    kept = HeadWriteMemory.restored(8, [[70.0, 1]])
+    assert kept is not None
+    assert head_writes.writes_expired({"temperature": kept}, "temperature", 70.0) is True
+    assert kept.record() == [[70.0, 0]]

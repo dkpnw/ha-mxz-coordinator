@@ -3935,3 +3935,456 @@ async def test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_stil
     await house.later(HELD)
     await house.recompute()
     assert _target_and_source(house) == (73, "head"), _memory(house)
+
+
+# ---------------------------------------------------------------------------
+# Review 10. A refused call never went out, so it changes no echo wait: a lost write of its value
+# still leaves a minute after it went out (finding 1). A write into an empty memory while the
+# head shows no setpoint sits first, where nothing but a report of it says the head showed it:
+# refused, it leaves nothing, and lost, it is forgotten once its echo wait ends (finding 2). And
+# a delivery tells the guard whether the room wants a setpoint of the head before it sends
+# anything, so a refused off call still counts (finding 3, and the check's added A).
+# ---------------------------------------------------------------------------
+
+
+class LosesOneThenRefusesRunsHead(ParkedHead):
+    """Takes the next running setpoint with no error and never shows it (``lose_next``), and
+    refuses every running setpoint while ``refuse_runs`` is set (the connection is down)."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.lose_next = False
+        self.refuse_runs = False
+        self.refused_count = 0
+        self.lost_count = 0
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if self._attr_hvac_mode != HVACMode.OFF and self.lose_next:
+            self.lose_next = False
+            self.received.append(("set_temperature", dict(kwargs)))
+            self.lost_count += 1
+            return
+        if self._attr_hvac_mode != HVACMode.OFF and self.refuse_runs:
+            self.received.append(("set_temperature", dict(kwargs)))
+            self.refused_count += 1
+            raise HomeAssistantError("invented ESPHome refusal: connection down")
+        await super().async_set_temperature(**kwargs)
+
+
+async def _a_lost_72_then(house: House, head: LosesOneThenRefusesRunsHead) -> None:
+    """The head heats at 69.8 (70); MXZ's 72 goes out with no error at t = 0 and is lost, and
+    the target goes back to 70."""
+    await set_room(house.hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.shows() == ("heat", 69.8)
+    head.lose_next = True
+    await house.target(72.0)
+    assert head.lost_count == 1
+    assert _memory(house) == [[70.0, 0], [72.0, 1]]
+    await _set_target(house.hass, house.eid("_primary_target"), TARGET)
+    await house.recompute()
+    assert _memory(house) == [[70.0, 0], [72.0, 1]]
+
+
+async def test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of_its_value(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 10 finding 1a. MXZ's 72 is lost at t = 0. At t = 40 one retry of 72 is refused: it
+    never went out. At t = 65, 65 s after the only 72 that went out, the 72 has left the memory
+    and a person's press of 22.0 °C (72) is adopted. (At cb0caa6 the refusal restarted 72's
+    echo wait, so 72 was still held at t = 65 and the press read as MXZ's.)"""
+    head = LosesOneThenRefusesRunsHead("a")
+    house = await _house(hass, freezer, head=head)
+    await _a_lost_72_then(house, head)
+    await house.later(40)
+    head.refuse_runs = True
+    await house.target(72.0)
+    assert head.refused_count == 1
+    assert _memory(house) == [[70.0, 0], [72.0, 1]]
+    await house.later(5)
+    head.refuse_runs = False
+    await house.target(TARGET)
+    await house.later(20)
+    at_65 = _memory(house)
+    await _wall(house, 22.0)
+    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (72, "head")), _memory(house)
+
+
+async def test_a_lost_write_leaves_the_memory_at_the_end_of_its_echo_wait_with_no_retry(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The same steps as the test above, with no refused retry: at t = 65 the lost 72 has left
+    the memory and the press of 72 is adopted."""
+    head = LosesOneThenRefusesRunsHead("a")
+    house = await _house(hass, freezer, head=head)
+    await _a_lost_72_then(house, head)
+    await house.later(65)
+    at_65 = _memory(house)
+    await _wall(house, 22.0)
+    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (72, "head")), _memory(house)
+
+
+async def test_refused_retries_for_ten_minutes_do_not_keep_a_lost_write(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 10 finding 1b. MXZ's 72 is lost at t = 0 and every retry of it, 30 s apart for ten
+    minutes, is refused. The 72 leaves the memory and the store a minute after the one that went
+    out, and no retry ever counts a second copy. (At cb0caa6 each refusal restarted the wait, so
+    the 72 was still held with a copy after ten minutes.)"""
+    head = LosesOneThenRefusesRunsHead("a")
+    house = await _house(hass, freezer, head=head)
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.shows() == ("heat", 69.8)
+    head.lose_next = True
+    await house.target(72.0)
+    assert head.lost_count == 1
+    assert _copies(house) == 1
+    head.refuse_runs = True
+    seen = []
+    for _ in range(20):
+        await house.later(30)
+        await house.recompute()
+        seen.append(_copies(house))
+    assert head.refused_count >= 20
+    assert set(seen[1:]) == {0}, seen
+    assert max(seen) <= 1, seen
+    assert not any(value == 72.0 for value, _ in _memory(house)), _memory(house)
+    assert not any(value == 72.0 for value, _ in await _stored(house)), await _stored(house)
+
+
+async def test_a_refused_retry_after_a_reload_does_not_restart_the_wait_of_a_value_kept_from_before_it(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 10 finding 1c. A lost parked 70 is kept across a reload, so its echo wait ends a
+    minute after the start. A retry of 70 refused 40 s after the start never went out: at 65 s
+    the 70 has left the memory and a person's press of 21.0 °C (70) is adopted. (At cb0caa6 the
+    refusal restarted 70's wait and the press read as MXZ's.)"""
+    head = LosesOneThenRefusesRunsHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert _memory(house) == [[74.3, 0], [70.0, 1]]
+    await set_room(hass, SENSORS[0], 74.0)
+    await _set_target(hass, house.eid("_primary_target"), 74.0)
+    await house.recompute()
+    await house.later(20)
+    await house.reload()
+    assert _memory(house) == [[74.3, 0], [70.0, 1]]
+    await house.later(40)
+    head.parked = None
+    head.refuse_runs = True
+    await set_room(hass, SENSORS[0], COLD)
+    await _set_target(hass, house.eid("_primary_target"), TARGET)
+    await house.recompute()
+    assert head.refused_count == 1
+    assert _memory(house) == [[74.3, 0], [70.0, 1]]
+    await house.later(5)
+    await set_room(hass, SENSORS[0], 74.0)
+    await _set_target(hass, house.eid("_primary_target"), 74.0)
+    await house.recompute()
+    head.refuse_runs = False
+    assert _memory(house) == [[74.3, 0], [70.0, 1]]
+    await house.later(20)
+    at_65 = _memory(house)
+    await _wall(house, 21.0)
+    assert (at_65, _target_and_source(house)) == ([[74.3, 0]], (70, "head")), _memory(house)
+
+
+class NoSetpointFirstHeatHead(NoSetpointWhenOffHead):
+    """Shows no setpoint while off, and refuses (``first="refuse"``) or takes with no error and
+    loses (``first="lose"``) the first call that turns it to heat."""
+
+    def __init__(self, suffix: str, *, first: str) -> None:
+        super().__init__(suffix)
+        self.first = first
+        self.first_done = False
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if not self.first_done and kwargs.get("hvac_mode") == HVACMode.HEAT:
+            self.first_done = True
+            self.received.append(("set_temperature", dict(kwargs)))
+            if self.first == "refuse":
+                raise HomeAssistantError("invented ESPHome refusal: connection down")
+            return
+        await super().async_set_temperature(**kwargs)
+
+
+async def _first_heat_then_satisfied(house: House) -> None:
+    """The room calls for heat at 70 with MXZ's write memory empty and the head off showing no
+    setpoint; the first heat call is refused or lost, and the target drops to 64."""
+    assert house.shows() == ("off", None)
+    assert _memory(house) == []
+    await set_room(house.hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.head.first_done is True
+    assert house.shows() == ("off", None)
+    await _set_target(house.hass, house.eid("_primary_target"), 64.0)
+    await house.recompute()
+    assert house.shows() == ("off", None)
+
+
+async def test_a_refused_first_write_while_the_head_shows_no_setpoint_leaves_no_entry(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 10 finding 2a. The first write into an empty memory, while the head shows no
+    setpoint, is refused: it never went out, so the memory and the store keep nothing of it,
+    and an hour and a reload later a turn-on at 21.0 °C (70) is a person's, adopted. (At
+    cb0caa6 the write sat first, where the forget step never looked, and [[70.0, 0]] stayed for
+    good.)"""
+    head = NoSetpointFirstHeatHead("a", first="refuse")
+    house = await _house(hass, freezer, head=head)
+    await _first_heat_then_satisfied(house)
+    now = (_memory(house), await _stored(house))
+    await house.later(3600)
+    await house.reload()
+    await house.later(10)
+    await _wall(house, 21.0)
+    assert (now, _target_and_source(house)) == (([], []), (70, "head")), _memory(house)
+
+
+async def test_a_refused_first_write_while_the_head_shows_a_setpoint_leaves_no_entry(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The same with the head showing 74.3 before the refused write: only that is left, and a
+    turn-on at 21.0 °C (70) an hour and a reload later is adopted."""
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert _memory(house) == [[74.3, 0]]
+    await _set_target(hass, house.eid("_primary_target"), 64.0)
+    await house.recompute()
+    await house.later(3600)
+    await house.reload()
+    await house.later(10)
+    await _wall(house, 21.0)
+    assert _target_and_source(house) == (70, "head"), _memory(house)
+
+
+async def test_a_lost_first_write_while_the_head_shows_no_setpoint_is_forgotten_after_its_echo_wait(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 10 finding 2b. The first write into an empty memory, while the head shows no
+    setpoint, goes out with no error and is lost. A minute later it has left the memory and the
+    store (the head never showed it), and a turn-on at 21.0 °C (70) is a person's, adopted. (At
+    cb0caa6 [[70.0, 0]] stayed for good.)"""
+    head = NoSetpointFirstHeatHead("a", first="lose")
+    house = await _house(hass, freezer, head=head)
+    await _first_heat_then_satisfied(house)
+    assert _memory(house) == [[70.0, 1]]
+    await house.later(ECHO_TIMEOUT + 1)
+    after = (_memory(house), await _stored(house))
+    await house.later(7200)
+    await _wall(house, 21.0)
+    assert (after, _target_and_source(house)) == (([], []), (70, "head")), _memory(house)
+
+
+async def test_a_lost_first_write_kept_across_a_reload_is_forgotten_a_minute_after_the_start(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Finding 2b across a reload: the lost first write is in the store at the reload, and it
+    leaves a minute after the start, the head still showing no setpoint."""
+    head = NoSetpointFirstHeatHead("a", first="lose")
+    house = await _house(hass, freezer, head=head)
+    await _first_heat_then_satisfied(house)
+    await house.later(10)
+    await house.reload()
+    assert _memory(house) == [[70.0, 1]]
+    await house.later(ECHO_TIMEOUT + 1)
+    assert (_memory(house), await _stored(house)) == ([], [])
+    await _wall(house, 21.0)
+    assert _target_and_source(house) == (70, "head"), _memory(house)
+
+
+async def test_a_lost_first_write_while_the_head_shows_a_setpoint_is_forgotten_after_its_echo_wait(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The same with the head showing 74.3 before the lost write: the 70 leaves after its echo
+    wait and a turn-on at 21.0 °C (70) is adopted."""
+    head = ParkedHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await _set_target(hass, house.eid("_primary_target"), 64.0)
+    await house.recompute()
+    await house.later(7200)
+    assert not any(value == TARGET for value, _ in _memory(house)), _memory(house)
+    await _wall(house, 21.0)
+    assert _target_and_source(house) == (70, "head"), _memory(house)
+
+
+async def test_a_first_write_the_head_shows_stays_as_what_it_shows(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The forget step's other side: a first write into an empty memory that the head takes
+    and shows stays, as what the head shows, after its echo wait. A turn-on at it later is the
+    head's own setpoint, as on main, and is not adopted."""
+    head = NoSetpointWhenOffHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert house.shows() == ("off", None)
+    assert _memory(house) == []
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.shows() == ("heat", 69.8)
+    await house.later(ECHO_TIMEOUT + 1)
+    assert _memory(house) == [[70.0, 0]]
+
+
+def _guard_notes(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The parked setpoint guard's warnings alone: a refused off call to a head is its room's
+    degraded command, as on main, and is logged as such."""
+    return [message for message in _notes(caplog) if "parked setpoints" in message]
+
+
+class RefusesOffWhileUnknownHead(ParkedHead):
+    """Reports ``unknown`` while its mode is None (ESPHome before its first climate state), and
+    refuses a mode call then (the connection is not up)."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.refused_off = 0
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if self._attr_hvac_mode is None:
+            self.refused_off += 1
+            self.received.append(("set_hvac_mode", {"hvac_mode": str(hvac_mode)}))
+            raise HomeAssistantError("invented ESPHome refusal: connection not up")
+        await super().async_set_hvac_mode(hvac_mode)
+
+
+async def _unknown(house: House, *, stays: bool = True) -> None:
+    """The head reports ``unknown``; ``stays``: it is still unknown once MXZ has answered (a head
+    that takes the off MXZ sends it at once is not)."""
+    house.head._attr_hvac_mode = None
+    house.head.async_write_ha_state()
+    await house.hass.async_block_till_done()
+    if stays:
+        assert house.hass.states.get(house.head.entity_id).state == "unknown"
+
+
+@pytest.mark.parametrize("state", ["eco", "standby", "disabled"])
+async def test_a_refused_off_call_still_tells_the_guard_the_room_wants_no_setpoint(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, state: str,
+) -> None:
+    """Review 10 finding 3. Two seconds after an unshown parked write the head reports unknown;
+    eco, a standby hold or disabling the room then starts, and the off call MXZ sends is
+    refused. The room wants no setpoint of the head all the same, so the head reporting heat
+    inside the wake window is its person's run, with no warning. (At cb0caa6 the guard was told
+    only once the off call had gone through, and the head was stopped as woken.)"""
+    head = RefusesOffWhileUnknownHead("a")
+    head.parked = "ignore"
+    options = STANDBY if state == "standby" else None
+    if state == "standby":
+        hass.states.async_set(HOLD_SENSOR, "off")
+    house = await _house(hass, freezer, head=head, options=options)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(2)
+    await _unknown(house)
+    await house.later(2)
+    if state == "eco":
+        await house.switch("_eco_idle", True)
+    elif state == "standby":
+        hass.states.async_set(HOLD_SENSOR, "on")
+        await hass.async_block_till_done()
+    else:
+        await house.switch("_primary_enable", False)
+    await house.recompute()
+    assert head.refused_off >= 1
+    await house.later(2)
+    head._attr_hvac_mode = HVACMode.HEAT
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert _guard_notes(caplog) == []
+    assert house.coord.heads._parked._heads[head.entity_id].stopped is False
+
+
+async def test_a_turn_on_after_a_refused_off_call_in_a_disabled_room_enables_it(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review 10 finding 3, what a person sees. The room is disabled while the head is unknown
+    and the off call is refused; the head comes back off and a person turns it on at 21.0 °C
+    (70) inside the wake window. The turn-on enables the room, with no warning. (At cb0caa6 it
+    was read as a wake: a warning, and the room stayed disabled.)"""
+    head = RefusesOffWhileUnknownHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(2)
+    await _unknown(house)
+    await house.later(2)
+    await house.switch("_primary_enable", False)
+    await house.recompute()
+    assert head.refused_off >= 1
+    head._attr_hvac_mode = HVACMode.OFF
+    head.async_write_ha_state()
+    head.person(mode="heat", setpoint=21.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (_guard_notes(caplog), house.coord.zones[0].enable) == ([], True)
+
+
+async def test_a_pause_that_starts_while_the_head_is_unknown_and_refuses_off_wants_no_setpoint(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The same steps under a door/window pause, which skips a head with no state and tells the
+    guard so: no warning."""
+    hass.states.async_set(WINDOW, "off")
+    head = RefusesOffWhileUnknownHead("a")
+    head.parked = "ignore"
+    room = {ZONE_OPENING_PAUSE: True, ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_OPEN_DELAY: 0}
+    house = await _house(hass, freezer, head=head, room=room)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(2)
+    await _unknown(house)
+    await house.later(2)
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    await house.recompute()
+    assert house.coord.openings.paused(house.coord.zones[0])
+    await house.later(2)
+    head._attr_hvac_mode = HVACMode.HEAT
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert _guard_notes(caplog) == []
+
+
+@pytest.mark.parametrize("refuses", [True, False], ids=["off_refused", "off_taken"])
+async def test_a_run_during_eco_after_a_refused_off_call_puts_nothing_in_doubt(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, refuses: bool,
+) -> None:
+    """Review 10 check, added A: finding 3 outside the wake window. Twice, 20 s after a shown
+    parked write, the head reports unknown and eco starts; a person runs the head at 23.5 °C
+    (74.3), its setpoint from before the write, during eco. The room wants no setpoint of the
+    head in eco, whether or not the off call went through, so neither run puts anything in
+    doubt: no warning, and the head ends parked at the target. (At cb0caa6, with the off call
+    refused, the first run used the run's one benefit of the doubt and the second stopped the
+    head at 74.3.)"""
+    head = RefusesOffWhileUnknownHead("a") if refuses else ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    assert house.shows() == ("off", 69.8)
+    guard = house.coord.heads._parked
+    spells = []
+    for _ in range(2):
+        await house.later(20)
+        await _unknown(house, stays=refuses)
+        await house.later(2)
+        await house.switch("_eco_idle", True)
+        await house.recompute()
+        idle = guard._heads[head.entity_id].idle
+        head.person(mode="heat", setpoint=23.5)
+        await hass.async_block_till_done()
+        await house.recompute()
+        await house.later(30)
+        await house.recompute()
+        assert house.shows()[0] == "off", house.shows()
+        await house.switch("_eco_idle", False)
+        await house.recompute()
+        await house.later(30)
+        await house.recompute()
+        state = guard._heads[head.entity_id]
+        spells.append((idle, state.doubted, state.stopped))
+    assert spells == [(True, False, False)] * 2
+    assert _guard_notes(caplog) == []
+    assert house.shows() == ("off", 69.8)
