@@ -1139,7 +1139,13 @@ then. That includes MXZ's first write into an empty memory while the head showed
 which sits first; it is forgotten unless the head shows it. The setpoint the head did show is
 never taken with it: that memory keeps what the head showed apart from MXZ's writes of the same
 value (`HeadWriteMemory` `apart`; review 11 of the parked-setpoint lane), so a refused or lost
-write of it, made while the head shows no setpoint, leaves it, in the store too. The refused call also leaves the
+write of it, made while the head shows no setpoint, leaves it, in the store too. The store
+writes a first write the head never showed behind a blank entry (`[None, 0]`), so a record whose
+first entry counts a copy is one main saved, where that shape is the shown value with a write of
+it still to come, and it is read so (`HeadWriteMemory.keep_apart`). A write the head shows on its
+own grid has shown (a 0.5 °C head shows 70 °F as 69.8), and a write that lands while MXZ is not
+running has shown once MXZ starts and looks at the head (`MXZCoordinator._head_writes_started`;
+review 12 of the parked-setpoint lane). The refused call also leaves the
 value's echo wait as it was, so a refused retry never keeps an earlier lost write of the value
 MXZ's longer (`ParkedSetpointGuard.unsent`; review 10 of the parked-setpoint lane). A refused mode, a refused Heat to / Cool to pair, and every field of a head on another
 integration keep the rule above

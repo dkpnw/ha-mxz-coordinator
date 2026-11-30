@@ -201,7 +201,9 @@ neither to decide anything. Automations can use them; see
   ESPHome head refuses never went out either, so it changes none of this: a parked setpoint
   is still waited for and its 15 seconds still run, a run that a parked setpoint woke is still
   that run (nothing in it is adopted, and its Dry is put back off), and a head back at its old
-  setpoint a second time is still stopped. A head that comes back from unavailable running during
+  setpoint a second time is still stopped. What happens while that call is out still counts:
+  if the room stops wanting a setpoint of the head (Coordinator enable turned off, say), or the
+  head is turned off or drops out, that stands once the call is refused. A head that comes back from unavailable running during
   a pause is put back off by the pause, with no warning, and still takes parked setpoints
   afterwards. A Dry picked at
   the wall in a room with Allow Dry counts for nothing from its start, unless it comes within
@@ -224,9 +226,12 @@ neither to decide anything. Automations can use them; see
   head did show is never forgotten that way: when MXZ writes that same setpoint while the head
   shows none (parked off on a head that blanks it, or reporting unknown) and the write is
   refused, or lost and its minute ends, MXZ still holds it as what the head showed, also across
-  a reload or restart, so a plain turn-on at the head's old setpoint is no change. (A memory saved
-  by an earlier version can't show the two apart: at the first start after the update, such a
-  write still unconfirmed is read as one the head never showed.) When the report
+  a reload or restart, so a plain turn-on at the head's old setpoint is no change. A write the head
+  shows on its own grid has shown: a 0.5 °C head shows MXZ's 70 °F as 21.0 °C (69.8 °F), and a
+  person's press back to 21.0 °C a few seconds after MXZ has moved on to 72 °F is adopted. A write
+  that lands while MXZ is reloading or restarting has shown too: MXZ looks at each head when it
+  starts. A memory saved by an earlier version is read as that version kept it, so a setpoint
+  the head showed there, with a write of it still unconfirmed, stays what the head showed. When the report
   that finds the minute over is itself the turn-on at that setpoint, MXZ judges by what the head
   showed before it, so the turn-on is still adopted. A setpoint kept from
   before a reload or restart is timed from the start, whatever the head shows then or its room

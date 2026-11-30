@@ -231,6 +231,51 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
     mutant is still caught. With round 11's additions `ci-adopt-giveup` has 3,971,952 distinct
     states (under 4 minutes on 4 workers), `ci-adopt` 10,429 and `ci-adopt-restart` 28,558.
 
+- **Review 12 of that lane, fixed in fix round 12.** Four gaps, each replayed through the
+  integration on invented heads (no hardware check):
+  - *A write the head showed on its own grid was not counted off.* A 0.5 °C head in a °F house
+    shows MXZ's 70 °F as 21.0 °C, 69.8 °F. The parked setpoint's memory folded a write of the
+    shown value into the shown entry only when the two numbers were equal, so the write of 70
+    stayed waited on behind the shown 69.8; a raise to 72 inside its minute kept it, and a
+    person's press back to 21.0 °C read as that write (no call refused, lost or late). It
+    started at fix round 9, when a report stopped passing a write that can still land. The
+    fold now compares on the head's grid, in the parked setpoint's memory only, and a write
+    still to come keeps the value it was written as, the one its echo wait is timed by. The
+    model's setpoints are whole numbers on one grid, so the tests check this:
+    `test_a_press_back_to_the_value_a_write_showed_as_on_the_head_grid_is_adopted` and the unit
+    tests beside `test_a_report_on_the_head_grid_counts_off_a_write_of_the_shown_value_after_it`.
+  - *A refused call that would run the head put back its whole record.* What changed while the
+    call was out went with it: the room no longer wanting a setpoint of the head (Coordinator
+    enable turned off) and a woken run that ended when the head went off. The record kept for
+    the refusal now hears every report of off or of no state while the call is out, and the
+    put-back keeps what the room wants now (`ParkedSetpointGuard.observe`, `refused_run`). That
+    needs a refusal that waits before it raises, which Home Assistant's ESPHome climate does not
+    do on 2026.11.2; it is guard state, so the tests check it:
+    `test_the_coordinator_switched_off_while_a_refused_heat_call_is_out_stays_off_for_the_guard`,
+    `test_a_woken_run_turned_off_while_a_refused_heat_call_is_out_is_over` and the unit tests of
+    `refused_run`.
+  - *A write that landed while MXZ reloaded was forgotten.* MXZ's start read no report of it, so
+    a first write into an empty memory, shown before the start, still read as never shown, and
+    once the head parked blank its echo wait's end forgot it. MXZ now looks at each head when it
+    starts: each memory that keeps what its head showed apart catches up with what the head
+    shows, as a report that moved nothing would (`MXZCoordinator._head_writes_started`). In the
+    model the oldest queued write may land during a start (`Start`'s `landed`) and the start
+    looks (`StartLook`); mutant A23, a start that does not look, breaks
+    `ShownValueNeverForgotten`.
+  - *A record main saved was read as a write the head never showed* (listed by fix round 11 as
+    a known gap). Main merges a write of the shown value into the shown entry, so its `[[70, 1]]`
+    is the shown 70 with a write of it still to come; the round-10 forget step read that shape
+    as a write into an empty memory and forgot it. The parked setpoint's memory now records such
+    a write behind a blank entry (`[None, 0]`: the head showed nothing) and restores that record
+    as its own, so a record whose first entry counts a copy is always one a merging memory
+    wrote, and `HeadWriteMemory.keep_apart` reads it as main does: the shown value first, the
+    writes of it after it. No store field or version changes. Main, after a rollback, drops a
+    record with a blank entry (it is not one main can read) and keeps the head's other fields.
+    The model starts from this version's records; the tests check the reading:
+    `test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_come_is_read_as_main_wrote_it`
+    and the unit tests beside it. With round 12's start, `ci-adopt-giveup` has 4,094,046 distinct
+    states; `ci-adopt` and `ci-adopt-restart` are unchanged.
+
 ## Accepted: a re-pick of the same speed on a cloud head
 
 On a cloud head, if a person picks the same fan speed MXZ just wrote, MXZ can't tell. It

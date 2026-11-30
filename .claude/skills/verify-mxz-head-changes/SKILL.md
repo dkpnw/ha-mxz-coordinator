@@ -57,8 +57,9 @@ Model rules (`docs/formal/tla/MXZCoordinator.tla` with `WithAdopt`, room 1's set
     steps read a shown value as an unshown write and take it.
   - **ShownValueNeverForgotten.** A refusal or an echo wait's end never forgets the value the
     head showed, also while the head shows no setpoint (`HeadBlanks`: parked off on a head that
-    blanks it, or unknown). Harm: a plain turn-on at the head's old setpoint is adopted over a
-    lowered target.
+    blanks it, or unknown), and also when MXZ's write landed while MXZ was not running (`Start`'s
+    `landed`: the start looks at the head, `StartLook`). Harm: a plain turn-on at the head's old
+    setpoint is adopted over a lowered target.
 - Reachability goals, which must break so the rules above aren't vacuous: `NeverAdopts` (a
   press is adopted at all) and `NeverLatePreStartWrite` (a write queued before a start is still
   queued after startup quiet ends); in `ci-adopt-giveup`, `NeverForgets` (a value's echo wait
@@ -141,7 +142,7 @@ python3 tools/formal_area.py mutants adopt   # each broken copy stops at its fir
 `check` runs TLC on `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup` (each must pass every
 rule its config lists), requires each reachability goal and each open finding's rule to break
 in its config, then runs the four test files above. `mutants` breaks a scratch copy, never the
-checkout: A1 to A22 break the spec, C44 to C57 the code, and each must be caught by its named
+checkout: A1 to A23 break the spec, C44 to C57 the code, and each must be caught by its named
 rule or test. `python3 tools/formal_area.py list` prints what each part runs. Output is kept
 in the folder printed on the first line (`--out` chooses it).
 
@@ -194,7 +195,12 @@ short form.
   head showed is never taken with such a write: the parked setpoint's memory keeps them apart
   (`ShownValueNeverForgotten`, mutant A21; `CopiedFirstIsUnshown`, mutant A22), and a refused
   call that would run the head leaves the parked guard's record as it was
-  (`ParkedSetpointGuard.refused_run`; guard state, so checked by the tests).
+  (`ParkedSetpointGuard.refused_run`; guard state, so checked by the tests). Since its fix round
+  12, the start looks at each head, so a write that landed while MXZ was not running is shown
+  (`ShownValueNeverForgotten`, mutant A23); what happened while a refused run was out stands;
+  and two things the model cannot hold are checked by the tests: a write shown on the head's own
+  grid (70 °F as 69.8) is counted off, and a record main saved is read as main wrote it (the
+  parked setpoint's memory stores a first write the head never showed behind a blank entry).
 
 - **SM-10, after a person's press of a value MXZ still has queued: an accepted known cost**
   (the owner's decision, Nov 17, 2026). The press reads as MXZ's write landing, so
@@ -223,8 +229,9 @@ When one is decided and fixed, its rule moves into its config's `INVARIANTS` and
   28,558 distinct states. `ci-adopt-giveup`: `ci-adopt-restart` with `WithGiveUp` (refused and
   lost setpoint writes, each value's echo wait and its end, the guard's look, the parked
   setpoint's memory keeping the shown value apart, and a head that shows no setpoint until its
-  first report or goes blank after showing one), 3,971,952 distinct states, under 4 minutes on 4
-  TLC workers (TLC 1.7.4, at the parked-setpoint lane's fix round 11). Since that round the
+  first report or goes blank after showing one, and a write that lands during a start),
+  4,094,046 distinct states, about 8 minutes on 4 TLC workers with the test suite running beside
+  it (TLC 1.7.4, at the parked-setpoint lane's fix round 12; 3,971,952 at its fix round 11). Since that round the
   model keeps no ghost value no rule can read: `shownKind` is "person" while no hold counts,
   `adopted` drops "echo" and "seen" once `pressedQueued` holds, and the two press goals are
   pulses. At fix round 10, with those kept, the three counts were 43,941, 124,446 and
