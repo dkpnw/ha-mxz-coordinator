@@ -288,8 +288,11 @@ def conditioning(act: str, engage: str | None) -> bool:
     (``engage`` is that mode) or for a floor run (a floor delivery carries no engage).
 
     The one test of "the head is in heat or cool, so MXZ is running it": the fan boost, the
-    coil-dry clock's last run and a cloud head's drive offset read it. A fixed standby park,
-    the only other delivery with no engage, never sends heat or cool.
+    coil-dry clock's last run and a cloud head's drive offset read it. Three other deliveries
+    carry no engage. A fixed standby park and a door/window pause's off never send heat or cool.
+    A floor run's hand-back (``FloorGuard.queue_handback``) sends the person's own heat or cool
+    once MXZ has given the head back, and it reads as a run here, as the old test read it: no
+    engage tells it apart from a floor run.
     """
     return act in (MODE_COOL, MODE_HEAT) and engage in (act, None)
 
