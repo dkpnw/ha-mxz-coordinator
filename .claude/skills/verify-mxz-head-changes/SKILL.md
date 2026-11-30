@@ -230,7 +230,7 @@ When one is decided and fixed, its rule moves into its config's `INVARIANTS` and
   lost setpoint writes, each value's echo wait and its end, the guard's look, the parked
   setpoint's memory keeping the shown value apart, and a head that shows no setpoint until its
   first report or goes blank after showing one, and a write that lands during a start),
-  4,094,046 distinct states, about 8 minutes on 4 TLC workers with the test suite running beside
+  4,094,046 distinct states, 5 to 8 minutes on 4 TLC workers with the test suite running beside
   it (TLC 1.7.4, at the parked-setpoint lane's fix round 12; 3,971,952 at its fix round 11). Since that round the
   model keeps no ghost value no rule can read: `shownKind` is "person" while no hold counts,
   `adopted` drops "echo" and "seen" once `pressedQueued` holds, and the two press goals are
