@@ -1036,18 +1036,17 @@ class HeadWriteMemory:
         while not same(reported, self._entries[0][0]):
             self._entries.popleft()
             passed = True
-        first, *rest = self._entries
-        copies = first[1]
-        if rest and rest[0][0] == first[0]:
-            copies += rest.pop(0)[1]
-        if (passed or moved) and copies:
-            copies -= 1
-        if not self._apart:
-            self._entries = deque([[first[0], copies], *rest], maxlen=self._size)
-            return
-        coming = [[first[0], copies]] if copies else []
-        del rest[: max(0, 1 + len(coming) + len(rest) - self._size)]
-        self._entries = deque([[first[0], 0], *coming, *rest], maxlen=self._size)
+        if len(self._entries) > 1 and self._entries[1][0] == self._entries[0][0]:
+            self._entries[0][1] += self._entries[1][1]
+            del self._entries[1]
+        if (passed or moved) and self._entries[0][1]:
+            self._entries[0][1] -= 1
+        if self._apart and self._entries[0][1]:
+            first, *rest = self._entries
+            coming = [first[0], first[1]]
+            first[1] = 0
+            del rest[: max(0, 2 + len(rest) - self._size)]
+            self._entries = deque([first, coming, *rest], maxlen=self._size)
 
     def seen(self, shown: Any) -> None:
         """The head shows a value of a person's: it replaces the last one it showed.
