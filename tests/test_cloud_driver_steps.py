@@ -4,7 +4,8 @@ The real driver and the real ``FanHold`` run; the host around them is a stand-in
 head's writes. A cloud head sent heat or cool that MXZ is not running (its room is satisfied)
 has its fan handed back to auto, as a head idling in fan_only has it, and that write is no boost
 step: it does not stamp the one-rung-per-step clock (``CloudHead.fan_at``). Its room's own run
-is boosted one rung and stamps the clock. Today's plan never sends heat or cool to a satisfied
+is boosted one rung and stamps the clock. The same head is not pushed past its target by the
+room's drive offset either: only a run is. Today's plan never sends heat or cool to a satisfied
 room; the driver is handed it directly.
 
 Each expectation is the rule stated above, not a reading of the code. Invented head only.
@@ -102,10 +103,11 @@ class Host:
 
 
 async def _deliver(
-    hass: HomeAssistant, act: str, engage: str, *, delta: float,
+    hass: HomeAssistant, act: str, engage: str, *, delta: float, drive_offset: float = 0.0,
 ) -> tuple[list[tuple[str, dict[str, Any]]], CloudHead]:
     """One delivery to a cloud head that shows ``act`` at the room's target, on the fan speed
-    "low" that MXZ boosted it to; its confirm wait is over."""
+    "low" that MXZ boosted it to; its confirm wait is over. The room's drive offset is
+    ``drive_offset``."""
     hass.states.async_set(HEAD, act, {
         "supported_features": 0, "temperature": TARGET,
         "fan_mode": "low", "fan_modes": FAN_MODES,
@@ -113,7 +115,7 @@ async def _deliver(
     host = Host(hass)
     host.fan.sent(HEAD, "low")
     record = CloudHead(write_interval=60.0, confirm_wait=60.0, window_until=0.0, startup=False)
-    zone = SimpleNamespace(climate_id=HEAD, drive_offset=0.0)
+    zone = SimpleNamespace(climate_id=HEAD, drive_offset=drive_offset)
     driver = CloudDriver(
         zone, host, Heads(), record, "invented_issue", 0.0, lambda: None,  # type: ignore[arg-type]
     )
@@ -139,3 +141,25 @@ async def test_its_rooms_own_run_is_stepped_one_rung_and_stamps_the_step(
     log, record = await _deliver(hass, act, act, delta=0.2)
     assert log == [("set_fan_mode", {"fan_mode": "quiet"})]
     assert record.fan_at == CLOCK
+
+
+def _setpoints(log: list[tuple[str, dict[str, Any]]]) -> list[float]:
+    return [data["temperature"] for service, data in log if service == "set_temperature"]
+
+
+@pytest.mark.parametrize("act", [MODE_COOL, MODE_HEAT])
+async def test_a_satisfied_head_left_in_heat_or_cool_is_not_driven_past_its_target(
+    hass: HomeAssistant, act: str,
+) -> None:
+    """With a 2 °F drive offset, the head already at the room's target is sent no setpoint."""
+    log, _ = await _deliver(hass, act, ENGAGE_SATISFIED, delta=0.2, drive_offset=2.0)
+    assert _setpoints(log) == []
+
+
+@pytest.mark.parametrize(("act", "driven"), [(MODE_COOL, 68.0), (MODE_HEAT, 72.0)])
+async def test_its_rooms_own_run_is_driven_past_its_target(
+    hass: HomeAssistant, act: str, driven: float,
+) -> None:
+    """The control: a run is pushed 2 °F past the target of 70, down in cool and up in heat."""
+    log, _ = await _deliver(hass, act, act, delta=0.2, drive_offset=2.0)
+    assert _setpoints(log) == [driven]
