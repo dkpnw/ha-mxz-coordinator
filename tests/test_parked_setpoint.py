@@ -2369,7 +2369,8 @@ async def test_a_dry_pick_at_the_wall_soon_after_each_parked_write_is_stopped_th
 
 
 async def _enter_no_setpoint(house: House, state: str) -> None:
-    """``state`` starts at once: the room wants no setpoint of the parked head."""
+    """``state`` starts at once: the room wants no setpoint of the parked head. No refresh is
+    forced: the one ``state`` asks for may wait out the cooldown of the one before it."""
     hass = house.hass
     if state == "coordinator_off":
         await house.switch("_coordinator_enable", False)
@@ -2383,7 +2384,6 @@ async def _enter_no_setpoint(house: House, state: str) -> None:
         await hass.async_block_till_done()
     else:
         await house.switch("_primary_enable", False)
-    await house.recompute()
 
 
 async def _leave_no_setpoint(house: House, state: str) -> None:
@@ -2438,14 +2438,19 @@ async def test_a_turn_on_in_the_wake_window_while_the_room_wants_no_setpoint_is_
     await house.later(60)
     await house.recompute()
     assert _notes(caplog) == []
-    await house.target(69.0, temp=69.0)
+    # As a schedule sets it: the refresh runs at once and starts the request cooldown, so the
+    # one ``state`` asks for waits until it ends (``house.target`` would cancel the cooldown).
+    await set_room(hass, SENSORS[0], 69.0)
+    await _quiet(house)
+    await _set_target(hass, house.eid("_primary_target"), 69.0)
+    await hass.async_block_till_done()
     assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
     assert house.shows() == ("off", 68.9)
     await house.later(2)
     await _enter_no_setpoint(house, state)
+    await house.later(3)
     if state == "pause":
         assert house.coord.openings.paused(house.coord.zones[0])
-    await house.later(3)
     house.head.person(mode="heat")
     await hass.async_block_till_done()
     assert _notes(caplog) == []
@@ -2487,6 +2492,250 @@ async def test_a_turn_on_before_the_echo_just_after_the_coordinator_is_switched_
     assert _notes(caplog) == []
     assert house.shows()[0] == "heat"
     assert _copies(house) == 0
+
+
+# ---------------------------------------------------------------------------
+# Review 13, finding 1: a switch that leaves the room wanting no setpoint asks for a refresh
+# through Home Assistant's request debouncer, which waits out REQUEST_COOLDOWN (10 s) after the
+# last refresh. A person at the head in that time is the person's, as at once after the refresh.
+# Each case changes the state through its real service or sensor and lets time pass; none calls
+# a refresh itself.
+# ---------------------------------------------------------------------------
+
+# A door/window pause reaches MXZ at once (its own wakeup, not the debouncer): the control.
+COOLDOWN_STATES = ["coordinator_off", "eco", "standby", "hands_off", "disabled", "thermostat_off", "pause"]
+
+
+async def _cooldown_house(hass: HomeAssistant, freezer: Any, state: str) -> House:
+    return await _no_setpoint_house(hass, freezer, "disabled" if state == "thermostat_off" else state)
+
+
+async def _quiet(house: House) -> None:
+    """Long enough for any refresh the debouncer holds back, and its own cooldown, to pass."""
+    for _ in range(2):
+        await house.later(15)
+
+
+async def _switch_to_no_setpoint(house: House, state: str) -> None:
+    """``state`` starts as a person or a sensor starts it: no refresh is forced."""
+    hass = house.hass
+    if state == "coordinator_off":
+        await house.switch("_coordinator_enable", False)
+    elif state == "eco":
+        await house.switch("_eco_idle", True)
+    elif state == "standby":
+        hass.states.async_set(HOLD_SENSOR, "on")
+        await hass.async_block_till_done()
+    elif state == "pause":
+        hass.states.async_set(WINDOW, "on")
+        await hass.async_block_till_done()
+    elif state == "thermostat_off":
+        await hass.services.async_call(
+            "climate", "set_hvac_mode",
+            {"entity_id": house.eid("_primary_thermostat"), "hvac_mode": HVACMode.OFF}, blocking=True,
+        )
+        await hass.async_block_till_done()
+    else:
+        await house.switch("_primary_enable", False)
+
+
+async def _switch_back(house: House, state: str) -> None:
+    """``state`` ends (a disabled room is enabled again), and MXZ has acted on it."""
+    hass = house.hass
+    if state == "coordinator_off":
+        await house.switch("_coordinator_enable", True)
+    elif state == "eco":
+        await house.switch("_eco_idle", False)
+    elif state == "standby":
+        hass.states.async_set(HOLD_SENSOR, "off")
+        await hass.async_block_till_done()
+    elif state == "pause":
+        hass.states.async_set(WINDOW, "off")
+        await hass.async_block_till_done()
+        await house.later(120)
+    elif hass.states.get(house.eid("_primary_enable")).state == "off":
+        await house.switch("_primary_enable", True)
+    await _quiet(house)
+
+
+async def _first_doubt_used(house: House) -> None:
+    """A plain turn-on 5 s after the first parked write: the head's one benefit of the doubt."""
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(5)
+    house.head.person(mode="heat")
+    await house.hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    await house.later(60)
+    await house.recompute()
+
+
+async def _schedule_sets_69(house: House) -> None:
+    """The room reads 69.5, then, with the debouncer quiet, the schedule sets 69: that refresh
+    runs at once (the parked write of 69 goes out) and starts the 10 s cooldown."""
+    await set_room(house.hass, SENSORS[0], 69.5)
+    await _quiet(house)
+    await _set_target(house.hass, house.eid("_primary_target"), 69.0)
+    await house.hass.async_block_till_done()
+    assert house.parked_writes()[-1] == _bare(69.0)
+
+
+async def _parked_setpoints_go_on(
+    house: House, caplog: pytest.LogCaptureFixture, target: float = 68.0, shown: float = 68.0,
+) -> None:
+    """The schedule sets ``target`` with the room half a degree above it: the parked head is
+    sent it and shows ``shown``, with no warning. The head was not stopped."""
+    await set_room(house.hass, SENSORS[0], target + 0.5)
+    await _quiet(house)
+    await _set_target(house.hass, house.eid("_primary_target"), target)
+    await house.hass.async_block_till_done()
+    await _quiet(house)
+    assert (house.shows(), _notes(caplog)) == (("off", shown), [])
+    _only_off_bare(house)
+    assert _degraded(caplog) == []
+
+
+def _enabled(house: House) -> str:
+    return house.hass.states.get(house.eid("_primary_enable")).state
+
+
+@pytest.mark.parametrize("state", COOLDOWN_STATES)
+@pytest.mark.parametrize("wait", [3, 10])
+async def test_a_turn_on_in_the_wake_window_inside_the_refresh_cooldown_is_its_persons(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, state: str, wait: int,
+) -> None:
+    """Default settings, the head's one benefit of the doubt used. The schedule sets 69 (shown
+    as 68.9), starting the cooldown; 2 s later ``state`` starts, and ``wait`` s after that a
+    person turns the head on at the wall, inside the write's wake window: with ``wait`` 3 the
+    refresh for ``state`` has not run yet, with 10 it has. The room wants no setpoint of the head
+    either way, so the run is the person's: no warning, and a turn-on in a disabled room (also
+    one whose thermostat was turned off) enables it. Once the state ends, parked setpoints go
+    on."""
+    house = await _cooldown_house(hass, freezer, state)
+    await _first_doubt_used(house)
+    assert _notes(caplog) == []
+    await _schedule_sets_69(house)
+    assert house.shows() == ("off", 68.9)
+    await house.later(2)
+    await _switch_to_no_setpoint(house, state)
+    await house.later(wait)
+    house.head.person(mode="heat")
+    await hass.async_block_till_done()
+    assert _notes(caplog) == []
+    await house.later(HELD + 15)
+    if state in ("disabled", "thermostat_off"):
+        assert _enabled(house) == "on"
+    assert _notes(caplog) == []
+    await _switch_back(house, state)
+    await _parked_setpoints_go_on(house, caplog)
+
+
+@pytest.mark.parametrize("state", COOLDOWN_STATES)
+@pytest.mark.parametrize("wait", [3, 10])
+async def test_a_turn_on_before_the_echo_inside_the_refresh_cooldown_is_its_persons(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, state: str, wait: int,
+) -> None:
+    """No benefit of the doubt used yet, and the head has not shown the write of 69 (it drops
+    it). 2 s after it ``state`` starts, and ``wait`` s later a person turns the head on: the
+    person's, as above, with no warning; a disabled room is enabled by it; parked setpoints go
+    on."""
+    house = await _cooldown_house(hass, freezer, state)
+    assert house.parked_writes() == [_bare(TARGET)]
+    house.head.parked = "ignore"
+    await _schedule_sets_69(house)
+    house.head.parked = None
+    assert house.shows() == ("off", 69.8)
+    await house.later(2)
+    await _switch_to_no_setpoint(house, state)
+    await house.later(wait)
+    house.head.person(mode="heat")
+    await hass.async_block_till_done()
+    assert _notes(caplog) == []
+    await house.later(HELD + 15)
+    if state in ("disabled", "thermostat_off"):
+        assert _enabled(house) == "on"
+    assert _notes(caplog) == []
+    await _switch_back(house, state)
+    await _parked_setpoints_go_on(house, caplog)
+
+
+@pytest.mark.parametrize("state", COOLDOWN_STATES)
+@pytest.mark.parametrize("wait", [3, 10])
+async def test_a_short_run_inside_the_refresh_cooldown_uses_no_benefit_of_the_doubt(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, state: str, wait: int,
+) -> None:
+    """No benefit of the doubt used, and the head shows the write of 69. 2 s after it ``state``
+    starts; ``wait`` s later a person turns the head on, and off again 2 s after. That run is the
+    person's and puts nothing in doubt, so once the state ends, a plain turn-on 5 s after the next
+    parked write is the head's one benefit of the doubt, not a second thing in doubt: no warning,
+    and the write after it is sent too."""
+    house = await _cooldown_house(hass, freezer, state)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await _schedule_sets_69(house)
+    assert house.shows() == ("off", 68.9)
+    await house.later(2)
+    await _switch_to_no_setpoint(house, state)
+    await house.later(wait)
+    house.head.person(mode="heat")
+    await hass.async_block_till_done()
+    await house.later(2)
+    house.head.person(mode="off")
+    await hass.async_block_till_done()
+    await _quiet(house)
+    await _switch_back(house, state)
+    assert _notes(caplog) == []
+    await set_room(hass, SENSORS[0], 68.5)
+    await _quiet(house)
+    await _set_target(hass, house.eid("_primary_target"), 68.0)
+    await hass.async_block_till_done()
+    assert house.shows() == ("off", 68.0)
+    await house.later(5)
+    house.head.person(mode="heat")
+    await hass.async_block_till_done()
+    assert _notes(caplog) == []
+    await house.later(HELD)
+    await house.recompute()
+    await _parked_setpoints_go_on(house, caplog, 67.0, 67.1)
+
+
+@pytest.mark.parametrize("state", COOLDOWN_STATES)
+@pytest.mark.parametrize("wait", [3, 10])
+async def test_a_run_at_the_old_setpoint_inside_the_refresh_cooldown_is_excused(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, state: str, wait: int,
+) -> None:
+    """Outside any wake window. The head's one benefit of the doubt is used by a run at its old
+    setpoint (23.5 °C, 74.3) after the first write, and it is parked back at 69.8. Two minutes
+    later the room reads 70.6 (a refresh, which starts the cooldown); 2 s after that ``state``
+    starts, and ``wait`` s later a person runs the head at 23.5 °C for 2 s. The room wants no
+    setpoint of the head, so that run is excused: once the state ends the head is sent the target
+    again, with no "went back" warning, and parked setpoints go on."""
+    house = await _cooldown_house(hass, freezer, state)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(30)
+    house.head.person(mode="heat", setpoint=23.5)
+    await hass.async_block_till_done()
+    await house.later(2)
+    house.head.person(mode="off", setpoint=23.5)
+    await hass.async_block_till_done()
+    await house.later(20)
+    await house.recompute()
+    assert (house.shows(), _notes(caplog)) == (("off", 69.8), [])
+    await house.later(120)
+    await _quiet(house)
+    await set_room(hass, SENSORS[0], 70.6)
+    await hass.async_block_till_done()
+    await house.later(2)
+    await _switch_to_no_setpoint(house, state)
+    await house.later(wait)
+    house.head.person(mode="heat", setpoint=23.5)
+    await hass.async_block_till_done()
+    await house.later(2)
+    house.head.person(mode="off", setpoint=23.5)
+    await hass.async_block_till_done()
+    await _quiet(house)
+    await _switch_back(house, state)
+    assert (house.shows(), _notes(caplog)) == (("off", 69.8), [])
+    await _parked_setpoints_go_on(house, caplog)
 
 
 async def test_a_turn_on_in_doubt_parked_back_at_the_write_leaves_no_excuse_for_a_later_drop(

@@ -45,7 +45,12 @@ from custom_components.mxz_coordinator.parked_setpoint import (
     WAKE_WINDOW,
     ParkedSetpointGuard,
 )
-from custom_components.mxz_coordinator.planner import SetpointSettings, head_command
+from custom_components.mxz_coordinator.planner import (
+    SetpointSettings,
+    head_command,
+    no_parked_setpoint,
+    wants_no_setpoint,
+)
 
 SETTINGS = SetpointSettings(
     clamp_min=50.0, clamp_max=90.0, band=2.0, step=1.0,
@@ -129,6 +134,40 @@ def test_the_parked_target_changes_nothing_else_of_the_command() -> None:
     assert (with_target.mode, with_target.low, with_target.high, with_target.delta, with_target.fan) == (
         without.mode, without.low, without.high, without.delta, without.fan,
     )
+
+
+SWITCHES = ("coordinator", "paused", "enabled", "eco", "inhibited")
+# The switches as they read in a room that wants a setpoint of its head parked off.
+WANTED = {"coordinator": True, "paused": False, "enabled": True, "eco": False, "inhibited": False}
+
+
+def test_a_room_with_every_switch_as_set_for_a_setpoint_wants_one() -> None:
+    assert wants_no_setpoint(**WANTED) is False
+    assert no_parked_setpoint(enabled=True, eco=False, inhibited=False) is False
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_any_one_switch_away_from_it_wants_no_setpoint(switch: str) -> None:
+    """The Coordinator switch off, a door/window pause, the room disabled, eco or a standby
+    hold, each alone: no setpoint is wanted of the head, whatever the plan."""
+    assert wants_no_setpoint(**{**WANTED, switch: not WANTED[switch]}) is True
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("eco", [True, False])
+@pytest.mark.parametrize("inhibited", [True, False])
+def test_a_head_report_and_the_apply_read_the_rooms_switches_alike(
+    enabled: bool, eco: bool, inhibited: bool,
+) -> None:
+    """The room's own switches that give a parked head no target in the apply are those that
+    make a report of the head read as wanting no setpoint, with the Coordinator switch on and
+    no pause (the gates the apply passes before a head's command)."""
+    command = _command(enabled=enabled, eco=eco, inhibited=inhibited)
+    report = wants_no_setpoint(
+        coordinator=True, paused=False, enabled=enabled, eco=eco, inhibited=inhibited,
+    )
+    assert (command.parked_target is None) is report
+    assert report is not (enabled and not eco and not inhibited)
 
 
 # ---------------------------------------------------------------------------
@@ -852,6 +891,61 @@ def test_a_turn_on_before_the_echo_while_no_setpoint_is_wanted_is_not_a_wake() -
     wanted = ParkedSetpointGuard()
     _sent(wanted, 68.0, at=0.0)
     assert wanted.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is True
+
+
+def test_a_report_read_with_no_setpoint_wanted_is_its_persons_before_any_apply_says_so() -> None:
+    """The room's switches leave it wanting no setpoint (``idle``), told with the report itself,
+    before any apply has told the guard (review 13, finding 1). A turn-on in the wake window,
+    shown or not, is the person's: no wake, no doubt used. The same report without it is a wake
+    of an unshown write and the head's one doubt for a shown one."""
+    for shown in (False, True):
+        guard, plain = ParkedSetpointGuard(), ParkedSetpointGuard()
+        for each in (guard, plain):
+            _sent(each, 68.0, at=0.0)
+            if shown:
+                each.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 1.0)
+        assert guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 5.0, idle=True) is False
+        assert plain.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 5.0) is (not shown)
+        if shown:
+            # The plain head's one doubt is used: a second turn-on in a later window stops it;
+            # the other head's is not.
+            for each, stops in ((guard, False), (plain, True)):
+                each.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 30.0)
+                assert each.allow(HEAD_A, 66.0, 68.0, F_GRID, 100.0) == "send"
+                each.sent(HEAD_A, 66.0, 100.0, 68.0)
+                each.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 101.0)
+                assert each.observe(HEAD_A, MODE_HEAT, 66.0, F_GRID, 105.0) is stops
+
+
+def test_a_run_outside_the_window_read_with_no_setpoint_wanted_is_excused() -> None:
+    """A shown write, the head's one doubt used. Outside any window, with ``idle``, a run at
+    the old setpoint is excused: parked again there, it is sent the target, not stopped. The
+    same run without it stops the head."""
+    results = []
+    for idle in (True, False):
+        guard = ParkedSetpointGuard()
+        _shown(guard)
+        guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 5.0)
+        guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 30.0)
+        guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 300.0, idle=idle)
+        guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 302.0)
+        results.append(guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 330.0))
+    assert results == ["send", "dropped"]
+
+
+def test_a_report_never_reads_a_setpoint_as_wanted_before_the_apply_says_so() -> None:
+    """The room wanted no setpoint at the last apply; a report read without ``idle`` (the
+    switch that ended it has asked for a refresh, still waiting) keeps that: a turn-on in the
+    window is still the person's. Only the apply's ``wants`` ends it."""
+    guard = ParkedSetpointGuard()
+    _sent(guard, 68.0, at=0.0)
+    guard.wants(HEAD_A, False)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is False
+    assert guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 7.0) is False
+    guard.wants(HEAD_A, True)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 30.0) == "send"
+    guard.sent(HEAD_A, 68.0, 30.0, 74.5)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 35.0) is True
 
 
 def test_a_turn_on_in_doubt_that_ends_at_the_write_leaves_no_excuse() -> None:
