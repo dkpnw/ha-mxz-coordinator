@@ -11,7 +11,8 @@ replaces what the head last showed (:func:`writes_pressed`), and a value MXZ gav
 (:func:`writes_outstanding`, timed by the parked setpoint guard) has its copies taken back as well
 (:func:`writes_expired`). Either forgets the first entry too when it was itself a write the
 head does not show (:func:`field_shows`): one into an empty memory while the head showed no
-setpoint. A report of a setpoint compares with a write on the head's own grid
+setpoint. Such a field's memory keeps what the head showed apart from MXZ's writes of it, so
+neither ever forgets a value the head showed. A report of a setpoint compares with a write on the head's own grid
 (``grid.Grid.already_at``); the mode compares as it is.
 """
 
@@ -63,14 +64,17 @@ def remember_writes(
     attributes: Mapping[str, Any] | None,
     grid: Grid,
     size: int,
+    apart: Collection[str] = (),
 ) -> dict[str, Any]:
     """Keep each field a call's ``payload`` writes, while the head shows ``mode`` and
     ``attributes``; return the fields that counted a copy (``HeadWriteMemory.wrote``), which a
-    refusal takes back."""
+    refusal takes back. A field in ``apart`` is one whose writes a refusal or an echo wait's
+    end takes back (:func:`writes_withdrawn`, :func:`writes_expired`): its new memory keeps what
+    the head showed apart from MXZ's writes of it (``HeadWriteMemory`` ``apart``)."""
     counted: dict[str, Any] = {}
     for name in HEAD_WRITE_FIELDS:
         if name in payload:
-            remembered = memories.setdefault(name, HeadWriteMemory(size))
+            remembered = memories.setdefault(name, HeadWriteMemory(size, apart=name in apart))
             if remembered.wrote(
                 payload[name], field_shown(mode, attributes, name), same_as(name, grid),
             ):

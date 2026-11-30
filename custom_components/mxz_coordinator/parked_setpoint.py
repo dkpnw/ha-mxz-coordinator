@@ -55,7 +55,7 @@ an earlier lost write of the value waiting longer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from .const import MODE_OFF, UNAVAILABLE_STATES
@@ -188,6 +188,9 @@ class ParkedSetpointGuard:
         # Per head, the value of the last write (:meth:`wrote`) and when MXZ had sent that value
         # before it (None: not this run), for a refusal of that call (:meth:`unsent`).
         self._last: dict[str, tuple[float, float | None]] = {}
+        # Per head, its record as the last call that runs it found it (:meth:`active`), for a
+        # refusal of that call (:meth:`refused_run`).
+        self._before_run: dict[str, _Head] = {}
 
     def _head(self, climate_id: str) -> _Head:
         return self._heads.setdefault(climate_id, _Head())
@@ -396,12 +399,25 @@ class ParkedSetpointGuard:
         return False
 
     def active(self, climate_id: str) -> None:
-        """MXZ is running the head (a call that leaves it in a mode other than off): what
-        follows is MXZ's, not a wake, and the last write is behind it."""
+        """MXZ is running the head (a call that leaves it in a mode other than off), told before
+        the call goes out: what follows is MXZ's, not a wake, and the last write is behind it.
+        The record as it was is kept for a refusal of that call (:meth:`refused_run`)."""
         head = self._heads.get(climate_id)
         if head is not None:
+            self._before_run[climate_id] = replace(head)
             head.pending = head.kept = head.wake_until = None
             head.seen = head.running = head.excused = head.waking = False
+
+    def refused_run(self, climate_id: str) -> None:
+        """The call that ran the head, the last :meth:`active`, was refused and never went out
+        (``HeadDrivers.unsent``): MXZ did not run the head, so its record is what it was before
+        that call. A parked write is still waited for and its wake window still open, a woken
+        run is still the write's, and the setpoint from before the last write is still in
+        doubt, as if the call had never been made. Only the last run's call can be the one
+        refused (MXZ sends a head one call at a time), and only once."""
+        before = self._before_run.pop(climate_id, None)
+        if before is not None:
+            self._heads[climate_id] = before
 
     def stop(self, climate_id: str) -> bool:
         """The head refused the last write: no more parked writes to it this run. True the

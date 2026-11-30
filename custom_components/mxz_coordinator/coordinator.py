@@ -182,6 +182,7 @@ from .dry import DryMode
 from .fan_hold import FanHold
 from .floor import FloorGuard
 from .head_writes import (
+    HEAD_WRITE_FIELDS,
     field_shows,
     remember_writes,
     writes_caught_up,
@@ -2965,9 +2966,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             attributes=state.attributes if state is not None else None,
             grid=self.heads.grid.read(climate_id),
             size=HEAD_WRITES_REMEMBERED,
+            apart=self._head_writes_apart(climate_id),
         )
         self.room_state.changed()
         return counted
+
+    def _head_writes_apart(self, climate_id: str) -> tuple[str, ...]:
+        """The fields of this head whose refused writes never went out (``HeadDrivers.unsent``),
+        the ones a refusal or an echo wait's end takes back: their memories keep what the head
+        showed apart from MXZ's writes of it (``HeadWriteMemory`` ``apart``)."""
+        return tuple(name for name in HEAD_WRITE_FIELDS if self.heads.unsent(climate_id, name))
 
     def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None:
         """The head refused the call: the copies it counted will never show. An ESPHome head's
@@ -3451,7 +3459,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 self.restore_room_enable(zone, room.enable, room.enable_record)
             if room.fan is not None:
                 self.fan.restore_record(zone.climate_id, room.fan)
+            apart = self._head_writes_apart(zone.climate_id)
             for name, memory in room.head_writes.items():
+                if name in apart:
+                    memory.keep_apart()
                 self._head_writes.setdefault(zone.climate_id, {})[name] = memory
         self._resumed |= stored.resumed
 

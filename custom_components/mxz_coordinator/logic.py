@@ -815,6 +815,17 @@ class HeadWriteMemory:
     while the head shows nothing sits first, as a write: ``withdrawn`` and ``expired``
     forget it unless the head shows it.)
 
+    ``apart``: the memory of a field whose writes a refusal or an echo wait's end takes
+    back (``withdrawn``, ``expired``: the parked setpoint, ``HeadDrivers.unsent``). It
+    keeps what the head showed apart from MXZ's writes of that value, so taking a write
+    back never takes what the head showed: the first entry counts no copy, a write of it
+    follows it as an entry of its own (``wrote``), and a report puts the value it shows
+    first with none and its copies still to come after it (``caught_up``). Only a write
+    into an empty memory while the head showed nothing sits first counting a copy, so
+    that is the one first entry ``withdrawn`` and ``expired`` may forget. The record
+    keeps the two entries, so a reload or restart tells them apart too. Any other memory
+    merges a write of the shown value into its entry, as on main.
+
     Each value also counts its copies: the writes of it the head hasn't been seen
     to show. A head that takes a copy while it already shows the value shows
     nothing new, so a copy is known to be behind the head only once a report
@@ -829,9 +840,15 @@ class HeadWriteMemory:
     press back to it reads as MXZ's own until a later write of MXZ's shows.
     """
 
-    def __init__(self, size: int) -> None:
+    def __init__(self, size: int, *, apart: bool = False) -> None:
         self._size = size
+        self._apart = apart
         self._entries: deque[list[Any]] = deque(maxlen=size)  # [value, copies]
+
+    def keep_apart(self) -> None:
+        """From now on keep what the head showed apart from MXZ's writes of it (``apart``),
+        for a memory restored from a record, which says nothing of the field it is for."""
+        self._apart = True
 
     @property
     def values(self) -> tuple[Any, ...]:
@@ -865,13 +882,16 @@ class HeadWriteMemory:
 
         What the head shows before a write stays remembered until it reports a
         later one: until then the same report can come again. A rewrite of the
-        last value is one more copy of it, not a new place in the order. A write
-        of what the head shows adds nothing when the shown value is the last one
-        remembered and no value before it counts a copy: as far as the memory
-        knows, nothing else of MXZ's is still to come, so the head shows nothing
-        new for it and no report could ever count it off. In every other case it
-        counts a copy, as any write does. Returns whether the write counted a
-        copy.
+        last value is one more copy of it, not a new place in the order, except in a
+        memory that keeps what the head showed ``apart``: there a write of the value the
+        head showed (the first, with no copy), while the head shows nothing, follows it
+        as an entry of its own, so a refusal or an echo wait's end that takes the write
+        back leaves what the head showed. A write of what the head shows adds nothing
+        when the shown value is the last one remembered and no value before it counts a
+        copy: as far as the memory knows, nothing else of MXZ's is still to come, so the
+        head shows nothing new for it and no report could ever count it off. In every
+        other case it counts a copy, as any write does. Returns whether the write
+        counted a copy.
         """
         if shown is not None and not self.own(shown, same):
             self.seen(shown)
@@ -880,7 +900,9 @@ class HeadWriteMemory:
             and not any(copies for _, copies in list(self._entries)[:-1])
         ):
             return False
-        if self._entries and self._entries[-1][0] == value:
+        if self._entries and self._entries[-1][0] == value and (
+            not self._apart or len(self._entries) > 1 or self._entries[-1][1]
+        ):
             self._entries[-1][1] += 1
         else:
             self._entries.append([value, 1])
@@ -894,11 +916,15 @@ class HeadWriteMemory:
         send a call before it raises, a refused call can still have gone through,
         and its late report is MXZ's own. Once that report can no longer come, the
         caller may forget it (``abandoned``). A call that never went out leaves
-        nothing (``withdrawn``).
+        nothing (``withdrawn``). A write of the shown value that follows it (``apart``)
+        and is left with no copy is the shown value again, and goes.
         """
-        for entry in reversed(self._entries):
+        for index in range(len(self._entries) - 1, -1, -1):
+            entry = self._entries[index]
             if entry[0] == value and entry[1]:
                 entry[1] -= 1
+                if index == 1 and not entry[1] and self._entries[0][0] == value:
+                    del self._entries[1]
                 return
 
     def withdrawn(self, value: Any, shows: Callable[[Any], bool] | None = None) -> None:
@@ -982,7 +1008,10 @@ class HeadWriteMemory:
         A value written twice counts as its earliest write left: this report may
         be that one, with the writes after it still coming. One copy of it is
         shown now, unless the report shows the first value remembered and didn't
-        move the setting (``moved``), which shows nothing new.
+        move the setting (``moved``), which shows nothing new. A write of the shown
+        value that followed it (``apart``) is that value's copies too. A memory that
+        keeps what the head showed apart puts the value first with no copy and the
+        copies still to come after it, as one entry; any other keeps them on it.
 
         ``landing(value)``: a write of that value can still land (on a head whose writes have
         an echo wait, ``ParkedSetpointGuard.landing``). A report that would pass an older write
@@ -1007,8 +1036,18 @@ class HeadWriteMemory:
         while not same(reported, self._entries[0][0]):
             self._entries.popleft()
             passed = True
-        if (passed or moved) and self._entries[0][1]:
-            self._entries[0][1] -= 1
+        first, *rest = self._entries
+        copies = first[1]
+        if rest and rest[0][0] == first[0]:
+            copies += rest.pop(0)[1]
+        if (passed or moved) and copies:
+            copies -= 1
+        if not self._apart:
+            self._entries = deque([[first[0], copies], *rest], maxlen=self._size)
+            return
+        coming = [[first[0], copies]] if copies else []
+        del rest[: max(0, 1 + len(coming) + len(rest) - self._size)]
+        self._entries = deque([[first[0], 0], *coming, *rest], maxlen=self._size)
 
     def seen(self, shown: Any) -> None:
         """The head shows a value of a person's: it replaces the last one it showed.
