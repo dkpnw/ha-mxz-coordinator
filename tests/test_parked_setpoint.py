@@ -4390,3 +4390,22 @@ async def test_a_run_during_eco_after_a_refused_off_call_puts_nothing_in_doubt(
     assert spells == [(True, False, False)] * 2
     assert _guard_notes(caplog) == []
     assert house.shows() == ("off", 69.8)
+
+
+async def test_a_press_read_before_the_wakeup_after_a_lost_first_write_is_adopted(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Finding 2b when the person's turn-on at the lost value is the report that finds its echo
+    wait over, before the guard's wakeup has run: the look that report makes judges the first
+    entry by what the head showed before it (no setpoint), not by the press itself, so the 70 is
+    forgotten and the turn-on at 21.0 °C (70) is adopted."""
+    head = NoSetpointFirstHeatHead("a", first="lose")
+    house = await _house(hass, freezer, head=head)
+    await _first_heat_then_satisfied(house)
+    assert _memory(house) == [[70.0, 1]]
+    freezer.tick(timedelta(seconds=ECHO_TIMEOUT + 1))
+    head.person(mode="heat", setpoint=21.0)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert _target_and_source(house) == (70, "head"), _memory(house)
