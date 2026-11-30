@@ -6,7 +6,8 @@ rules every caller reads it by: the band the head will accept in the system unit
 (:meth:`Grid.safe_band`), a command clamped into it, the bounds a room's target may take, and
 whether a setpoint is already where a command would put it on the head's own grid.
 :func:`local_calls` is the service calls a local head gets for one command; ``LocalDriver``
-sends them in order. :func:`convert` is Home Assistant's ``TemperatureConverter`` for °C and
+sends them in order. :func:`parked_setpoint_call` is the one call a single-setpoint head parked
+``off`` gets to show its room's target. :func:`convert` is Home Assistant's ``TemperatureConverter`` for °C and
 °F (``tests/test_grid.py`` compares the two on every supported release).
 """
 
@@ -17,11 +18,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from .const import MODE_COOL, MODE_HEAT
+from .const import MODE_COOL, MODE_HEAT, MODE_OFF
 from .logic import as_float
 from .units import UNIT_C, UNIT_F, snap_to_step
 
-# ClimateEntityFeature.TARGET_TEMPERATURE_RANGE.
+# ClimateEntityFeature.TARGET_TEMPERATURE and TARGET_TEMPERATURE_RANGE.
+_TARGET_TEMP = 1
 _RANGE = 2
 
 
@@ -228,7 +230,9 @@ def local_calls(
     degrading the zone (#10). A head without a setpoint range (single-setpoint, common on MXZ
     indoor units) rejects target_temp_low/high, so it gets the one setpoint it accepts (#6):
     the clamped room target, the high edge in cool and the low edge in heat. fan_only and off
-    are a set_hvac_mode alone (a bare temperature throws).
+    are a set_hvac_mode alone: some integrations refuse a setpoint while a head is off or in
+    fan_only, drop it, or turn the head on. A parked ESPHome head's setpoint is its own call,
+    sent once the head shows off (:func:`parked_setpoint_call`).
     """
     if act in (MODE_COOL, MODE_HEAT):
         low, high = grid.clamp(low, high)
@@ -249,3 +253,40 @@ def local_calls(
     if mode == act:
         return ()
     return (Call("set_hvac_mode", {"hvac_mode": act}),)
+
+
+def takes_parked_setpoint(mode: str | None, attributes: Mapping[str, Any] | None) -> bool:
+    """Whether a head showing ``mode`` and ``attributes`` (None for no state) is one a parked
+    setpoint is for: off, with one setpoint (TARGET_TEMPERATURE without
+    TARGET_TEMPERATURE_RANGE) and a numeric ``temperature``."""
+    if mode != MODE_OFF or attributes is None:
+        return False
+    features = int(attributes.get("supported_features") or 0)
+    if not features & _TARGET_TEMP or features & _RANGE:
+        return False
+    return as_float(attributes.get("temperature")) is not None
+
+
+def parked_setpoint_call(
+    target: float,
+    *,
+    mode: str | None,
+    attributes: Mapping[str, Any] | None,
+    grid: Grid,
+) -> Call | None:
+    """The call that has a head parked off show ``target``; None when it needs none or can't take one.
+
+    ``mode`` and ``attributes`` are what the head shows (None for no state). Only a head that
+    takes a parked setpoint (:func:`takes_parked_setpoint`) gets one. ``target`` is held to the
+    band the head accepts, as a running head's is, and nothing is sent once the head holds it on
+    its own grid. The call is a bare ``set_temperature`` with no ``hvac_mode``, so the head stays
+    off (Discussion #166: a CN105 through ESPHome took it, stayed off and woke at the wall
+    showing it).
+    """
+    if attributes is None or not takes_parked_setpoint(mode, attributes):
+        return None
+    shown = as_float(attributes.get("temperature"))
+    setpoint, _ = grid.clamp(target, target)
+    if grid.already_at(shown, setpoint):
+        return None
+    return Call("set_temperature", {"temperature": setpoint})

@@ -1130,8 +1130,29 @@ is taken back, and the value stays remembered in case the call went through afte
 this, the refused write and the retry made two copies, the head showed one, and a person's later
 press back to that value read as MXZ's own and was driven back (review 3 of this change;
 `test_a_refused_write_leaves_no_copy_to_take_a_later_press`, and
-`test_a_refused_write_leaves_no_copy_in_the_store` for a restart; code mutant C55). The model has
-no refused call.
+`test_a_refused_write_leaves_no_copy_in_the_store` for a restart; code mutant C55). A setpoint
+an ESPHome head refused (Discussion #166, Ask 2) never went out: Home Assistant's ESPHome
+integration raises only before it writes the command to the device. So the copy is taken back
+and the value is forgotten too (`HeadWriteMemory.withdrawn`, `HeadDrivers.unsent`), and a
+person's press of it is a press, before or after a reload or restart, whatever the head shows
+then. That includes MXZ's first write into an empty memory while the head showed no setpoint,
+which sits first; it is forgotten unless the head shows it. The setpoint the head did show is
+never taken with it: that memory keeps what the head showed apart from MXZ's writes of the same
+value (`HeadWriteMemory` `apart`; review 11 of the parked-setpoint lane), so a refused or lost
+write of it, made while the head shows no setpoint, leaves it, in the store too. The store
+writes a first write the head never showed behind a blank entry (`[None, 0]`), so a record whose
+first entry counts a copy is one main saved, where that shape is the shown value with a write of
+it still to come, and it is read so (`HeadWriteMemory.keep_apart`). A write the head shows on its
+own grid has shown (a 0.5 °C head shows 70 °F as 69.8), and a write that lands while MXZ is not
+running has shown once MXZ starts and looks at the head (`MXZCoordinator._head_writes_started`;
+review 12 of the parked-setpoint lane). The refused call also leaves the
+value's echo wait as it was, so a refused retry never keeps an earlier lost write of the value
+MXZ's longer (`ParkedSetpointGuard.unsent`; review 10 of the parked-setpoint lane). A refused mode, a refused Heat to / Cool to pair, and every field of a head on another
+integration keep the rule above
+(`test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_later_press_of_it_is_adopted`).
+In `ci-adopt` and `ci-adopt-restart` the model has no refused call. `ci-adopt-giveup` has one,
+for an ESPHome head, and checks this rule (`RefusedLeavesNoCopy`, `RefusedPressIsAPerson`;
+docs/formal/PARKED-FINDINGS.md, SM-11).
 
 *The cost (F1).* A copy that lands while the head already shows its value shows nothing, so it
 stays counted. After a person's press of another value is adopted, a press back to the rewritten

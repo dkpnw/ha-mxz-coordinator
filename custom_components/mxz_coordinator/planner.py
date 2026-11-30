@@ -574,6 +574,9 @@ class HeadCommand:
     # The engage the delivery's fan step follows; None for a floor run, which
     # never writes the head's fan.
     fan: str | None
+    # The setpoint a head parked off shows its room's target with (``grid.parked_setpoint_call``);
+    # None for every other command (:func:`head_command` says which).
+    parked_target: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -711,6 +714,26 @@ def idle_for(
     return IdlePark(idle=idle, seeded=seeded, arm=arm)
 
 
+def no_parked_setpoint(*, enabled: bool, eco: bool, inhibited: bool) -> bool:
+    """Whether a room's switches give its head parked off no setpoint (:func:`head_command`): the
+    room disabled (a hands-off room too, and a room whose thermostat was turned off), eco, or a
+    standby hold."""
+    return not enabled or eco or inhibited
+
+
+def wants_no_setpoint(
+    *, coordinator: bool, paused: bool, enabled: bool, eco: bool, inhibited: bool,
+) -> bool:
+    """Whether a room wants no setpoint of its head, by the switches as they read now, whatever
+    its plan: the Coordinator switch off (:func:`apply_gate`), a door/window pause
+    (:func:`_head_apply`), or :func:`no_parked_setpoint`. A report of the head reads this at
+    once: the refresh a switch asks for can wait out the request cooldown.
+    """
+    return not coordinator or paused or no_parked_setpoint(
+        enabled=enabled, eco=eco, inhibited=inhibited,
+    )
+
+
 def head_command(
     *,
     engage: str,
@@ -725,14 +748,23 @@ def head_command(
     cool_target: float,
     taken: tuple[float, float] | None,
     settings: SetpointSettings,
+    inhibited: bool = False,
+    dry: bool = False,
 ) -> HeadCommand:
-    """The mode, setpoints, range delta and fan step one head is sent for the plan.
+    """The mode, setpoints, range delta, fan step and parked target one head is sent for the plan.
 
     ``engage`` and ``temp`` are the plan's room (its engage, and the reading it
     shows: None when rejected); ``mode`` is the plan's shared mode and ``idle`` the
     head's parking mode (:func:`idle_park`). ``floor_run`` is a tripped floor's
     want and its clear line; ``taken`` the low and high of a person's own run in
-    the floor's direction that the run took over (P10).
+    the floor's direction that the run took over (P10). ``inhibited`` is a standby
+    hold and ``dry`` an Allow Dry room's Dry being parked.
+
+    A head parked off in an enabled room that is not off (a satisfied room, or a
+    standoff loser) gets a parked target: the setpoint a running head would get in
+    the shared mode, the high edge in cool and the low edge in heat (Cool to and
+    Heat to in a dual-setpoint room). Not in a floor run, eco, a standby hold or a
+    Dry park, where the head is off for another reason.
     """
     if not enabled:
         # A disabled room never idles in fan_only: a floor waiting out the mode
@@ -769,8 +801,13 @@ def head_command(
     # A floor delivery takes the fan-free path (engage None, as the standby park
     # does): mode and setpoint only, so a manual fan pick is kept and MXZ never
     # writes this head's fan.
+    parked = (
+        act == MODE_OFF and engage != MODE_OFF and floor_run is None
+        and not no_parked_setpoint(enabled=enabled, eco=eco, inhibited=inhibited) and not dry
+    )
     return HeadCommand(
-        mode=act, low=low, high=high, delta=delta, fan=engage if floor_run is None else None
+        mode=act, low=low, high=high, delta=delta, fan=engage if floor_run is None else None,
+        parked_target=(high if mode == MODE_COOL else low) if parked else None,
     )
 
 
@@ -843,9 +880,10 @@ class HeadApply:
     """What one apply does at one head: ``steps``, performed in order.
 
     ``skip`` says why the head gets nothing more than its steps (``vane_kick``, ``settling``,
-    ``unavailable``: a paused head or a startup seed with no state, ``handback``: a released
-    hands-off room's hand-back, if any, is all it gets, ``landed``: a parking hands-off head is
-    off, ``dry``: a person's Dry is held); None for a head that is sent its command.
+    ``paused``: a paused head with no state, ``unavailable``: a startup seed with no state,
+    ``handback``: a released hands-off room's hand-back, if any, is all it gets, ``landed``: a
+    parking hands-off head is off, ``dry``: a person's Dry is held); None for a head that is
+    sent its command.
     """
 
     climate_id: str
@@ -872,7 +910,7 @@ def _head_apply(
         # write), and only to a head that has a state. A person's fan pick on the off head is
         # still read, so it is kept for the resume.
         if head.head is None or head.head in UNAVAILABLE_STATES:
-            return HeadApply(cid, skip="unavailable")
+            return HeadApply(cid, skip="paused")
         return HeadApply(cid, steps=(FanRead(MODE_OFF), Queue(_PAUSE_OFF)))
     if head.hands_off in ("parking", "released") and not shared.inhibited:
         # (A floor run skips all of this: the head is MXZ's for the run. Any standby hold,
@@ -931,6 +969,8 @@ def _head_apply(
         cool_target=head.cool_target,
         taken=None if taken is None else (taken[1], taken[2]),
         settings=shared.settings,
+        inhibited=shared.inhibited,
+        dry=dry is not None,
     )
     return HeadApply(cid, steps=(*steps, *park.steps, Queue(command, taken=taken is not None)))
 

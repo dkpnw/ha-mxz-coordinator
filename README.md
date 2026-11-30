@@ -172,7 +172,8 @@ switches the system to cool for that room and leaves the others alone.
   Google, not the head itself.
 - **Or use the head's own remote.** A setpoint set at the head becomes the
   room's target after about 5 seconds. Off at the head turns the room off. MXZ still picks
-  heat or cool. To make MXZ the only writer, turn off **Accept changes made at the head**
+  heat or cool. A single-setpoint ESPHome head that MXZ has parked off is kept at the room's
+  target, so it shows that target when someone turns it on at the wall. To make MXZ the only writer, turn off **Accept changes made at the head**
   in Configure → Comfort. The room's row in the plan sensor shows whether its target was
   last set at the head or in Home Assistant, and when
   ([target source](docs/FEATURES.md#where-a-rooms-target-came-from)).

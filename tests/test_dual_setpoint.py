@@ -453,9 +453,9 @@ async def test_fan_boost_measures_the_distance_to_the_range(hass: HomeAssistant,
     seen: dict[str, float] = {}
     original = coord.deliveries.queue
 
-    def spy(climate_id, act, low, high, delta=0.0, engage=None):
+    def spy(climate_id, act, low, high, delta=0.0, engage=None, parked_target=None):
         seen[climate_id] = delta
-        return original(climate_id, act, low, high, delta, engage)
+        return original(climate_id, act, low, high, delta, engage, parked_target)
 
     monkeypatch.setattr(coord.deliveries, "queue", spy)
     await _start(hass, entry)

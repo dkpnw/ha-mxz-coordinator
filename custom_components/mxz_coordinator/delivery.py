@@ -40,6 +40,7 @@ class HeadSteps(Protocol):
     async def async_deliver(
         self, climate_id: str, delivery: Delivery, act: str,
         low: float, high: float, delta: float, engage: str | None,
+        parked_target: float | None = None,
     ) -> None: ...
 
 
@@ -318,15 +319,19 @@ class DeliveryQueue:
 
     def queue(
         self, climate_id: str, act: str, low: float, high: float,
-        delta: float = 0.0, engage: str | None = None,
+        delta: float = 0.0, engage: str | None = None, parked_target: float | None = None,
     ) -> asyncio.Task[Any] | None:
         """One real operation per head, with at most one current-input follow-up.
 
         The registry lives with HA, so reload cannot forget an older handler.
         A waiting new incarnation inherits no old intent or fan provenance.
+        ``parked_target``: the target a head parked off shows (``planner.HeadCommand``).
         """
         host = self._host
-        intent = (act, low, high, delta, engage, host.inhibited, host.fan.auto_is_on(climate_id))
+        intent = (
+            act, low, high, delta, engage, host.inhibited, host.fan.auto_is_on(climate_id),
+            parked_target,
+        )
         if active := self._active.get(climate_id):
             changed = (
                 active.owner is not self or active.retired or active.manual
@@ -340,7 +345,7 @@ class DeliveryQueue:
         active = Delivery(owner=self, act=act, intent=intent)
         self._active[climate_id] = active
         task = host.hass.async_create_task(
-            self._deliver(climate_id, active, act, low, high, delta, engage),
+            self._deliver(climate_id, active, act, low, high, delta, engage, parked_target),
             eager_start=False,
         )
         active.task = task
@@ -373,6 +378,7 @@ class DeliveryQueue:
     async def _deliver(
         self, climate_id: str, active: Delivery, act: str,
         low: float, high: float, delta: float, engage: str | None,
+        parked_target: float | None,
     ) -> None:
         """Preserve the existing per-head sequence; never follow obsolete work."""
         host = self._host
@@ -391,7 +397,9 @@ class DeliveryQueue:
                 await self._wait_cleanup(climate_id)
                 active.locked = True
                 if self.owned(active):
-                    await host.heads.async_deliver(climate_id, active, act, low, high, delta, engage)
+                    await host.heads.async_deliver(
+                        climate_id, active, act, low, high, delta, engage, parked_target,
+                    )
         except HomeAssistantError as err:
             _LOGGER.error(
                 "MXZ: applying %s to %s failed (zone degraded, others continue): %s",
@@ -459,13 +467,18 @@ class DeliveryQueue:
     async def async_send(
         self, climate_id: str, service: str, payload: dict[str, Any],
         *, manual: bool = False, guard: Callable[[], bool] | None = None,
+        best_effort: bool = False,
     ) -> None:
         """Serialize ordinary climate handlers even across entry incarnations.
 
         ``manual``: a person's command, which disowns the running delivery's
         remaining steps. ``guard`` runs once this call holds the head's turn,
-        and the call is not sent if it returns False.
+        and the call is not sent if it returns False. ``best_effort``: a call
+        whose caller handles its outcome, kept out of the head's command status
+        (``attributes``), so a refusal of it never reads as a refused command.
+        Its writes are remembered, and taken back if refused, as any call's are.
         """
+        observation: dict[str, Any] | None = {} if best_effort else None
         active = self._active.get(climate_id)
         if manual and active:
             # A facade gesture supersedes the old sequence before it yields,
@@ -474,7 +487,7 @@ class DeliveryQueue:
         if active and active.task is asyncio.current_task() and active.locked:
             await self._wait_cleanup(climate_id)
             if self.owned(active):
-                await self._async_issue(climate_id, service, payload)
+                await self._async_issue(climate_id, service, payload, observation=observation)
             return
         async with self._locks.setdefault(climate_id, asyncio.Lock()):
             await self._wait_cleanup(climate_id)
@@ -482,7 +495,7 @@ class DeliveryQueue:
                 return
             if guard is not None and not guard():
                 return
-            await self._async_issue(climate_id, service, payload)
+            await self._async_issue(climate_id, service, payload, observation=observation)
 
     async def async_send_cleanup(
         self, climate_id: str, service: str, payload: dict[str, Any],

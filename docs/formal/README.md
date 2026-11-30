@@ -42,7 +42,15 @@ stay as they are, and this model doesn't repeat them.
 | A change made at a head is never MXZ's own write: the target never takes a value only MXZ put on the head, apart from the open findings below. | `OwnWriteNeverAdopted`, in `ci-adopt` and `ci-adopt-restart` | `test_no_person_no_adoption_however_a_head_lags`, `test_every_report_of_a_head_showing_writes_in_order_reads_as_own` in `tests/test_accept_head_changes.py` |
 | A reload or a restart keeps MXZ's record of its writes (the room state store), so a write from before it is never adopted, inside startup quiet or after it (SM-1). | `StartWriteNeverAdopted`, in `ci-adopt` and `ci-adopt-restart` | `test_the_memory_rides_a_reload_with_the_head_still_behind`, `test_a_late_own_write_inside_startup_quiet_is_not_adopted`, `test_a_pre_restart_write_shown_late_is_not_adopted` |
 | MXZ doesn't write a head's setpoint while a change made there holds. | `HoldBlocksWrite`, in `ci-adopt` | `test_a_change_must_hold_and_isnt_overwritten_while_it_does`, `test_a_press_while_mxzs_command_waits_for_the_head_is_adopted` |
-| A write still queued at a head stays in the memory, each copy of a rewrite too, so it is never adopted when it lands, unless a person has pressed a value MXZ still had queued (SM-10, the part a report can tell apart). A call the head refused counts no copy. | `QueuedWriteKept`, in `ci-adopt` and `ci-adopt-restart` | `test_a_rewrite_still_queued_is_not_adopted_over_a_later_press`, `test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value`; a refused call (not in the model): `test_a_refused_write_leaves_no_copy_to_take_a_later_press` |
+| A write still queued at a head stays in the memory, each copy of a rewrite too, so it is never adopted when it lands, unless a person has pressed a value MXZ still had queued (SM-10, the part a report can tell apart). On main a call the head refused counts no copy. In `ci-adopt-giveup`, an ESPHome head, a write that went out keeps its copy until its value's echo wait ends, a parked write's the guard stopped waiting for included (SM-11 path (i)), and no report passes it before then, so a press of a value whose write was refused or lost passes no write still queued (SM-11 path (ii), [PARKED-FINDINGS.md](PARKED-FINDINGS.md#sm-11-a-write-mxz-took-back-or-a-press-of-a-value-it-no-longer-has-queued)). | `QueuedWriteKept`, in `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup`; `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, the same rule under SM-11 path (ii)'s name, in `ci-adopt-giveup` | `test_a_rewrite_still_queued_is_not_adopted_over_a_later_press`, `test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value`; a refused call: `test_a_refused_write_leaves_no_copy_to_take_a_later_press`; on an ESPHome head: `test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_is_not_adopted_later`, `test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_no_longer_land`, `test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued`, `test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_still_queued` |
+| A setpoint MXZ forgot is never adopted when a write of it lands. On a head MXZ parks with a setpoint, MXZ takes back a value's copies and forgets it only once its echo wait has ended, `ECHO_TIMEOUT` after MXZ last sent it (after the start, for one sent before it): by then a write the head will still show has shown, the guard's own assumption for an ignored write. | `ForgottenWriteNeverAdopted`, in `ci-adopt-giveup` | `test_a_value_written_again_inside_its_window_is_given_a_new_window` in `tests/test_parked_setpoint.py`; `test_a_value_is_due_echo_timeout_after_mxz_last_sent_it`, `test_a_value_written_again_is_timed_from_the_later_write` in `tests/test_parked_setpoint_logic.py` |
+| Once a value's echo wait has ended, a person's press of it is a press, across reloads and restarts: MXZ's memory no longer reads it as MXZ's own, whatever later look comes first (the guard has a wakeup for it). The value the head last showed (the memory's first entry) is never forgotten, and a press back to it is no change, as on main; a write MXZ made into an empty memory while the head showed no setpoint is no such value, and is forgotten. A value kept from before a reload or restart is timed from the start; a press inside the echo wait still reads as MXZ's write, as a press of any write still on its way does (SM-10 (b)). | `GivenUpPressIsAPerson`, in `ci-adopt-giveup` | `test_a_press_at_the_value_a_head_never_showed_is_adopted`, `test_a_press_at_the_value_a_head_woke_before_showing_is_adopted`, `test_a_press_at_a_refused_value_after_a_reload_inside_its_late_window_is_adopted`, `test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too`, `test_a_setpoint_a_running_head_refused_is_forgotten_a_minute_after_it_was_sent`, `test_an_ignored_parked_write_is_given_up_when_the_target_comes_back_to_what_the_head_shows`, `test_a_refused_parked_value_from_before_a_reload_is_forgotten_with_no_park_since`, `test_a_lost_parked_value_kept_across_a_reload_leaves_the_store_a_minute_after_the_start` |
+| A setpoint call an ESPHome head refused leaves no copy in MXZ's write memory, at no time and across every start: main's store rule. | `RefusedLeavesNoCopy`, in `ci-adopt-giveup` | `test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_later_press_of_it_is_adopted`, `test_a_head_that_refuses_every_running_setpoint_counts_no_copy_of_it`, `test_a_refused_parked_value_is_not_in_the_store_after_a_reload_with_no_park` |
+| A press of a value whose only write an ESPHome head refused is a person's at once: the call never went out, so the press is never read as that write landing. | `RefusedPressIsAPerson`, in `ci-adopt-giveup` | `test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued`, `test_a_press_at_a_refused_value_inside_its_echo_wait_is_a_persons`, `test_a_running_setpoint_refused_and_left_before_a_reload_is_forgotten_and_a_press_of_it_adopted` |
+| A look forgets every value whose echo wait has ended, every entry of it but the one the head last showed, so none is left to take a press after a reload or to pile up. | `LookForgetsEveryDueValue`, in `ci-adopt-giveup` | `test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_take_a_press_after_a_reload`, `test_ignored_writes_followed_by_a_run_at_the_shown_value_leave_one_entry_however_often`; `test_a_forgotten_value_leaves_no_entry_but_the_first_even_when_the_head_shows_it` in `tests/test_head_writes.py` |
+| A write MXZ made into an empty memory while the head showed no setpoint is never kept as what the head showed: refused, it leaves nothing, and once its echo wait has ended it is forgotten, unless the head, as MXZ had read it, shows it. | `UnshownWriteNotKeptAsShown`, in `ci-adopt-giveup` | `test_a_refused_first_write_while_the_head_shows_no_setpoint_leaves_no_entry`, `test_a_lost_first_write_while_the_head_shows_no_setpoint_is_forgotten_after_its_echo_wait`, `test_a_lost_first_write_kept_across_a_reload_is_forgotten_a_minute_after_the_start`, `test_a_press_read_before_the_wakeup_after_a_lost_first_write_is_adopted`; `test_a_withdrawn_first_write_the_head_never_showed_leaves_nothing`, `test_an_expired_first_write_the_head_never_showed_is_forgotten` in `tests/test_head_writes.py` |
+| The value the head showed is first in the parked setpoint's memory with no copy, and MXZ's writes of it follow it, so a first entry that counts a copy is always a write the head never showed: a write of the shown value while the head shows none, and a report of a value with copies still to come, keep the two apart. | `CopiedFirstIsUnshown`, in `ci-adopt-giveup` | `test_a_report_on_the_head_grid_counts_off_a_write_of_the_shown_value_after_it`, `test_a_write_into_an_empty_memory_while_the_head_shows_nothing_is_recorded_behind_a_blank_entry`, `test_a_write_of_the_shown_value_while_the_head_shows_none_follows_the_shown_entry`, `test_a_report_of_the_shown_value_counts_off_one_copy_of_the_write_after_it`, `test_a_value_the_head_shows_goes_first_with_no_copy_and_its_writes_still_to_come_after_it`, `test_any_other_memory_merges_a_write_of_the_shown_value_as_on_main` in `tests/test_head_writes.py` |
+| A refusal or an echo wait's end never forgets the value the head showed, also while the head shows no setpoint (a head parked off that blanks it, or one gone unknown) and across a reload: a plain turn-on at the head's old setpoint is no change, as on main. | `ShownValueNeverForgotten`, in `ci-adopt-giveup` | `test_a_write_that_landed_while_mxz_reloaded_is_kept_as_shown_after_its_echo_wait`, `test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_come_is_read_as_main_wrote_it`, `test_a_setpoint_the_head_showed_is_kept_when_a_heat_call_at_it_fails_while_it_shows_none`, `test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_heat_at_it_ends_after`, `test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept`, `test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_it_showed` |
 
 ## Documented exceptions
 
@@ -76,8 +84,10 @@ across a unit switch, and a live unit switch. `test_a_target_is_converted_on_a_u
 and `test_a_live_unit_switch_reloads_with_a_held_fan_and_the_hold_kept` hold those now.
 
 F1, a slow head read as a person's pick, is fixed for a head that shows its writes in order or
-jumps to the latest, and is described in [PARKED-FINDINGS.md](PARKED-FINDINGS.md). No finding is
-open beyond the limits listed there.
+jumps to the latest, and is described in [PARKED-FINDINGS.md](PARKED-FINDINGS.md). SM-11, which
+`ci-adopt-giveup` found once it had refused calls and given-up writes, replays through the
+integration on invented heads. Path (i) is fixed since fix round 8, path (ii) since fix round 9,
+and both are checked. Nothing else is open beyond the limits listed there.
 
 ## What is modeled, and what isn't
 
@@ -95,6 +105,59 @@ cost, so its strict rule `QueuedWriteNeverAdopted` is not checked). The memory c
 each value's copies, so a rewrite is not a way past it (`QueuedWriteKept`). The enable (on and off at the head), the heat/cool choice and every gate
 but startup quiet are not in it; the tests in `tests/test_accept_head_changes.py` hold those.
 [STATECHART.md](STATECHART.md#changes-made-at-a-head) charts it.
+
+**An ESPHome head, which MXZ parks with a setpoint, in `ci-adopt-giveup`.** The same machine with
+process starts and reloads, plus `WithGiveUp` (a definition the config overrides, so `ci-adopt`
+and `ci-adopt-restart` are the machine they were). A setpoint write is taken, refused or lost. A
+refused call never went out (Home Assistant's ESPHome integration raises only before it writes
+the command to the device), so its setpoint leaves nothing in the memory (`HeadDrivers.unsent`,
+`HeadWriteMemory.withdrawn`). A lost write went out with no error and the head never shows it
+(a write it ignores, or one cancelled before it was sent): its copy stays. A parked write the
+guard stops waiting for changes nothing in the memory either, so it has no step of its own. Each
+value has an echo wait, from MXZ's last write of it (from the start, for one kept from before
+it) to `ECHO_TIMEOUT` later. Its end is a step (`LateEnds`) that TLC takes only once no write of
+the value is still queued: that is the timing assumption, the same one the guard makes for an
+ignored write. A look at the head then takes back each such value's copies and forgets it unless
+the head shows it (`heads._look`, `ParkedSetpointGuard.due`, `head_writes.writes_expired`). A
+report is looked at before it is read and a write before it is remembered, and the guard has a
+wakeup of its own at each echo wait's end (`ParkLook` in the model, `heads._on_parked_due` in the
+code). A report never passes a write that still counts a copy and whose echo wait has not ended:
+it may be a person's press of a value whose write was lost, with that write still on its way.
+The reported value goes first, its copy uncounted, and the writes from that one on stay in their
+order (`HeadWriteMemory.caught_up` with `ParkedSetpointGuard.landing`). A start clears every echo
+wait the model has ended, and the guard looks at the head at once (`HeadDrivers.start`), so the
+waits run from the start whatever the head shows or its room does. A refused call leaves its
+value's echo wait as it was (`ParkedSetpointGuard.unsent`); how long a wait lasts is timing, so
+that a refused retry never makes an earlier lost write of the value wait longer is checked by
+`test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of_its_value` and the unit
+tests beside it, not by TLC. The head may also show no setpoint until its first report
+(`NoSp`: an ESPHome head before its first climate state, or one that blanks it while off). A
+write into an empty memory then sits first, where it stands for no value the head showed:
+refused, it is withdrawn, and once its echo wait has ended it is forgotten, unless the head, as
+MXZ has read it, shows it. For the look a report makes, that is the state before the report,
+which may itself be a person's press of the value. The head can also go blank after it has
+shown a setpoint (`HeadBlanks`, with nothing of MXZ's still on its way). The parked setpoint's
+memory keeps the value the head showed first with no copy and MXZ's writes of it after it
+(`HeadWriteMemory` `apart`), so a refusal or an echo wait's end that takes such a write back
+never takes what the head showed (`ShownValueNeverForgotten`, `CopiedFirstIsUnshown`). The
+oldest write still queued may also land while MXZ is reloading or restarting, with no report
+read (`Start`'s `landed`); the start then looks at the head (`StartLook`: a report that moved
+nothing, with no echo wait ended, as the code's `MXZCoordinator._head_writes_started`), so a
+write the head shows is what it showed, not a write it never showed (mutant A23, a start that
+does not look, breaks `ShownValueNeverForgotten`). The model's setpoints are whole numbers on
+one grid, so a write a head shows as another number on its own grid (70 °F as 69.8) is checked
+by the tests, not by TLC, and so is how the code stores a first write the head never showed
+(behind a blank entry) and reads a record main saved; the model starts from this version's
+records. The
+model keeps no ghost value that no rule can read: `shownKind` is "person" while no hold counts
+(only a firing hold reads it, and only a report arms one), `adopted` drops "echo" and "seen"
+once `pressedQueued` holds (only `QueuedWriteKept` reads them), and the two press goals'
+ghosts are pulses, cleared by every other step. The model writes only while the memory
+holds at most `QueueMax + 1` entries. Without `WithGiveUp` no write is ever enabled with more,
+so the bound cuts nothing there, and the code's bound of 26 entries is never near. The checks
+cover the memory rule, not which heads the code parks: in the code this runs on every local
+ESPHome head, from MXZ's start (`ParkedSetpointGuard.watch`), and a refused setpoint leaves
+nothing only on such a head (a refused mode or Heat to / Cool to pair keeps main's rule).
 
 **The apply as steps, in `ci-apply`.** With `WithSplit`, a Decide is the compute and the mode's
 record (`_write_back_mode` runs with the heads' commands queued and none run yet), and each head's
@@ -183,6 +246,7 @@ By hand, from `docs/formal/tla/`: `java -cp "$TLA2TOOLS" tlc2.TLC -workers auto 
 | `ci-apply` | Two rooms, the apply as steps with refused commands, picks, readings, reloads and restarts between them |
 | `ci-adopt` | Room 1's setpoint: a head up to two writes behind, presses at the head, targets set in Home Assistant, reloads |
 | `ci-adopt-restart` | The same with process starts and startup quiet instead of only reloads |
+| `ci-adopt-giveup` | `ci-adopt-restart` with reloads too, for a head MXZ parks with a setpoint: setpoint calls taken, refused (never sent) or lost, each value's echo wait, the step that then takes back its copies and forgets it, the parked setpoint's memory keeping the value the head showed apart from MXZ's writes of it, and a head that shows no setpoint until its first report or goes blank after showing one, and a write that lands while MXZ reloads or restarts. 4,094,046 distinct states: 5 to 8 minutes with 4 TLC workers here, with the test suite running beside it (3,971,952 at fix round 11, before a write could land during a start; 47,935,944 at fix round 10, before the model stopped keeping ghost values no rule reads) |
 
 ## Run the property tests
 
