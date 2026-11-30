@@ -358,21 +358,29 @@ Wrote(mem, v, shown) ==
 \* Otherwise one copy of v is shown now; a write of v that followed it as an entry of its own
 \* (Wrote, WithGiveUp: v's entry counts no copy and the next is v) is v's copies too. With WithGiveUp v goes first with no copy and its
 \* copies still to come after it, so a first entry that counts a copy is always a write the head
-\* never showed; without, they stay on it, as on main.
-CaughtUp(mem, v) ==
+\* never showed; without, they stay on it, as on main. CaughtUpAs is the same with the values
+\* whose echo wait has ended given (due) and whether the setpoint moved (moved): a report that
+\* moved nothing (the start's look, Start) shows a copy only of a write it passed.
+CaughtUpAs(mem, v, due, moved) ==
     IF ~Own(mem, v) THEN mem
     ELSE LET i == CHOOSE i \in 1..Len(mem) : mem[i].v = v /\ \A j \in 1..i - 1 : mem[j].v # v
-             kept == IF WithGiveUp THEN SelectSeq(SubSeq(mem, 1, i - 1), LAMBDA e : e.n > 0 /\ e.v \notin spDue)
+             kept == IF WithGiveUp THEN SelectSeq(SubSeq(mem, 1, i - 1), LAMBDA e : e.n > 0 /\ e.v \notin due)
                      ELSE <<>>
              rest == SubSeq(mem, i + 1, Len(mem))
              fold == mem[i].n = 0 /\ Len(rest) > 0 /\ rest[1].v = v
              after == IF fold THEN Tail(rest) ELSE rest
              n == mem[i].n + (IF fold THEN rest[1].n ELSE 0)
-             c == IF n > 0 THEN n - 1 ELSE 0
+             c == IF n > 0 /\ (moved \/ i > 1) THEN n - 1 ELSE n
          IN IF kept = <<>>
             THEN IF WithGiveUp /\ c > 0 THEN <<[v |-> v, n |-> 0], [v |-> v, n |-> c]>> \o after
                  ELSE <<[v |-> v, n |-> c]>> \o after
             ELSE <<[v |-> v, n |-> 0]>> \o kept \o SubSeq(mem, i, Len(mem))
+CaughtUp(mem, v) == CaughtUpAs(mem, v, spDue, TRUE)
+\* The start's look (MXZCoordinator._head_writes_started, WithGiveUp: the parked setpoint's memory):
+\* the memory catches up with what the head shows at the start, as a report that moved nothing,
+\* before any report. A guard that starts afresh times every value from before the start from it,
+\* so none of their echo waits has ended (due is empty).
+StartLook(mem, shown) == IF WithGiveUp /\ shown # NoSp THEN CaughtUpAs(mem, shown, {}, FALSE) ELSE mem
 
 \* HeadWriteMemory.refused: a write's copy is taken back, from the last entry of v that counts
 \* one, and the value stays remembered. Main does this for a refused call
@@ -828,17 +836,27 @@ Start(process, crash, outage) ==
     /\ UNCHANGED <<want, trailing>>
     \* The head write memory is in the room state store, written at once: every start
     \* keeps it. No hold is saved, and a process start is quiet until STARTUP_RECOVER_DELAY.
-    /\ spMem' = spMem
+    \* WithGiveUp: the oldest write still queued may land while MXZ is not running (landed), so
+    \* the head shows it at the start with no report read; the start looks at the head
+    \* (StartLook), so a write it shows is what it showed, not a write it never showed.
+    /\ \E landed \in IF WithGiveUp /\ spQueue # <<>> THEN BOOLEAN ELSE {FALSE} :
+         LET shown == IF landed THEN Head(spQueue).v ELSE spShown
+             queue == IF landed THEN Tail(spQueue) ELSE spQueue
+             mem == StartLook(spMem, shown)
+         IN /\ spShown' = shown
+            /\ spMem' = mem
+            /\ spQueue' = Orphan(IF process THEN Prior(queue) ELSE queue, spMem', "start")
+            /\ spBlank' = IF shown = NoSp THEN spBlank ELSE (spBlank \ {shown}) \cap Values(spMem')
+            /\ onlyRefused' = onlyRefused \ {shown}
     /\ holding' = FALSE /\ shownKind' = "person"
     /\ quiet' = (WithAdopt /\ process)
-    /\ spQueue' = Orphan(IF process THEN Prior(spQueue) ELSE spQueue, spMem', "start")
     \* The parked setpoint guard starts afresh and looks at the head at once (HeadDrivers.start:
     \* an ESPHome head is watched from its start, whatever it shows or its room does). A value
     \* kept from before the start was sent before it: its echo wait ends once none of it is
     \* queued (LateEnds), ECHO_TIMEOUT after the start in the code.
     /\ spDue' = {}
-    /\ UNCHANGED <<target, spShown, adopted, writeInHold, pressedQueued, stolen,
-                   spBlank, shownLost, refusedVars>>
+    /\ UNCHANGED <<target, adopted, writeInHold, pressedQueued, stolen,
+                   shownLost, refusedKept, refusedStolen>>
     /\ UNCHANGED <<real, pos, head, storedMode, storedStamp, winRead, winChanged, storedWin, storedOverride>>
     /\ UNCHANGED <<lastChange, flipInDwell, flipLate, fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind,
                    pauseBroken, overrideBroken>>
