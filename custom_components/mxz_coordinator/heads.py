@@ -505,9 +505,9 @@ class CloudDriver:
         The room's target as a single-setpoint head gets it (the high edge in
         cool, the low one in heat), pushed past by the room's drive offset
         while MXZ runs the head (``planner.conditioning``; never past the
-        target of a head it is not running), on the head's own setpoint grid (its target_temp_step in its own
-        unit; with none, 1 °F or 0.5 °C), then inside the band the head
-        accepts.
+        target of a head it is not running), on the head's own setpoint grid
+        (its target_temp_step in its own unit; with none, 1 °F or 0.5 °C),
+        then inside the band the head accepts.
         """
         host = self._host
         offset = (self.zone.drive_offset or 0.0) if conditioning(act, engage) else 0.0
