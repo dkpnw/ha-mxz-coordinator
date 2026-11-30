@@ -1248,6 +1248,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.floor.start()  # the switches have restored by now
         self.openings.start()
         self.heads.start()  # the write memory restored in __init__
+        self._head_writes_started()
         sensors = _distinct(z.sensor_id for z in self.zones)
         self._unsubs.append(
             async_track_state_change_event(self.hass, sensors, self._on_input_change)
@@ -3016,10 +3017,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         ):
             self.room_state.changed()
 
-    def _head_writes_caught_up(self, climate_id: str, old_state: Any, state: Any) -> None:
+    def _head_writes_caught_up(
+        self, climate_id: str, old_state: Any, state: Any,
+        memories: Mapping[str, HeadWriteMemory] | None = None,
+    ) -> None:
         """A head's report: the writes before it are behind the head for good
-        (``head_writes.writes_caught_up``)."""
-        memories = self._head_writes.get(climate_id, {})
+        (``head_writes.writes_caught_up``), in each of its memories or the ones given."""
+        if memories is None:
+            memories = self._head_writes.get(climate_id, {})
         if memories:
             writes_caught_up(
                 memories,
@@ -3031,6 +3036,24 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 landing=partial(self._head_write_landing, climate_id),
             )
             self.room_state.changed()
+
+    def _head_writes_started(self) -> None:
+        """MXZ's start: each memory that keeps what its head showed apart
+        (``_head_writes_apart``, the fields an echo wait's end takes back) catches up with what
+        the head shows now, as a report that moved nothing would
+        (``head_writes.writes_caught_up``). A write that landed while MXZ was not running is
+        then what the head showed, not a write it never showed, whatever the head reports
+        next. Every other memory waits for the head's next report, as on main."""
+        for zone in self.zones:
+            climate_id = zone.climate_id
+            apart = self._head_writes_apart(climate_id)
+            memories = {
+                name: memory for name, memory in self._head_writes.get(climate_id, {}).items()
+                if name in apart
+            }
+            if memories:
+                state = self.hass.states.get(climate_id)
+                self._head_writes_caught_up(climate_id, state, state, memories)
 
     def _head_write_landing(self, climate_id: str, name: str, value: Any) -> bool:
         """Whether MXZ's write of this setpoint can still land, so a report does not pass it

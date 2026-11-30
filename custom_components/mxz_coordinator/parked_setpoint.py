@@ -173,6 +173,25 @@ class _Head:
         return True
 
 
+def _off_or_gone(head: _Head, mode: str | None, shown: float | None, grid: Grid) -> bool:
+    """A report of off, or of no state (unavailable, unknown, gone), in ``head``'s record: none
+    of these judges a wake. A stopped head's woken run is over; off, the head has taken the last
+    write if it shows it, and a run has ended (``_Head.off_at``); with no state, it left off
+    (``_Head.leave``). False, and nothing done, for any other mode."""
+    if mode is not None and mode not in UNAVAILABLE_STATES and mode != MODE_OFF:
+        return False
+    if head.stopped:
+        head.waking = False
+    elif mode == MODE_OFF:
+        last = head.last()
+        if last is not None and grid.already_at(shown, last[0]):
+            head.take()
+        head.off_at(shown, grid)
+    else:
+        head.leave(excused=head.idle)
+    return True
+
+
 class ParkedSetpointGuard:
     """Each head's parked writes this run, whether it is stopped, and when each setpoint MXZ
     sent it can no longer land (see the module docstring). ``started``: this run's start on
@@ -363,22 +382,19 @@ class ParkedSetpointGuard:
         mode its room holds as its person's (a Dry the room allows), so that run puts nothing
         in doubt either. True only for the report that stops the head; :meth:`waking` says
         whether a later report is of the same run.
+
+        While a call that runs the head is out (:meth:`active`), a report of off or of no state
+        also goes into the record kept for that call's refusal (:meth:`refused_run`): it judges
+        nothing, and the head is off or gone whatever became of the call.
         """
         head = self._heads.get(climate_id)
         if head is None:
             return False
-        if head.stopped:
-            if mode is None or mode in UNAVAILABLE_STATES or mode == MODE_OFF:
-                head.waking = False
-            return False
-        if mode is None or mode in UNAVAILABLE_STATES:
-            head.leave(excused=head.idle)
-            return False
-        if mode == MODE_OFF:
-            last = head.last()
-            if last is not None and grid.already_at(shown, last[0]):
-                head.take()
-            head.off_at(shown, grid)
+        before = self._before_run.get(climate_id)
+        if before is not None:
+            before.idle = head.idle
+            _off_or_gone(before, mode, shown, grid)
+        if _off_or_gone(head, mode, shown, grid) or head.stopped:
             return False
         window = head.wake_until is not None and clock <= head.wake_until
         head.wake_until = None
@@ -401,7 +417,8 @@ class ParkedSetpointGuard:
     def active(self, climate_id: str) -> None:
         """MXZ is running the head (a call that leaves it in a mode other than off), told before
         the call goes out: what follows is MXZ's, not a wake, and the last write is behind it.
-        The record as it was is kept for a refusal of that call (:meth:`refused_run`)."""
+        The record as it was is kept for a refusal of that call (:meth:`refused_run`), until the
+        next such call; a report of off or of no state goes into it too (:meth:`observe`)."""
         head = self._heads.get(climate_id)
         if head is not None:
             self._before_run[climate_id] = replace(head)
@@ -413,10 +430,16 @@ class ParkedSetpointGuard:
         (``HeadDrivers.unsent``): MXZ did not run the head, so its record is what it was before
         that call. A parked write is still waited for and its wake window still open, a woken
         run is still the write's, and the setpoint from before the last write is still in
-        doubt, as if the call had never been made. Only the last run's call can be the one
-        refused (MXZ sends a head one call at a time), and only once."""
+        doubt, as if the call had never been made. What happened while the call was out stands:
+        whether the room wants a setpoint of the head now (:meth:`wants`), and every report of
+        off or of no state (:meth:`observe`), so a head seen off since is off, and a woken run
+        that ended is over. Only the last run's call can be the one refused (MXZ sends a head
+        one call at a time), and only once."""
         before = self._before_run.pop(climate_id, None)
         if before is not None:
+            head = self._heads.get(climate_id)
+            if head is not None:
+                before.idle = head.idle
             self._heads[climate_id] = before
 
     def stop(self, climate_id: str) -> bool:

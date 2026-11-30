@@ -969,7 +969,8 @@ class HeadDrivers:
         head one call at a time), once MXZ's write memory has taken back what it counted
         (``MXZCoordinator.take_back_head_write``). On a head on which a refused call never went
         out (``unsent``) the call changes nothing the guard knows: a call that would have run
-        the head leaves the head's record as it was before it
+        the head leaves the head's record as it was before it, with what happened while the
+        call was out (the room's wants, the head off or gone) kept
         (``ParkedSetpointGuard.refused_run``), and its setpoint changes no echo wait: the
         value's wait is what it was before the call (``ParkedSetpointGuard.unsent``). Then MXZ
         looks at the head again (``_look``) and arms the guard's wakeup for the waits as they

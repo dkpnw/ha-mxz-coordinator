@@ -820,11 +820,16 @@ class HeadWriteMemory:
     keeps what the head showed apart from MXZ's writes of that value, so taking a write
     back never takes what the head showed: the first entry counts no copy, a write of it
     follows it as an entry of its own (``wrote``), and a report puts the value it shows
-    first with none and its copies still to come after it (``caught_up``). Only a write
-    into an empty memory while the head showed nothing sits first counting a copy, so
-    that is the one first entry ``withdrawn`` and ``expired`` may forget. The record
-    keeps the two entries, so a reload or restart tells them apart too. Any other memory
-    merges a write of the shown value into its entry, as on main.
+    first with none and its copies still to come after it (``caught_up``), also when it
+    shows the write's value on its own grid (``same``: a 0.5 °C head shows a write of 70 °F
+    as 69.8). Only a write into an empty memory while the head showed nothing sits first
+    counting a copy, so that is the one first entry ``withdrawn`` and ``expired`` may forget;
+    full, the memory drops the oldest write, not the value the head showed. The record keeps
+    the two entries, so a reload or restart tells them apart too, and writes a first entry
+    that counts a copy behind a blank one (``[None, 0]``: the head showed nothing), because a
+    memory that merges keeps the value the head showed, with writes of it still to come, in
+    that same shape: a record main saved is read as main reads it (``keep_apart``). Any
+    other memory merges a write of the shown value into its entry, as on main.
 
     Each value also counts its copies: the writes of it the head hasn't been seen
     to show. A head that takes a copy while it already shows the value shows
@@ -847,8 +852,24 @@ class HeadWriteMemory:
 
     def keep_apart(self) -> None:
         """From now on keep what the head showed apart from MXZ's writes of it (``apart``),
-        for a memory restored from a record, which says nothing of the field it is for."""
+        for a memory restored from a record of the field (``restored``).
+
+        A record such a memory wrote is restored apart already. Any other was written by a
+        memory that merges a write of the shown value into its entry (main's), where a first
+        entry that counts a copy is the value the head showed with that many writes of it
+        still to come: it is read so, the writes now an entry of their own."""
+        if not self._apart and self._entries and self._entries[0][1]:
+            self._split(self._entries[0][0])
         self._apart = True
+
+    def _split(self, written: Any) -> None:
+        """The first entry's copies follow it as an entry of their own, under ``written``, the
+        value they were written as; full, the oldest of the rest is dropped."""
+        first, *rest = self._entries
+        coming = [written, first[1]]
+        first[1] = 0
+        del rest[: max(0, 2 + len(rest) - self._size)]
+        self._entries = deque([first, coming, *rest], maxlen=self._size)
 
     @property
     def values(self) -> tuple[Any, ...]:
@@ -856,16 +877,31 @@ class HeadWriteMemory:
         return tuple(value for value, _ in self._entries)
 
     def record(self) -> list[list[Any]]:
-        """What a store keeps: each value with its copies, oldest first."""
-        return [list(entry) for entry in self._entries]
+        """What a store keeps: each value with its copies, oldest first. In an ``apart`` memory
+        a first entry that counts a copy, a write the head never showed, follows a blank entry
+        (``[None, 0]``: the head showed nothing), so the record is never one a memory that
+        merges could have written (``keep_apart``)."""
+        entries = [list(entry) for entry in self._entries]
+        if self._apart and entries and entries[0][1]:
+            return [[None, 0], *entries]
+        return entries
 
     @classmethod
     def restored(cls, size: int, record: Any) -> HeadWriteMemory | None:
-        """The memory ``record`` keeps, or None if it isn't one."""
+        """The memory ``record`` keeps, or None if it isn't one. A record that starts with a
+        blank entry was written by an ``apart`` memory (``record``), and is restored as one."""
         if not isinstance(record, list) or not record:
             return None
-        memory = cls(size)
-        for entry in record[-size:]:
+        first = record[0]
+        blank = (
+            isinstance(first, list) and len(first) == 2 and first[0] is None
+            and type(first[1]) is int and first[1] == 0
+        )
+        entries = record[1:] if blank else record
+        if not entries:
+            return None
+        memory = cls(size, apart=blank)
+        for entry in entries[-size:]:
             if not (
                 isinstance(entry, list) and len(entry) == 2
                 and (isinstance(entry[0], str) or finite_number(entry[0]))
@@ -873,6 +909,8 @@ class HeadWriteMemory:
             ):
                 return None
             memory._entries.append([entry[0], entry[1]])
+        if blank and not memory._entries[0][1]:
+            return None
         return memory
 
     def wrote(
@@ -886,7 +924,8 @@ class HeadWriteMemory:
         memory that keeps what the head showed ``apart``: there a write of the value the
         head showed (the first, with no copy), while the head shows nothing, follows it
         as an entry of its own, so a refusal or an echo wait's end that takes the write
-        back leaves what the head showed. A write of what the head shows adds nothing
+        back leaves what the head showed; there a write into a full memory drops the oldest
+        write, not the value the head showed. A write of what the head shows adds nothing
         when the shown value is the last one remembered and no value before it counts a
         copy: as far as the memory knows, nothing else of MXZ's is still to come, so the
         head shows nothing new for it and no report could ever count it off. In every
@@ -905,6 +944,8 @@ class HeadWriteMemory:
         ):
             self._entries[-1][1] += 1
         else:
+            if self._apart and 1 < len(self._entries) == self._size and not self._entries[0][1]:
+                del self._entries[1]
             self._entries.append([value, 1])
         return True
 
@@ -1009,10 +1050,11 @@ class HeadWriteMemory:
         be that one, with the writes after it still coming. One copy of it is
         shown now, unless the report shows the first value remembered and didn't
         move the setting (``moved``), which shows nothing new. A write of the shown
-        value that followed it (``apart``: the shown entry counts no copy, and the next is
-        the same value) is that value's copies too. A memory that
-        keeps what the head showed apart puts the value first with no copy and the
-        copies still to come after it, as one entry; any other keeps them on it.
+        value that followed it (the shown entry counts no copy, and the next is the same
+        value, or in an ``apart`` memory one the report shows on the head's own grid) is that
+        value's copies too. A memory that keeps what the head showed apart puts the value
+        first with no copy and the copies still to come after it, as one entry under the
+        value they were written as; any other keeps them on it.
 
         ``landing(value)``: a write of that value can still land (on a head whose writes have
         an echo wait, ``ParkedSetpointGuard.landing``). A report that would pass an older write
@@ -1037,20 +1079,21 @@ class HeadWriteMemory:
         while not same(reported, self._entries[0][0]):
             self._entries.popleft()
             passed = True
+        written = self._entries[0][0]
         if (
             len(self._entries) > 1 and not self._entries[0][1]
-            and self._entries[1][0] == self._entries[0][0]
+            and (
+                self._entries[1][0] == self._entries[0][0]
+                or (self._apart and same(reported, self._entries[1][0]))
+            )
         ):
+            written = self._entries[1][0]
             self._entries[0][1] += self._entries[1][1]
             del self._entries[1]
         if (passed or moved) and self._entries[0][1]:
             self._entries[0][1] -= 1
         if self._apart and self._entries[0][1]:
-            first, *rest = self._entries
-            coming = [first[0], first[1]]
-            first[1] = 0
-            del rest[: max(0, 2 + len(rest) - self._size)]
-            self._entries = deque([first, coming, *rest], maxlen=self._size)
+            self._split(written)
 
     def seen(self, shown: Any) -> None:
         """The head shows a value of a person's: it replaces the last one it showed.
