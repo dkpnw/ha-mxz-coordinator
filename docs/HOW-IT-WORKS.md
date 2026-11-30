@@ -224,7 +224,9 @@ neither to decide anything. Automations can use them; see
   head did show is never forgotten that way: when MXZ writes that same setpoint while the head
   shows none (parked off on a head that blanks it, or reporting unknown) and the write is
   refused, or lost and its minute ends, MXZ still holds it as what the head showed, also across
-  a reload or restart, so a plain turn-on at the head's old setpoint is no change. When the report
+  a reload or restart, so a plain turn-on at the head's old setpoint is no change. (A memory saved
+  by an earlier version can't show the two apart: at the first start after the update, such a
+  write still unconfirmed is read as one the head never showed.) When the report
   that finds the minute over is itself the turn-on at that setpoint, MXZ judges by what the head
   showed before it, so the turn-on is still adopted. A setpoint kept from
   before a reload or restart is timed from the start, whatever the head shows then or its room
