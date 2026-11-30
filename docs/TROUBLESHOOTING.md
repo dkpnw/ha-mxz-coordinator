@@ -264,7 +264,12 @@ Usually expected:
   wants no setpoint of the head (eco, a standby hold, a door/window pause, also one that
   starts while the head is unavailable, a disabled room, Coordinator enable off, a disabled
   hands-off room, or Dry held at the head), even within those 15 seconds, so a turn-on at the
-  head still enables a disabled room. That holds also when the head refuses the off MXZ sends
+  head still enables a disabled room. MXZ reads Coordinator enable, eco, a standby hold, a
+  door/window pause and the room's enable switch (which turning the room thermostat off also
+  turns off) as they stand when the head reports, so this holds from the moment one of them
+  changes, before MXZ's next update, which Home Assistant can hold back for up to 10 seconds
+  after the update before it. The other way, a run in the seconds after such a state ends and
+  before that update still counts for nothing. That holds also when the head refuses the off MXZ sends
   it for that state (for example while it reports unknown): what the room wants comes from the
   state, not from whether the call went through. A call that would run the head and that an
   ESPHome head refuses never went out either, so it changes none of this: a parked setpoint
