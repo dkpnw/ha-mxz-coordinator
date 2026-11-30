@@ -53,6 +53,7 @@ COVERS = {
     "NeverForgets": "ci-adopt-giveup",
     "NeverPressesUnqueued": "ci-adopt-giveup",
     "NeverPressesARefusedValue": "ci-adopt-giveup",
+    "NeverWritesWithNoSetpointShown": "ci-adopt-giveup",
 }
 
 # An open finding's rule, which must keep breaking until the finding is fixed and the
@@ -140,7 +141,7 @@ MUTANTS = {
     "A9": ("a report is read before the guard looks", "    LET mem == Look(spMem)\n        own == Own(mem, v)",
            "    LET mem == spMem\n        own == Own(mem, v)", "ci-adopt-giveup", "GivenUpPressIsAPerson"),
     "A10": ("a value written again keeps its old echo wait",
-            "/\\ spDue' = (spDue \\ {target}) \\cap Outstanding(m2)",
+            "/\\ spDue' = (spDue \\ (IF never THEN {} ELSE {target})) \\cap Outstanding(m2)",
             "/\\ spDue' = spDue \\cap Outstanding(m2)", "ci-adopt-giveup", "ForgottenWriteNeverAdopted"),
     "A11": ("a refused call's value stays remembered with no copy, as on main",
             "THEN Withdraw(m1, target) ELSE m1",
@@ -170,6 +171,18 @@ MUTANTS = {
             "/\\ spQueue' = IF outcome = \"taken\" THEN Append(",
             "/\\ spQueue' = IF outcome # \"lost\" THEN Append(",
             "ci-adopt-giveup", "OwnWriteNeverAdopted"),
+    "A18": ("a refused write into an empty memory, the head showing no setpoint, stays first, as at cb0caa6",
+            "ELSE IF (i > 1 \\/ mem[i].v # spShown) /\\ mem[i].n = 1 THEN",
+            "ELSE IF i > 1 /\\ mem[i].n = 1 THEN",
+            "ci-adopt-giveup", "UnshownWriteNotKeptAsShown"),
+    "A19": ("a lost write into an empty memory, the head showing no setpoint, stays first once its echo wait ends, as at cb0caa6",
+            "/\\ mem[1].n > 0 /\\ mem[1].v # shown THEN Tail(e) ELSE e",
+            "/\\ mem[1].n > 0 /\\ FALSE THEN Tail(e) ELSE e",
+            "ci-adopt-giveup", "GivenUpPressIsAPerson"),
+    "A20": ("the look a report makes judges the first entry by that report, not by the state before it",
+            "    LET mem == Look(spMem)\n        own == Own(mem, v)",
+            "    LET mem == LookAs(spMem, v)\n        own == Own(mem, v)",
+            "ci-adopt-giveup", "GivenUpPressIsAPerson"),
 }
 
 def java() -> list[str]:
