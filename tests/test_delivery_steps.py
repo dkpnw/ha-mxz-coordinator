@@ -22,7 +22,7 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
     MODE_OFF,
 )
-from custom_components.mxz_coordinator.planner import DeliverySteps, delivery_steps
+from custom_components.mxz_coordinator.planner import DeliverySteps, delivery_steps, fan_act
 
 PARK = {
     "idle_action": IDLE_ACTION_OFF,
@@ -131,3 +131,29 @@ def test_the_fan_step_follows_the_hold_as_read_when_it_runs(
     )
     assert result.handback is False
     assert result.fan(inhibited=after) == fan
+
+
+# A room that is satisfied while its head stays in heat or cool is not run by MXZ. Today's plan
+# never sends that; these state what the delivery does when a later change does.
+
+
+@pytest.mark.parametrize("act", [MODE_COOL, MODE_HEAT])
+def test_heat_or_cool_for_a_satisfied_room_is_not_the_last_run(act: str) -> None:
+    result = steps(act, ENGAGE_SATISFIED, head_state=act)
+    assert result.last_run is False
+    # It is not fan_only, so it still ends a coil-dry wait, and the head is on: no hand-back.
+    assert result == DeliverySteps(
+        handback=False, last_run=False, ends_coil_dry=True, fan_machinery=True,
+    )
+    # The same act for the room's own run is its last run.
+    assert steps(act, act, head_state=act).last_run is True
+
+
+@pytest.mark.parametrize("act", [MODE_COOL, MODE_HEAT])
+def test_its_fan_step_is_the_hand_back_to_auto(act: str) -> None:
+    """The fan step runs, and the act it runs with is fan_only: the hand-back to auto
+    (``fan_latch.fan_step`` gives fan_only auto). A standby hold still stops it."""
+    result = steps(act, ENGAGE_SATISFIED, head_state=act)
+    assert result.fan(inhibited=False) == "boost"
+    assert fan_act(act, ENGAGE_SATISFIED) == MODE_FAN_ONLY
+    assert result.fan(inhibited=True) is None
