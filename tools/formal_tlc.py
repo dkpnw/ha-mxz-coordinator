@@ -54,6 +54,7 @@ COVERS = {
     "NeverPressesUnqueued": "ci-adopt-giveup",
     "NeverPressesARefusedValue": "ci-adopt-giveup",
     "NeverWritesWithNoSetpointShown": "ci-adopt-giveup",
+    "NeverKeepsAShownValueApart": "ci-adopt-giveup",
 }
 
 # An open finding's rule, which must keep breaking until the finding is fixed and the
@@ -183,6 +184,14 @@ MUTANTS = {
             "    LET mem == Look(spMem)\n        own == Own(mem, v)",
             "    LET mem == LookAs(spMem, v)\n        own == Own(mem, v)",
             "ci-adopt-giveup", "GivenUpPressIsAPerson"),
+    "A21": ("a write of the shown value while the head shows no setpoint merges into it, as at f944ab1",
+            "/\\ m[Len(m)].v = v /\\ (~WithGiveUp \\/ Len(m) > 1 \\/ m[1].n > 0)",
+            "/\\ m[Len(m)].v = v",
+            "ci-adopt-giveup", "ShownValueNeverForgotten"),
+    "A22": ("a report leaves the copies still to come on the value the head shows, as at f944ab1",
+            "THEN IF WithGiveUp /\\ c > 0 THEN",
+            "THEN IF FALSE THEN",
+            "ci-adopt-giveup", "CopiedFirstIsUnshown"),
 }
 
 def java() -> list[str]:
