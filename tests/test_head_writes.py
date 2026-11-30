@@ -513,16 +513,40 @@ def test_an_expired_first_write_stays_while_the_head_shows_it_and_a_shown_first_
     assert kept.record() == [[70.0, 0]]
 
 
-# Review 11 finding 1. The first entry is what the head showed and counts no copy; only a write
-# into an empty memory while the head showed no setpoint sits first with a copy. A write of the
-# shown value while the head shows none follows the shown entry, so taking that write back (a
-# refusal, or its echo wait's end) never takes what the head showed.
+# Review 11 finding 1. In the memory of the parked setpoint (``apart``: the field a refusal or an
+# echo wait's end takes back) the first entry is what the head showed and counts no copy; only a
+# write into an empty memory while the head showed no setpoint sits first with a copy. A write of
+# the shown value while the head shows none follows the shown entry, so taking that write back
+# (a refusal, or its echo wait's end) never takes what the head showed. Any other memory merges
+# it, as on main.
 
 
 def _shown(value: float) -> HeadWriteMemory:
     memory = HeadWriteMemory.restored(8, [[value, 0]])
     assert memory is not None
+    memory.keep_apart()
     return memory
+
+
+def test_any_other_memory_merges_a_write_of_the_shown_value_as_on_main() -> None:
+    memory = HeadWriteMemory.restored(8, [[70.0, 0]])
+    assert memory is not None
+    assert memory.wrote(70.0, None) is True
+    assert memory.wrote(70.0, None) is True
+    assert memory.record() == [[70.0, 2]]
+    memory.caught_up(70.0)
+    assert memory.record() == [[70.0, 1]]
+    # A new memory is the same unless it is told to keep them apart.
+    fresh = HeadWriteMemory(8)
+    fresh.wrote(70.0, None)
+    fresh.caught_up(70.0)
+    fresh.wrote(70.0, None)
+    assert fresh.record() == [[70.0, 1]]
+    kept = HeadWriteMemory(8, apart=True)
+    kept.wrote(70.0, None)
+    kept.caught_up(70.0)
+    kept.wrote(70.0, None)
+    assert kept.record() == [[70.0, 0], [70.0, 1]]
 
 
 def test_a_write_of_the_shown_value_while_the_head_shows_none_follows_the_shown_entry() -> None:
@@ -583,7 +607,7 @@ def test_a_report_of_the_shown_value_counts_off_one_copy_of_the_write_after_it()
 def test_a_value_the_head_shows_goes_first_with_no_copy_and_its_writes_still_to_come_after_it() -> None:
     """Review 11 check, added A, on the memory: once the head shows a value, it is first with no
     copy, so a write of it still waited on is never read as a write the head never showed."""
-    blank = HeadWriteMemory(8)
+    blank = HeadWriteMemory(8, apart=True)
     blank.wrote(70.0, None)
     blank.wrote(70.0, None)
     assert blank.record() == [[70.0, 2]]
@@ -593,6 +617,7 @@ def test_a_value_the_head_shows_goes_first_with_no_copy_and_its_writes_still_to_
     assert blank.record() == [[70.0, 0]]
     passed = HeadWriteMemory.restored(8, [[68.0, 0], [70.0, 2], [72.0, 1]])
     assert passed is not None
+    passed.keep_apart()
     passed.caught_up(70.0)
     assert passed.record() == [[70.0, 0], [70.0, 1], [72.0, 1]]
     passed.withdrawn(70.0, partial(_shows(None), "temperature"))
@@ -603,10 +628,31 @@ def test_a_call_with_the_shown_setpoint_while_the_head_shows_none_keeps_the_show
     memories = {"temperature": _shown(70.0)}
     counted = remember_writes(
         memories, {"hvac_mode": "heat", "temperature": 70.0}, mode="off",
-        attributes={"temperature": None}, grid=PLAIN, size=8,
+        attributes={"temperature": None}, grid=PLAIN, size=8, apart=("temperature",),
     )
     assert counted == {"hvac_mode": "heat", "temperature": 70.0}
     assert memories["temperature"].record() == [[70.0, 0], [70.0, 1]]
+    # Only the fields named keep them apart: a new memory of the mode merges, as on main.
+    modes = {"hvac_mode": HeadWriteMemory.restored(8, [["heat", 0]])}
+    remember_writes(
+        modes, {"hvac_mode": "heat"}, mode="unavailable", attributes={}, grid=PLAIN, size=8,
+        apart=("temperature",),
+    )
+    assert modes["hvac_mode"] is not None and modes["hvac_mode"].record() == [["heat", 1]]
+    fresh: dict[str, HeadWriteMemory] = {}
+    remember_writes(
+        fresh, {"hvac_mode": "heat", "temperature": 70.0}, mode=None, attributes=None,
+        grid=PLAIN, size=8, apart=("temperature",),
+    )
+    fresh["temperature"].caught_up(70.0)
+    fresh["hvac_mode"].caught_up("heat")
+    remember_writes(
+        fresh, {"hvac_mode": "heat", "temperature": 70.0}, mode=None, attributes=None,
+        grid=PLAIN, size=8, apart=("temperature",),
+    )
+    assert (fresh["temperature"].record(), fresh["hvac_mode"].record()) == (
+        [[70.0, 0], [70.0, 1]], [["heat", 1]],
+    )
     shows = partial(head_writes.field_shows, "off", {"temperature": None}, PLAIN)
     head_writes.writes_withdrawn(memories, {"temperature": 70.0}, shows=shows)
     assert memories["temperature"].record() == [[70.0, 0]]
