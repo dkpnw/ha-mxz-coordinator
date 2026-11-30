@@ -29,6 +29,7 @@ from custom_components.mxz_coordinator import grid as grid_module
 from custom_components.mxz_coordinator.const import (
     ENGAGE_SATISFIED,
     MODE_COOL,
+    MODE_DRY,
     MODE_FAN_ONLY,
     MODE_HEAT,
     MODE_OFF,
@@ -1346,3 +1347,53 @@ def test_a_refused_run_puts_back_only_the_last_run_and_only_once() -> None:
     later.refused_run(HEAD_A)
     later.refused_run(HEAD_A)
     assert later.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is True
+
+
+# Review 12 finding 2. While a refused call that would have run the head was out, the room can
+# stop wanting a setpoint of the head (``wants``) and the head can report off or drop out. The
+# record put back is the one from before the call with those applied, as if the call had never
+# been made: ``refused_run`` never undoes them.
+
+
+def test_a_refused_run_keeps_what_the_room_wants_now() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    guard.active(HEAD_A)
+    guard.wants(HEAD_A, False)
+    guard.refused_run(HEAD_A)
+    # The room wants no setpoint of the head: a run at its old setpoint is its person's.
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is False
+    assert guard.waking(HEAD_A) is False
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 300.0) == "send"
+
+
+def test_a_refused_run_keeps_a_woken_run_that_ended_while_the_call_was_out() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, MODE_DRY, 74.5, F_GRID, 2.0) is True
+    guard.active(HEAD_A)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 3.0)
+    guard.refused_run(HEAD_A)
+    assert guard.waking(HEAD_A) is False
+    # Gone from sight while the call was out: the woken run is over too.
+    gone = ParkedSetpointGuard()
+    _sent(gone)
+    assert gone.observe(HEAD_A, MODE_DRY, 74.5, F_GRID, 2.0) is True
+    gone.active(HEAD_A)
+    gone.observe(HEAD_A, "unavailable", None, F_GRID, 3.0)
+    gone.refused_run(HEAD_A)
+    assert gone.waking(HEAD_A) is False
+
+
+def test_a_refused_run_keeps_a_parked_write_the_head_showed_while_the_call_was_out() -> None:
+    """Off at the parked write while the call was out: the head has taken it, so it is no longer
+    waited for and nothing ignores it."""
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    guard.active(HEAD_A)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 3.0)
+    guard.refused_run(HEAD_A)
+    assert guard.expire(HEAD_A, ECHO_TIMEOUT + 5) is False
+    assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, ECHO_TIMEOUT + 5) == "hold"
+    # Still the run's own record otherwise: back at 74.5 is in doubt, as before the call.
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT + 6) == "send"

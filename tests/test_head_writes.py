@@ -610,7 +610,7 @@ def test_a_value_the_head_shows_goes_first_with_no_copy_and_its_writes_still_to_
     blank = HeadWriteMemory(8, apart=True)
     blank.wrote(70.0, None)
     blank.wrote(70.0, None)
-    assert blank.record() == [[70.0, 2]]
+    assert blank.record() == [[None, 0], [70.0, 2]]
     blank.caught_up(70.0)
     assert blank.record() == [[70.0, 0], [70.0, 1]]
     assert head_writes.writes_expired({"temperature": blank}, "temperature", 70.0, shows=_shows(None)) is True
@@ -656,3 +656,133 @@ def test_a_call_with_the_shown_setpoint_while_the_head_shows_none_keeps_the_show
     shows = partial(head_writes.field_shows, "off", {"temperature": None}, PLAIN)
     head_writes.writes_withdrawn(memories, {"temperature": 70.0}, shows=shows)
     assert memories["temperature"].record() == [[70.0, 0]]
+
+
+# Review 12. The memory of the parked setpoint (``apart``) on a head whose grid is not the house's
+# (finding 1), the reading of a record an earlier version saved (finding 4), and a write into an
+# empty memory while the head shows no setpoint, which sits behind a blank first entry (None:
+# the head showed nothing) so that the one shape main's records share, a first entry that counts
+# a copy, never means a write the head never showed.
+
+
+def test_a_report_on_the_head_grid_counts_off_a_write_of_the_shown_value_after_it() -> None:
+    """Finding 1: 21.0 °C on a 0.5 °C head reads 69.8 °F; MXZ writes 70 °F. The head's report of
+    69.8 is MXZ's write of 70 landing, so the write's copy is counted off."""
+    assert CN105.already_at(69.8, 70.0) is True
+    memory = HeadWriteMemory(8, apart=True)
+    memory.seen(69.8)
+    assert memory.wrote(70.0, None, CN105.already_at) is True
+    assert memory.record() == [[69.8, 0], [70.0, 1]]
+    memory.caught_up(69.8, CN105.already_at)
+    assert memory.record() == [[69.8, 0]]
+    assert head_writes.writes_outstanding({"temperature": memory}, "temperature") == ()
+
+
+def test_a_write_still_to_come_after_such_a_report_keeps_the_value_it_was_written_as() -> None:
+    """Finding 1, two writes of 70 °F: one shows as 69.8, the other is still to come under 70.0,
+    the value the parked setpoint guard times its echo wait by."""
+    memory = HeadWriteMemory.restored(8, [[69.8, 0], [70.0, 2]])
+    assert memory is not None
+    memory.keep_apart()
+    memory.caught_up(69.8, CN105.already_at)
+    assert memory.record() == [[69.8, 0], [70.0, 1]]
+    assert head_writes.writes_outstanding({"temperature": memory}, "temperature") == (70.0,)
+    # A report that did not move the setpoint shows nothing new.
+    memory.caught_up(69.8, CN105.already_at, moved=False)
+    assert memory.record() == [[69.8, 0], [70.0, 1]]
+
+
+def test_any_other_memory_reads_a_report_on_the_head_grid_as_main_does() -> None:
+    """Only the parked setpoint's memory folds such a write: a default memory leaves it, as main
+    does."""
+    memory = HeadWriteMemory.restored(8, [[69.8, 0], [70.0, 1]])
+    assert memory is not None
+    memory.caught_up(69.8, CN105.already_at)
+    assert memory.record() == [[69.8, 0], [70.0, 1]]
+
+
+def test_a_write_into_an_empty_memory_while_the_head_shows_nothing_follows_a_blank_entry() -> None:
+    memory = HeadWriteMemory(8, apart=True)
+    assert memory.wrote(70.0, None) is True
+    assert memory.record() == [[None, 0], [70.0, 1]]
+    assert memory.values == (None, 70.0)
+    assert memory.own(70.0) is True
+    assert head_writes.writes_outstanding({"temperature": memory}, "temperature") == (70.0,)
+    # A rewrite is one more copy of it.
+    assert memory.wrote(70.0, None) is True
+    assert memory.record() == [[None, 0], [70.0, 2]]
+    # The store keeps it as it is, and a restored memory of the parked setpoint reads it so.
+    restored = HeadWriteMemory.restored(8, memory.record())
+    assert restored is not None
+    restored.keep_apart()
+    assert restored.record() == [[None, 0], [70.0, 2]]
+    # The head shows it: it is what the head shows, its other copy still to come.
+    memory.caught_up(70.0)
+    assert memory.record() == [[70.0, 0], [70.0, 1]]
+
+
+def test_a_blank_entry_is_never_a_value_and_goes_with_the_write_after_it() -> None:
+    withdrawn = HeadWriteMemory(8, apart=True)
+    withdrawn.wrote(70.0, None)
+    withdrawn.withdrawn(70.0, partial(_shows(None), "temperature"))
+    assert withdrawn.record() == []
+    expired = HeadWriteMemory(8, apart=True)
+    expired.wrote(70.0, None)
+    assert head_writes.writes_expired({"temperature": expired}, "temperature", 70.0, shows=_shows(None)) is True
+    assert expired.record() == []
+    # A report of a person's setpoint replaces it, the write still to come.
+    seen = HeadWriteMemory(8, apart=True)
+    seen.wrote(70.0, None)
+    seen.caught_up(66.0, PLAIN.already_at)
+    assert seen.record() == [[None, 0], [70.0, 1]]
+    seen.seen(66.0)
+    assert seen.record() == [[66.0, 0], [70.0, 1]]
+    # A write while the head shows a setpoint puts that first, as before.
+    shown = HeadWriteMemory(8, apart=True)
+    shown.wrote(70.0, None)
+    shown.wrote(72.0, 68.0, PLAIN.already_at)
+    assert shown.record() == [[68.0, 0], [70.0, 1], [72.0, 1]]
+    # Nothing compares with it.
+    assert not HeadWriteMemory.restored(8, [[None, 0], [70.0, 1]]).own(None)  # type: ignore[union-attr]
+
+
+def test_a_blank_entry_is_restored_only_first_and_with_no_copy() -> None:
+    assert HeadWriteMemory.restored(8, [[None, 0]]) is None
+    assert HeadWriteMemory.restored(8, [[None, 1], [70.0, 1]]) is None
+    assert HeadWriteMemory.restored(8, [[70.0, 0], [None, 0]]) is None
+    assert HeadWriteMemory.restored(8, [[None, 0], [None, 0], [70.0, 1]]) is None
+
+
+def test_a_record_whose_first_entry_counts_a_copy_is_read_as_the_shown_value_with_its_writes_to_come() -> None:
+    """Finding 4. Main merges a write of the shown value into the shown entry, so its record of a
+    shown 70 with a write of it still to come is ``[[70, 1]]``. The parked setpoint's memory never
+    keeps that shape (a write into an empty memory follows a blank entry), so a restored record in
+    it is main's, and is read as main reads it: 70 shown, one write of it to come. Taken back,
+    the write goes and the 70 stays."""
+    memory = HeadWriteMemory.restored(8, [[70.0, 1]])
+    assert memory is not None
+    memory.keep_apart()
+    assert memory.record() == [[70.0, 0], [70.0, 1]]
+    assert head_writes.writes_expired({"temperature": memory}, "temperature", 70.0, shows=_shows(None)) is True
+    assert memory.record() == [[70.0, 0]]
+    later = HeadWriteMemory.restored(8, [[70.0, 2], [68.0, 1]])
+    assert later is not None
+    later.keep_apart()
+    assert later.record() == [[70.0, 0], [70.0, 2], [68.0, 1]]
+    later.withdrawn(70.0, partial(_shows(None), "temperature"))
+    later.withdrawn(70.0, partial(_shows(None), "temperature"))
+    assert later.record() == [[70.0, 0], [68.0, 1]]
+
+
+def test_a_full_memory_of_the_parked_setpoint_keeps_what_the_head_showed() -> None:
+    """Full, a write drops the oldest write, not the shown entry: the first entry never counts a
+    copy, so it is never taken for a write the head never showed."""
+    memory = HeadWriteMemory(3, apart=True)
+    memory.seen(68.0)
+    for value in (70.0, 72.0, 74.0):
+        memory.wrote(value, None)
+    assert memory.record() == [[68.0, 0], [72.0, 1], [74.0, 1]]
+    blank = HeadWriteMemory(3, apart=True)
+    for value in (70.0, 72.0, 74.0):
+        blank.wrote(value, None)
+    assert blank.record() == [[None, 0], [72.0, 1], [74.0, 1]]
