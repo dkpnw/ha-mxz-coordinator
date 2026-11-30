@@ -867,8 +867,9 @@ class HeadDrivers:
         adopts nothing from any of them and asks for the compute that parks the head again.
         ``held``: the report is of a mode the room holds as its person's (a Dry it allows).
         ``idle``: the room's switches as they read now want no setpoint of the head
-        (``planner.wants_no_setpoint``, ``ParkedSetpointGuard.observe``). Then MXZ looks at the head (``_look``), before the report is read: as ``before``, the
-        state the report replaces.
+        (``planner.wants_no_setpoint``, ``ParkedSetpointGuard.observe``). Then MXZ looks at the
+        head (``_look``), before the report is read: as ``before``, the state the report
+        replaces.
         """
         mode = state.state if state is not None else None
         shown = as_float(state.attributes.get("temperature")) if state is not None else None
