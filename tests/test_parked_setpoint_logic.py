@@ -1274,3 +1274,75 @@ def test_an_unsent_value_changes_only_the_last_write_and_only_once() -> None:
     assert guard.landing(HEAD_A, 72.0, 10.0 + ECHO_TIMEOUT) is False
     guard.unsent(HEAD_B, 72.0)
     assert guard.landing(HEAD_A, 72.0, 10.0 + ECHO_TIMEOUT - 1) is True
+
+
+# Review 11 finding 2. A call that would run the head (``active``) and is refused never went out
+# on an ESPHome head (``refused_run``): the guard's record of the head is what it was before it.
+
+
+def test_a_refused_run_leaves_a_parked_write_waited_for_and_its_wake_window() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    guard.active(HEAD_A)
+    guard.refused_run(HEAD_A)
+    # The head turns on at its old setpoint inside the window: the write woke it.
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is True
+    assert guard.waking(HEAD_A) is True
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 300.0) == "hold"
+
+
+def test_a_refused_run_leaves_the_echo_wait_of_an_ignored_write() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    for at in (25.0, 55.0):
+        guard.active(HEAD_A)
+        guard.refused_run(HEAD_A)
+        assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, at) == "hold"
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
+
+
+def test_a_refused_run_leaves_a_woken_run_woken() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 2.0) is True
+    guard.active(HEAD_A)
+    guard.refused_run(HEAD_A)
+    assert guard.waking(HEAD_A) is True
+    # A run that goes out ends it, as before.
+    guard.active(HEAD_A)
+    assert guard.waking(HEAD_A) is False
+
+
+def test_a_refused_run_leaves_the_setpoint_from_before_the_last_write_in_doubt() -> None:
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, WAKE_WINDOW + 1) == "hold"
+    # Back at 74.5: the run's one doubt, and the write once more.
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, WAKE_WINDOW + 2) == "send"
+    guard.sent(HEAD_A, 68.0, WAKE_WINDOW + 2, 74.5)
+    assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, 2 * WAKE_WINDOW + 4) == "hold"
+    guard.active(HEAD_A)
+    guard.refused_run(HEAD_A)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 2 * WAKE_WINDOW + 6) == "dropped"
+
+
+def test_a_refused_run_puts_back_only_the_last_run_and_only_once() -> None:
+    """Only the call just sent can be the one refused: with no run before it, a second refusal of
+    the same call, or another head, nothing changes; after two runs, the record is the one the
+    second found."""
+    guard = ParkedSetpointGuard()
+    _sent(guard)
+    _sent(guard, head=HEAD_B)
+    guard.refused_run(HEAD_A)
+    guard.active(HEAD_A)
+    guard.active(HEAD_A)
+    guard.refused_run(HEAD_A)
+    guard.refused_run(HEAD_B)
+    assert guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is False
+    assert guard.observe(HEAD_B, MODE_HEAT, 74.5, F_GRID, 5.0) is True
+    later = ParkedSetpointGuard()
+    _sent(later)
+    later.active(HEAD_A)
+    later.refused_run(HEAD_A)
+    later.refused_run(HEAD_A)
+    assert later.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0) is True

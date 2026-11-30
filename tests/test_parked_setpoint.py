@@ -4456,3 +4456,333 @@ async def test_a_press_read_before_the_wakeup_after_a_lost_first_write_is_adopte
     await house.later(HELD)
     await house.recompute()
     assert _target_and_source(house) == (70, "head"), _memory(house)
+
+
+# ---------------------------------------------------------------------------
+# Review 11: a setpoint the head showed stays MXZ's when a later write of it fails while the head
+# shows none, and a refused call that would have run the head changes nothing the guard knows.
+
+
+class FailsTheNextHeatHead(NoSetpointWhenOffHead):
+    """Shows no setpoint while off; ``fail_next`` makes it refuse (``"refuse"``) or take with no
+    error and lose (``"lose"``) the next call that turns it to heat."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.fail_next: str | None = None
+        self.failed = 0
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if self.fail_next is not None and kwargs.get("hvac_mode") == HVACMode.HEAT:
+            outcome, self.fail_next = self.fail_next, None
+            self.failed += 1
+            self.received.append(("set_temperature", dict(kwargs)))
+            if outcome == "refuse":
+                raise HomeAssistantError("invented ESPHome refusal: connection down")
+            return
+        await super().async_set_temperature(**kwargs)
+
+
+async def _shown_then_parked_blank(house: House) -> None:
+    """The head runs at 21.0 °C (69.8), so MXZ's write memory holds 70 as what it showed, then is
+    parked and shows no setpoint."""
+    await set_room(house.hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.shows() == ("heat", 69.8)
+    assert _memory(house) == [[70.0, 0]]
+    await set_room(house.hass, SENSORS[0], 72.0)
+    await house.recompute()
+    assert (house.shows(), _memory(house)) == (("off", None), [[70.0, 0]])
+
+
+async def _a_failed_heat_at_the_shown_value(house: House, outcome: str) -> None:
+    """The room calls for heat again and the heat call at 70 fails (``outcome``); then the
+    schedule lowers the target to 64 and the room is satisfied."""
+    house.head.fail_next = outcome
+    await set_room(house.hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.head.failed == 1
+    assert house.shows() == ("off", None)
+    await _set_target(house.hass, house.eid("_primary_target"), 64.0)
+    await house.recompute()
+    assert house.shows() == ("off", None)
+
+
+@pytest.mark.parametrize("outcome", ["refuse", "lose"])
+async def test_a_setpoint_the_head_showed_is_kept_when_a_heat_call_at_it_fails_while_it_shows_none(
+    hass: HomeAssistant, freezer: Any, outcome: str,
+) -> None:
+    """Review 11 finding 1. The head showed 70 while it ran, then parked off showing no setpoint.
+    A later heat call at 70 is refused, or lost and its echo wait ends. The 70 was what the head
+    showed, so MXZ's write memory keeps it, and a plain turn-on at the wall at the head's old
+    21.0 °C (69.8) is no change: the schedule's 64 stays. (At f944ab1 the failed write merged into
+    the shown entry and the forget step took both, so the turn-on was adopted as 70 from the
+    head.)"""
+    head = FailsTheNextHeatHead("a")
+    house = await _house(hass, freezer, head=head)
+    await _shown_then_parked_blank(house)
+    await _a_failed_heat_at_the_shown_value(house, outcome)
+    await house.later(ECHO_TIMEOUT + 5)
+    kept = (_memory(house), await _stored(house))
+    await _wall(house, 21.0)
+    assert (kept, _target_and_source(house)) == (
+        ([[70.0, 0]], [[70.0, 0]]), (64.0, "home_assistant"),
+    )
+
+
+async def test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_heat_at_it_ends_after(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Finding 1 across a reload. The lost heat call at the shown 70 is still waited on when the
+    integration reloads: the store keeps the shown 70 apart from the write of it, so the start
+    forgets only the write once its wait ends, and the plain turn-on at 21.0 °C is no change."""
+    head = FailsTheNextHeatHead("a")
+    house = await _house(hass, freezer, head=head)
+    await _shown_then_parked_blank(house)
+    await _a_failed_heat_at_the_shown_value(house, "lose")
+    stored = await _stored(house)
+    await house.reload()
+    await house.later(ECHO_TIMEOUT + 5)
+    kept = _memory(house)
+    await _wall(house, 21.0)
+    assert (stored, kept, _target_and_source(house)) == (
+        [[70.0, 0], [70.0, 1]], [[70.0, 0]], (64.0, "home_assistant"),
+    )
+
+
+async def test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 11 check, added A. The heat call at the shown 70 is lost, the retry five seconds
+    later lands and the head shows 69.8 while it heats. The schedule lowers the target, the head
+    parks and shows no setpoint, and the lost write's echo wait ends: the 70 the head showed is
+    kept, so a plain turn-on at 21.0 °C ten minutes later is no change."""
+    head = FailsTheNextHeatHead("a")
+    house = await _house(hass, freezer, head=head)
+    await _shown_then_parked_blank(house)
+    head.fail_next = "lose"
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert head.failed == 1
+    await house.later(5)
+    await house.recompute()
+    assert house.shows() == ("heat", 69.8)
+    await house.later(10)
+    await _set_target(hass, house.eid("_primary_target"), 64.0)
+    await house.recompute()
+    assert house.shows() == ("off", None)
+    await house.later(ECHO_TIMEOUT + 5)
+    kept = _memory(house)
+    await _wall(house, 21.0)
+    for _ in range(10):
+        await house.later(60)
+        await house.recompute()
+    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.0, "home_assistant"))
+
+
+class RefusesRunsWhileUnknownHead(ParkedHead):
+    """Keeps its setpoint while off, reports ``unknown`` while its mode is None, and refuses a
+    call then (the connection is not up)."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.refused = 0
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if self._attr_hvac_mode is None:
+            self.refused += 1
+            self.received.append(("set_temperature", dict(kwargs)))
+            raise HomeAssistantError("invented ESPHome refusal: connection not up")
+        await super().async_set_temperature(**kwargs)
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if self._attr_hvac_mode is None:
+            self.refused += 1
+            self.received.append(("set_hvac_mode", {"hvac_mode": hvac_mode}))
+            raise HomeAssistantError("invented ESPHome refusal: connection not up")
+        await super().async_set_hvac_mode(hvac_mode)
+
+
+async def test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_it_showed(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 11 check, narrowing of finding 1. A head that keeps its setpoint while off shows
+    none while it is unknown. A heat call at the 70 it showed, refused then, never went out and
+    takes nothing the head showed: the memory keeps 70, and the head coming back running at its
+    old 21.0 °C is no change."""
+    head = RefusesRunsWhileUnknownHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert (house.shows(), _memory(house)) == (("off", 69.8), [[70.0, 0]])
+    await house.later(ECHO_TIMEOUT + 5)
+    head._attr_hvac_mode = None
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert head.refused >= 1
+    await _set_target(hass, house.eid("_primary_target"), 64.0)
+    await house.recompute()
+    await house.later(ECHO_TIMEOUT + 5)
+    kept = _memory(house)
+    head._attr_hvac_mode = HVACMode.HEAT
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.0, "home_assistant"))
+
+
+class RefusesHeatHead(ParkedHead):
+    """Refuses every call that turns it to heat while ``refuse_heat`` (the connection is down)."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.refuse_heat = False
+        self.heat_refused = 0
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if self.refuse_heat and kwargs.get("hvac_mode") == HVACMode.HEAT:
+            self.heat_refused += 1
+            self.received.append(("set_temperature", dict(kwargs)))
+            raise HomeAssistantError("invented ESPHome refusal: connection down")
+        await super().async_set_temperature(**kwargs)
+
+
+async def _a_refused_heat(house: House) -> None:
+    """The room dips and MXZ's heat call is refused, so the head stays as it was."""
+    house.head.refuse_heat = True
+    await set_room(house.hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.head.heat_refused >= 1
+    house.head.refuse_heat = False
+
+
+async def test_a_wake_inside_the_window_after_a_refused_heat_call_still_stops_the_head(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review 11 finding 2a. A head ignores the parked 70 sent at the start; three seconds later
+    a heat call is refused, so it never went out; at five seconds the head turns on at its old
+    23.5 °C. That is a wake from the parked write: the head is stopped with one warning and sent
+    no more parked setpoints. (At f944ab1 the refused call had cleared the guard's record of the
+    write before it was sent: no warning, and two more parked writes.)"""
+    head = RefusesHeatHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(3)
+    await _a_refused_heat(house)
+    await house.later(2)
+    head.person(mode="heat", setpoint=23.5)
+    await hass.async_block_till_done()
+    await set_room(hass, SENSORS[0], 71.0)
+    await house.recompute()
+    await house.target(68.0)
+    assert (len(_guard_notes(caplog)), len(house.parked_writes())) == (1, 1)
+
+
+async def test_refused_heat_calls_do_not_restart_the_wait_for_an_ignored_parked_write(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review 11 finding 2b. A head ignores the parked 70. Every 30 s the room dips, MXZ's heat
+    call is refused, and the room warms again. None of those calls went out, so the parked write
+    is still the one waited for: one write, and the head is stopped with one warning a minute
+    after it. (At f944ab1 each refused call restarted the wait: six writes and no warning.)"""
+    head = RefusesHeatHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    counts = []
+    for _ in range(5):
+        await house.later(25)
+        await _a_refused_heat(house)
+        head.refuse_heat = True
+        await house.later(5)
+        await set_room(hass, SENSORS[0], 71.0)
+        await house.recompute()
+        counts.append(len(house.parked_writes()))
+    head.refuse_heat = False
+    for _ in range(5):
+        await house.later(60)
+        await house.recompute()
+    assert (counts, len(house.parked_writes()), len(_guard_notes(caplog))) == ([1] * 5, 1, 1)
+
+
+async def test_the_second_report_of_a_woken_run_is_not_adopted_after_a_refused_heat_call(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review 11 finding 2c. A parked write wakes the head (one warning). Before MXZ parks it
+    again, a heat call is refused, and the woken run's second report (24.5 °C, 76) comes: it is
+    still the run the write woke, so nothing is adopted. (At f944ab1 the refused call ended the
+    woken run in the guard's record, and 76 was adopted from the head.)"""
+    head = RefusesHeatHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    await house.later(2)
+    head.person(mode="heat", setpoint=23.5)
+    await hass.async_block_till_done()
+    assert len(_guard_notes(caplog)) == 1
+    await _a_refused_heat(house)
+    head.person(mode="heat", setpoint=24.5)
+    await hass.async_block_till_done()
+    await house.later(HELD)
+    await house.recompute()
+    assert (_target_and_source(house), len(_guard_notes(caplog))) == ((TARGET, "home_assistant"), 1)
+
+
+async def test_a_woken_dry_is_parked_off_after_a_refused_heat_call(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review 11 finding 2d. In a room that allows Dry, a parked write wakes the head into Dry.
+    A heat call refused before MXZ parks it leaves the run the write woke: once the room is
+    satisfied again the woken Dry is parked off, not held as a person's. (At f944ab1 it was
+    held.)"""
+    head = RefusesHeatHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head, room={ZONE_ALLOW_DRY: True})
+    assert house.parked_writes() == [_bare(TARGET)]
+    await set_room(hass, SENSORS[1], 72.0)
+    await house.later(2)
+    head.person(mode="dry", setpoint=23.5)
+    await hass.async_block_till_done()
+    assert len(_guard_notes(caplog)) == 1
+    await _a_refused_heat(house)
+    await set_room(hass, SENSORS[0], 71.0)
+    await house.recompute()
+    assert house.shows()[0] == "off", house.shows()
+
+
+async def test_a_refused_heat_call_does_not_reset_a_head_back_at_its_old_setpoint(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review 11 finding 2e. The head showed the parked 70 and went back to its old 23.5 °C once
+    (the run's one doubt, a second write). A heat call is then refused. When the head goes back
+    to 23.5 °C a second time it is stopped with one warning: two parked writes, not three. (At
+    f944ab1 the refused call wiped the guard's record of the second write.)"""
+    head = RefusesHeatHead("a")
+    house = await _house(hass, freezer, head=head)
+    assert house.shows() == ("off", 69.8)
+    await house.later(WAKE_WINDOW + 5)
+    head.person(mode="off", setpoint=23.5)
+    await hass.async_block_till_done()
+    await house.recompute()
+    assert (house.shows(), len(house.parked_writes()), _guard_notes(caplog)) == (("off", 69.8), 2, [])
+    await _a_refused_heat(house)
+    head.person(mode="off", setpoint=23.5)
+    await hass.async_block_till_done()
+    await set_room(hass, SENSORS[0], 71.0)
+    await house.recompute()
+    assert (len(house.parked_writes()), len(_guard_notes(caplog))) == (2, 1)
+
+
+async def test_a_refused_parked_write_leaves_no_guard_wakeup_armed(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 11 finding 2, the timer case. A head that refuses its parked write is stopped, and
+    the refused call never went out, so nothing waits: no wakeup of the guard is left armed for
+    it. (At f944ab1 one stayed armed for a minute and fired doing nothing.)"""
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert house.coord.head_setpoints(head.entity_id) == ()
+    assert house.coord.clock.waiting("parked_setpoint", head.entity_id) is False

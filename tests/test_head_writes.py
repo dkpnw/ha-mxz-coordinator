@@ -511,3 +511,102 @@ def test_an_expired_first_write_stays_while_the_head_shows_it_and_a_shown_first_
     assert kept is not None
     assert head_writes.writes_expired({"temperature": kept}, "temperature", 70.0) is True
     assert kept.record() == [[70.0, 0]]
+
+
+# Review 11 finding 1. The first entry is what the head showed and counts no copy; only a write
+# into an empty memory while the head showed no setpoint sits first with a copy. A write of the
+# shown value while the head shows none follows the shown entry, so taking that write back (a
+# refusal, or its echo wait's end) never takes what the head showed.
+
+
+def _shown(value: float) -> HeadWriteMemory:
+    memory = HeadWriteMemory.restored(8, [[value, 0]])
+    assert memory is not None
+    return memory
+
+
+def test_a_write_of_the_shown_value_while_the_head_shows_none_follows_the_shown_entry() -> None:
+    memory = _shown(70.0)
+    assert memory.wrote(70.0, None) is True
+    assert memory.record() == [[70.0, 0], [70.0, 1]]
+    # A rewrite of it is one more copy of that write.
+    assert memory.wrote(70.0, None) is True
+    assert memory.record() == [[70.0, 0], [70.0, 2]]
+    assert head_writes.writes_outstanding({"temperature": memory}, "temperature") == (70.0,)
+    # The store keeps them apart.
+    restored = HeadWriteMemory.restored(8, memory.record())
+    assert restored is not None and restored.record() == [[70.0, 0], [70.0, 2]]
+
+
+def test_a_refused_write_of_the_shown_value_leaves_the_shown_entry() -> None:
+    withdrawn = _shown(70.0)
+    withdrawn.wrote(70.0, None)
+    withdrawn.withdrawn(70.0, partial(_shows(None), "temperature"))
+    assert withdrawn.record() == [[70.0, 0]]
+    refused = _shown(70.0)
+    refused.wrote(70.0, None)
+    refused.refused(70.0)
+    assert refused.record() == [[70.0, 0]]
+    # Two writes, one refused: the other is still waited on.
+    twice = _shown(70.0)
+    twice.wrote(70.0, None)
+    twice.wrote(70.0, None)
+    twice.withdrawn(70.0, partial(_shows(None), "temperature"))
+    assert twice.record() == [[70.0, 0], [70.0, 1]]
+
+
+def test_a_lost_write_of_the_shown_value_leaves_the_shown_entry_when_its_wait_ends() -> None:
+    memory = _shown(70.0)
+    memory.wrote(70.0, None)
+    memory.wrote(70.0, None)
+    memories = {"temperature": memory}
+    assert head_writes.writes_expired(memories, "temperature", 70.0, shows=_shows(None)) is True
+    assert memory.record() == [[70.0, 0]]
+    assert head_writes.writes_outstanding(memories, "temperature") == ()
+
+
+def test_a_report_of_the_shown_value_counts_off_one_copy_of_the_write_after_it() -> None:
+    memory = _shown(70.0)
+    memory.wrote(70.0, None)
+    memory.wrote(70.0, None)
+    memory.caught_up(70.0)
+    assert memory.record() == [[70.0, 0], [70.0, 1]]
+    # A report that did not move the setpoint shows nothing new.
+    memory.caught_up(70.0, moved=False)
+    assert memory.record() == [[70.0, 0], [70.0, 1]]
+    memory.caught_up(70.0)
+    assert memory.record() == [[70.0, 0]]
+    memory.caught_up(70.0)
+    assert memory.record() == [[70.0, 0]]
+
+
+def test_a_value_the_head_shows_goes_first_with_no_copy_and_its_writes_still_to_come_after_it() -> None:
+    """Review 11 check, added A, on the memory: once the head shows a value, it is first with no
+    copy, so a write of it still waited on is never read as a write the head never showed."""
+    blank = HeadWriteMemory(8)
+    blank.wrote(70.0, None)
+    blank.wrote(70.0, None)
+    assert blank.record() == [[70.0, 2]]
+    blank.caught_up(70.0)
+    assert blank.record() == [[70.0, 0], [70.0, 1]]
+    assert head_writes.writes_expired({"temperature": blank}, "temperature", 70.0, shows=_shows(None)) is True
+    assert blank.record() == [[70.0, 0]]
+    passed = HeadWriteMemory.restored(8, [[68.0, 0], [70.0, 2], [72.0, 1]])
+    assert passed is not None
+    passed.caught_up(70.0)
+    assert passed.record() == [[70.0, 0], [70.0, 1], [72.0, 1]]
+    passed.withdrawn(70.0, partial(_shows(None), "temperature"))
+    assert passed.record() == [[70.0, 0], [72.0, 1]]
+
+
+def test_a_call_with_the_shown_setpoint_while_the_head_shows_none_keeps_the_shown_entry() -> None:
+    memories = {"temperature": _shown(70.0)}
+    counted = remember_writes(
+        memories, {"hvac_mode": "heat", "temperature": 70.0}, mode="off",
+        attributes={"temperature": None}, grid=PLAIN, size=8,
+    )
+    assert counted == {"hvac_mode": "heat", "temperature": 70.0}
+    assert memories["temperature"].record() == [[70.0, 0], [70.0, 1]]
+    shows = partial(head_writes.field_shows, "off", {"temperature": None}, PLAIN)
+    head_writes.writes_withdrawn(memories, {"temperature": 70.0}, shows=shows)
+    assert memories["temperature"].record() == [[70.0, 0]]
