@@ -274,6 +274,7 @@ from .planner import (
     setpoint_field,
     stamp_mode_change,
     target_written,
+    wants_no_setpoint,
 )
 from .resume import (
     MODE_AT_KEY,
@@ -2816,18 +2817,24 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         startup seed, a floor run or a paused room a person takes back, and the band, off and
         adopt holds, then asks for the compute the report needs. A report of a run a parked
         setpoint woke (``HeadDrivers.observe_parked``, read first, told whether the room holds
-        the report's Dry) is MXZ's doing, not a person's change: nothing in it is adopted, and
-        it asks for a compute, which parks the head again (its Dry is no Dry the plan holds).
+        the report's Dry and whether its switches as they read now want no setpoint of the head,
+        ``planner.wants_no_setpoint``) is MXZ's doing, not a person's change: nothing in it is
+        adopted, and it asks for a compute, which parks the head again (its Dry is no Dry the
+        plan holds).
         """
         entity_id: str = event.data["entity_id"]
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
         mode = new_state.state if new_state else None
         dry_allowed = self.dry.allowed(entity_id, mode)
+        zone = self._zone_of(entity_id)
         woke = self.heads.observe_parked(
             entity_id, new_state, self.clock(), held=dry_allowed, before=old_state,
+            idle=zone is not None and wants_no_setpoint(
+                coordinator=self.coordinator_enable, paused=self.openings.paused(zone),
+                enabled=zone.enable, eco=self.eco_active(), inhibited=self.inhibited,
+            ),
         )
-        zone = self._zone_of(entity_id)
         sight = self._sight.get(entity_id)
         active = self.deliveries.current(entity_id)
         stale = self.heads.stale_report(entity_id, mode=mode)

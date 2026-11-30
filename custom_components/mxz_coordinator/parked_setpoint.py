@@ -368,7 +368,7 @@ class ParkedSetpointGuard:
 
     def observe(
         self, climate_id: str, mode: str | None, shown: float | None, grid: Grid, clock: float,
-        *, held: bool = False,
+        *, held: bool = False, idle: bool = False,
     ) -> bool:
         """A head's report: ``mode`` and its setpoint ``shown``. True when it woke from a write.
 
@@ -386,10 +386,16 @@ class ParkedSetpointGuard:
         While a call that runs the head is out (:meth:`active`), a report of off or of no state
         also goes into the record kept for that call's refusal (:meth:`refused_run`): it judges
         nothing, and the head is off or gone whatever became of the call.
+
+        ``idle``: the room's switches as they read now want no setpoint of the head
+        (``planner.wants_no_setpoint``). The report is read as after :meth:`wants` with False,
+        which the next apply would tell; a switch that ends such a state waits for that apply.
         """
         head = self._heads.get(climate_id)
         if head is None:
             return False
+        if idle:
+            head.idle = True
         before = self._before_run.get(climate_id)
         if before is not None:
             before.idle = head.idle

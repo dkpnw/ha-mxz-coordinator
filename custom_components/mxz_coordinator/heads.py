@@ -858,7 +858,7 @@ class HeadDrivers:
 
     def observe_parked(
         self, climate_id: str, state: State | None, clock: float, *, before: State | None,
-        held: bool = False,
+        held: bool = False, idle: bool = False,
     ) -> bool:
         """A head's report, for its parked setpoints. True for each report of a run a parked
         setpoint woke (:meth:`waking`), until the head is off or gone again or MXZ runs it.
@@ -866,13 +866,14 @@ class HeadDrivers:
         The first such report stops the head's parked setpoints (logged once); the caller
         adopts nothing from any of them and asks for the compute that parks the head again.
         ``held``: the report is of a mode the room holds as its person's (a Dry it allows).
-        Then MXZ looks at the head (``_look``), before the report is read: as ``before``, the
+        ``idle``: the room's switches as they read now want no setpoint of the head
+        (``planner.wants_no_setpoint``, ``ParkedSetpointGuard.observe``). Then MXZ looks at the head (``_look``), before the report is read: as ``before``, the
         state the report replaces.
         """
         mode = state.state if state is not None else None
         shown = as_float(state.attributes.get("temperature")) if state is not None else None
         woke = self._parked.observe(
-            climate_id, mode, shown, self.grid.read(climate_id), clock, held=held,
+            climate_id, mode, shown, self.grid.read(climate_id), clock, held=held, idle=idle,
         )
         if woke:
             _LOGGER.warning(

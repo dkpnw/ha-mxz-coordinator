@@ -714,6 +714,26 @@ def idle_for(
     return IdlePark(idle=idle, seeded=seeded, arm=arm)
 
 
+def no_parked_setpoint(*, enabled: bool, eco: bool, inhibited: bool) -> bool:
+    """Whether a room's switches give its head parked off no setpoint (:func:`head_command`): the
+    room disabled (a hands-off room too, and a room whose thermostat was turned off), eco, or a
+    standby hold."""
+    return not enabled or eco or inhibited
+
+
+def wants_no_setpoint(
+    *, coordinator: bool, paused: bool, enabled: bool, eco: bool, inhibited: bool,
+) -> bool:
+    """Whether a room wants no setpoint of its head, by the switches as they read now, whatever
+    its plan: the Coordinator switch off (:func:`apply_gate`), a door/window pause
+    (:func:`_head_apply`), or :func:`no_parked_setpoint`. A report of the head reads this at
+    once: the refresh a switch asks for can wait out the request cooldown.
+    """
+    return not coordinator or paused or no_parked_setpoint(
+        enabled=enabled, eco=eco, inhibited=inhibited,
+    )
+
+
 def head_command(
     *,
     engage: str,
@@ -782,8 +802,8 @@ def head_command(
     # does): mode and setpoint only, so a manual fan pick is kept and MXZ never
     # writes this head's fan.
     parked = (
-        act == MODE_OFF and enabled and engage != MODE_OFF
-        and floor_run is None and not eco and not inhibited and not dry
+        act == MODE_OFF and engage != MODE_OFF and floor_run is None
+        and not no_parked_setpoint(enabled=enabled, eco=eco, inhibited=inhibited) and not dry
     )
     return HeadCommand(
         mode=act, low=low, high=high, delta=delta, fan=engage if floor_run is None else None,
