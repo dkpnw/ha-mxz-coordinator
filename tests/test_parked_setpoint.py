@@ -3948,20 +3948,21 @@ async def test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_stil
 
 
 class LosesOneThenRefusesRunsHead(ParkedHead):
-    """Takes the next running setpoint with no error and never shows it (``lose_next``), and
-    refuses every running setpoint while ``refuse_runs`` is set, and every setpoint call while
-    ``refuse_all`` is (the connection is down)."""
+    """Takes the next running setpoint with no error and never shows it (``lose_next``; every
+    one while ``lose_runs`` is set), and refuses every running setpoint while ``refuse_runs``
+    is set, and every setpoint or mode call while ``refuse_all`` is (the connection is down)."""
 
     def __init__(self, suffix: str) -> None:
         super().__init__(suffix)
         self.lose_next = False
+        self.lose_runs = False
         self.refuse_runs = False
         self.refuse_all = False
         self.refused_count = 0
         self.lost_count = 0
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        if self._attr_hvac_mode != HVACMode.OFF and self.lose_next:
+        if self._attr_hvac_mode != HVACMode.OFF and (self.lose_next or self.lose_runs):
             self.lose_next = False
             self.received.append(("set_temperature", dict(kwargs)))
             self.lost_count += 1
@@ -3971,6 +3972,13 @@ class LosesOneThenRefusesRunsHead(ParkedHead):
             self.refused_count += 1
             raise HomeAssistantError("invented ESPHome refusal: connection down")
         await super().async_set_temperature(**kwargs)
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if self.refuse_all:
+            self.received.append(("set_hvac_mode", {"hvac_mode": str(hvac_mode)}))
+            self.refused_count += 1
+            raise HomeAssistantError("invented ESPHome refusal: connection down")
+        await super().async_set_hvac_mode(hvac_mode)
 
 
 async def _a_lost_72_then(house: House, head: LosesOneThenRefusesRunsHead) -> None:
@@ -4024,6 +4032,45 @@ async def test_a_lost_write_leaves_the_memory_at_the_end_of_its_echo_wait_with_n
     at_65 = _memory(house)
     await _wall(house, 22.0)
     assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (72, "head")), _memory(house)
+
+
+async def test_a_refused_call_with_no_setpoint_leaves_the_echo_wait_of_a_lost_write(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The negative of the test above: a refused call that sends no setpoint (the off call of a
+    room disabled 20 s after MXZ's lost 72) changes no echo wait. MXZ starts two minutes before
+    the 72 goes out, so a wait timed from the start would be over at once. A person's press of
+    22.0 °C (72) 30 s after the 72 went out still reads as MXZ's 72 landing, as any press of a
+    lost value inside its echo wait does, and a minute after the 72 went out it has left the
+    memory. (The head loses every 72, so whether one compute or two sent it, all are lost.)"""
+    head = LosesOneThenRefusesRunsHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    assert house.shows() == ("heat", 69.8)
+    head.lose_runs = True
+    await house.target(72.0)
+    head.lose_runs = False
+    assert head.lost_count >= 1
+    lost = _memory(house)
+    assert lost[0] == [70.0, 0] and lost[-1][0] == 72.0 and lost[-1][1] >= 1, lost
+    await _set_target(hass, house.eid("_primary_target"), TARGET)
+    await house.recompute()
+    await house.later(20)
+    head.refuse_all = True
+    await house.switch("_primary_enable", False)
+    await house.recompute()
+    head.refuse_all = False
+    assert ("set_hvac_mode", {"hvac_mode": "off"}) in head.received
+    assert _memory(house) == lost
+    await house.switch("_primary_enable", True)
+    await house.later(10)
+    head.person(mode="heat", setpoint=22.0)
+    await hass.async_block_till_done()
+    assert any(value == 72.0 for value, _ in _memory(house)), _memory(house)
+    await house.later(ECHO_TIMEOUT - 30)
+    assert not any(value == 72.0 and copies for value, copies in _memory(house)), _memory(house)
 
 
 async def test_refused_retries_for_ten_minutes_do_not_keep_a_lost_write(
