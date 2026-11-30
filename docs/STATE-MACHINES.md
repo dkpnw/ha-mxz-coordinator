@@ -1135,7 +1135,10 @@ an ESPHome head refused (Discussion #166, Ask 2) never went out: Home Assistant'
 integration raises only before it writes the command to the device. So the copy is taken back
 and the value is forgotten too (`HeadWriteMemory.withdrawn`, `HeadDrivers.unsent`), and a
 person's press of it is a press, before or after a reload or restart, whatever the head shows
-then. A refused mode, a refused Heat to / Cool to pair, and every field of a head on another
+then. That includes MXZ's first write into an empty memory while the head showed no setpoint,
+which sits first; it is forgotten unless the head shows it. The refused call also leaves the
+value's echo wait as it was, so a refused retry never keeps an earlier lost write of the value
+MXZ's longer (`ParkedSetpointGuard.unsent`; review 10 of the parked-setpoint lane). A refused mode, a refused Heat to / Cool to pair, and every field of a head on another
 integration keep the rule above
 (`test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_later_press_of_it_is_adopted`).
 In `ci-adopt` and `ci-adopt-restart` the model has no refused call. `ci-adopt-giveup` has one,

@@ -170,6 +170,31 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
   Heat to / Cool to pair on any head, which is outside the parked setpoint (the head-change
   parity recordings, `refused`, pin it): the copy is taken back and the value stays MXZ's.
 
+- **Review 10 of that lane, fixed in fix round 10.** Three gaps in the round-9 fix, each replayed
+  through the integration on invented heads (no hardware check):
+  - *A refused retry restarted the echo wait of an earlier lost write of its value.* The guard
+    timed the value from the refused call, which never went out, so a lost write stayed MXZ's
+    a minute past the last refusal and swallowed a person's press. A refused call now leaves the
+    wait as it was (`ParkedSetpointGuard.unsent`, `HeadDrivers.note_refused`). The model has no
+    clock, so the length of a wait is checked by
+    `test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of_its_value` and the
+    tests beside it, and `WriteSp` leaves the wait alone for a refused call.
+  - *A write into an empty memory while the head showed no setpoint sat first, where neither the
+    withdraw nor the forget step looked.* Refused or lost, it stayed for good as if the head had
+    shown it, and a person's turn-on at it was not adopted (main kept it too). Such a write is
+    now withdrawn, or forgotten once its echo wait has ended, unless the head, as MXZ has read it,
+    shows it; the look a report makes judges by the state before that report
+    (`HeadWriteMemory.withdrawn`, `HeadWriteMemory.expired`, `HeadDrivers.observe_parked`). The
+    model's head may now show no setpoint until its first report (`NoSp`), and
+    `UnshownWriteNotKeptAsShown` holds in `ci-adopt-giveup`; mutant A18 (the round-9 withdraw)
+    breaks it, A19 (the round-9 forget step) and A20 (the look judging by the report itself)
+    break `GivenUpPressIsAPerson`, and the cover `NeverWritesWithNoSetpointShown` breaks, so such
+    writes are in the model.
+  - *A refused off call left the guard thinking the room wanted a setpoint.* That is outside the
+    memory rule: each delivery now tells the guard what the room wants before it sends anything
+    (`LocalDriver.async_deliver`), checked by
+    `test_a_refused_off_call_still_tells_the_guard_the_room_wants_no_setpoint`.
+
 ## Accepted: a re-pick of the same speed on a cloud head
 
 On a cloud head, if a person picks the same fan speed MXZ just wrote, MXZ can't tell. It

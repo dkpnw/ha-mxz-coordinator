@@ -46,12 +46,18 @@ Model rules (`docs/formal/tla/MXZCoordinator.tla` with `WithAdopt`, room 1's set
     once: Home Assistant's ESPHome integration raises only before it sends.
   - **LookForgetsEveryDueValue.** A look forgets every value whose echo wait has ended, all but
     the entry the head last showed. Harm: a leftover entry takes a press after a reload.
+  - **UnshownWriteNotKeptAsShown.** A write MXZ made into an empty memory while the head showed
+    no setpoint (`NoSp`) is never kept first with no copy, as if the head had shown it: refused,
+    it is withdrawn, and once its echo wait has ended it is forgotten unless the head, as MXZ
+    has read it (for a report, the state before it), shows it. Harm: a person's turn-on at that
+    setpoint is swallowed for good.
 - Reachability goals, which must break so the rules above aren't vacuous: `NeverAdopts` (a
   press is adopted at all) and `NeverLatePreStartWrite` (a write queued before a start is still
   queued after startup quiet ends); in `ci-adopt-giveup`, `NeverForgets` (a value's echo wait
   ends and it is forgotten), `NeverPressesUnqueued` (a person presses a value the memory holds
-  as a write still to come that the head does not have queued) and `NeverPressesARefusedValue`
-  (a person presses a value whose write was refused).
+  as a write still to come that the head does not have queued), `NeverPressesARefusedValue`
+  (a person presses a value whose write was refused) and `NeverWritesWithNoSetpointShown` (MXZ
+  writes while the head shows no setpoint).
 
 Code checks (`tests/test_accept_head_changes.py`, `tests/test_head_writes.py`,
 `tests/test_parked_setpoint_logic.py` and `tests/test_parked_setpoint.py`, in CI on every lane):
@@ -124,7 +130,7 @@ python3 tools/formal_area.py mutants adopt   # each broken copy stops at its fir
 `check` runs TLC on `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup` (each must pass every
 rule its config lists), requires each reachability goal and each open finding's rule to break
 in its config, then runs the four test files above. `mutants` breaks a scratch copy, never the
-checkout: A1 to A17 break the spec, C44 to C57 the code, and each must be caught by its named
+checkout: A1 to A20 break the spec, C44 to C57 the code, and each must be caught by its named
 rule or test. `python3 tools/formal_area.py list` prints what each part runs. Output is kept
 in the folder printed on the first line (`--out` chooses it).
 
@@ -170,7 +176,10 @@ short form.
   such a report as a person's press instead, breaks `OwnWriteNeverAdopted`; A17, a refused call
   that still lands, breaks it too, which is why the refused rule is ESPHome's only. Inside a
   lost write's echo wait a press of exactly its value still reads as the write: that is SM-10
-  (b) below.
+  (b) below. Since that lane's fix round 10, a write into an empty memory while the head showed
+  no setpoint is withdrawn or forgotten too (`UnshownWriteNotKeptAsShown`, mutant A18;
+  `GivenUpPressIsAPerson`, mutants A19 and A20), and a refused call leaves its value's echo wait
+  as it was (timing, so checked by the tests, not by TLC).
 
 - **SM-10, after a person's press of a value MXZ still has queued: an accepted known cost**
   (the owner's decision, Nov 17, 2026). The press reads as MXZ's write landing, so
@@ -198,8 +207,9 @@ When one is decided and fixed, its rule moves into its config's `INVARIANTS` and
   30,733 distinct states. `ci-adopt-restart`: reloads and process starts with startup quiet,
   152,590 distinct states (TLC 1.7.4, at the sync commit). `ci-adopt-giveup`:
   `ci-adopt-restart` with `WithGiveUp` (refused and lost setpoint writes, each value's echo wait
-  and its end, the guard's look), 30,742,578 distinct states (TLC 1.7.4, at the
-  parked-setpoint lane's fix round 9).
+  and its end, the guard's look, and a head that shows no setpoint until its first report),
+  47,935,944 distinct states (TLC 1.7.4, at the parked-setpoint lane's fix round 10; 30,742,578
+  at its fix round 9).
 - Not in the model: the head parked off (the model's head runs; `tests/test_parked_setpoint.py`
   holds the parked path), time inside an echo wait (its end is one step, taken once none of the
   value is still queued: the guard's own assumption), the enable (on and off at the head), the heat/cool choice, and every gate

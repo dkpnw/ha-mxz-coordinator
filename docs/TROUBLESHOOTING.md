@@ -264,15 +264,18 @@ Usually expected:
   wants no setpoint of the head (eco, a standby hold, a door/window pause, also one that
   starts while the head is unavailable, a disabled room, Coordinator enable off, a disabled
   hands-off room, or Dry held at the head), even within those 15 seconds, so a turn-on at the
-  head still enables a disabled room. A head that comes back from unavailable running during
+  head still enables a disabled room. That holds also when the head refuses the off MXZ sends
+  it for that state (for example while it reports unknown): what the room wants comes from the
+  state, not from whether the call went through. A head that comes back from unavailable running during
   a pause is put back off by the pause, with no warning, and still takes parked setpoints
   afterwards. A Dry picked at
   the wall in a room with Allow Dry counts for nothing from its start, unless it comes within
   15 seconds of a parked setpoint: a head that a parked setpoint wakes can wake in Dry, so
   that Dry counts as any other turn-on, and a Dry that is a wake is put back off.
   Every setpoint MXZ sends an ESPHome head and that the head takes with no error can still land
-  and show until a minute after MXZ last sent that value, so until then MXZ counts it as its
-  own write still to come. That includes a setpoint the head never showed or turned on before
+  and show until a minute after MXZ last sent that value in a call the head took, so until then
+  MXZ counts it as its own write still to come. A refused retry of the value does not restart
+  that minute, however often it comes. That includes a setpoint the head never showed or turned on before
   showing, and one MXZ sent while running the head. A turn-on at that setpoint in that minute
   is read as MXZ's write and is not adopted, as a press of any write MXZ still has on its way
   is not: MXZ cannot tell it from the write landing. Such a press never makes MXZ lose an
@@ -280,13 +283,17 @@ Usually expected:
   when it lands, and a later press of another value stays the room's target. When the minute
   ends, MXZ looks at the head on a wakeup of its own (no report, compute or later write is
   needed), takes back what it counted and forgets the setpoint unless the head shows it, so a
-  person who turns the head on at it later is adopted as any other press. A setpoint kept from
+  person who turns the head on at it later is adopted as any other press. That includes MXZ's
+  first write to a head that showed no setpoint (one that blanks it while off, or before its
+  first report): MXZ never takes such a write as the setpoint the head showed. When the report
+  that finds the minute over is itself the turn-on at that setpoint, MXZ judges by what the head
+  showed before it, so the turn-on is still adopted. A setpoint kept from
   before a reload or restart is timed from the start, whatever the head shows then or its room
   is doing: running, unavailable, disabled or with Coordinator enable off. A setpoint an
   ESPHome head refused is not waited for at all. Home Assistant's ESPHome integration refuses
   a call only before it sends it (the device is not connected, or the call is invalid), so
-  MXZ forgets the refused setpoint at once and a turn-on at it, even a second later, is a
-  person's. A setpoint refused by a head that is not on ESPHome, and a refused mode or Heat to /
+  MXZ forgets the refused setpoint at once, also when it was MXZ's first write to a head that
+  showed no setpoint, and a turn-on at it, even a second later, is a person's. A setpoint refused by a head that is not on ESPHome, and a refused mode or Heat to /
   Cool to pair on any head, keep the old rule: the value stays MXZ's own until a later write of
   MXZ's shows, since another integration may have sent the call before it raised.
 
