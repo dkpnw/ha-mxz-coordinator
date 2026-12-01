@@ -337,7 +337,8 @@ def _seed_latch(
     room: RoomInput, shared: Shared, latch: dict[str, str], startup: dict[str, str | None]
 ) -> bool:
     """Put a resumed or retargeted room's run in the latch before its engage is decided;
-    return whether a start's seed was resumed now.
+    return whether the latch was seeded from the head now (a start's seed resumed, or a
+    target write's re-seed).
 
     A start resumes each room's run from its head (``startup``), once the head
     reports and the room has a usable reading; missing startup evidence is kept
@@ -367,6 +368,7 @@ def _seed_latch(
             if run is not None and (not shared.accept_head_changes or run == shared.mode)
             else ""
         )
+        return True
     return False
 
 
@@ -379,22 +381,23 @@ def left_alone(
     dry: bool,
     was: str | None,
     ended: str,
-    resumed: bool,
+    seeded: bool,
 ) -> str | None:
     """The mode a leave-alone room may be left alone in this compute, if the shared mode is
     decided to be that mode; None when it parks as any room does.
 
     ``demand`` and ``engage`` are the room's call and engage now and ``dry`` its Allow Dry,
     ``was`` the mode it was left alone in before this compute (None for none), ``ended`` the
-    run its latch held before this compute (``""`` for none) and ``resumed`` whether a start's
-    seed was resumed now.
+    run its latch held before this compute (``""`` for none) and ``seeded`` whether its latch
+    was seeded from the head now (:func:`_seed_latch`).
 
     Only an enabled room with its option and a usable reading, with no call and no run, while
     the plan drives the heads; never a room paused for an opening, in Dry, under a floor, in
     eco, or under that mode's lockout. One left alone stays so. Any other becomes so only when
-    its own run in the shared mode ends with its head showing that mode, or when a resumed start
-    finds its head in the shared mode: after any park it waits for its next run to end, so MXZ
-    never turns a parked head on to idle it.
+    its own run in the shared mode ends with its head showing that mode, or when a seed from the
+    head (a resumed start, or a target write that forgot its latch) finds its head on in the
+    shared mode with no run: after any park it waits for its next run to end, so MXZ never turns
+    a parked head on to idle it.
     """
     if not (
         room.leave_alone and room.enabled and room.sensor_ok
@@ -406,7 +409,7 @@ def left_alone(
     current = arbitration_mode(shared.mode)
     if was in (MODE_COOL, MODE_HEAT):
         mode = was
-    elif room.head == current and (ended == current or resumed):
+    elif room.head == current and (ended == current or seeded):
         mode = current
     else:
         return None
@@ -452,11 +455,12 @@ def decide(
             neutral=DEMAND_NEUTRAL,
             **limits,
         )
-        resumed = _seed_latch(room, shared, latch, startup)
+        seeded = _seed_latch(room, shared, latch, startup)
         prior_engage = latch.get(room.slug, "")
-        if resumed and not prior_engage and room.leave_alone and room.head == current:
-            # A start forgot the memory; its seed found this head on in the shared mode with
-            # no run: it was left alone before the start.
+        if seeded and not prior_engage and room.leave_alone and room.head == current:
+            # A start forgot the memory, or a target write the latch; the seed found this head
+            # on in the shared mode with no run: it is on going into this compute, as a
+            # left-alone head is.
             found[room.slug] = current
         engage = engage_with_latch(
             prior=prior_engage or None,
@@ -492,7 +496,7 @@ def decide(
             coasted = True
         alone_in = left_alone(
             room, shared, demand=demand, engage=engage, dry=dry, was=left.get(room.slug),
-            ended=prior_engage, resumed=resumed,
+            ended=prior_engage, seeded=seeded,
         )
         if alone_in is not None:
             alone[room.slug] = alone_in
@@ -548,7 +552,7 @@ def decide(
     ):
         by_votes = True
     kept = {slug: mode for slug, mode in alone.items() if mode == state}
-    # The rooms left alone going into this compute, a head a start found left on included.
+    # The rooms left alone going into this compute, a head a seed found left on included.
     was = {**found, **{room.slug: left[room.slug] for room in rooms if room.slug in left}}
     # A room taken out of left alone parks: the coast follow-up re-sends the park to a head
     # still showing the old mode (STATE-MACHINES.md SM-5).

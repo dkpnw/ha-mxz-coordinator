@@ -607,7 +607,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H28': Mutant(
         'a parked head is turned on to idle in the shared mode (NoWakeToIdle)', 'left_alone',
-        'elif room.head == current and (ended == current or resumed):',
+        'elif room.head == current and (ended == current or seeded):',
         'elif True:',
         'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
     ),
@@ -635,6 +635,13 @@ MUTANTS: dict[str, Mutant] = {
         'return None if (limits.heat_lockout if mode == MODE_HEAT else limits.cool_lockout) else mode',
         'return mode',
         'tests/test_leave_alone_plan.py::test_a_lockout_takes_a_left_alone_room_out',
+    ),
+    'H33': Mutant(
+        "a target write's re-seed does not count as a seed from the head, so a head it finds on "
+        "in the shared mode with no run is parked (review 2, finding 3)", '_seed_latch',
+        '            else ""\n        )\n        return True',
+        '            else ""\n        )\n        return False',
+        'tests/test_leave_alone_plan.py::test_a_target_write_during_a_run_leaves_alone_a_head_found_idling_in_the_mode',
     ),
 
 }
