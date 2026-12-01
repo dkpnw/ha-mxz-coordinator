@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from custom_components.mxz_coordinator import coordinator as coordinator_module
 from custom_components.mxz_coordinator.const import MODE_COOL, MODE_HEAT
 from custom_components.mxz_coordinator.coordinator import (
     ModeRecord,
@@ -39,7 +40,6 @@ from custom_components.mxz_coordinator.logic import (
     Demand,
     arbitrate,
 )
-from custom_components.mxz_coordinator import coordinator as coordinator_module
 from custom_components.mxz_coordinator.planner import (
     CallLimits,
     RoomInput,
@@ -291,16 +291,13 @@ _ACTIONS = (None, "idle", "off", "fan", "heating", "cooling", "drying")
 _LATCH = st.sampled_from((None, "", MODE_COOL, MODE_HEAT))
 _SEEDS = st.sampled_from(("absent", None, "", MODE_COOL, MODE_HEAT))
 
-_room_inputs = st.builds(
-    lambda temp, enabled, ok, head, paused, dry, floor, safety, vote, holds, boost, action: dict(
-        temp=temp, enabled=enabled, sensor_ok=ok, head=head, paused=paused, dry=dry, floor=floor,
-        safety=safety, vote=vote, holds=holds, boost=boost, action=action,
-    ),
-    st.sampled_from(TEMPS), st.booleans(), st.booleans(), st.sampled_from(_HEADS), st.booleans(),
-    st.booleans(), st.sampled_from((None, MODE_COOL, MODE_HEAT)), st.booleans(),
-    st.sampled_from((None, MODE_COOL, MODE_HEAT)), st.booleans(), st.sampled_from((0.0, 1.0, 2.5)),
-    st.sampled_from(_ACTIONS),
-)
+_room_inputs = st.fixed_dictionaries({
+    "temp": st.sampled_from(TEMPS), "enabled": st.booleans(), "sensor_ok": st.booleans(),
+    "head": st.sampled_from(_HEADS), "paused": st.booleans(), "dry": st.booleans(),
+    "floor": st.sampled_from((None, *MODES)), "safety": st.booleans(),
+    "vote": st.sampled_from((None, *MODES)), "holds": st.booleans(),
+    "boost": st.sampled_from((0.0, 1.0, 2.5)), "action": st.sampled_from(_ACTIONS),
+})
 
 
 @PURE
@@ -358,14 +355,15 @@ async def test_with_no_room_flagged_decide_matches_the_recorded_parity_cases(
     def wired(rooms, shared, latch, startup, *args: Any) -> Any:
         nonlocal left
         assert not args, "the coordinator passes no left-alone state yet"
-        coord = house.entry.runtime_data
-        heads = {zone.slug: hass.states.get(zone.climate_id) for zone in coord.zones}
+        # The rooms come in zone order, which is the order of the scenario's heads.
+        heads = [hass.states.get(head.entity_id) for head in house.heads]
+        assert len(heads) == len(rooms)
         rooms = [
             replace(
                 room, leave_alone=False,
-                action=None if heads[room.slug] is None else heads[room.slug].attributes.get("hvac_action"),
+                action=None if head is None else head.attributes.get("hvac_action"),
             )
-            for room in rooms
+            for room, head in zip(rooms, heads, strict=True)
         ]
         decision = decide(rooms, shared, latch, startup, left)
         assert (decision.left_alone, decision.left_alone_reversed) == ({}, False)

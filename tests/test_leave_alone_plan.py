@@ -183,7 +183,7 @@ def test_a_run_that_ends_at_target_leaves_the_head_in_the_shared_mode(mode: str)
     decision = decide([a], shared, {"a": mode}, {})
     assert decision.left_alone == {"a": mode}
     assert (decision.rooms[0].demand, decision.rooms[0].engage) == (DEMAND_NEUTRAL, ENGAGE_SATISFIED)
-    (part,), _ = apply([a], decision, shared=shared, last_run=None)
+    (part,), _ = apply([a], decision, shared=shared)
     command = queued(part)
     running = run_command(a, mode)
     assert (command.mode, command.low, command.high) == (mode, running.low, running.high)
@@ -366,6 +366,17 @@ def test_after_a_park_the_room_stays_parked_until_its_next_run_ends() -> None:
     assert run.rooms[0].engage == MODE_HEAT and run.left_alone == {}
     ended = decide([a, b], SHARED, run.latch, {}, run.left_alone)
     assert ended.left_alone == {"a": MODE_HEAT}
+
+
+def test_a_run_that_ends_with_a_call_the_other_way_is_not_left_alone() -> None:
+    """The reading jumps past the threshold on the other side as the run ends, with the hold
+    still holding the mode: the room steps out of its run but calls, so it is not left alone
+    (found by the mode-hold model's AloneHasNoCall)."""
+    held = replace(SHARED, elapsed=10.0)
+    decision = decide([room(temp=72.5)], held, {"a": MODE_HEAT}, {})
+    assert decision.state == MODE_HEAT
+    assert (decision.rooms[0].demand, decision.rooms[0].engage) == (MODE_COOL, ENGAGE_SATISFIED)
+    assert decision.left_alone == {}
 
 
 def test_a_run_that_ends_in_a_flip_is_not_left_alone() -> None:
