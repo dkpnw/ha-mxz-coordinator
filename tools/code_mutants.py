@@ -662,6 +662,33 @@ MUTANTS: dict[str, Mutant] = {
         'return room.head == MODE_FAN_ONLY and was is not None',
         'tests/test_leave_alone_plan.py::test_the_fan_only_is_kept_until_the_room_next_runs_and_that_run_end_leaves_it_alone',
     ),
+    # Review 3, finding 2: rules no test failed without.
+    'H37': Mutant(
+        'a room in Dry stays left alone while the shared mode stays', 'may_leave',
+        'and not room.paused and not dry and room.floor is None',
+        'and not room.paused and room.floor is None',
+        'tests/test_leave_alone_plan.py::test_dry_takes_a_left_alone_room_out_when_the_mode_stays',
+    ),
+    'H38': Mutant(
+        "a seed's head on in the shared mode counts as left on in a room without the option",
+        'decide',
+        'if seeded and not prior_engage and room.leave_alone and room.head == current:',
+        'if seeded and not prior_engage and room.head == current:',
+        'tests/test_leave_alone_plan.py::test_a_seed_in_a_room_without_the_option_reverses_nothing',
+    ),
+    'H39': Mutant(
+        "a head a seed finds running counts as left on", 'decide',
+        'if seeded and not prior_engage and room.leave_alone',
+        'if seeded and room.leave_alone',
+        'tests/test_leave_alone_plan.py::test_a_head_a_seed_finds_running_is_in_its_run_not_left_alone',
+    ),
+    'H40': Mutant(
+        'any flip with a room left alone counts as a reversal, one back to its mode included',
+        'decide',
+        'left_alone_reversed=state != current and current in was.values(),',
+        'left_alone_reversed=state != current and bool(was),',
+        'tests/test_leave_alone_plan.py::test_a_flip_back_to_the_mode_a_room_is_left_alone_in_reverses_nothing',
+    ),
 
 }
 
