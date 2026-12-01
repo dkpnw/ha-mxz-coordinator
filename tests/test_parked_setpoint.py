@@ -5404,17 +5404,19 @@ def _stopped_reasons(house: House) -> list[dict[str, str]]:
 async def test_a_parked_write_that_lands_shows_on_the_room_as_shown_with_its_value_and_times(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """The report's case: parked off, the target changed, the bare setpoint landed."""
+    """The report's case: parked off, the target changed, the bare setpoint landed. The target
+    moves 1 °F below the room, which stays satisfied, so the head never runs in between."""
     house = await _house(hass, freezer)
     before = _commands(house.row())
     await house.later(120)
     asked = dt_util.utcnow()
-    await house.target(66.0, temp=66.0)
+    await house.target(69.0)
     await house.recompute()
-    assert house.parked_writes() == [_bare(TARGET), _bare(66.0)]
-    assert house.shows() == ("off", 66.2)
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
+    assert house.sent() == [("set_temperature", _bare(TARGET)), ("set_temperature", _bare(69.0))]
+    assert house.shows() == ("off", 68.9)
     block = house.row()["parked_setpoint"]
-    assert (block["status"], block["value"], block["stopped_reason"]) == ("shown", 66.0, None)
+    assert (block["status"], block["value"], block["stopped_reason"]) == ("shown", 69.0, None)
     sent_at, shown_at = datetime.fromisoformat(block["sent_at"]), datetime.fromisoformat(block["shown_at"])
     assert asked <= sent_at <= shown_at <= dt_util.utcnow()
     # The same block on the room thermostat and in diagnostics, next to the command fields.

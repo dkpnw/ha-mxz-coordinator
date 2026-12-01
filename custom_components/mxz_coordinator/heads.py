@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -62,6 +63,7 @@ from .grid import (
     Grid,
     convert,
     local_calls,
+    parked_setpoint,
     parked_setpoint_call,
 )
 from .head_writes import HEAD_WRITE_MODE
@@ -441,8 +443,10 @@ class LocalDriver:
             return
         if call is None:
             if state.state == MODE_OFF:
-                # Nothing to send: it shows the target (or takes no bare setpoint).
-                self._parked.settled(climate_id)
+                # Nothing to send: it shows the target (or takes no bare setpoint: None).
+                self._parked.settled(climate_id, parked_setpoint(
+                    target, mode=state.state, attributes=state.attributes, grid=grid,
+                ))
             return
         value = call.data["temperature"]
         shown = as_float(state.attributes.get("temperature"))
@@ -745,7 +749,7 @@ class HeadDrivers:
     ``observe_parked``), each call MXZ sends a head (``note_write``) and each it refuses
     (``note_refused``), the end of an update (``sync_timer``), its setup
     (``track_reports``) and its teardown (``retire``). It owns the guard on
-    parked setpoints for this run.
+    parked setpoints for this run, and shows what it did per head (``parked_attributes``).
     """
 
     def __init__(
@@ -759,7 +763,7 @@ class HeadDrivers:
         """
         self._host = host
         self.grid = HeadGrid(host)
-        self._parked = ParkedSetpointGuard(host.clock())
+        self._parked = ParkedSetpointGuard(host.clock(), wall=lambda: dt_util.utcnow().isoformat())
         # Per head, the call MXZ is sending it now (``note_write``): its setpoint, or None, and
         # whether it runs the head; for a refusal of that call (``note_refused``).
         self._sending: dict[str, tuple[float | None, bool]] = {}
@@ -992,6 +996,13 @@ class HeadDrivers:
             state=self._host.hass.states.get(climate_id),
         )
         _arm(self._host, self._parked, climate_id)
+
+    def parked_attributes(self, climate_id: str) -> dict[str, Any]:
+        """What the parked setpoint guard did with this head this run, as one
+        ``parked_setpoint`` block (``ParkedSetpointGuard.status``); nothing for a head it
+        has no record of, so every other head's surfaces are as they were."""
+        status = self._parked.status(climate_id)
+        return {} if status is None else {"parked_setpoint": asdict(status)}
 
     def cloud(self, climate_id: str) -> CloudHead | None:
         """This head's cloud write record; None for a local head."""

@@ -51,11 +51,18 @@ ESPHome integration raises only before it sends, so the call never went out, MXZ
 memory keeps nothing of its setpoint (``HeadDrivers.unsent``), and the value's echo wait is
 what it was before the call (:meth:`ParkedSetpointGuard.unsent`): a refused retry never keeps
 an earlier lost write of the value waiting longer.
+
+What the guard did with a head's parked writes is kept as one :class:`ParkedStatus` per head
+(:meth:`ParkedSetpointGuard.status`), for a person to read on the room's surfaces. It records
+the decisions above as they are made and is read by none of them. Its times are wall-clock
+strings read at the moment of each step (the guard's ``wall``), not MXZ's monotonic clock.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Literal
 
 from .const import MODE_OFF, UNAVAILABLE_STATES
@@ -71,6 +78,42 @@ ECHO_TIMEOUT = 60.0
 type Verdict = Literal["send", "hold", "ignored", "dropped"]
 # How a turn-on inside the wake window reads (``_Head.turned_on``).
 type TurnOn = Literal["woke", "doubt", "person"]
+# What became of a head's parked writes (``ParkedStatus.status``).
+type Status = Literal["sent", "shown", "held", "not_needed", "stopped"]
+# Why a head was stopped (``ParkedStatus.stopped_reason``).
+type StopReason = Literal["refused", "ignored", "woke", "dropped"]
+
+# Each stop reason, said of the head, for the room's control reason and the docs.
+STOPPED_BECAUSE: dict[StopReason, str] = {
+    "refused": "it refused one",
+    "ignored": "it didn't show one within a minute",
+    "woke": "it turned on right after one",
+    "dropped": "it went back to its old setpoint a second time",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ParkedStatus:
+    """What the guard did with one head's parked writes this run.
+
+    ``status``: ``"sent"`` while the last write waits to be shown; ``"shown"`` once the head
+    showed it while off; ``"held"`` when a park found that write still unshown and sent it no
+    second time; ``"not_needed"`` when a park found the head already at the target and sent
+    nothing for it; ``"stopped"`` once the head gets no more parked writes this run, for
+    ``stopped_reason`` (:data:`STOPPED_BECAUSE`). ``value``: the setpoint the last write sent,
+    or the target the head already showed. ``sent_at`` and ``shown_at``: when that write went
+    out and when the head showed it (None when it did not happen), as ISO 8601 UTC strings.
+    """
+
+    status: Status
+    value: float | None
+    sent_at: str | None = None
+    shown_at: str | None = None
+    stopped_reason: StopReason | None = None
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
 
 
 @dataclass(slots=True)
@@ -87,7 +130,8 @@ class _Head:
     ``wake_until``: the end of the last write's wake window. ``doubted``: one thing in doubt was
     taken as a person's this run. ``stopped``: no more parked writes this run. ``waking``: the
     run a parked write woke is still on (from its stop until the head is off or gone, or MXZ
-    runs it).
+    runs it). ``record``: what the guard did, for a person to read (:class:`ParkedStatus`); no
+    decision reads it.
     """
 
     stopped: bool = False
@@ -100,6 +144,7 @@ class _Head:
     idle: bool = False
     wake_until: float | None = None
     waking: bool = False
+    record: ParkedStatus | None = None
 
     def last(self) -> tuple[float, float | None] | None:
         """The last value sent and the setpoint from before it, or None."""
@@ -107,13 +152,16 @@ class _Head:
             return (self.pending[0], self.pending[2])
         return self.kept
 
-    def take(self) -> None:
-        """The head shows the last write, off, for the first time: it is no longer waited for."""
+    def take(self, at: str) -> None:
+        """The head shows the last write, off, for the first time, at wall time ``at``: it is no
+        longer waited for."""
         if self.pending is not None:
             written, _since, before = self.pending
             self.pending = None
             self.kept = (written, before)
             self.seen = True
+            if self.record is not None:
+                self.record = replace(self.record, status="shown", shown_at=at)
 
     def leave(self, *, excused: bool) -> None:
         """The head left off, not run by MXZ: the last write is no longer waited for, and the
@@ -159,25 +207,41 @@ class _Head:
             return "person"
         return "doubt" if self.seen else "woke"
 
-    def stop(self) -> None:
-        """No more parked writes."""
+    def stop(self, reason: StopReason) -> None:
+        """No more parked writes, for ``reason``."""
         self.stopped = True
         self.pending = self.kept = self.wake_until = None
+        self.record = replace(
+            self.record or ParkedStatus("stopped", None), status="stopped", stopped_reason=reason,
+        )
+
+    def not_needed(self, value: float) -> None:
+        """A park finds the head off at ``value``, the target, and sends nothing for it. The
+        record stays on a write of that value the head has shown or is still waited for."""
+        record = self.record
+        if self.stopped or (
+            record is not None and record.value == value
+            and (record.status == "shown" or self.pending is not None)
+        ):
+            return
+        self.record = ParkedStatus("not_needed", value)
 
     def ignored(self, clock: float) -> bool:
         """The write waited for has gone unshown for ECHO_TIMEOUT, timed from the oldest unshown
         one: the head is stopped. True when it does."""
         if self.pending is None or clock - self.pending[1] < ECHO_TIMEOUT:
             return False
-        self.stop()
+        self.stop("ignored")
         return True
 
 
-def _off_or_gone(head: _Head, mode: str | None, shown: float | None, grid: Grid) -> bool:
+def _off_or_gone(
+    head: _Head, mode: str | None, shown: float | None, grid: Grid, wall: Callable[[], str],
+) -> bool:
     """A report of off, or of no state (unavailable, unknown, gone), in ``head``'s record: none
     of these judges a wake. A stopped head's woken run is over; off, the head has taken the last
-    write if it shows it, and a run has ended (``_Head.off_at``); with no state, it left off
-    (``_Head.leave``). False, and nothing done, for any other mode."""
+    write if it shows it (at ``wall``'s time), and a run has ended (``_Head.off_at``); with no
+    state, it left off (``_Head.leave``). False, and nothing done, for any other mode."""
     if mode is not None and mode not in UNAVAILABLE_STATES and mode != MODE_OFF:
         return False
     if head.stopped:
@@ -185,7 +249,7 @@ def _off_or_gone(head: _Head, mode: str | None, shown: float | None, grid: Grid)
     elif mode == MODE_OFF:
         last = head.last()
         if last is not None and grid.already_at(shown, last[0]):
-            head.take()
+            head.take(wall())
         head.off_at(shown, grid)
     else:
         head.leave(excused=head.idle)
@@ -195,11 +259,13 @@ def _off_or_gone(head: _Head, mode: str | None, shown: float | None, grid: Grid)
 class ParkedSetpointGuard:
     """Each head's parked writes this run, whether it is stopped, and when each setpoint MXZ
     sent it can no longer land (see the module docstring). ``started``: this run's start on
-    MXZ's clock, before which every value kept from an earlier run was sent."""
+    MXZ's clock, before which every value kept from an earlier run was sent. ``wall``: the time
+    now as an ISO 8601 UTC string, for :meth:`status` alone."""
 
-    def __init__(self, started: float = 0.0) -> None:
+    def __init__(self, started: float = 0.0, *, wall: Callable[[], str] = _utc_now) -> None:
         self._heads: dict[str, _Head] = {}
         self._started = started
+        self._wall = wall
         # The heads that take a parked setpoint (watch), and, per head, when MXZ last sent each
         # setpoint value it may still show.
         self._watched: set[str] = set()
@@ -233,22 +299,25 @@ class ParkedSetpointGuard:
         if head.pending is not None:
             written, _since, _before = head.pending
             if grid.already_at(shown, written):
-                head.take()
+                head.take(self._wall())
             elif head.ignored(clock):
                 return "ignored"
             elif written == desired:
+                if head.record is not None:
+                    head.record = replace(head.record, status="held")
                 return "hold"
             else:
                 return "send"
         if grid.already_at(shown, desired):
             head.settle()
+            head.not_needed(desired)
             return "hold"
         if head.kept is not None:
             _written, before = head.kept
             back = before is not None and grid.already_at(shown, before)
             if back and not head.excused:
                 if head.doubted:
-                    head.stop()
+                    head.stop("dropped")
                     return "dropped"
                 head.doubted = True
         return "send"
@@ -272,13 +341,18 @@ class ParkedSetpointGuard:
         head.kept = None
         head.seen = head.running = head.excused = False
         head.wake_until = clock + WAKE_WINDOW
+        head.record = ParkedStatus("sent", value, self._wall())
 
-    def settled(self, climate_id: str) -> None:
+    def settled(self, climate_id: str, setpoint: float | None = None) -> None:
         """MXZ parked the head off with a setpoint wanted and it needs no write: it shows the
-        target (``_Head.settle``)."""
+        target ``setpoint`` (``_Head.settle``), or takes no bare setpoint (None)."""
         head = self._heads.get(climate_id)
-        if head is not None:
-            head.settle()
+        if head is None and setpoint is None:
+            return
+        head = self._head(climate_id)
+        head.settle()
+        if setpoint is not None:
+            head.not_needed(setpoint)
 
     def watch(self, climate_id: str) -> None:
         """This is a local ESPHome head, the only kind MXZ parks with a setpoint: from now on,
@@ -399,8 +473,8 @@ class ParkedSetpointGuard:
         before = self._before_run.get(climate_id)
         if before is not None:
             before.idle = head.idle
-            _off_or_gone(before, mode, shown, grid)
-        if _off_or_gone(head, mode, shown, grid) or head.stopped:
+            _off_or_gone(before, mode, shown, grid, self._wall)
+        if _off_or_gone(head, mode, shown, grid, self._wall) or head.stopped:
             return False
         window = head.wake_until is not None and clock <= head.wake_until
         head.wake_until = None
@@ -410,7 +484,7 @@ class ParkedSetpointGuard:
         if window:
             reading = head.turned_on(shown, grid)
             if reading == "woke" or (reading == "doubt" and head.doubted):
-                head.stop()
+                head.stop("woke")
                 head.waking = True
                 return True
             if reading == "doubt":
@@ -455,5 +529,12 @@ class ParkedSetpointGuard:
         head = self._head(climate_id)
         if head.stopped:
             return False
-        head.stop()
+        head.stop("refused")
         return True
+
+    def status(self, climate_id: str) -> ParkedStatus | None:
+        """What the guard did with this head's parked writes this run (:class:`ParkedStatus`);
+        None until a park has sent it one, held one back, found it at the target or stopped it.
+        Reads nothing else and changes nothing."""
+        head = self._heads.get(climate_id)
+        return head.record if head is not None else None

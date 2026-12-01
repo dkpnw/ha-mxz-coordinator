@@ -161,10 +161,12 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         A room with a door/window pause adds its state: ``opening_state``,
         ``paused_reason`` ("door/window open" while paused), ``window_override``,
         ``paused_since`` and ``resumes_at`` (while the close delay runs). A
-        room without one adds nothing.
+        room without one adds nothing. A head MXZ parks off with a setpoint adds
+        ``parked_setpoint`` (``HeadDrivers.parked_attributes``); any other adds nothing.
         """
         return {
             **self.coordinator.deliveries.attributes(self._head_id),
+            **self.coordinator.heads.parked_attributes(self._head_id),
             "control_reasons": self.coordinator._control_reasons(self._zone),
             **self.coordinator.start_points(self._zone),
             **self.coordinator.mode_hold_attributes(),
