@@ -718,6 +718,73 @@ def test_a_retargeted_room_reads_its_run_from_the_head_action() -> None:
     assert decision.left_alone == {"a": MODE_HEAT}
 
 
+# A target write forgets the latch of a room in its own run (planner.target_written), and the next
+# compute re-seeds it from the head, as a start's seed does (review 2, finding 3).
+RETARGET = {MODE_HEAT: (69.5, 70.2), MODE_COOL: (70.5, 69.8)}  # (reading, new target): inside drift
+
+
+def _retargeted(mode: str, **changes: Any) -> RoomInput:
+    temp, target = RETARGET[mode]
+    return room(**{
+        "temp": temp, "target": target, "heat_target": target, "cool_target": target, "head": mode,
+        **changes,
+    })
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("action", ["idle", None])
+def test_a_target_write_during_a_run_leaves_alone_a_head_found_idling_in_the_mode(
+    mode: str, action: str | None,
+) -> None:
+    """The head is on in the shared mode and its own action shows no run (or has not been
+    reported), and the room is inside its drift of the new target: it is left alone there, so the
+    head stays in the mode at the new setpoint, as a room without the option is run to it. It is
+    never parked."""
+    shared = replace(SHARED, mode=mode)
+    a = _retargeted(mode, action=action)
+    decision = decide([a], shared, {}, {}, {})
+    assert decision.latch == {"a": ""}
+    assert decision.rooms[0].engage == ENGAGE_SATISFIED
+    assert decision.left_alone == {"a": mode}
+    (part,), _ = apply([a], decision, shared=shared)
+    command = queued(part)
+    running = run_command(a, mode)
+    assert (command.mode, command.low, command.high) == (mode, running.low, running.high)
+    # The control, as on main: without the option the head's mode is the run, run to the target.
+    plain_room = decide([replace(a, leave_alone=False)], shared, {}, {}, {})
+    assert (plain_room.latch, plain_room.rooms[0].engage, plain_room.left_alone) == ({"a": mode}, mode, {})
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("change", ["running", "head_off", "other_mode"])
+def test_a_target_write_leaves_alone_only_a_head_on_in_the_mode_with_no_run(mode: str, change: str) -> None:
+    a = {
+        "running": _retargeted(mode, action="heating" if mode == MODE_HEAT else "cooling"),
+        "head_off": _retargeted(mode, head=MODE_OFF, action="off"),
+        "other_mode": _retargeted(mode, head=OTHER[mode], action="idle"),
+    }[change]
+    decision = decide([a], replace(SHARED, mode=mode), {}, {}, {})
+    assert decision.left_alone == {}
+    if change == "running":
+        # A head that shows its run is seeded as one, which MXZ joins to the new target.
+        assert (decision.latch, decision.rooms[0].engage) == ({"a": mode}, mode)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_votes_only_flip_on_a_target_write_over_a_head_found_idling_starts_the_hold(mode: str) -> None:
+    """The re-seeded head is on in the old mode with no run, as a start's is: a flip only votes
+    asked for parks it in the same compute, so the hold starts and the coast follow-up re-sends
+    the park."""
+    shared = replace(SHARED, mode=mode)
+    rooms = [_retargeted(mode, action="idle"), plain("b", enabled=False, vote=OTHER[mode])]
+    decision = decide(rooms, shared, {}, {}, {})
+    assert (decision.state, decision.by_votes) == (OTHER[mode], True)
+    assert (decision.left_alone, decision.left_alone_reversed, decision.coasted) == ({}, True, True)
+    _, write_back = apply(rooms, decision, shared=shared)
+    assert write_back is not None
+    assert (write_back.changed, write_back.stamp) == (True, True)
+
+
 # -- the row --------------------------------------------------------------------------------
 
 def test_the_row_shows_the_state_only_for_a_room_with_the_option() -> None:
