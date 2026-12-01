@@ -31,7 +31,12 @@ from typing import Any, ClassVar
 
 import pytest
 from homeassistant.components.climate import ClimateEntityFeature, HVACMode
-from homeassistant.const import EVENT_CALL_SERVICE, EVENT_STATE_CHANGED, PRECISION_TENTHS, UnitOfTemperature
+from homeassistant.const import (
+    EVENT_CALL_SERVICE,
+    EVENT_STATE_CHANGED,
+    PRECISION_TENTHS,
+    UnitOfTemperature,
+)
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
@@ -5501,8 +5506,14 @@ async def test_a_write_the_head_shows_after_the_call_returns_reads_shown_on_the_
     await house.later(120)
     head.parked = "ignore"                       # the call returns with no report yet
     await house.target(69.0)
-    assert house.row()["parked_setpoint"]["status"] == "sent"
-    assert _thermostat(house)["parked_setpoint"]["status"] == "sent"
+    # ``House.target`` computes twice, and the second may park again or not, depending on
+    # whether the first delivery has ended. One more compute, with every delivery ended,
+    # parks again and holds the unshown write.
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
+    held = house.row()["parked_setpoint"]
+    assert (held["status"], held["value"], held["shown_at"]) == ("held", 69.0, None)
+    assert _thermostat(house)["parked_setpoint"] == held == _guard_record(house)
     changes = _room_changes(house)
     freezer.tick(0.8)
     head._attr_native_target_temperature = 20.5  # the head's own report: 69 °F on its grid
@@ -5514,6 +5525,7 @@ async def test_a_write_the_head_shows_after_the_call_returns_reads_shown_on_the_
     assert house.row()["parked_setpoint"] == record
     assert _thermostat(house)["parked_setpoint"] == record
     assert changes, "the room thermostat was not re-rendered for the report"
+    assert record["sent_at"] == held["sent_at"]
     assert house.sent()[-1] == ("set_temperature", _bare(69.0))
     # Still so later, with no compute in between.
     await house.later(30)
