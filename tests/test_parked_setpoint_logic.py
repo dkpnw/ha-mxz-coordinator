@@ -234,6 +234,21 @@ def test_a_head_with_no_attributes_gets_nothing() -> None:
     assert parked_setpoint_call(68.0, mode=MODE_OFF, attributes=None, grid=F_GRID) is None
 
 
+def test_the_setpoint_a_parked_head_is_to_show_is_its_target_in_its_band_shown_or_not() -> None:
+    """``parked_setpoint`` is the value the call would carry, also once the head holds it (what
+    the guard's record shows as not needed); None for a head that takes no bare setpoint."""
+    single = {"supported_features": SINGLE, "temperature": 68.0}
+    assert grid_module.parked_setpoint(68.0, mode=MODE_OFF, attributes=single, grid=F_GRID) == 68.0
+    assert grid_module.parked_setpoint(
+        90.0, mode=MODE_OFF, attributes={**single, "temperature": 87.8}, grid=CN105,
+    ) == 87.0
+    for mode, attributes in (
+        (MODE_HEAT, single), (MODE_OFF, {**single, "supported_features": RANGE}),
+        (MODE_OFF, {**single, "temperature": None}), (MODE_OFF, None),
+    ):
+        assert grid_module.parked_setpoint(68.0, mode=mode, attributes=attributes, grid=F_GRID) is None
+
+
 # ---------------------------------------------------------------------------
 # parked_setpoint.ParkedSetpointGuard
 # ---------------------------------------------------------------------------
@@ -1491,3 +1506,188 @@ def test_a_refused_run_keeps_a_parked_write_the_head_showed_while_the_call_was_o
     assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, ECHO_TIMEOUT + 5) == "hold"
     # Still the run's own record otherwise: back at 74.5 is in doubt, as before the call.
     assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT + 6) == "send"
+
+
+# ---------------------------------------------------------------------------
+# What the guard did, as a tester reads it (Discussion #166, Dan's 3.24.0b1 report: "there's no
+# way to tell from the plan sensor whether a parked write happened, was refused, or silently
+# didn't fire"). ``ParkedSetpointGuard.status`` reads the guard's record of a head; it decides
+# nothing. Each expectation is the transition named in the test, worked out by hand.
+# ---------------------------------------------------------------------------
+
+
+class _Wall:
+    """A wall clock the test sets: ISO strings with no relation to the guard's monotonic clock,
+    so a time read from that clock instead can't pass."""
+
+    def __init__(self) -> None:
+        self.now = "2030-01-01T00:00:00+00:00"
+
+    def __call__(self) -> str:
+        return self.now
+
+
+def _watched() -> tuple[ParkedSetpointGuard, _Wall]:
+    wall = _Wall()
+    return ParkedSetpointGuard(wall=wall), wall
+
+
+def _view(guard: ParkedSetpointGuard, head: str = HEAD_A) -> tuple[Any, ...] | None:
+    status = guard.status(head)
+    if status is None:
+        return None
+    return (status.status, status.value, status.sent_at, status.shown_at, status.stopped_reason)
+
+
+SENT_AT = "2030-01-01T08:00:00+00:00"
+SHOWN_AT = "2030-01-01T08:00:02+00:00"
+
+
+def _sent_at(guard: ParkedSetpointGuard, wall: _Wall, value: float = 68.0, at: float = 0.0) -> None:
+    wall.now = SENT_AT
+    assert guard.allow(HEAD_A, value, 74.5, F_GRID, at) == "send"
+    guard.sent(HEAD_A, value, at, 74.5)
+
+
+def test_no_parked_write_decided_shows_nothing() -> None:
+    """Told only what every local head is told (the room's wants, a report, MXZ running it, a
+    watch), or parked on a head that takes no bare setpoint: no record to show."""
+    guard, _wall = _watched()
+    guard.wants(HEAD_A, True)
+    guard.watch(HEAD_A)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 1.0)
+    guard.active(HEAD_A)
+    guard.settled(HEAD_A, None)
+    assert _view(guard) is None
+    assert _view(guard, HEAD_B) is None
+
+
+def test_a_sent_write_reads_sent_then_shown_when_the_head_shows_it_off() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    assert _view(guard) == ("sent", 68.0, SENT_AT, None, None)
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0)
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+    # The next park finds the head at the target: still the write it showed, not "not needed".
+    wall.now = "2030-01-01T09:00:00+00:00"
+    guard.settled(HEAD_A, 68.0)
+    assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, 300.0) == "hold"
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+
+
+def test_a_write_whose_report_was_missed_reads_shown_when_the_next_park_sees_it() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    wall.now = SHOWN_AT
+    assert guard.allow(HEAD_A, 67.0, 68.0, F_GRID, 30.0) == "send"
+    # Shown, then the next value went out: the record follows the newest write.
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+    later = "2030-01-01T08:00:30+00:00"
+    wall.now = later
+    guard.sent(HEAD_A, 67.0, 30.0, 68.0)
+    assert _view(guard) == ("sent", 67.0, later, None, None)
+
+
+def test_a_park_while_the_write_is_unshown_reads_held() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    wall.now = "2030-01-01T08:00:20+00:00"
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 20.0) == "hold"
+    assert _view(guard) == ("held", 68.0, SENT_AT, None, None)
+    # Shown after all: shown, at the time it showed.
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 25.0)
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+
+
+def test_a_head_already_at_the_target_reads_not_needed() -> None:
+    guard, _wall = _watched()
+    guard.settled(HEAD_A, 68.0)
+    assert _view(guard) == ("not_needed", 68.0, None, None, None)
+    # The guard's own at-target branch reads the same.
+    other, _ = _watched()
+    assert other.allow(HEAD_A, 68.0, 68.0, F_GRID, 0.0) == "hold"
+    assert _view(other) == ("not_needed", 68.0, None, None, None)
+
+
+def test_a_new_target_the_head_already_shows_after_a_shown_write_reads_not_needed() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0)
+    guard.settled(HEAD_A, 66.0)
+    assert _view(guard) == ("not_needed", 66.0, None, None, None)
+
+
+def test_an_unshown_write_mxz_ran_past_reads_not_needed_once_the_head_shows_the_target() -> None:
+    """MXZ ran the head before it showed the parked write; parked again at the target, nothing
+    was sent for it, so the record does not claim a write still waits."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.active(HEAD_A)
+    guard.settled(HEAD_A, 68.0)
+    assert _view(guard) == ("not_needed", 68.0, None, None, None)
+
+
+def test_a_refused_write_reads_stopped_refused() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    assert guard.stop(HEAD_A) is True
+    assert _view(guard) == ("stopped", 68.0, SENT_AT, None, "refused")
+
+
+def test_a_write_never_shown_reads_stopped_ignored_from_the_park_or_the_wakeup() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, ECHO_TIMEOUT) == "ignored"
+    assert _view(guard) == ("stopped", 68.0, SENT_AT, None, "ignored")
+    woken, wall = _watched()
+    _sent_at(woken, wall)
+    assert woken.expire(HEAD_A, ECHO_TIMEOUT) is True
+    assert _view(woken) == ("stopped", 68.0, SENT_AT, None, "ignored")
+
+
+def test_a_head_that_wakes_from_a_write_reads_stopped_woke() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    assert guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 3.0) is True
+    assert _view(guard) == ("stopped", 68.0, SENT_AT, None, "woke")
+
+
+def test_a_head_back_at_its_old_setpoint_a_second_time_reads_stopped_dropped() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 1.0)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 5.0)
+    second = "2030-01-01T08:01:05+00:00"
+    wall.now = second
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 65.0) == "send"
+    guard.sent(HEAD_A, 68.0, 65.0, 74.5)
+    third = "2030-01-01T08:01:06+00:00"
+    wall.now = third
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 66.0)
+    assert _view(guard) == ("shown", 68.0, second, third, None)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 70.0)
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 130.0) == "dropped"
+    assert _view(guard) == ("stopped", 68.0, second, third, "dropped")
+
+
+def test_a_stopped_head_stays_stopped_whatever_comes_next() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.stop(HEAD_A)
+    guard.settled(HEAD_A, 66.0)
+    assert guard.allow(HEAD_A, 66.0, 74.5, F_GRID, 500.0) == "hold"
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 501.0)
+    guard.active(HEAD_A)
+    assert _view(guard) == ("stopped", 68.0, SENT_AT, None, "refused")
+
+
+def test_each_heads_record_is_its_own() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.stop(HEAD_A)
+    guard.settled(HEAD_B, 70.0)
+    assert _view(guard, HEAD_A)[0] == "stopped"
+    assert _view(guard, HEAD_B) == ("not_needed", 70.0, None, None, None)
