@@ -23,6 +23,8 @@
 (* door/window and the fan under study: FanHold's rung, latch and echo     *)
 (* memory (FanEcho) and the door/window records (OpeningPause) are         *)
 (* per head and never read another head's.                                 *)
+(* WithLeave (ci-leave) gives every room Leave the head on at target; see  *)
+(* `alone` and Decide.                                                     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences
 
@@ -94,6 +96,19 @@ NoSp == 0
 \* ci-adopt-restart stay the machine they were.
 WithGiveUp == FALSE
 On == TRUE
+\* Leave the head on at target, for every room (planner.decide, planner.may_leave,
+\* planner.left_alone). A room whose own run in the shared mode ends with its head showing that
+\* mode, or whose head a resumed start finds on in that mode with the room satisfied, is left
+\* alone in it: its head stays in the mode, idling at its own thermostat, and the room asks
+\* nothing of arbitration. A pause, a flip, a call or a run takes it out and parks the head; after
+\* a park it waits for its next run to end. A person's fan_only at the head takes it out too
+\* (planner.keeps_fan_only keeps that pick, which the idle action here, fan_only, already is).
+\* The state is in memory only: a start forgets it, and the start's seed reads a left-on head's
+\* run from its own action, running or idling (_seed_latch). Off here; ci-leave turns it on (its
+\* CONSTANTS say WithLeave <- On), so every other config stays the machine it was. Hands-off
+\* votes, and so the stamp of a votes-only flip that reverses a left-alone head
+\* (ReversalStamped), are verification/modehold/MXZModeHold.tla's.
+WithLeave == FALSE
 WriteKinds == {"mxz", "start", "echo", "seen", "forgot"}
 
 VARIABLES
@@ -173,7 +188,12 @@ VARIABLES
     refusedKept,        \* a refused call left a copy in the memory (main's store rule broken)
     onlyRefused,        \* values the memory holds only for refused calls, not shown since
     refusedStolen,      \* a press of such a value was read as MXZ's own
-    pressedRefused      \* a person pressed such a value
+    pressedRefused,     \* a person pressed such a value
+    \* WithLeave: Leave the head on at target, in memory only (`left` is the apply's heads).
+    alone,              \* each room: the mode it is left alone in, or None (Decision.left_alone)
+    resumed,            \* each room: a start's seed is read at the next Decide
+    parked,             \* ghost: each room's head was parked by MXZ and no person turned it on since
+    aloneWoke           \* ghost: a Decide left alone a room whose head MXZ had parked
 
 splitVars == <<phase, want, left, refused, fresh, picked, trailing, cutShort>>
 refusedVars == <<refusedKept, onlyRefused, refusedStolen>>
@@ -182,6 +202,7 @@ lateVars == <<spDue, stolen, spBlank, shownLost, refusedVars>>
 \* each step but that press sets them back to FALSE (Next), so they split no state but the one
 \* right after the press.
 pulses == <<pressedUnqueued, pressedRefused>>
+leaveVars == <<alone, resumed, parked, aloneWoke>>
 adoptVars == <<target, spShown, spQueue, spMem, holding, quiet, shownKind, adopted, writeInHold,
                pressedQueued, lateVars>>
 fanVars == <<fanShown, fanSent, fanCmd, fanPrev, fanOlder, fanIdx, fanLatched, fanRestore, saved>>
@@ -190,7 +211,7 @@ ghosts == <<lastChange, decided, pick, pickKind, pickSeen, gesture, flipInDwell,
             fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, twoBehind, falseHoldTwoBehind, restoreBroken,
             pauseBroken, overrideBroken>>
 vars == <<real, boot, pos, latch, head, mode, stamp, storedMode, storedStamp, restoredOn,
-          fanVars, winVars, ghosts, splitVars, adoptVars, pulses>>
+          fanVars, winVars, ghosts, splitVars, adoptVars, pulses, leaveVars>>
 
 \* logic.room_call: a demand past the threshold, band = max(threshold, drift).
 Demand(p) == IF p = 3 THEN "cool" ELSE IF p = -3 THEN "heat" ELSE None
@@ -464,6 +485,8 @@ TypeOK ==
     /\ pressedUnqueued \in BOOLEAN /\ spBlank \subseteq Setpoints /\ shownLost \in BOOLEAN
     /\ refusedKept \in BOOLEAN /\ onlyRefused \subseteq Setpoints /\ refusedStolen \in BOOLEAN
     /\ pressedRefused \in BOOLEAN
+    /\ alone \in [RoomIds -> {None} \cup Modes] /\ resumed \in [RoomIds -> BOOLEAN]
+    /\ parked \in [RoomIds -> BOOLEAN] /\ aloneWoke \in BOOLEAN
 
 Init ==
     /\ real = 0 /\ boot = 0
@@ -492,6 +515,8 @@ Init ==
     /\ pressedQueued = FALSE
     /\ spDue = {} /\ stolen = FALSE /\ pressedUnqueued = FALSE /\ spBlank = {} /\ shownLost = FALSE
     /\ refusedKept = FALSE /\ onlyRefused = {} /\ refusedStolen = FALSE /\ pressedRefused = FALSE
+    /\ alone = [r \in RoomIds |-> None] /\ resumed = [r \in RoomIds |-> FALSE]
+    /\ parked = [r \in RoomIds |-> TRUE] /\ aloneWoke = FALSE   \* every head starts off
 
 (***************************************************************************)
 (* Decide: MXZCoordinator._compute then _apply.                            *)
@@ -517,11 +542,23 @@ Decide ==
         raw == [r \in RoomIds |-> Engage(latch[r], pos[r])]
         nl == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN "" ELSE raw[r]]
         dem == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN None ELSE Demand(pos[r])]
+        \* planner.may_leave and planner.left_alone (WithLeave): a room with no call and no run,
+        \* not paused, its head not in fan_only, stays in the mode it is left alone in, or enters
+        \* the shared mode as its own run in it ends (its latch held that mode) or a start's seed
+        \* is read (resumed), its head showing the mode. It is kept only if decided so (newAl).
+        candAl == [r \in RoomIds |->
+                     IF WithLeave /\ ~(r = 1 /\ isPaused) /\ nl[r] = "" /\ dem[r] = None
+                        /\ head[r] # "fan_only"
+                     THEN IF alone[r] \in Modes THEN alone[r]
+                          ELSE IF head[r] = mode /\ (latch[r] = mode \/ resumed[r]) THEN mode
+                          ELSE None
+                     ELSE None]
         allowed == stamp = NoTime \/ real - stamp >= H
         running == \E r \in RoomIds : nl[r] = mode
         cmd == SelectSeq([k \in 1..Rooms |-> dem[k]], LAMBDA d : d # None)
         state == SharedMode(cmd, mode, allowed, running)
         changed == state # mode
+        newAl == [r \in RoomIds |-> IF candAl[r] = state THEN state ELSE None]
         act1 == IF isPaused THEN "off" ELSE IF nl[1] = state THEN state ELSE "fan_only"
         fan == IF ~WithFan THEN [f |-> Memory, token |-> None]
                ELSE IF isPaused
@@ -545,9 +582,12 @@ Decide ==
         startHoldBehind == rolled.latched /\ ~fanLatched /\ ~gesture /\ fanRestore = "free"
                            /\ fanCmd # None /\ twoBehind /\ InCeiling(fanShown)
         \* logic.head_action for each head.
-        acts == [r \in RoomIds |->
+        runs == [r \in RoomIds |->
                   IF r = 1 /\ isPaused THEN "off"
                   ELSE IF nl[r] = state THEN state ELSE "fan_only"]
+        \* A left-alone head is sent the shared mode (its fan, act1, is handed back as for a park:
+        \* planner.fan_act). A paused room is never left alone.
+        acts == [r \in RoomIds |-> IF newAl[r] = state THEN state ELSE runs[r]]
     IN
     /\ phase = "idle"
     /\ latch' = nl
@@ -584,6 +624,11 @@ Decide ==
                                        \/ (changed /\ Rooms = 1 /\ state # Resting))))
     /\ overrideBroken' = (overrideBroken \/ (winOverride # None /\ winRead # "closed"
                                              /\ (override0 = None \/ isPaused \/ acts[1] = "off")))
+    /\ alone' = newAl
+    /\ resumed' = [r \in RoomIds |-> FALSE]
+    \* The head MXZ commands: parked unless it runs or is left alone.
+    /\ parked' = IF WithLeave THEN [r \in RoomIds |-> acts[r] \notin Modes] ELSE parked
+    /\ aloneWoke' = (aloneWoke \/ \E r \in RoomIds : newAl[r] # None /\ alone[r] = None /\ parked[r])
     /\ UNCHANGED <<real, boot, pos, restoredOn, saved, winRead, winChanged, restoreBroken, gesture>>
     /\ UNCHANGED <<trailing, cutShort, adoptVars>>
 
@@ -610,6 +655,7 @@ Deliver == WithSplit /\ \E r \in left :
     /\ UNCHANGED <<lastChange, pick, pickKind, pickSeen, gesture, flipInDwell, flipLate, fanOverwritten,
                    exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, restoreBroken, pauseBroken, overrideBroken>>
     /\ UNCHANGED <<want, refused, fresh, picked, cutShort, adoptVars>>
+    /\ UNCHANGED leaveVars
 
 Refuse == WithSplit /\ \E r \in left :
     /\ phase = "applying"
@@ -619,13 +665,14 @@ Refuse == WithSplit /\ \E r \in left :
     /\ UNCHANGED <<lastChange, pick, pickKind, pickSeen, gesture, flipInDwell, flipLate, fanOverwritten,
                    exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, restoreBroken, pauseBroken, overrideBroken>>
     /\ UNCHANGED <<want, fresh, picked, trailing, cutShort, adoptVars>>
+    /\ UNCHANGED leaveVars
 
 \* The room's reading changes (a sensor reports).
 Reading == \E r \in RoomIds, p \in Readings :
     /\ p # pos[r] /\ pos' = [pos EXCEPT ![r] = p]
     /\ decided' = FALSE
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
-    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars, leaveVars>>
     /\ UNCHANGED <<real, boot, latch, head, mode, stamp, storedMode, storedStamp, restoredOn, fanVars, winVars>>
     /\ UNCHANGED <<lastChange, pick, pickKind, pickSeen, gesture, flipInDwell, flipLate,
                    fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, restoreBroken, pauseBroken, overrideBroken>>
@@ -633,7 +680,7 @@ Reading == \E r \in RoomIds, p \in Readings :
 Tick ==
     /\ real < MaxReal /\ real' = real + 1
     /\ decided' = FALSE
-    /\ UNCHANGED <<splitVars, adoptVars>>
+    /\ UNCHANGED <<splitVars, adoptVars, leaveVars>>
     /\ UNCHANGED <<boot, pos, latch, head, mode, stamp, storedMode, storedStamp, restoredOn, fanVars, winVars>>
     /\ UNCHANGED <<lastChange, pick, pickKind, pickSeen, gesture, flipInDwell, flipLate,
                    fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, restoreBroken, pauseBroken, overrideBroken>>
@@ -648,6 +695,8 @@ Select == WithSelect /\ \E m \in Modes :
     /\ picked' = (picked \/ phase = "applying")
     /\ UNCHANGED <<phase, want, left, refused, trailing, cutShort, adoptVars>>
     /\ UNCHANGED <<real, boot, pos, latch, head, restoredOn, fanVars, winVars>>
+    \* The next Decide takes any room left alone in the old mode out of it.
+    /\ UNCHANGED leaveVars
     /\ UNCHANGED <<pick, pickKind, pickSeen, gesture, flipInDwell, flipLate,
                    fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, restoreBroken, pauseBroken, overrideBroken>>
 
@@ -656,7 +705,7 @@ Select == WithSelect /\ \E m \in Modes :
 \* not a step: fan_latch.observe_fan's docstring accepts that.
 PersonFan == WithFan /\ \E t \in Tokens :
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
-    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars, leaveVars>>
     /\ t # fanShown
     /\ fanShown' = t /\ fanSent' = None
     /\ pick' = IF t = "auto" THEN None ELSE t
@@ -679,7 +728,7 @@ PersonFan == WithFan /\ \E t \in Tokens :
 \* A lagging head reports the last fan MXZ sent it.
 HeadReports ==
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
-    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars, leaveVars>>
     /\ WithLag
     /\ fanSent # None
     /\ fanShown' = fanSent /\ fanSent' = None
@@ -696,7 +745,7 @@ HeadReports ==
 \* FanHold.async_set_auto(on=True): hand back and adopt the showing speed.
 FanAutoOnGesture ==
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
-    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars, leaveVars>>
     /\ WithFan
     /\ fanRestore' = None
     /\ LET a == Adopt(Memory, fanShown, NoIdx)
@@ -715,7 +764,7 @@ FanAutoOnGesture ==
 \* (it only drops a pending restore, as its code does).
 FanAutoOffGesture ==
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
-    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars, leaveVars>>
     /\ WithFan
     /\ fanShown # "auto"
     /\ fanRestore' = None
@@ -733,7 +782,7 @@ FanAutoOffGesture ==
 \* restore data's 15-minute dump did, so a crash in between is checked too.
 Dump ==
     /\ WithCrash
-    /\ UNCHANGED <<splitVars, adoptVars>>
+    /\ UNCHANGED <<splitVars, adoptVars, leaveVars>>
     /\ saved' = Dumped
     /\ saved # Dumped
     /\ decided' = FALSE
@@ -746,7 +795,7 @@ Dump ==
 \* is a later Decide).
 WindowReads == WithWindow /\ \E x \in {"open", "closed", None} :
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
-    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+    /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars, leaveVars>>
     /\ x # winRead /\ winRead' = x /\ winChanged' = real
     /\ decided' = FALSE
     /\ UNCHANGED <<real, boot, pos, latch, head, mode, stamp, storedMode, storedStamp, restoredOn, fanVars,
@@ -759,6 +808,9 @@ WindowReads == WithWindow /\ \E x \in {"open", "closed", None} :
 PersonMode == WithWindow /\ \E m \in {"off", "fan_only"} \cup Modes :
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
     /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+    \* WithLeave: a head a person turns on is not one MXZ parked. The next Decide reads the rest.
+    /\ parked' = IF WithLeave /\ m \in Modes THEN [parked EXCEPT ![1] = FALSE] ELSE parked
+    /\ UNCHANGED <<alone, resumed, aloneWoke>>
     /\ m # head[1]
     /\ head' = [head EXCEPT ![1] = m]
     /\ IF m # "off" /\ winState \in PausedStates
@@ -776,7 +828,7 @@ OverrideSwitch == WithWindow /\ \E on \in BOOLEAN :
     IN /\ new # winOverride
        /\ ~(on /\ winOverride # None)
        /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
-       /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
+       /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars, leaveVars>>
        /\ winOverride' = new /\ storedOverride' = new
        /\ decided' = FALSE
        /\ UNCHANGED <<real, boot, pos, latch, head, mode, stamp, storedMode, storedStamp, restoredOn, fanVars,
@@ -802,7 +854,12 @@ Start(process, crash, outage) ==
         newMode == IF storedMode = None THEN "cool" ELSE storedMode
     IN
     /\ boot' = real
-    /\ latch' = [r \in RoomIds |-> IF head[r] \in Modes THEN head[r] ELSE ""]
+    \* WithLeave: a left-on head's run is read from its own action, running or idling.
+    /\ \E idle \in IF WithLeave THEN [RoomIds -> BOOLEAN] ELSE {[r \in RoomIds |-> FALSE]} :
+         latch' = [r \in RoomIds |-> IF head[r] \in Modes /\ ~idle[r] THEN head[r] ELSE ""]
+    \* Left alone is in memory only: forgotten, and each room's seed is read at the next Decide.
+    /\ alone' = [r \in RoomIds |-> None] /\ resumed' = [r \in RoomIds |-> WithLeave]
+    /\ UNCHANGED <<parked, aloneWoke>>
     /\ mode' = newMode
     /\ stamp' = storedStamp
     /\ restoredOn' = TRUE
@@ -878,7 +935,7 @@ Crash == WithCrash /\ \E t \in (IF WithFan THEN Tokens ELSE {fanShown}) : Start(
 (* ("echo"), or HeadWriteMemory.seen in an adoption or a write ("seen").  *)
 (***************************************************************************)
 others == <<real, boot, pos, latch, head, mode, stamp, storedMode, storedStamp, restoredOn,
-            fanVars, winVars, ghosts, splitVars>>
+            fanVars, winVars, ghosts, splitVars, leaveVars>>
 
 \* The adopted kinds a rule still reads: "echo" and "seen" only until pressedQueued.
 Kept(kinds, pressed) == IF pressed THEN kinds \ {"echo", "seen"} ELSE kinds
@@ -1165,6 +1222,17 @@ ForgottenWriteNeverAdopted == "forgot" \notin adopted
 \* entry, never forgotten). Inside the echo wait the press still reads as MXZ's (SM-10 (b)).
 GivenUpPressIsAPerson == ~stolen
 
+\* Leave the head on at target (WithLeave). After a Decide a room is left alone only in the
+\* shared mode: a flip, or a person's pick of the mode, takes it out at the next Decide.
+AloneInSharedMode == decided => \A r \in RoomIds : alone[r] \in {None, mode}
+
+\* After a Decide a left-alone room has no call and no run: it asks nothing of arbitration.
+AloneHasNoCall == decided => \A r \in RoomIds : alone[r] # None => latch[r] = "" /\ Demand(pos[r]) = None
+
+\* After MXZ parks a head, its room is left alone again only once its next run ends, or a start
+\* finds the head on in the shared mode: MXZ never turns a parked head on to idle it.
+NoWakeToIdle == ~aloneWoke
+
 (***************************************************************************)
 (* Reachability. Each of these is expected to BREAK, in the config named   *)
 (* for it: a path to the thing exists, so the rule above it isn't vacuous. *)
@@ -1188,4 +1256,5 @@ NeverPressesUnqueued == ~pressedUnqueued
 NeverPressesARefusedValue == ~pressedRefused
 NeverWritesWithNoSetpointShown == spBlank = {}
 NeverKeepsAShownValueApart == ~(Len(spMem) > 1 /\ spMem[1].v = spMem[2].v)
+NeverLeftAlone == \A r \in RoomIds : alone[r] = None
 =============================================================================

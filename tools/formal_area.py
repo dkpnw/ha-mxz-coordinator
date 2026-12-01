@@ -65,7 +65,10 @@ AREAS: dict[str, Area] = {
     "apply": Area(
         "verify-mxz-mode-record",
         ("ci-apply",),
-        ("tests/test_head_fault.py",),
+        # The write-back's stamp for a flip that takes a left-alone head out of its mode, and
+        # the rest of Leave the head on at target's plan (its model is MXZModeHold.tla's,
+        # run by verification/run).
+        ("tests/test_head_fault.py", "tests/test_leave_alone_plan.py"),
         ("C42", "C43"),
     ),
 }
