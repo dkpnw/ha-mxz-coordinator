@@ -1691,3 +1691,39 @@ def test_each_heads_record_is_its_own() -> None:
     guard.settled(HEAD_B, 70.0)
     assert _view(guard, HEAD_A)[0] == "stopped"
     assert _view(guard, HEAD_B) == ("not_needed", 70.0, None, None, None)
+
+
+def test_a_write_shown_after_the_head_left_off_reads_shown_and_stays_the_write_mxz_sent() -> None:
+    """The head goes unavailable before it shows the write, so the guard stops waiting for it,
+    then comes back off showing it: the write was shown, and a later park at the target keeps
+    the write MXZ sent rather than reading ``not_needed`` with its time erased (independent
+    review, round 1)."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.observe(HEAD_A, "unavailable", None, F_GRID, 1.0)
+    assert _view(guard) == ("sent", 68.0, SENT_AT, None, None)
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0)
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+    # Off again and again at it: shown once, at the first time.
+    wall.now = "2030-01-01T08:00:09+00:00"
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 9.0)
+    assert guard.allow(HEAD_A, 68.0, 68.0, F_GRID, 300.0) == "hold"
+    guard.settled(HEAD_A, 68.0)
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+
+
+def test_a_write_the_head_left_off_before_showing_stays_sent_while_it_shows_another_setpoint() -> None:
+    """Back off at any other setpoint, the write was not shown: the record says only that it
+    was sent, and the next park's write replaces it."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.observe(HEAD_A, "unavailable", None, F_GRID, 1.0)
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 2.0)
+    assert _view(guard) == ("sent", 68.0, SENT_AT, None, None)
+    later = "2030-01-01T08:01:00+00:00"
+    wall.now = later
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "send"
+    guard.sent(HEAD_A, 68.0, 60.0, 74.5)
+    assert _view(guard) == ("sent", 68.0, later, None, None)
