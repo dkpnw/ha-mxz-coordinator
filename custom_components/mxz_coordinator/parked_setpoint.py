@@ -96,13 +96,17 @@ STOPPED_BECAUSE: dict[StopReason, str] = {
 class ParkedStatus:
     """What the guard did with one head's parked writes this run.
 
-    ``status``: ``"sent"`` while the last write waits to be shown; ``"shown"`` once the head
-    showed it while off; ``"held"`` when a park found that write still unshown and sent it no
-    second time; ``"not_needed"`` when a park found the head already at the target and sent
-    nothing for it; ``"stopped"`` once the head gets no more parked writes this run, for
-    ``stopped_reason`` (:data:`STOPPED_BECAUSE`). ``value``: the setpoint the last write sent,
-    or the target the head already showed. ``sent_at`` and ``shown_at``: when that write went
-    out and when the head showed it (None when it did not happen), as ISO 8601 UTC strings.
+    ``status``: ``"sent"`` once the last write went out and until the head shows it while off
+    (the guard waits for that only while the head stays off and MXZ does not run it, so a head
+    that leaves off first is never stopped as ``ignored`` and reads ``"sent"`` until it shows
+    the write off or the next park); ``"shown"`` once the head showed it while off; ``"held"``
+    when a park found that write still unshown and sent it no second time; ``"not_needed"``
+    when a park found the head already at the target and sent nothing for it; ``"stopped"``
+    once the head gets no more parked writes this run, for ``stopped_reason``
+    (:data:`STOPPED_BECAUSE`). ``value``: the setpoint the last write sent, or the target the
+    head already showed. ``sent_at``: when MXZ made that write's call, also for a call the head
+    refused, which never went out. ``shown_at``: when the head showed it. Each is None when it
+    did not happen, and an ISO 8601 UTC string otherwise.
     """
 
     status: Status
@@ -153,15 +157,25 @@ class _Head:
         return self.kept
 
     def take(self, at: str) -> None:
-        """The head shows the last write, off, for the first time, at wall time ``at``: it is no
-        longer waited for."""
+        """The head shows the last write, off, at wall time ``at``: it is no longer waited for,
+        the first time (and not again after the head left off before showing it: ``leave``).
+        Either way the record reads it shown, once (:meth:`shown`)."""
+        last = self.last()
         if self.pending is not None:
             written, _since, before = self.pending
             self.pending = None
             self.kept = (written, before)
             self.seen = True
-            if self.record is not None:
-                self.record = replace(self.record, status="shown", shown_at=at)
+        if last is not None:
+            self.shown(last[0], at)
+
+    def shown(self, written: float, at: str) -> None:
+        """The record alone: a write of ``written`` it still reads unshown (``sent``,
+        ``held``) was shown at ``at``. Also after the guard stopped waiting for it, so a write
+        the head showed is never left reading ``sent``."""
+        record = self.record
+        if record is not None and record.value == written and record.status in ("sent", "held"):
+            self.record = replace(record, status="shown", shown_at=at)
 
     def leave(self, *, excused: bool) -> None:
         """The head left off, not run by MXZ: the last write is no longer waited for, and the

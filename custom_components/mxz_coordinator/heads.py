@@ -69,7 +69,7 @@ from .grid import (
 from .head_writes import HEAD_WRITE_MODE
 from .host import ControllerHost, Effect
 from .logic import as_float, bounded
-from .parked_setpoint import ParkedSetpointGuard
+from .parked_setpoint import ParkedSetpointGuard, ParkedStatus
 from .planner import DeliverySteps, conditioning, delivery_steps, fan_act
 from .timing import Arm, CancelAll, CloudWaits, cloud_arm
 from .units import clamp, offset_in_unit, snap_to_step
@@ -319,10 +319,25 @@ def _arm(
         )
 
 
+def _publish_if_changed(
+    host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str, was: ParkedStatus | None,
+) -> None:
+    """Publish the room surfaces when the guard's record of this head is no longer ``was``.
+
+    For a step outside a delivery (a head's report, the guard's wakeup): a delivery's own
+    steps are published when it ends (``DeliveryQueue._finish``). A report or wakeup that
+    leaves the record as it was publishes nothing, so it adds no room state event."""
+    if parked.status(climate_id) != was:
+        host.publish_delivery()
+
+
 def _on_parked_due(host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str) -> None:
-    """The guard's wakeup, armed only for a watched head: look at it, and arm the next."""
+    """The guard's wakeup, armed only for a watched head: look at it, arm the next, and
+    publish a stop it made (``_publish_if_changed``)."""
+    was = parked.status(climate_id)
     _look(host, parked, climate_id, esphome=True, state=host.hass.states.get(climate_id))
     _arm(host, parked, climate_id)
+    _publish_if_changed(host, parked, climate_id, was)
 
 
 def _wants_setpoint(act: str, parked_target: float | None) -> bool:
@@ -875,8 +890,10 @@ class HeadDrivers:
         ``idle``: the room's switches as they read now want no setpoint of the head
         (``planner.wants_no_setpoint``, ``ParkedSetpointGuard.observe``). Then MXZ looks at the
         head (``_look``), before the report is read: as ``before``, the state the report
-        replaces.
+        replaces. A report that changes the head's record (``parked_attributes``) publishes
+        the room surfaces (``_publish_if_changed``).
         """
+        was = self._parked.status(climate_id)
         mode = state.state if state is not None else None
         shown = as_float(state.attributes.get("temperature")) if state is not None else None
         woke = self._parked.observe(
@@ -892,6 +909,7 @@ class HeadDrivers:
             self._host, self._parked, climate_id, esphome=self._esphome(climate_id), state=before,
         )
         _arm(self._host, self._parked, climate_id)
+        _publish_if_changed(self._host, self._parked, climate_id, was)
         return self._parked.waking(climate_id)
 
     def waking(self, climate_id: str) -> bool:
