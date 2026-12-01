@@ -5614,10 +5614,10 @@ async def test_a_head_that_ignores_a_write_reads_stopped_for_that_write_after_th
     await house.later(20)
     await house.target(74.0, temp=76.0)
     assert house.parked_writes() == [_bare(TARGET)]
+    # The room reading 76 computes first, with the target still 70: that park may hold the 70.
     waiting = _surfaces_read_the_guard(house)
-    assert (waiting["status"], waiting["value"], waiting["sent_at"]) == (
-        sent["status"], TARGET, sent["sent_at"],
-    )
+    assert waiting["status"] in ("sent", "held")
+    assert (waiting["value"], waiting["sent_at"], waiting["shown_at"]) == (TARGET, sent["sent_at"], None)
     await house.later(ECHO_TIMEOUT)
     record = _surfaces_read_the_guard(house)
     assert (record["status"], record["stopped_reason"]) == ("stopped", "ignored")
