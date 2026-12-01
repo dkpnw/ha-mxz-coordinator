@@ -20,6 +20,8 @@ import pytest
 from custom_components.mxz_coordinator.const import (
     DEMAND_NEUTRAL,
     ENGAGE_SATISFIED,
+    IDLE_ACTION_FAN_ONLY,
+    IDLE_ACTION_OFF,
     IDLE_ACTION_OFF_AFTER_DRY,
     MODE_COOL,
     MODE_DRY,
@@ -100,6 +102,7 @@ def _row(source: RoomInput, decision: Decision, index: int, dry: dict[str, Any])
         floor_want=source.floor, dry=dry, opening={}, fan_hold=False, control_reasons=[],
         floor={}, delivery={}, head={}, leave_alone=source.leave_alone,
         left_alone=decision.left_alone.get(source.slug),
+        kept_fan_only=source.slug in decision.kept_fan_only,
     )
 
 
@@ -646,6 +649,105 @@ def test_an_off_press_at_a_left_alone_head_disables_the_room() -> None:
     assert _off_press(lambda: _planned(None)) is None
 
 
+# -- a person's fan_only at a left-alone head (owner decision, Nov 30 7:00 PM) -----------------
+# It is kept as a manual pick until the room next needs conditioning: never put back in the
+# shared mode, and never parked off. The room is not left alone while it is kept, and its next
+# run's end leaves it alone again (review 2, finding 2).
+
+IDLE_ACTIONS = [IDLE_ACTION_OFF_AFTER_DRY, IDLE_ACTION_OFF, IDLE_ACTION_FAN_ONLY]
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("idle_action", IDLE_ACTIONS)
+def test_a_fan_only_press_at_a_left_alone_head_takes_it_out_and_keeps_fan_only(
+    mode: str, idle_action: str,
+) -> None:
+    shared = replace(SHARED, mode=mode)
+    a = room(head=MODE_FAN_ONLY)
+    decision = left_alone_in(mode, a)
+    assert decision.left_alone == {}
+    assert decision.kept_fan_only == {"a"}
+    (part,), _ = apply(
+        [a], decision, shared=shared, idle_action=idle_action,
+        heads=[apply_head(a, last_run=(mode, CLOCK - 60.0))],
+    )
+    assert queued(part).mode == MODE_FAN_ONLY
+    # No park is read: no coil-dry wakeup that would turn it off later, no new last run.
+    assert not [step for step in part.steps if isinstance(step, (LastRun, Arm))]
+
+
+def test_the_planned_act_of_a_kept_fan_only_is_fan_only() -> None:
+    assert _planned(None, kept_fan_only=True, idle=_never) == MODE_FAN_ONLY
+    # Disabled, eco and a pause still want the head off, as for any room.
+    assert _planned(None, kept_fan_only=True, idle=_never, enabled=False) == MODE_OFF
+    assert _planned(None, kept_fan_only=True, idle=_never, eco=True) == MODE_OFF
+    assert _planned(None, kept_fan_only=True, idle=_never, paused=True) == MODE_OFF
+
+
+def test_the_fan_only_is_kept_until_the_room_next_runs_and_that_run_end_leaves_it_alone() -> None:
+    a = room(head=MODE_FAN_ONLY)
+    first = left_alone_in(MODE_HEAT, a)
+    again = decide([a], SHARED, first.latch, {}, first.left_alone, kept_fan_only=first.kept_fan_only)
+    assert (again.left_alone, again.kept_fan_only) == ({}, {"a"})
+    assert again.coasted is False
+    # Dropping the room from left alone is not enough: the idle park would send off.
+    for idle_action in IDLE_ACTIONS:
+        (part,), _ = apply([a], again, idle_action=idle_action, heads=[apply_head(a, last_run=None)])
+        assert queued(part).mode == MODE_FAN_ONLY
+    # Its next run takes the head into the mode, and that run's end leaves it alone again.
+    calls = replace(a, temp=68.5)
+    run = decide([calls], SHARED, again.latch, {}, again.left_alone, kept_fan_only=again.kept_fan_only)
+    assert run.rooms[0].engage == MODE_HEAT
+    assert (run.left_alone, run.kept_fan_only) == ({}, frozenset())
+    (part,), _ = apply([calls], run)
+    assert queued(part).mode == MODE_HEAT
+    ended = decide(
+        [room(head=MODE_HEAT)], SHARED, run.latch, {}, run.left_alone, kept_fan_only=run.kept_fan_only,
+    )
+    assert (ended.left_alone, ended.kept_fan_only) == ({"a": MODE_HEAT}, frozenset())
+
+
+@pytest.mark.parametrize("idle_action", IDLE_ACTIONS)
+def test_a_fan_only_head_the_plan_did_not_leave_alone_parks_as_before(idle_action: str) -> None:
+    """MXZ's own fan_only on a parked head (the coil-dry run, or the idle action) is no person's
+    pick: the park goes on as before."""
+    a = room(head=MODE_FAN_ONLY)
+    decision = decide([a], SHARED, {"a": ""}, {}, {})
+    assert (decision.left_alone, decision.kept_fan_only) == ({}, frozenset())
+    (part,), _ = apply(
+        [a], decision, idle_action=idle_action,
+        heads=[apply_head(a, last_run=(MODE_COOL, CLOCK - 10 * COIL_DRY))],
+    )
+    assert queued(part).mode == (MODE_FAN_ONLY if idle_action == IDLE_ACTION_FAN_ONLY else MODE_OFF)
+
+
+@pytest.mark.parametrize("shown", [MODE_OFF, MODE_COOL])
+def test_the_kept_fan_only_ends_when_the_head_shows_something_else(shown: str) -> None:
+    a = room(head=shown)
+    decision = decide([a], SHARED, {"a": ""}, {}, {}, kept_fan_only={"a"})
+    assert (decision.left_alone, decision.kept_fan_only) == ({}, frozenset())
+    (part,), _ = apply([a], decision)
+    assert queued(part).mode == MODE_OFF
+
+
+@pytest.mark.parametrize("change", EXITS)
+def test_each_exit_but_a_flip_or_a_lockout_ends_the_kept_fan_only(change: str) -> None:
+    """A flip or a lockout leaves a fan_only head nothing to undo; anything else that parks a
+    head parks this one."""
+    rooms, shared, _ = _exit(change)
+    if change != "dry":
+        rooms[0] = replace(rooms[0], head=MODE_FAN_ONLY)
+    decision = decide(
+        rooms, shared, {r.slug: "" for r in rooms if r.enabled}, {}, {}, kept_fan_only={"a"},
+    )
+    assert decision.left_alone == {}
+    kept = change in ("flip", "lockout")
+    assert decision.kept_fan_only == ({"a"} if kept else frozenset())
+    if kept:
+        parts, _ = apply(rooms, decision, shared=shared)
+        assert queued(parts[0]).mode == MODE_FAN_ONLY
+
+
 # -- 15: the coast follow-up -----------------------------------------------------------------
 
 @pytest.mark.parametrize("change", EXITS)
@@ -792,6 +894,12 @@ def test_the_row_shows_the_state_only_for_a_room_with_the_option() -> None:
     decision = left_alone_in(MODE_HEAT, *rooms)
     plan = plan_of(rooms, decision)
     a, b = (row.to_attributes() for row in plan.rooms)
-    assert (a["leave_alone"], a["left_alone"]) == (True, MODE_HEAT)
-    assert "leave_alone" not in b and "left_alone" not in b
+    assert (a["leave_alone"], a["left_alone"], a["kept_fan_only"]) == (True, MODE_HEAT, False)
+    assert "leave_alone" not in b and "left_alone" not in b and "kept_fan_only" not in b
     assert "left_alone_reversed" not in plan.to_attributes()
+
+
+def test_the_row_shows_a_kept_fan_only() -> None:
+    a = room(head=MODE_FAN_ONLY)
+    row = plan_of([a], left_alone_in(MODE_HEAT, a)).rooms[0].to_attributes()
+    assert (row["leave_alone"], row["left_alone"], row["kept_fan_only"]) == (True, None, True)

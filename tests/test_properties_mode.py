@@ -333,8 +333,9 @@ def test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing(
     rows, mode, elapsed, resting, by_votes, resume, accept, eco, drives
 ) -> None:
     """Any head action, the plan driving the heads or not, an empty left-alone state passed or
-    none: with no room flagged the decision is the one made without any of them, and it leaves
-    no room alone and reverses none. The parity replay below pins that decision to the base."""
+    none, every room named as keeping a person's fan_only: with no room flagged the decision is
+    the one made without any of them, and it leaves no room alone, keeps no fan_only and reverses
+    none. The parity replay below pins that decision to the base."""
     limits = CallLimits(
         eco=eco, eco_cool_max=TARGET + 6, eco_heat_min=TARGET - 6, heat_lockout=False,
         heat_lockout_floor=40.0, cool_lockout=False, cool_lockout_ceiling=95.0,
@@ -353,9 +354,13 @@ def test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing(
     latch = {room.slug: entry for room, (_f, entry, _s) in zip(rooms, rows) if entry is not None}
     startup = {room.slug: seed for room, (_f, _l, seed) in zip(rooms, rows) if seed != "absent"}
     plain = decide([replace(room, action=None) for room in rooms], shared, latch, startup)
-    given_all = decide(rooms, replace(shared, drives=drives), latch, startup, {})
+    given_all = decide(
+        rooms, replace(shared, drives=drives), latch, startup, {},
+        kept_fan_only={room.slug for room in rooms},
+    )
     assert asdict(given_all) == asdict(plain)
     assert (given_all.left_alone, given_all.left_alone_reversed) == ({}, False)
+    assert given_all.kept_fan_only == frozenset()
 
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
@@ -367,11 +372,12 @@ async def test_with_no_room_flagged_decide_matches_the_recorded_parity_cases(
     from one compute to the next: byte for byte its recording from before the option."""
     house = House(hass, freezer)
     left: dict[str, str] = {}
+    kept: frozenset[str] = frozenset()
     computes: list[Any] = []
 
-    def wired(rooms, shared, latch, startup, *args: Any) -> Any:
-        nonlocal left
-        assert not args, "the coordinator passes no left-alone state yet"
+    def wired(rooms, shared, latch, startup, *args: Any, **kwargs: Any) -> Any:
+        nonlocal left, kept
+        assert not args and not kwargs, "the coordinator passes no left-alone state yet"
         # The rooms come in zone order, which is the order of the scenario's heads.
         heads = [hass.states.get(head.entity_id) for head in house.heads]
         assert len(heads) == len(rooms)
@@ -382,9 +388,10 @@ async def test_with_no_room_flagged_decide_matches_the_recorded_parity_cases(
             )
             for room, head in zip(rooms, heads, strict=True)
         ]
-        decision = decide(rooms, shared, latch, startup, left)
+        decision = decide(rooms, shared, latch, startup, left, kept_fan_only=kept)
         assert (decision.left_alone, decision.left_alone_reversed) == ({}, False)
-        left = decision.left_alone
+        assert decision.kept_fan_only == frozenset()
+        left, kept = decision.left_alone, decision.kept_fan_only
         computes.append(decision)
         return decision
 
