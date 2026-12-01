@@ -266,6 +266,8 @@ def _exit(change: str) -> tuple[list[RoomInput], Shared, dict[str, Any]]:
         rooms[0] = replace(a, enabled=False)
     elif change == "eco":
         shared = replace(SHARED, limits=replace(LIMITS, eco=True))
+    elif change == "lockout":
+        shared = replace(SHARED, limits=replace(LIMITS, heat_lockout=True))
     elif change == "floor":
         rooms[0] = replace(a, enabled=False, holds=False, floor=MODE_HEAT, temp=50.0)
     elif change == "coordinator":
@@ -275,7 +277,10 @@ def _exit(change: str) -> tuple[list[RoomInput], Shared, dict[str, Any]]:
     return rooms, shared, extra
 
 
-EXITS = ["flip", "far_side", "sensor", "paused", "dry", "disabled", "eco", "floor", "coordinator", "option"]
+EXITS = [
+    "flip", "far_side", "sensor", "paused", "dry", "disabled", "eco", "lockout", "floor",
+    "coordinator", "option",
+]
 
 
 @pytest.mark.parametrize("change", EXITS)
@@ -296,6 +301,7 @@ def test_each_exit_takes_the_room_out_of_left_alone(change: str) -> None:
         ("paused", MODE_OFF),  # straight to off
         ("disabled", MODE_OFF),
         ("eco", MODE_OFF),
+        ("lockout", MODE_OFF),  # held off by the lockout, as a run that ends under it
         ("option", MODE_OFF),
     ],
 )
@@ -340,6 +346,45 @@ def test_coordinator_off_or_a_standby_park_forgets_the_room() -> None:
     parts, write_back = apply(rooms, decision, standby=MODE_OFF, inhibited=True)
     assert [queued(part).mode for part in parts] == [MODE_OFF, MODE_OFF]
     assert write_back is None
+
+
+# A lockout ends a run the way reaching the target does (logic.engage_with_latch), but the room
+# is not at its target: a head left on would go on heating or cooling a room the lockout holds
+# off. It parks as eco does, and waits for its next run to end.
+
+LOCKOUT = {
+    MODE_HEAT: replace(LIMITS, heat_lockout=True),  # heat held off at or above 60 °F
+    MODE_COOL: replace(LIMITS, cool_lockout=True),  # cool held off at or below 80 °F
+}
+SHORT = {MODE_HEAT: 67.0, MODE_COOL: 73.0}  # past the drift, short of the 70 °F target
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_run_a_lockout_ends_is_not_left_alone(mode: str) -> None:
+    shared = replace(SHARED, mode=mode, limits=LOCKOUT[mode])
+    a = room(temp=SHORT[mode], head=mode)
+    decision = decide([a], shared, {"a": mode}, {})
+    assert decision.rooms[0].engage == ENGAGE_SATISFIED
+    assert decision.left_alone == {}
+    (part,), _ = apply([a], decision, shared=shared)
+    assert queued(part).mode in (MODE_OFF, MODE_FAN_ONLY)
+    # The control: with the other side's lockout on, the same run end leaves it alone.
+    other = replace(shared, limits=LOCKOUT[OTHER[mode]])
+    assert decide([replace(a, temp=70.0)], other, {"a": mode}, {}).left_alone == {"a": mode}
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_lockout_takes_a_left_alone_room_out(mode: str) -> None:
+    shared = replace(SHARED, mode=mode, limits=LOCKOUT[mode])
+    a = room(temp=SHORT[mode], head=mode)
+    decision = left_alone_in(mode, a, shared=shared)
+    assert decision.left_alone == {}
+    assert decision.coasted is True
+    (part,), _ = apply([a], decision, shared=shared)
+    assert queued(part).mode in (MODE_OFF, MODE_FAN_ONLY)
+    # The other side's lockout leaves it alone.
+    other = replace(shared, limits=LOCKOUT[OTHER[mode]])
+    assert left_alone_in(mode, replace(a, temp=70.0), shared=other).left_alone == {"a": mode}
 
 
 # -- 10: no wake to idle ----------------------------------------------------------------------
@@ -428,6 +473,64 @@ def test_a_votes_only_flip_that_parks_a_left_alone_head_starts_the_hold() -> Non
 def test_a_votes_only_flip_with_no_left_alone_head_starts_no_hold() -> None:
     decision, write_back = _votes_flip({})
     assert (decision.state, decision.by_votes, decision.left_alone_reversed) == (MODE_COOL, True, False)
+    assert write_back is not None
+    assert (write_back.changed, write_back.stamp) == (True, False)
+
+
+def _restart_votes_flip(
+    mode: str, a: RoomInput, limits: CallLimits = LIMITS,
+) -> tuple[Decision, HeadApply, ModeWriteBack | None]:
+    """The first compute after a start: room a's head is found in ``mode``, idling, and a
+    disabled room's hands-off vote asks for the other mode."""
+    shared = replace(SHARED, mode=mode, limits=limits)
+    rooms = [a, plain("b", enabled=False, vote=OTHER[mode])]
+    decision = decide(rooms, shared, {}, {"a": None, "b": None})
+    parts, write_back = apply(rooms, decision, shared=shared)
+    return decision, parts[0], write_back
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_votes_only_flip_on_the_first_compute_after_a_start_starts_the_hold(mode: str) -> None:
+    """A resumed start finds the head left on in the shared mode; a flip only votes asked for
+    parks it in the same compute. It reverses a head MXZ left on, so the hold starts, and the
+    coast follow-up re-sends the park."""
+    decision, part, write_back = _restart_votes_flip(mode, room(head=mode, action="idle"))
+    assert decision.startup == {}
+    assert (decision.state, decision.by_votes) == (OTHER[mode], True)
+    assert decision.left_alone == {}
+    assert decision.left_alone_reversed is True
+    assert decision.coasted is True
+    assert write_back is not None
+    assert (write_back.changed, write_back.stamp) == (True, True)
+    assert queued(part).mode == (MODE_OFF if mode == MODE_HEAT else MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("change", ["eco", "lockout"])
+def test_a_head_a_start_found_left_on_counts_even_when_it_may_not_stay(mode: str, change: str) -> None:
+    """The head was left on before the start; eco or the mode's lockout now parks it, and the
+    flip in the same compute reverses it all the same."""
+    limits = replace(LIMITS, eco=True) if change == "eco" else LOCKOUT[mode]
+    decision, _, write_back = _restart_votes_flip(mode, room(head=mode, action="idle"), limits)
+    assert (decision.state, decision.by_votes) == (OTHER[mode], True)
+    assert (decision.left_alone, decision.left_alone_reversed, decision.coasted) == ({}, True, True)
+    assert write_back is not None
+    assert write_back.stamp is True
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("change", ["no_option", "head_off", "other_mode"])
+def test_a_votes_only_flip_after_a_start_with_no_head_left_on_starts_no_hold(
+    mode: str, change: str,
+) -> None:
+    a = {
+        "no_option": room(head=mode, action="idle", leave_alone=False),
+        "head_off": room(head=MODE_OFF, action="idle"),
+        "other_mode": room(head=OTHER[mode], action="idle"),
+    }[change]
+    decision, _, write_back = _restart_votes_flip(mode, a)
+    assert (decision.state, decision.by_votes) == (OTHER[mode], True)
+    assert decision.left_alone_reversed is False
     assert write_back is not None
     assert (write_back.changed, write_back.stamp) == (True, False)
 
