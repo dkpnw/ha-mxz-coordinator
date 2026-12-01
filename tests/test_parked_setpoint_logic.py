@@ -1784,3 +1784,33 @@ def test_a_write_no_longer_waited_for_gives_way_to_not_needed_for_another_target
     guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 2.0)
     guard.settled(HEAD_A, 66.0)
     assert _view(guard) == ("not_needed", 66.0, None, None, None)
+
+
+def test_a_write_after_the_head_was_found_at_the_target_reads_that_write() -> None:
+    """A park found the head at the target, so the record reads ``not_needed``. The target then
+    moves and a write goes out: the record reads that write, sent and then shown, not the
+    target found before it (independent review, round 3)."""
+    guard, wall = _watched()
+    guard.settled(HEAD_A, 74.5)
+    assert _view(guard) == ("not_needed", 74.5, None, None, None)
+    _sent_at(guard, wall)
+    assert _view(guard) == ("sent", 68.0, SENT_AT, None, None)
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0)
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+
+
+def test_a_park_that_finds_the_head_back_at_a_shown_writes_value_reads_that_value() -> None:
+    """The head showed the write of 68; a park then found it at 66, another target, and a later
+    park finds it at 68 again with nothing sent: the record reads ``not_needed`` at 68, not the
+    66 of the park before (independent review, round 3)."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0)
+    guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 100.0)
+    guard.settled(HEAD_A, 66.0)
+    assert _view(guard) == ("not_needed", 66.0, None, None, None)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 200.0)
+    guard.settled(HEAD_A, 68.0)
+    assert _view(guard) == ("not_needed", 68.0, None, None, None)

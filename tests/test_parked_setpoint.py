@@ -5653,3 +5653,28 @@ async def test_a_head_woken_by_a_write_reads_stopped_for_that_write_after_the_ta
     assert (record["value"], record["sent_at"]) == (69.0, sent["sent_at"])
     (reason,) = _stopped_reasons(house)
     assert "turned on right after one" in reason["reason"]
+
+
+async def test_after_a_start_that_finds_the_head_at_the_target_the_next_target_reads_its_write(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A reload finds the parked head already at the target, so the room reads ``not_needed``.
+    The next target change sends a write, and the room reads that write, shown, with both
+    times (independent review, round 3)."""
+    head = ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    await house.reload()
+    await house.later(120)
+    found = _surfaces_read_the_guard(house)
+    assert (found["status"], found["value"], found["sent_at"], found["shown_at"]) == (
+        "not_needed", TARGET, None, None,
+    )
+    asked = dt_util.utcnow()
+    await house.target(69.0)
+    await house.recompute()
+    assert house.parked_writes()[-1] == _bare(69.0)
+    record = _surfaces_read_the_guard(house)
+    assert (record["status"], record["value"], record["stopped_reason"]) == ("shown", 69.0, None)
+    sent_at, shown_at = datetime.fromisoformat(record["sent_at"]), datetime.fromisoformat(record["shown_at"])
+    assert asked <= sent_at <= shown_at <= dt_util.utcnow()
