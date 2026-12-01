@@ -162,6 +162,10 @@ MODEL_MUTANTS = [
      "ELSE IF head[i] = mode /\\ (latch[i] = mode \\/ resumed[i])",
      "ELSE IF TRUE",
      "ci-leave", "NoWakeToIdle"),
+    ("M19", "model: a votes-only flip after a start, over a head the start found left on, is not stamped",
+     "\\/ WithLeave /\\ resumed[i] /\\ latch[i] = \"\" /\\ head[i] = mode",
+     "\\/ FALSE",
+     "ci-leave-votes", "ReversalStamped"),
 ]
 
 

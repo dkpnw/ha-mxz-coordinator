@@ -52,7 +52,9 @@
 (* is in memory only: a start forgets it, and the start's seed reads a     *)
 (* left-on head's run from its own action, idle or running (_seed_latch).  *)
 (* A flip that takes a left-alone head out of its mode starts the hold,    *)
-(* votes-only or not (planner.mode_write_back, reversed_left_alone).       *)
+(* votes-only or not (planner.mode_write_back, reversed_left_alone), and   *)
+(* so does one in the first decision after a start, on a head its seed     *)
+(* found on in the shared mode with no run. A lockout is not modelled.     *)
 (* Safety priority, floors, Dry, Comfort priority, lost heads and eco are  *)
 (* not in this model; tests/test_modehold_properties.py checks them on the *)
 (* real logic.arbitrate for every input in its table.                      *)
@@ -123,7 +125,7 @@ VARIABLES
     aloneElsewhere,     \* ghost: a decision left a room alone in another mode than its own
     aloneCalled,        \* ghost: a decision left a room alone with a call or a run
     aloneWoke,          \* ghost: a decision left alone a room parked since its last run
-    reversedUnstamped   \* ghost: a flip took a left-alone head out of its mode, unstamped
+    reversedUnstamped   \* ghost: a flip took a head on with no run out of its mode, unstamped
 
 vars == <<real, boot, skew, pos, latch, head, vote, mode, byVotes, stamp,
           stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
@@ -252,7 +254,11 @@ Decide ==
         runs     == \E i \in RoomIds : dem[i] = state \/ nl[i] = state
         restOk   == Resting \notin Modes \/ state # Resting
         newAl    == [i \in RoomIds |-> IF candAl[i] = state THEN state ELSE None]
-        reversed == state # mode /\ \E i \in RoomIds : alone[i] = mode
+        \* A head left alone in the old mode: in memory, or found on in it with no
+        \* run by a start's seed (a start forgets the memory).
+        reversed == state # mode /\ \E i \in RoomIds :
+                        \/ alone[i] = mode
+                        \/ WithLeave /\ resumed[i] /\ latch[i] = "" /\ head[i] = mode
         doStamp  == IF state # mode THEN ~byV \/ reversed ELSE byVotes /\ runs
         newByV   == IF state # mode THEN byV /\ restOk
                     ELSE IF byVotes /\ runs THEN FALSE ELSE byVotes
@@ -301,7 +307,11 @@ Decide ==
                           newAl[i] # None /\ (dem[i] # None \/ nl[i] \in Modes))
     /\ aloneWoke' = (aloneWoke \/ \E i \in RoomIds :
                         newAl[i] # None /\ alone[i] = None /\ parkedSince[i])
-    /\ reversedUnstamped' = (reversedUnstamped \/ (reversed /\ ~doStamp))
+    \* Read from the heads, not from `alone`: a head on in the old mode that MXZ
+    \* has no run on.
+    /\ reversedUnstamped' = (reversedUnstamped \/
+                               (state # mode /\ ~doStamp /\
+                                \E i \in RoomIds : head[i] = mode /\ latch[i] = ""))
     /\ UNCHANGED <<real, boot, skew, pos, vote, restoreMode, restoreAt,
                    paused, overridden, enabled, stampMoved>>
 

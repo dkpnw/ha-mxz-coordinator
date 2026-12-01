@@ -607,8 +607,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H28': Mutant(
         'a parked head is turned on to idle in the shared mode (NoWakeToIdle)', 'left_alone',
-        'if room.head == current and (ended == current or resumed):',
-        'if True:',
+        'elif room.head == current and (ended == current or resumed):',
+        'elif True:',
         'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
     ),
     'H29': Mutant(
@@ -622,6 +622,19 @@ MUTANTS: dict[str, Mutant] = {
         'run = head_run(head, room.action, by_action=room.leave_alone)',
         'run = head_run(head, room.action, by_action=True)',
         'tests/test_properties_mode.py::test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing',
+    ),
+    'H31': Mutant(
+        'a votes-only flip on the first compute after a start, that parks a head the start found '
+        'left on, is not stamped (ReversalStamped)', 'decide',
+        'was = {**found, **{room.slug: left[room.slug] for room in rooms if room.slug in left}}',
+        'was = {room.slug: left[room.slug] for room in rooms if room.slug in left}',
+        'tests/test_leave_alone_plan.py::test_a_votes_only_flip_on_the_first_compute_after_a_start_starts_the_hold',
+    ),
+    'H32': Mutant(
+        "a head is left alone in a mode its lockout holds off", 'left_alone',
+        'return None if (limits.heat_lockout if mode == MODE_HEAT else limits.cool_lockout) else mode',
+        'return mode',
+        'tests/test_leave_alone_plan.py::test_a_lockout_takes_a_left_alone_room_out',
     ),
 
 }

@@ -390,11 +390,11 @@ def left_alone(
     seed was resumed now.
 
     Only an enabled room with its option and a usable reading, with no call and no run, while
-    the plan drives the heads; never a room paused for an opening, in Dry, under a floor or in
-    eco. One left alone stays so. Any other becomes so only when its own run in the shared mode
-    ends with its head showing that mode, or when a resumed start finds its head in the shared
-    mode: after any park it waits for its next run to end, so MXZ never turns a parked head on
-    to idle it.
+    the plan drives the heads; never a room paused for an opening, in Dry, under a floor, in
+    eco, or under that mode's lockout. One left alone stays so. Any other becomes so only when
+    its own run in the shared mode ends with its head showing that mode, or when a resumed start
+    finds its head in the shared mode: after any park it waits for its next run to end, so MXZ
+    never turns a parked head on to idle it.
     """
     if not (
         room.leave_alone and room.enabled and room.sensor_ok
@@ -403,12 +403,17 @@ def left_alone(
         and not shared.limits.eco and shared.drives
     ):
         return None
-    if was in (MODE_COOL, MODE_HEAT):
-        return was
     current = arbitration_mode(shared.mode)
-    if room.head == current and (ended == current or resumed):
-        return current
-    return None
+    if was in (MODE_COOL, MODE_HEAT):
+        mode = was
+    elif room.head == current and (ended == current or resumed):
+        mode = current
+    else:
+        return None
+    # A lockout ends a run short of the target, as eco does: the head's own thermostat would go
+    # on heating or cooling a room the lockout holds off.
+    limits = shared.limits
+    return None if (limits.heat_lockout if mode == MODE_HEAT else limits.cool_lockout) else mode
 
 
 def decide(
@@ -434,6 +439,8 @@ def decide(
     # The mode each leave-alone room may be left alone in (left_alone), kept if arbitration
     # decides it.
     alone: dict[str, str] = {}
+    found: dict[str, str] = {}
+    current = arbitration_mode(shared.mode)
     for i, room in enumerate(rooms):
         heat_band, cool_band = demand_bands(shared.demand_threshold, room.heat_drift, room.cool_drift)
         demand = room_call(
@@ -447,6 +454,10 @@ def decide(
         )
         resumed = _seed_latch(room, shared, latch, startup)
         prior_engage = latch.get(room.slug, "")
+        if resumed and not prior_engage and room.leave_alone and room.head == current:
+            # A start forgot the memory; its seed found this head on in the shared mode with
+            # no run: it was left alone before the start.
+            found[room.slug] = current
         engage = engage_with_latch(
             prior=prior_engage or None,
             temp=room.temp, target=room.target, enabled=room.enabled,
@@ -503,7 +514,6 @@ def decide(
         )
         decided.append(RoomDecision(demand, engage, held_demand, held_engage, dry_vote))
 
-    current = arbitration_mode(shared.mode)
     held_engages = [room.held_engage for room in decided]
     allowed = shared.elapsed is None or shared.elapsed >= shared.hold
     engaged = any(e in (MODE_COOL, MODE_HEAT) for e in held_engages)
@@ -538,7 +548,8 @@ def decide(
     ):
         by_votes = True
     kept = {slug: mode for slug, mode in alone.items() if mode == state}
-    was = {room.slug: left[room.slug] for room in rooms if room.slug in left}
+    # The rooms left alone going into this compute, a head a start found left on included.
+    was = {**found, **{room.slug: left[room.slug] for room in rooms if room.slug in left}}
     # A room taken out of left alone parks: the coast follow-up re-sends the park to a head
     # still showing the old mode (STATE-MACHINES.md SM-5).
     coasted = coasted or any(slug not in kept for slug in was)
