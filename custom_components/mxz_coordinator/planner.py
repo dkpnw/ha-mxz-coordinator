@@ -391,10 +391,10 @@ def left_alone(
 
     Only an enabled room with its option and a usable reading, with no call and no run, while
     the plan drives the heads; never a room paused for an opening, in Dry, under a floor or in
-    eco. One left alone stays so.
-    Otherwise it becomes so only when its own run in the shared mode ends with its head
-    showing that mode, or when a resumed start finds its head in the shared mode: after any
-    park it waits for its next run to end, so MXZ never turns a parked head on to idle it.
+    eco. One left alone stays so. Any other becomes so only when its own run in the shared mode
+    ends with its head showing that mode, or when a resumed start finds its head in the shared
+    mode: after any park it waits for its next run to end, so MXZ never turns a parked head on
+    to idle it.
     """
     if not (
         room.leave_alone and room.enabled and room.sensor_ok
@@ -447,7 +447,6 @@ def decide(
         )
         resumed = _seed_latch(room, shared, latch, startup)
         prior_engage = latch.get(room.slug, "")
-        ended = prior_engage
         engage = engage_with_latch(
             prior=prior_engage or None,
             temp=room.temp, target=room.target, enabled=room.enabled,
@@ -482,8 +481,7 @@ def decide(
             coasted = True
         alone_in = left_alone(
             room, shared, demand=demand, engage=engage, dry=dry, was=left.get(room.slug),
-            ended=ended,
-            resumed=resumed,
+            ended=prior_engage, resumed=resumed,
         )
         if alone_in is not None:
             alone[room.slug] = alone_in
