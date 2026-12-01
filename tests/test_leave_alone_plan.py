@@ -5,7 +5,8 @@ target, with its head still showing the shared mode, is left alone in that mode:
 sending its head the shared mode with the setpoints a run would get, and the head's own
 thermostat idles it. The room asks nothing of arbitration. Anything that parks a head today
 parks it the normal way and takes the room out of left alone, and it is left alone again only
-after its next run ends. Nothing in the integration sets the option yet; these tests drive the
+after its next run ends, or after a target write that finds its head on in the shared mode with no
+run (owner decision, Dec 1). Nothing in the integration sets the option yet; these tests drive the
 pure planner directly. Every room, head and value is invented.
 """
 
@@ -375,7 +376,7 @@ def test_coordinator_off_or_a_standby_park_forgets_the_room() -> None:
 
 # A lockout ends a run the way reaching the target does (logic.engage_with_latch), but the room
 # is not at its target: a head left on would go on heating or cooling a room the lockout holds
-# off. It parks as eco does, and waits for its next run to end.
+# off. It parks as eco does, and waits for its next run to end (or a target write, as eco does).
 
 LOCKOUT = {
     MODE_HEAT: replace(LIMITS, heat_lockout=True),  # heat held off at or above 60 °F

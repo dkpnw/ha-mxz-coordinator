@@ -402,8 +402,11 @@ def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, 
     Never under that mode's lockout, and never a head in fan_only. One left alone stays so. Any
     other becomes so only when its own run in the shared mode ends with its head showing that
     mode, or when a seed from the head (a resumed start, or a target write that forgot its
-    latch) finds its head on in the shared mode with no run: after any park it waits for its
-    next run to end, so MXZ never turns a parked head on to idle it.
+    latch) finds its head on in the shared mode with no run. So after a park it waits for its
+    next run to end, or for a target write whose re-seed finds its head on in the shared mode
+    (a person turned it on at the wall, or the park has not been reported yet): a target write
+    forgets the latch, so it cannot tell a parked room from one in its run. MXZ never turns a
+    parked head on to idle it.
     """
     if room.head == MODE_FAN_ONLY:
         # A person's fan_only at the head takes it out (:func:`keeps_fan_only`).
