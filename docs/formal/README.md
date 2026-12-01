@@ -36,6 +36,7 @@ stay as they are, and this model doesn't repeat them.
 | A start neither restarts the hold nor forgets it. | `HoldClockKept` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_a_start_keeps_what_is_left_of_the_hold_and_never_more`, `test_no_stored_change_holds_nothing` |
 | A start restores what was stored: the mode, the hold, the door/window state and an override. | `RestartRestores` | `test_a_start_changes_nothing_anyone_can_see`, `test_a_start_resumes_the_recorded_mode`, `test_any_stored_record_loads_as_a_readable_record` |
 | After a decision no head runs against the shared mode. A run keeps Resting mode waiting. | `HeadsFollowMode` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_a_run_in_the_shared_mode_keeps_it_from_resting_mode` |
+| Leave the head on at target (no install sets it yet): a room is left alone only in the mode the decision picks, with no call and no run, and only after its own run ends there or a start finds its head on in the shared mode. A flip that takes a left-alone head out of its mode starts the hold, even one only hands-off votes asked for. With no room flagged, the option's inputs decide nothing. | `ReversalStamped`, `AloneInSharedMode`, `AloneHasNoCall` and `NoWakeToIdle` in `verification/modehold/` (`ci-leave`, `ci-leave-votes`, `ci-leave-openings`), not in this spec | `test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing`, `test_with_no_room_flagged_decide_matches_the_recorded_parity_cases`; the rules on the real planner in `tests/test_leave_alone_plan.py` |
 | A window pause stops the head, writes it no fan, and its call counts for nothing. | `PauseStopsHead` | `test_a_pause_stops_the_head_and_a_takeover_holds_until_the_window_closes`, `test_a_paused_room_never_keeps_or_turns_the_shared_mode`, `test_the_delays_decide_a_pause_and_a_resume`, `test_only_a_running_delay_has_a_wakeup`, `test_only_on_and_off_are_readings`, `test_no_reading_never_starts_a_pause_and_never_ends_one` |
 | A person's override holds until the window reads closed. | `OverrideHolds` | `test_a_pause_stops_the_head_and_a_takeover_holds_until_the_window_closes`, `test_an_override_is_never_paused_and_a_closed_reading_ends_it` |
 | A head is never sent a direction the record doesn't hold, so a head's error, a new input or a reload can't leave the record behind. | `RecordLeadsHeads`, in `ci-apply` | `test_a_head_is_sent_a_new_mode_only_once_it_is_the_recorded_mode`, `test_a_head_that_raises_during_a_mode_change_doesnt_undo_the_change` in `tests/test_head_fault.py` |
@@ -175,6 +176,9 @@ the fan touched during the outage, and crash.
 **Not in the spec.**
 
 - Hands-off votes and wall-clock steps: `verification/modehold/` has them. There's one clock here.
+- Leave the head on at target: `verification/modehold/` has it (`WithLeave`). This spec's
+  configs and broken copies are listed in `tools/formal_tlc.py`, which the change that added
+  the option's planner state did not touch, so its rules are checked there instead.
 - °F and °C: the machine has one unit. `tests/test_unit_switch.py` and the two properties
   named above cover a switch.
 - Safety priority, floors and ceilings, Comfort priority, Dry, eco, lockouts, standby, lost
