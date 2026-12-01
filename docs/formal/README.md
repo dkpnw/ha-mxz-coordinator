@@ -36,7 +36,7 @@ stay as they are, and this model doesn't repeat them.
 | A start neither restarts the hold nor forgets it. | `HoldClockKept` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_a_start_keeps_what_is_left_of_the_hold_and_never_more`, `test_no_stored_change_holds_nothing` |
 | A start restores what was stored: the mode, the hold, the door/window state and an override. | `RestartRestores` | `test_a_start_changes_nothing_anyone_can_see`, `test_a_start_resumes_the_recorded_mode`, `test_any_stored_record_loads_as_a_readable_record` |
 | After a decision no head runs against the shared mode. A run keeps Resting mode waiting. | `HeadsFollowMode` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_a_run_in_the_shared_mode_keeps_it_from_resting_mode` |
-| Leave the head on at target (no install sets it yet): a room is left alone only in the mode the decision picks, with no call and no run, and only after its own run ends there or a start finds its head on in the shared mode. A flip that takes a left-alone head out of its mode starts the hold, even one only hands-off votes asked for, and so does one in the first decision after a start that parks a head the start found on in the old mode with no run. With no room flagged, the option's inputs decide nothing. | `ReversalStamped`, `AloneInSharedMode`, `AloneHasNoCall` and `NoWakeToIdle` in `verification/modehold/` (`ci-leave`, `ci-leave-votes`, `ci-leave-openings`), not in this spec | `test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing`, `test_with_no_room_flagged_decide_matches_the_recorded_parity_cases`; the rules on the real planner in `tests/test_leave_alone_plan.py` |
+| Leave the head on at target (no install sets it yet): a room is left alone only in the mode the decision picks, with no call and no run, and only after its own run ends there or a start finds its head on in the shared mode, so MXZ never turns a parked head on to idle it. A flip that takes a left-alone head out of its mode starts the hold, even one only hands-off votes asked for, and so does one in the first decision after a start that parks a head the start found on in the old mode with no run. With no room flagged, the option's inputs decide nothing. | `AloneInSharedMode`, `AloneHasNoCall` and `NoWakeToIdle`, in `ci-leave`. `verification/modehold/` checks them too (`ci-leave`, `ci-leave-votes`, `ci-leave-openings`), with `ReversalStamped` for the votes-only flip, since this spec has no hands-off votes | `test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing`, `test_with_no_room_flagged_decide_matches_the_recorded_parity_cases`; the rules on the real planner in `tests/test_leave_alone_plan.py` |
 | A window pause stops the head, writes it no fan, and its call counts for nothing. | `PauseStopsHead` | `test_a_pause_stops_the_head_and_a_takeover_holds_until_the_window_closes`, `test_a_paused_room_never_keeps_or_turns_the_shared_mode`, `test_the_delays_decide_a_pause_and_a_resume`, `test_only_a_running_delay_has_a_wakeup`, `test_only_on_and_off_are_readings`, `test_no_reading_never_starts_a_pause_and_never_ends_one` |
 | A person's override holds until the window reads closed. | `OverrideHolds` | `test_a_pause_stops_the_head_and_a_takeover_holds_until_the_window_closes`, `test_an_override_is_never_paused_and_a_closed_reading_ends_it` |
 | A head is never sent a direction the record doesn't hold, so a head's error, a new input or a reload can't leave the record behind. | `RecordLeadsHeads`, in `ci-apply` | `test_a_head_is_sent_a_new_mode_only_once_it_is_the_recorded_mode`, `test_a_head_that_raises_during_a_mode_change_doesnt_undo_the_change` in `tests/test_head_fault.py` |
@@ -165,6 +165,13 @@ record (`_write_back_mode` runs with the heads' commands queued and none run yet
 command is a later step that can be refused. Readings, picks, reloads and restarts land between
 them. An apply counts as a decision only if nothing came in since.
 
+**Leave the head on at target, in `ci-leave`.** With `WithLeave` every room has the option. A
+room left alone keeps its head in the shared mode with no call and no run; a pause, a flip, a call,
+a run or a person's fan_only takes it out, and after a park it waits for its next run to end. A
+start forgets the state, and its seed reads a left-on head as running or idling. `parked` is a
+ghost of MXZ's last command to each head, set back by a person turning the head on. The idle
+action here is fan_only, so a person's fan_only that the plan keeps is the park itself.
+
 **In the spec.** Rooms in priority order, enabled, with the default drift and threshold.
 Each room's reading as one of six positions, its engage latch, and its head's mode. The
 shared mode, Resting mode, the hold and its record. Room 1's door/window state, delays,
@@ -176,9 +183,10 @@ the fan touched during the outage, and crash.
 **Not in the spec.**
 
 - Hands-off votes and wall-clock steps: `verification/modehold/` has them. There's one clock here.
-- Leave the head on at target: `verification/modehold/` has it (`WithLeave`), with the rules
-  `ReversalStamped`, `AloneInSharedMode`, `AloneHasNoCall` and `NoWakeToIdle`. This spec does
-  not model it.
+- For Leave the head on at target: hands-off votes, and so the stamp of a votes-only flip that
+  takes a left-alone head out of its mode (`ReversalStamped`), are in `verification/modehold/`
+  only. A target write that forgets the latch (the spec's targets never do), a lockout ending a
+  run and the other idle actions are in `tests/test_leave_alone_plan.py` only.
 - °F and °C: the machine has one unit. `tests/test_unit_switch.py` and the two properties
   named above cover a switch.
 - Safety priority, floors and ceilings, Comfort priority, Dry, eco, lockouts, standby, lost
@@ -250,6 +258,7 @@ By hand, from `docs/formal/tla/`: `java -cp "$TLA2TOOLS" tlc2.TLC -workers auto 
 | `ci-apply` | Two rooms, the apply as steps with refused commands, picks, readings, reloads and restarts between them |
 | `ci-adopt` | Room 1's setpoint: a head up to two writes behind, presses at the head, targets set in Home Assistant, reloads |
 | `ci-adopt-restart` | The same with process starts and startup quiet instead of only reloads |
+| `ci-leave` | `ci-arbitration-window` with Leave the head on at target in both rooms |
 | `ci-adopt-giveup` | `ci-adopt-restart` with reloads too, for a head MXZ parks with a setpoint: setpoint calls taken, refused (never sent) or lost, each value's echo wait, the step that then takes back its copies and forgets it, the parked setpoint's memory keeping the value the head showed apart from MXZ's writes of it, and a head that shows no setpoint until its first report or goes blank after showing one, and a write that lands while MXZ reloads or restarts. 4,094,046 distinct states: 5 to 8 minutes with 4 TLC workers here, with the test suite running beside it (3,971,952 at fix round 11, before a write could land during a start; 47,935,944 at fix round 10, before the model stopped keeping ghost values no rule reads) |
 
 ## Run the property tests
