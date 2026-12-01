@@ -98,15 +98,17 @@ class ParkedStatus:
 
     ``status``: ``"sent"`` once the last write went out and until the head shows it while off
     (the guard waits for that only while the head stays off and MXZ does not run it, so a head
-    that leaves off first is never stopped as ``ignored`` and reads ``"sent"`` until it shows
-    the write off or the next park); ``"shown"`` once the head showed it while off; ``"held"``
-    when a park found that write still unshown and sent it no second time; ``"not_needed"``
-    when a park found the head already at the target and sent nothing for it; ``"stopped"``
-    once the head gets no more parked writes this run, for ``stopped_reason``
-    (:data:`STOPPED_BECAUSE`). ``value``: the setpoint the last write sent, or the target the
-    head already showed. ``sent_at``: when MXZ made that write's call, also for a call the head
-    refused, which never went out. ``shown_at``: when the head showed it. Each is None when it
-    did not happen, and an ISO 8601 UTC string otherwise.
+    that leaves off first is never stopped as ``ignored``, and reads ``"sent"``, or ``"held"``
+    if a park held the write, until it shows the write off or the next park); ``"shown"`` once
+    the head showed it while off; ``"held"`` when a park found that write still unshown and
+    sent it no second time; ``"not_needed"`` when a park found the head already at the target,
+    sent nothing for it, and waited for no write (while a write is waited for, the record stays
+    on it); ``"stopped"`` once the head gets no more parked writes this run, for
+    ``stopped_reason`` (:data:`STOPPED_BECAUSE`). ``value``: the setpoint the last write sent,
+    or the target the head already showed; once stopped, the write the stop was for.
+    ``sent_at``: when MXZ made that write's call, also for a call the head refused, which never
+    went out. ``shown_at``: when the head showed it. Each is None when it did not happen, and
+    an ISO 8601 UTC string otherwise.
     """
 
     status: Status
@@ -134,8 +136,10 @@ class _Head:
     ``wake_until``: the end of the last write's wake window. ``doubted``: one thing in doubt was
     taken as a person's this run. ``stopped``: no more parked writes this run. ``waking``: the
     run a parked write woke is still on (from its stop until the head is off or gone, or MXZ
-    runs it). ``record``: what the guard did, for a person to read (:class:`ParkedStatus`); no
-    decision reads it.
+    runs it). ``write``: the last parked write as it went (sent, held, shown, or the one the
+    head was stopped for); ``found``: the target a park last found the head at, with no write
+    waited for and nothing sent, until the next write or stop. Both are for a person to read
+    (:meth:`record`); no decision reads them.
     """
 
     stopped: bool = False
@@ -148,7 +152,14 @@ class _Head:
     idle: bool = False
     wake_until: float | None = None
     waking: bool = False
-    record: ParkedStatus | None = None
+    write: ParkedStatus | None = None
+    found: float | None = None
+
+    def record(self) -> ParkedStatus | None:
+        """What the guard did, as a person reads it (:class:`ParkedStatus`)."""
+        if self.found is not None:
+            return ParkedStatus("not_needed", self.found)
+        return self.write
 
     def last(self) -> tuple[float, float | None] | None:
         """The last value sent and the setpoint from before it, or None."""
@@ -173,9 +184,9 @@ class _Head:
         """The record alone: a write of ``written`` it still reads unshown (``sent``,
         ``held``) was shown at ``at``. Also after the guard stopped waiting for it, so a write
         the head showed is never left reading ``sent``."""
-        record = self.record
-        if record is not None and record.value == written and record.status in ("sent", "held"):
-            self.record = replace(record, status="shown", shown_at=at)
+        write = self.write
+        if write is not None and write.value == written and write.status in ("sent", "held"):
+            self.write = replace(write, status="shown", shown_at=at)
 
     def leave(self, *, excused: bool) -> None:
         """The head left off, not run by MXZ: the last write is no longer waited for, and the
@@ -222,23 +233,26 @@ class _Head:
         return "doubt" if self.seen else "woke"
 
     def stop(self, reason: StopReason) -> None:
-        """No more parked writes, for ``reason``."""
+        """No more parked writes, for ``reason``. Every reason is about the last write (it was
+        refused, went unshown, woke the head, or the head went back to the setpoint it had
+        before it), so the record reads that write, stopped."""
         self.stopped = True
         self.pending = self.kept = self.wake_until = None
-        self.record = replace(
-            self.record or ParkedStatus("stopped", None), status="stopped", stopped_reason=reason,
+        self.found = None
+        self.write = replace(
+            self.write or ParkedStatus("stopped", None), status="stopped", stopped_reason=reason,
         )
 
     def not_needed(self, value: float) -> None:
         """A park finds the head off at ``value``, the target, and sends nothing for it. The
-        record stays on a write of that value the head has shown or is still waited for."""
-        record = self.record
-        if self.stopped or (
-            record is not None and record.value == value
-            and (record.status == "shown" or self.pending is not None)
-        ):
+        record stays on a write still waited for, whatever its value, and on a write of that
+        value the head has shown."""
+        if self.stopped or self.pending is not None:
             return
-        self.record = ParkedStatus("not_needed", value)
+        write = self.write
+        if self.found is None and write is not None and write.value == value and write.status == "shown":
+            return
+        self.found = value
 
     def ignored(self, clock: float) -> bool:
         """The write waited for has gone unshown for ECHO_TIMEOUT, timed from the oldest unshown
@@ -317,8 +331,8 @@ class ParkedSetpointGuard:
             elif head.ignored(clock):
                 return "ignored"
             elif written == desired:
-                if head.record is not None:
-                    head.record = replace(head.record, status="held")
+                if head.write is not None:
+                    head.write = replace(head.write, status="held")
                 return "hold"
             else:
                 return "send"
@@ -355,7 +369,8 @@ class ParkedSetpointGuard:
         head.kept = None
         head.seen = head.running = head.excused = False
         head.wake_until = clock + WAKE_WINDOW
-        head.record = ParkedStatus("sent", value, self._wall())
+        head.write = ParkedStatus("sent", value, self._wall())
+        head.found = None
 
     def settled(self, climate_id: str, setpoint: float | None = None) -> None:
         """MXZ parked the head off with a setpoint wanted and it needs no write: it shows the
@@ -551,4 +566,4 @@ class ParkedSetpointGuard:
         None until a park has sent it one, held one back, found it at the target or stopped it.
         Reads nothing else and changes nothing."""
         head = self._heads.get(climate_id)
-        return head.record if head is not None else None
+        return head.record() if head is not None else None
