@@ -1,0 +1,613 @@
+"""A room left alone at its target, in the planner alone: no Home Assistant.
+
+A room with Leave the head on at target (``RoomInput.leave_alone``) whose own run ends at its
+target, with its head still showing the shared mode, is left alone in that mode: the plan keeps
+sending its head the shared mode with the setpoints a run would get, and the head's own
+thermostat idles it. The room asks nothing of arbitration. Anything that parks a head today
+parks it the normal way and takes the room out of left alone, and it is left alone again only
+after its next run ends. Nothing in the integration sets the option yet; these tests drive the
+pure planner directly. Every room, head and value is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from custom_components.mxz_coordinator.const import (
+    DEMAND_NEUTRAL,
+    ENGAGE_SATISFIED,
+    IDLE_ACTION_OFF_AFTER_DRY,
+    MODE_COOL,
+    MODE_DRY,
+    MODE_FAN_ONLY,
+    MODE_HEAT,
+    MODE_OFF,
+)
+from custom_components.mxz_coordinator.plan import Plan, RoomPlan
+from custom_components.mxz_coordinator.planner import (
+    Adoption,
+    ApplyHead,
+    ApplyShared,
+    CallLimits,
+    CoilDryMemory,
+    Decision,
+    HeadApply,
+    HeadChange,
+    HeadCommand,
+    LastRun,
+    ModeWriteBack,
+    Queue,
+    RoomInput,
+    SetpointSettings,
+    Shared,
+    adopt_head_change,
+    apply_plan,
+    decide,
+    head_command,
+    mode_write_back,
+    planned_act,
+)
+from custom_components.mxz_coordinator.timing import Arm
+
+LIMITS = CallLimits(
+    eco=False, eco_cool_max=85.0, eco_heat_min=55.0,
+    heat_lockout=False, heat_lockout_floor=60.0,
+    cool_lockout=False, cool_lockout_ceiling=80.0,
+)
+# Calls past 2 °F off target; engages past 1 °F; runs to the target once engaged.
+SHARED = Shared(
+    limits=LIMITS, demand_threshold=2.0, mode=MODE_HEAT, elapsed=None, hold=600.0,
+    resting=None, by_votes=False, resume=True, accept_head_changes=True,
+)
+SETTINGS = SetpointSettings(
+    clamp_min=50.0, clamp_max=88.0, band=2.0, step=1.0, eco_cool=(76.0, 78.0), eco_heat=(59.0, 61.0)
+)
+CLOCK = 50_000.0
+COIL_DRY = 600.0
+OTHER = {MODE_HEAT: MODE_COOL, MODE_COOL: MODE_HEAT}
+
+
+def room(slug: str = "a", temp: float = 70.0, **changes: Any) -> RoomInput:
+    """An enabled room at its 70 °F target with the option on, its head in heat."""
+    base = RoomInput(
+        slug=slug, enabled=True, temp=temp, sensor_ok=True, target=70.0,
+        heat_target=70.0, cool_target=70.0, heat_drift=1.0, cool_drift=1.0,
+        head=MODE_HEAT, paused=False, dry=False, floor=None, safety=False,
+        vote=None, holds=True, boost=0.0, leave_alone=True,
+    )
+    return replace(base, **changes)
+
+
+def plain(slug: str, temp: float = 70.0, **changes: Any) -> RoomInput:
+    """A room without the option, its head off."""
+    return room(slug, temp, leave_alone=False, head=MODE_OFF, **changes)
+
+
+def _row(source: RoomInput, decision: Decision, index: int, dry: dict[str, Any]) -> RoomPlan:
+    decided = decision.rooms[index]
+    return RoomPlan(
+        slug=source.slug, name=source.slug.upper(), demand=decided.demand, engage=decided.engage,
+        temp=source.temp if source.sensor_ok else None, target=source.target, target_range=None,
+        enabled=source.enabled, drift=1.0, drift_heat=source.heat_drift,
+        drift_cool=source.cool_drift, start_points={}, sensor_health="ok", sensor_age=None,
+        hands_off=None, hands_off_vote=source.vote, vote_status="none", lost_since=None,
+        vote_basis={}, safety_priority=source.safety, comfort_priority_entity=None,
+        comfort_priority=0.0, comfort_priority_status="off", floor_low=None, floor_high=None,
+        floor_want=source.floor, dry=dry, opening={}, fan_hold=False, control_reasons=[],
+        floor={}, delivery={}, head={}, leave_alone=source.leave_alone,
+        left_alone=decision.left_alone.get(source.slug),
+    )
+
+
+def plan_of(
+    rooms: Sequence[RoomInput], decision: Decision, *, dry: dict[str, dict[str, Any]] | None = None,
+) -> Plan:
+    """The plan the coordinator builds from this decision (``MXZCoordinator._compute``)."""
+    return Plan(
+        rooms=[_row(source, decision, i, (dry or {}).get(source.slug, {})) for i, source in enumerate(rooms)],
+        state=decision.state, standoff=decision.standoff, mode_by_hands_off=decision.by_votes,
+        mode_by_safety=decision.by_safety, mode_by_comfort_priority=decision.by_comfort,
+        mode_by_floor=decision.by_floor, sensors_ok=True, seconds_since_mode_change=None,
+        mode_change_allowed=decision.allowed, inhibited=False,
+        idle_action=IDLE_ACTION_OFF_AFTER_DRY, left_alone_reversed=decision.left_alone_reversed,
+    )
+
+
+def apply_head(
+    source: RoomInput, *, last_run: tuple[str, float] | None = None, paused: bool | None = None,
+    floor_clear: float | None = None,
+) -> ApplyHead:
+    return ApplyHead(
+        climate_id=f"climate.{source.slug}", vane_kick=False, settling=lambda: False,
+        paused=source.paused if paused is None else paused, head=source.head, hands_off=None,
+        released=False, busy=False, startup=False, enabled=source.enabled, target=source.target,
+        heat_target=source.heat_target, cool_target=source.cool_target, floor_clear=floor_clear,
+        taken_over=None, coil_dry=lambda: CoilDryMemory(last_run=last_run, waiting=False),
+    )
+
+
+def apply_shared(shared: Shared = SHARED, **changes: Any) -> ApplyShared:
+    base = ApplyShared(
+        retired=False, coordinator=True, standby=None, inhibited=False, eco=shared.limits.eco,
+        idle_action=IDLE_ACTION_OFF_AFTER_DRY, coil_dry_seconds=COIL_DRY, clock=CLOCK,
+        settings=SETTINGS, mode=shared.mode, by_votes=shared.by_votes, resting=shared.resting,
+    )
+    return replace(base, **changes)
+
+
+def apply(
+    rooms: Sequence[RoomInput], decision: Decision, *, shared: Shared = SHARED,
+    heads: Sequence[ApplyHead] | None = None, dry: dict[str, dict[str, Any]] | None = None,
+    **changes: Any,
+) -> tuple[list[HeadApply], ModeWriteBack | None]:
+    parts = list(
+        apply_plan(
+            plan_of(rooms, decision, dry=dry),
+            heads if heads is not None else [apply_head(source) for source in rooms],
+            apply_shared(shared, **changes),
+        )
+    )
+    write_backs = [part for part in parts if isinstance(part, ModeWriteBack)]
+    return [part for part in parts if isinstance(part, HeadApply)], (write_backs or [None])[0]
+
+
+def queued(part: HeadApply) -> HeadCommand:
+    (command,) = [step.command for step in part.steps if isinstance(step, Queue)]
+    return command
+
+
+def run_command(source: RoomInput, mode: str) -> HeadCommand:
+    """The command a running room in ``mode`` gets: the oracle for a left-alone head's."""
+    return head_command(
+        engage=mode, floor_run=None, temp=source.temp, enabled=True, mode=mode, idle=MODE_OFF,
+        eco=False, target=source.target, heat_target=source.heat_target,
+        cool_target=source.cool_target, taken=None, settings=SETTINGS,
+    )
+
+
+def left_alone_in(mode: str, *rooms: RoomInput, shared: Shared = SHARED) -> Decision:
+    """A compute that finds room a already left alone in ``mode``."""
+    return decide(rooms, replace(shared, mode=mode), {r.slug: "" for r in rooms}, {}, {"a": mode})
+
+
+# -- 7, 8: entry ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_run_that_ends_at_target_leaves_the_head_in_the_shared_mode(mode: str) -> None:
+    shared = replace(SHARED, mode=mode)
+    a = room(head=mode)
+    decision = decide([a], shared, {"a": mode}, {})
+    assert decision.left_alone == {"a": mode}
+    assert (decision.rooms[0].demand, decision.rooms[0].engage) == (DEMAND_NEUTRAL, ENGAGE_SATISFIED)
+    (part,), _ = apply([a], decision, shared=shared, last_run=None)
+    command = queued(part)
+    running = run_command(a, mode)
+    assert (command.mode, command.low, command.high) == (mode, running.low, running.high)
+    assert command.parked_target is None
+    # Its fan is handed back to auto (planner.fan_act), never boosted.
+    assert command.fan == ENGAGE_SATISFIED
+    # No park is read: no coil-dry memory kept and no coil-dry wakeup armed.
+    assert part.steps == (Queue(command),)
+
+
+def test_a_room_without_the_option_parks_as_before() -> None:
+    a = room(leave_alone=False)
+    decision = decide([a], SHARED, {"a": MODE_HEAT}, {})
+    assert decision.left_alone == {}
+    (part,), _ = apply([a], decision)
+    command = queued(part)
+    assert command.mode == MODE_OFF
+    assert command.parked_target == 70.0
+
+
+@pytest.mark.parametrize("shown", [MODE_OFF, MODE_FAN_ONLY, MODE_COOL, MODE_DRY, "unavailable", None])
+def test_entry_needs_the_head_to_show_the_mode(shown: str | None) -> None:
+    a = room(head=shown)
+    decision = decide([a], SHARED, {"a": MODE_HEAT}, {})
+    assert decision.left_alone == {}
+    assert decision.coasted is True
+    if shown not in ("unavailable", None):
+        (part,), _ = apply([a], decision)
+        assert queued(part).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+def test_a_left_alone_room_stays_left_alone_while_it_is_satisfied() -> None:
+    a = room(temp=69.5)
+    decision = left_alone_in(MODE_HEAT, a)
+    assert decision.left_alone == {"a": MODE_HEAT}
+    assert decision.coasted is False
+    # Whatever its head shows now: a person's off press is read by adoption, not here.
+    assert left_alone_in(MODE_HEAT, replace(a, head=MODE_OFF)).left_alone == {"a": MODE_HEAT}
+
+
+def test_a_target_change_inside_drift_sends_the_new_setpoint_in_the_mode() -> None:
+    a = room(temp=70.0, target=71.0, heat_target=71.0, cool_target=71.0)
+    decision = left_alone_in(MODE_HEAT, a)
+    assert decision.left_alone == {"a": MODE_HEAT}
+    (part,), _ = apply([a], decision)
+    command = queued(part)
+    assert (command.mode, command.low) == (MODE_HEAT, run_command(a, MODE_HEAT).low)
+
+
+def test_a_room_that_calls_again_runs_and_is_no_longer_left_alone() -> None:
+    a = room(temp=68.5)
+    decision = left_alone_in(MODE_HEAT, a)
+    assert decision.rooms[0].engage == MODE_HEAT
+    assert decision.left_alone == {}
+    assert decision.left_alone_reversed is False
+    (part,), _ = apply([a], decision)
+    assert queued(part).fan == MODE_HEAT  # a run: the fan boost follows it
+
+
+# -- 9: each exit is a normal park ------------------------------------------------------------
+
+def _exit(change: str) -> tuple[list[RoomInput], Shared, dict[str, Any]]:
+    """Room a left alone in heat, and the change that takes it out."""
+    a = room()
+    rooms = [a, plain("b")]
+    shared = SHARED
+    extra: dict[str, Any] = {}
+    if change == "flip":
+        rooms[1] = plain("b", temp=72.5)  # demands cool
+    elif change == "far_side":
+        rooms[0] = replace(a, temp=71.5)  # past its cool drift, inside the demand band
+    elif change == "sensor":
+        rooms[0] = replace(a, sensor_ok=False)
+    elif change == "paused":
+        rooms[0] = replace(a, paused=True)
+    elif change == "dry":
+        rooms[0] = replace(a, dry=True, head=MODE_DRY)
+        extra["dry"] = {"a": {"dry": "held", "dry_vote": MODE_COOL}}
+    elif change == "disabled":
+        rooms[0] = replace(a, enabled=False)
+    elif change == "eco":
+        shared = replace(SHARED, limits=replace(LIMITS, eco=True))
+    elif change == "floor":
+        rooms[0] = replace(a, enabled=False, holds=False, floor=MODE_HEAT, temp=50.0)
+    elif change == "coordinator":
+        shared = replace(SHARED, drives=False)
+    elif change == "option":
+        rooms[0] = replace(a, leave_alone=False)
+    return rooms, shared, extra
+
+
+EXITS = ["flip", "far_side", "sensor", "paused", "dry", "disabled", "eco", "floor", "coordinator", "option"]
+
+
+@pytest.mark.parametrize("change", EXITS)
+def test_each_exit_takes_the_room_out_of_left_alone(change: str) -> None:
+    rooms, shared, _ = _exit(change)
+    before = decide(rooms[:1] if change == "flip" else [room()], SHARED, {"a": ""}, {}, {"a": MODE_HEAT})
+    assert before.left_alone == {"a": MODE_HEAT}
+    decision = decide(rooms, shared, {r.slug: "" for r in rooms}, {}, {"a": MODE_HEAT})
+    assert decision.left_alone == {}
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("flip", MODE_OFF),  # heat leaves no wet coil
+        ("far_side", MODE_OFF),  # a standoff loser: the idle park
+        ("sensor", MODE_OFF),
+        ("paused", MODE_OFF),  # straight to off
+        ("disabled", MODE_OFF),
+        ("eco", MODE_OFF),
+        ("option", MODE_OFF),
+    ],
+)
+def test_each_exit_queues_the_park(change: str, expected: str) -> None:
+    rooms, shared, extra = _exit(change)
+    decision = decide(rooms, shared, {r.slug: "" for r in rooms}, {}, {"a": MODE_HEAT})
+    parts, _ = apply(rooms, decision, shared=shared, **extra)
+    command = queued(parts[0])
+    assert command.mode == expected
+    assert command.mode != decision.state
+
+
+def test_dry_holds_the_head_and_is_not_left_alone() -> None:
+    rooms, shared, extra = _exit("dry")
+    decision = decide(rooms, shared, {"a": "", "b": ""}, {}, {"a": MODE_HEAT})
+    assert decision.left_alone == {}
+    parts, _ = apply(rooms, decision, shared=shared, **extra)
+    assert parts[0].skip == "dry"
+
+
+def test_a_floor_run_takes_the_head_over() -> None:
+    rooms, shared, _ = _exit("floor")
+    decision = decide(rooms, shared, {"b": ""}, {}, {"a": MODE_HEAT})
+    assert decision.left_alone == {}
+    parts, _ = apply(rooms, decision, shared=shared, heads=[
+        apply_head(rooms[0], floor_clear=55.0), apply_head(rooms[1]),
+    ])
+    command = queued(parts[0])
+    assert (command.mode, command.fan) == (MODE_HEAT, None)  # the floor's run, not the room's
+
+
+def test_coordinator_off_or_a_standby_park_forgets_the_room() -> None:
+    """The plan does not drive the heads: nothing is left alone, so the next live plan parks it."""
+    rooms, shared, _ = _exit("coordinator")
+    decision = decide(rooms, shared, {"a": "", "b": ""}, {}, {"a": MODE_HEAT})
+    assert decision.left_alone == {}
+    live = decide(rooms, SHARED, decision.latch, {}, decision.left_alone)
+    assert live.left_alone == {}
+    parts, _ = apply(rooms, live)
+    assert queued(parts[0]).mode == MODE_OFF
+    # A fixed standby park sends every head the park mode, mode only.
+    parts, write_back = apply(rooms, decision, standby=MODE_OFF, inhibited=True)
+    assert [queued(part).mode for part in parts] == [MODE_OFF, MODE_OFF]
+    assert write_back is None
+
+
+# -- 10: no wake to idle ----------------------------------------------------------------------
+
+def test_after_a_park_the_room_stays_parked_until_its_next_run_ends() -> None:
+    a, b = room(), plain("b")
+    left = {"a": MODE_HEAT}
+    latch = {"a": "", "b": ""}
+    # A flip away parks it.
+    away = decide([a, replace(b, temp=72.5)], SHARED, latch, {}, left)
+    assert (away.state, away.left_alone) == (MODE_COOL, {})
+    # The flip back finds it satisfied: it stays parked, whatever its head shows.
+    for shown in (MODE_OFF, MODE_HEAT):
+        back = decide(
+            [replace(a, head=shown), replace(b, temp=67.5)],
+            replace(SHARED, mode=MODE_COOL, elapsed=600.0), away.latch, {}, away.left_alone,
+        )
+        assert (back.state, back.left_alone) == (MODE_HEAT, {})
+        parts, _ = apply([replace(a, head=shown), replace(b, temp=67.5)], back, shared=replace(
+            SHARED, mode=MODE_COOL))
+        assert queued(parts[0]).mode == MODE_OFF
+    # Its own next run, then its end, leave it alone again.
+    run = decide([replace(a, temp=68.5, head=MODE_OFF), b], SHARED, back.latch, {}, back.left_alone)
+    assert run.rooms[0].engage == MODE_HEAT and run.left_alone == {}
+    ended = decide([a, b], SHARED, run.latch, {}, run.left_alone)
+    assert ended.left_alone == {"a": MODE_HEAT}
+
+
+def test_a_run_that_ends_in_a_flip_is_not_left_alone() -> None:
+    """The same compute ends the run and turns the shared mode: the room parks."""
+    decision = decide([room(), plain("b", temp=72.5)], SHARED, {"a": MODE_HEAT, "b": ""}, {})
+    assert decision.state == MODE_COOL
+    assert decision.left_alone == {}
+
+
+# -- 11: it asks nothing of arbitration ------------------------------------------------------
+
+def test_a_left_alone_room_asks_nothing_of_arbitration() -> None:
+    decision = left_alone_in(MODE_HEAT, room(), plain("b"))
+    a = decision.rooms[0]
+    assert (a.demand, a.engage, a.held_demand, a.held_engage, a.dry_vote) == (
+        DEMAND_NEUTRAL, ENGAGE_SATISFIED, DEMAND_NEUTRAL, ENGAGE_SATISFIED, None,
+    )
+    assert decision.standoff is False
+    # Resting mode on the other side flips once allowed, and parks it.
+    resting = replace(SHARED, resting=MODE_COOL)
+    rested = left_alone_in(MODE_HEAT, room(), plain("b"), shared=resting)
+    assert (rested.state, rested.left_alone) == (MODE_COOL, {})
+    parts, _ = apply([room(), plain("b")], rested, shared=resting)
+    assert queued(parts[0]).mode == MODE_OFF
+    # A room that is running keeps the mode from Resting mode: the control.
+    running = decide([room(temp=69.5), plain("b")], resting, {"a": MODE_HEAT, "b": ""}, {})
+    assert running.state == MODE_HEAT
+
+
+# -- 12: a votes-only flip that reverses a left-alone head is stamped ------------------------
+
+def _votes_flip(left: dict[str, str]) -> tuple[Decision, ModeWriteBack | None]:
+    rooms = [room(), plain("b", enabled=False, vote=MODE_COOL)]
+    decision = decide(rooms, SHARED, {"a": ""}, {}, left)
+    _, write_back = apply(rooms, decision)
+    return decision, write_back
+
+
+def test_a_votes_only_flip_that_parks_a_left_alone_head_starts_the_hold() -> None:
+    decision, write_back = _votes_flip({"a": MODE_HEAT})
+    assert (decision.state, decision.by_votes, decision.left_alone_reversed) == (MODE_COOL, True, True)
+    assert write_back is not None
+    assert (write_back.changed, write_back.stamp, write_back.by_votes) == (True, True, True)
+
+
+def test_a_votes_only_flip_with_no_left_alone_head_starts_no_hold() -> None:
+    decision, write_back = _votes_flip({})
+    assert (decision.state, decision.by_votes, decision.left_alone_reversed) == (MODE_COOL, True, False)
+    assert write_back is not None
+    assert (write_back.changed, write_back.stamp) == (True, False)
+
+
+@pytest.mark.parametrize("by_hands_off", [True, False])
+def test_mode_write_back_stamps_a_reversal_of_a_left_alone_head(by_hands_off: bool) -> None:
+    step = mode_write_back(
+        MODE_HEAT, False, state=MODE_COOL, by_hands_off=by_hands_off, calls=(), resting=None,
+        reversed_left_alone=True,
+    )
+    assert step.stamp is True
+    assert mode_write_back(
+        MODE_HEAT, False, state=MODE_COOL, by_hands_off=by_hands_off, calls=(), resting=None,
+    ).stamp is (not by_hands_off)
+
+
+def test_a_compute_with_no_flip_reverses_nothing() -> None:
+    assert left_alone_in(MODE_HEAT, room()).left_alone_reversed is False
+
+
+# -- 13: the coil-dry run when it leaves cool -------------------------------------------------
+
+def _leave_cool(source: RoomInput, last_run: tuple[str, float] | None) -> HeadApply:
+    """Room a left alone in cool; room b's heat demand flips the shared mode."""
+    cool = replace(SHARED, mode=MODE_COOL)
+    rooms = [source, plain("b", temp=67.5)]
+    decision = decide(rooms, cool, {"a": "", "b": ""}, {}, {"a": MODE_COOL})
+    assert decision.state == MODE_HEAT
+    parts, _ = apply(rooms, decision, shared=cool, heads=[
+        apply_head(rooms[0], last_run=last_run), apply_head(rooms[1]),
+    ])
+    return parts[0]
+
+
+def test_leaving_cool_owes_the_full_coil_dry_run_from_now() -> None:
+    part = _leave_cool(room(head=MODE_COOL), (MODE_COOL, CLOCK - 10 * COIL_DRY))
+    assert part.steps[0] == LastRun((MODE_COOL, CLOCK))
+    arms = [step for step in part.steps if isinstance(step, Arm)]
+    assert len(arms) == 1 and arms[0].name == "dry" and arms[0].delay is not None
+    assert queued(part).mode == MODE_FAN_ONLY
+
+
+def test_leaving_heat_owes_none() -> None:
+    a = room(head=MODE_HEAT)
+    rooms = [a, plain("b", temp=72.5)]
+    decision = decide(rooms, SHARED, {"a": "", "b": ""}, {}, {"a": MODE_HEAT})
+    parts, _ = apply(rooms, decision, heads=[apply_head(a, last_run=None), apply_head(rooms[1])])
+    assert not [step for step in parts[0].steps if isinstance(step, (LastRun, Arm))]
+    assert queued(parts[0]).mode == MODE_OFF
+
+
+def test_a_room_without_the_option_keeps_its_old_stamp() -> None:
+    part = _leave_cool(room(head=MODE_COOL, leave_alone=False), (MODE_COOL, CLOCK - 10 * COIL_DRY))
+    assert not [step for step in part.steps if isinstance(step, (LastRun, Arm))]
+    assert queued(part).mode == MODE_OFF
+
+
+@pytest.mark.parametrize("change", ["disabled", "eco", "paused"])
+def test_disable_eco_and_pause_still_park_off_at_once(change: str) -> None:
+    cool = replace(SHARED, mode=MODE_COOL)
+    a = room(head=MODE_COOL)
+    if change == "disabled":
+        a = replace(a, enabled=False)
+    elif change == "paused":
+        a = replace(a, paused=True)
+    else:
+        cool = replace(cool, limits=replace(LIMITS, eco=True))
+    decision = decide([a], cool, {"a": ""}, {}, {"a": MODE_COOL})
+    assert decision.left_alone == {}
+    (part,), _ = apply([a], decision, shared=cool, heads=[apply_head(a, last_run=None)])
+    assert queued(part).mode == MODE_OFF
+
+
+# -- 14: the planned act is the shared mode ---------------------------------------------------
+
+def _never() -> str:
+    raise AssertionError("a left-alone head's idle park is not read")
+
+
+def _planned(left: str | None, **changes: Any) -> str | None:
+    kwargs: dict[str, Any] = {
+        "active": None, "paused": False, "state": MODE_HEAT, "engage": ENGAGE_SATISFIED,
+        "enabled": True, "eco": False, "idle": _never if left else (lambda: MODE_OFF), "left": left,
+    }
+    return planned_act(**{**kwargs, **changes})
+
+
+def test_the_planned_act_of_a_left_alone_room_is_the_shared_mode_whatever_the_head_shows() -> None:
+    assert _planned(MODE_HEAT) == MODE_HEAT
+    # Not left alone: its idle park, as before.
+    assert _planned(None) == MODE_OFF
+    # A plan for the other mode leaves nothing alone in this one.
+    assert _planned(MODE_COOL, idle=lambda: MODE_OFF) == MODE_OFF
+    # Disabled, eco and a pause still want it off; a running delivery owns its act.
+    assert _planned(MODE_HEAT, enabled=False) == MODE_OFF
+    assert _planned(MODE_HEAT, eco=True) == MODE_OFF
+    assert _planned(MODE_HEAT, paused=True) == MODE_OFF
+    assert _planned(MODE_HEAT, active=MODE_FAN_ONLY) == MODE_FAN_ONLY
+
+
+def _off_press(planned: Callable[[], str | None]) -> Adoption | None:
+    return adopt_head_change(HeadChange(
+        moved={"mode"}, accept=True, retired=False, coordinator=True, inhibited=False, eco=False,
+        starting=False, hands_off=False, floor=False, paused=False, stale=False, mode=MODE_OFF,
+        mode_own=False, enabled=True, planned=planned, field=None, setpoint=None,
+        setpoint_own=False, setpoint_stale=False, driven=False, target=None, current=70.0, step=0.5,
+    ))
+
+
+def test_an_off_press_at_a_left_alone_head_disables_the_room() -> None:
+    assert _off_press(lambda: _planned(MODE_HEAT)) == Adoption(enable=False)
+    # Parked off by the plan, the same press is no person's change: the control.
+    assert _off_press(lambda: _planned(None)) is None
+
+
+# -- 15: the coast follow-up -----------------------------------------------------------------
+
+@pytest.mark.parametrize("change", EXITS)
+def test_taking_a_room_out_of_left_alone_arms_the_coast_follow_up(change: str) -> None:
+    rooms, shared, _ = _exit(change)
+    decision = decide(rooms, shared, {r.slug: "" for r in rooms if r.enabled}, {}, {"a": MODE_HEAT})
+    assert decision.left_alone == {}
+    assert decision.coasted is True
+
+
+def test_staying_left_alone_is_no_coast() -> None:
+    assert left_alone_in(MODE_HEAT, room(), plain("b")).coasted is False
+
+
+# -- 16: a start -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_resumed_start_leaves_a_head_found_in_the_shared_mode(mode: str) -> None:
+    shared = replace(SHARED, mode=mode)
+    temp = 69.8 if mode == MODE_HEAT else 70.2  # inside drift, short of the target
+    a = room(temp=temp, head=mode, action="idle")
+    decision = decide([a], shared, {}, {"a": None})
+    assert decision.startup == {}
+    assert decision.latch == {"a": ""}
+    assert decision.rooms[0].engage == ENGAGE_SATISFIED
+    assert decision.left_alone == {"a": mode}
+    (part,), _ = apply([a], decision, shared=shared)
+    assert queued(part).mode == mode
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_resumed_start_joins_a_head_that_shows_its_run(mode: str) -> None:
+    """A head whose own action says it runs is seeded as a run, which MXZ joins to the target."""
+    shared = replace(SHARED, mode=mode)
+    temp = 69.8 if mode == MODE_HEAT else 70.2
+    action = "heating" if mode == MODE_HEAT else "cooling"
+    decision = decide([room(temp=temp, head=mode, action=action)], shared, {}, {"a": None})
+    assert decision.latch == {"a": mode}
+    assert decision.rooms[0].engage == mode
+    assert decision.left_alone == {}
+
+
+def test_a_room_without_the_option_is_seeded_from_the_mode_as_before() -> None:
+    decision = decide([room(temp=69.8, leave_alone=False, action="idle")], SHARED, {}, {"a": None})
+    assert decision.latch == {"a": MODE_HEAT}
+    assert decision.left_alone == {}
+
+
+def test_a_resumed_start_does_not_leave_a_head_in_the_other_mode() -> None:
+    decision = decide([room(head=MODE_COOL, action="idle")], SHARED, {}, {"a": None})
+    assert decision.left_alone == {}
+
+
+def test_a_first_live_enable_does_not() -> None:
+    first = replace(SHARED, resume=False)
+    a = room(temp=69.8, action="idle")
+    decision = decide([a], first, {}, {"a": None})
+    assert decision.startup == {}
+    assert decision.left_alone == {}
+    (part,), _ = apply([a], decision, shared=first)
+    assert queued(part).mode == MODE_OFF
+
+
+def test_a_retargeted_room_reads_its_run_from_the_head_action() -> None:
+    """A target write forgets the latch; a leave-alone room's head idling at its setpoint is no
+    run, so a room inside its drift starts none (section 2.2)."""
+    decision = decide([room(temp=69.5, action="idle")], SHARED, {}, {}, {"a": MODE_HEAT})
+    assert decision.latch == {"a": ""}
+    assert decision.rooms[0].engage == ENGAGE_SATISFIED
+    assert decision.left_alone == {"a": MODE_HEAT}
+
+
+# -- the row --------------------------------------------------------------------------------
+
+def test_the_row_shows_the_state_only_for_a_room_with_the_option() -> None:
+    rooms = [room(), plain("b")]
+    decision = left_alone_in(MODE_HEAT, *rooms)
+    plan = plan_of(rooms, decision)
+    a, b = (row.to_attributes() for row in plan.rooms)
+    assert (a["leave_alone"], a["left_alone"]) == (True, MODE_HEAT)
+    assert "leave_alone" not in b and "left_alone" not in b
+    assert "left_alone_reversed" not in plan.to_attributes()

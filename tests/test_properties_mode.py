@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -38,7 +39,15 @@ from custom_components.mxz_coordinator.logic import (
     Demand,
     arbitrate,
 )
-from custom_components.mxz_coordinator.planner import mode_change_stamp
+from custom_components.mxz_coordinator import coordinator as coordinator_module
+from custom_components.mxz_coordinator.planner import (
+    CallLimits,
+    RoomInput,
+    Shared,
+    decide,
+    mode_change_stamp,
+)
+from tests.planner_parity import SCENARIOS, House, recorded
 from tests.property_rig import HOLD, PURE, SEQUENCES, TARGET, Rig, open_rig
 
 MODES = (MODE_COOL, MODE_HEAT)
@@ -270,3 +279,101 @@ def test_a_start_resumes_the_recorded_mode(record_mode, record_at, by_votes, res
         assert (mode, coord._mode_by_votes, writes) == (record_mode, by_votes, [])
     else:
         assert (mode, coord._mode_by_votes, writes) == (restored, False, [True])
+
+
+# -- Leave the head on at target, with no room flagged (Ask 1 PR 2) ------------------------------
+# The option's inputs (``RoomInput.leave_alone`` and ``.action``, ``Shared.drives`` and the
+# left-alone state ``decide`` takes) exist before anything in the integration sets them. With no
+# room flagged and none left alone, they must decide nothing.
+
+_HEADS = (None, "unavailable", "off", "fan_only", "dry", "heat_cool", MODE_COOL, MODE_HEAT)
+_ACTIONS = (None, "idle", "off", "fan", "heating", "cooling", "drying")
+_LATCH = st.sampled_from((None, "", MODE_COOL, MODE_HEAT))
+_SEEDS = st.sampled_from(("absent", None, "", MODE_COOL, MODE_HEAT))
+
+_room_inputs = st.builds(
+    lambda temp, enabled, ok, head, paused, dry, floor, safety, vote, holds, boost, action: dict(
+        temp=temp, enabled=enabled, sensor_ok=ok, head=head, paused=paused, dry=dry, floor=floor,
+        safety=safety, vote=vote, holds=holds, boost=boost, action=action,
+    ),
+    st.sampled_from(TEMPS), st.booleans(), st.booleans(), st.sampled_from(_HEADS), st.booleans(),
+    st.booleans(), st.sampled_from((None, MODE_COOL, MODE_HEAT)), st.booleans(),
+    st.sampled_from((None, MODE_COOL, MODE_HEAT)), st.booleans(), st.sampled_from((0.0, 1.0, 2.5)),
+    st.sampled_from(_ACTIONS),
+)
+
+
+@PURE
+@given(
+    rows=st.lists(st.tuples(_room_inputs, _LATCH, _SEEDS), min_size=1, max_size=4),
+    mode=st.sampled_from((None, "fan_only", *MODES)),
+    elapsed=st.sampled_from((None, 0.0, HOLD - 1.0, float(HOLD))),
+    resting=st.sampled_from((None, *MODES)),
+    by_votes=st.booleans(),
+    resume=st.booleans(),
+    accept=st.booleans(),
+    eco=st.booleans(),
+    drives=st.booleans(),
+)
+def test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing(
+    rows, mode, elapsed, resting, by_votes, resume, accept, eco, drives
+) -> None:
+    """Any head action, the plan driving the heads or not, an empty left-alone state passed or
+    none: with no room flagged the decision is the one made without any of them, and it leaves
+    no room alone and reverses none. The parity replay below pins that decision to the base."""
+    limits = CallLimits(
+        eco=eco, eco_cool_max=TARGET + 6, eco_heat_min=TARGET - 6, heat_lockout=False,
+        heat_lockout_floor=40.0, cool_lockout=False, cool_lockout_ceiling=95.0,
+    )
+    shared = Shared(
+        limits=limits, demand_threshold=THRESHOLD, mode=mode, elapsed=elapsed, hold=float(HOLD),
+        resting=resting, by_votes=by_votes, resume=resume, accept_head_changes=accept,
+    )
+    rooms = [
+        RoomInput(
+            slug=f"r{i}", target=TARGET, heat_target=TARGET, cool_target=TARGET, heat_drift=1.0,
+            cool_drift=1.0, **fields,
+        )
+        for i, (fields, _latch, _seed) in enumerate(rows)
+    ]
+    latch = {room.slug: entry for room, (_f, entry, _s) in zip(rooms, rows) if entry is not None}
+    startup = {room.slug: seed for room, (_f, _l, seed) in zip(rooms, rows) if seed != "absent"}
+    plain = decide([replace(room, action=None) for room in rooms], shared, latch, startup)
+    given_all = decide(rooms, replace(shared, drives=drives), latch, startup, {})
+    assert asdict(given_all) == asdict(plain)
+    assert (given_all.left_alone, given_all.left_alone_reversed) == ({}, False)
+
+
+@pytest.mark.parametrize("name", list(SCENARIOS))
+async def test_with_no_room_flagged_decide_matches_the_recorded_parity_cases(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Each planner parity scenario, with every room's input filled the way the option's wiring
+    fills it (not flagged, its head's own hvac_action read) and the left-alone state carried
+    from one compute to the next: byte for byte its recording from before the option."""
+    house = House(hass, freezer)
+    left: dict[str, str] = {}
+    computes: list[Any] = []
+
+    def wired(rooms, shared, latch, startup, *args: Any) -> Any:
+        nonlocal left
+        assert not args, "the coordinator passes no left-alone state yet"
+        coord = house.entry.runtime_data
+        heads = {zone.slug: hass.states.get(zone.climate_id) for zone in coord.zones}
+        rooms = [
+            replace(
+                room, leave_alone=False,
+                action=None if heads[room.slug] is None else heads[room.slug].attributes.get("hvac_action"),
+            )
+            for room in rooms
+        ]
+        decision = decide(rooms, shared, latch, startup, left)
+        assert (decision.left_alone, decision.left_alone_reversed) == ({}, False)
+        left = decision.left_alone
+        computes.append(decision)
+        return decision
+
+    monkeypatch.setattr(coordinator_module, "decide", wired)
+    await SCENARIOS[name](house)
+    assert computes
+    assert house.rendered() == recorded(name).read_text()
