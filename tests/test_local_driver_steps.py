@@ -26,6 +26,7 @@ from custom_components.mxz_coordinator.const import (
     IDLE_ACTION_OFF,
     MODE_COOL,
     MODE_FAN_ONLY,
+    MODE_HEAT,
     MODE_OFF,
 )
 from custom_components.mxz_coordinator.grid import Grid
@@ -158,3 +159,21 @@ async def test_the_idle_action_fan_only_never_hands_the_fan_back(
         hass, MODE_OFF, ENGAGE_SATISFIED, shows=MODE_COOL, idle_action=idle_action,
     )
     assert log == expected
+
+
+@pytest.mark.parametrize("act", [MODE_COOL, MODE_HEAT])
+async def test_a_head_left_in_heat_or_cool_for_a_satisfied_room_has_its_fan_handed_back(
+    hass: HomeAssistant, act: str,
+) -> None:
+    """A head sent heat or cool that MXZ is not running (its room is satisfied) gets the fan
+    step of fan_only, the hand-back to auto, never a boost read from its mode. Today's plan never
+    sends this; the driver is handed it directly. Its room's own run is still boosted. The head
+    already shows the mode, so the only other entry is its setpoint write."""
+
+    def fan_steps(log: list[tuple[str, ...]]) -> list[tuple[str, ...]]:
+        return [entry for entry in log if entry[0] != "send"]
+
+    satisfied = await _deliver(hass, act, ENGAGE_SATISFIED, shows=act)
+    assert fan_steps(satisfied) == [("fan", MODE_FAN_ONLY)]
+    run = await _deliver(hass, act, act, shows=act)
+    assert fan_steps(run) == [("fan", act)]

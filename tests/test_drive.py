@@ -7,8 +7,10 @@ Requires a Home Assistant test plugin (tests/ha_test.py).
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
+import pytest
 from homeassistant.components.climate import (
     ClimateEntityFeature,
     HVACMode,
@@ -26,6 +28,7 @@ from homeassistant.util.unit_system import (
     US_CUSTOMARY_SYSTEM,
 )
 
+from custom_components.mxz_coordinator.cloud import CloudHead
 from custom_components.mxz_coordinator.const import (
     CONF_ENGAGE_DEADBAND,
     CONF_FAN_BOOST_ENABLE,
@@ -46,6 +49,8 @@ from custom_components.mxz_coordinator.const import (
     INHIBIT_ACTION_FAN_ONLY,
     INHIBIT_ACTION_OFF,
 )
+from custom_components.mxz_coordinator.grid import Grid
+from custom_components.mxz_coordinator.heads import CloudDriver
 from tests.dwell import expire_dwell
 from tests.ha_test import (
     MockConfigEntry,
@@ -2035,3 +2040,38 @@ async def test_inhibit_suppresses_vane_kick(hass: HomeAssistant) -> None:
     assert not any(  # and the head itself was never touched (no fan_only kick)
         c["domain"] == "climate" and c["service"] == "set_hvac_mode" for c in calls
     )
+
+
+# -- the cloud drive offset: only on a run --------------------------------------------
+
+
+class _Grid:
+    """A head's grid with no readable step: the cloud step (1 °F) and no band."""
+
+    def read(self, climate_id: str) -> Grid:
+        return Grid(system_unit=UnitOfTemperature.FAHRENHEIT, target_step=1.0,
+                    clamp_min=50.0, clamp_max=88.0)
+
+
+def _cloud_driver(offset: float) -> CloudDriver:
+    """A real CloudDriver over invented stand-ins: only ``setpoint`` is called."""
+    zone = SimpleNamespace(climate_id="climate.invented_cloud", drive_offset=offset)
+    host = SimpleNamespace(temp_unit=UnitOfTemperature.FAHRENHEIT, celsius=False)
+    return CloudDriver(
+        zone, host, _Grid(),  # type: ignore[arg-type]
+        CloudHead(write_interval=60.0, confirm_wait=60.0, window_until=0.0),
+        "invented_issue", 0.0, lambda: None,
+    )
+
+
+@pytest.mark.parametrize(("act", "low", "high"), [("heat", 68.0, 68.0), ("cool", 75.0, 75.0)])
+def test_no_drive_offset_without_a_run(act: str, low: float, high: float) -> None:
+    """A cloud head sent heat or cool for a room that is not running it gets the bare target:
+    MXZ never pushes an idling head past it. Its room's run and a floor run still get the
+    offset (a floor delivery carries no engage)."""
+    driver = _cloud_driver(2.0)
+    target = low if act == "heat" else high
+    driven = target + 2.0 if act == "heat" else target - 2.0
+    assert driver.setpoint(act, "satisfied", low, high) == target
+    assert driver.setpoint(act, act, low, high) == driven
+    assert driver.setpoint(act, None, low, high) == driven

@@ -39,6 +39,7 @@ from custom_components.mxz_coordinator.planner import (
     decide,
     demand_bands,
     head_command,
+    head_run,
     holds,
     idle_park,
     mode_change_stamp,
@@ -490,3 +491,42 @@ def test_off_after_dry_runs_the_fan_only_after_cooling_and_only_until_the_coil_i
     )
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 400.0), 600.0, 1000.0) == (MODE_OFF, None)
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 399.0), 600.0, 1000.0) == (MODE_OFF, None)
+
+
+# --- the run a head shows (head_run) -------------------------------------------
+
+HEAD_STATES = (MODE_COOL, MODE_HEAT, MODE_OFF, MODE_FAN_ONLY, "dry", "auto", "unavailable", None)
+ACTIONS = ("heating", "cooling", "idle", "fan", "off", None, 3)
+
+
+@pytest.mark.parametrize("head", HEAD_STATES)
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_run_is_read_from_the_mode_alone_unless_asked(head, action) -> None:
+    """Today's rule, whatever the head's own action says: a head in heat or cool shows that run."""
+    want = head if head in (MODE_COOL, MODE_HEAT) else None
+    assert head_run(head, action, by_action=False) == want
+
+
+@pytest.mark.parametrize(
+    ("head", "action", "want"),
+    [
+        (MODE_HEAT, "heating", MODE_HEAT),
+        (MODE_COOL, "cooling", MODE_COOL),
+        # In its mode at its own setpoint, idling: no run.
+        (MODE_HEAT, "idle", None),
+        (MODE_COOL, "idle", None),
+        (MODE_COOL, "fan", None),
+        # An action from the other mode (a head that reports late) is no run either.
+        (MODE_HEAT, "cooling", None),
+        (MODE_COOL, "heating", None),
+        # No action reported at all.
+        (MODE_HEAT, None, None),
+        # Not heat or cool, whatever the action says.
+        (MODE_FAN_ONLY, "heating", None),
+        (MODE_OFF, "cooling", None),
+        ("dry", "drying", None),
+        (None, "heating", None),
+    ],
+)
+def test_a_run_is_read_from_the_action_only_when_asked(head, action, want) -> None:
+    assert head_run(head, action, by_action=True) == want

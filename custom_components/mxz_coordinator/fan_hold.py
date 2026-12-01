@@ -181,8 +181,10 @@ class FanHold:
     ) -> str | None:
         """The fan token this cloud batch carries, else None (no fan write).
 
-        ``fan_act`` is the batch's mode, or fan_only for a hand-back to auto
-        on the way to off (the delivery decides that, as for a local head).
+        ``fan_act`` is the batch's mode as the fan step reads it
+        (``planner.fan_act``: fan_only for heat or cool MXZ is not running),
+        or fan_only for a hand-back to auto on the way to off (the delivery
+        decides that, as for a local head).
 
         Local fan boost, with two differences. No fan decision on a report of
         an older fan inside a confirm wait: it is a poll from before the last
