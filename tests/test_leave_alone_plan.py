@@ -723,11 +723,13 @@ def test_a_fan_only_head_the_plan_did_not_leave_alone_parks_as_before(idle_actio
 
 @pytest.mark.parametrize("shown", [MODE_OFF, MODE_COOL])
 def test_the_kept_fan_only_ends_when_the_head_shows_something_else(shown: str) -> None:
+    """The head parks as a room the plan never kept parks (cool first owes its coil-dry run)."""
     a = room(head=shown)
     decision = decide([a], SHARED, {"a": ""}, {}, {}, kept_fan_only={"a"})
     assert (decision.left_alone, decision.kept_fan_only) == ({}, frozenset())
     (part,), _ = apply([a], decision)
-    assert queued(part).mode == MODE_OFF
+    (never,), _ = apply([a], decide([a], SHARED, {"a": ""}, {}, {}))
+    assert part == never
 
 
 @pytest.mark.parametrize("change", EXITS)

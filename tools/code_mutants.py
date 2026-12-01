@@ -600,7 +600,7 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
     ),
     'H27': Mutant(
-        'a left-alone room may call the other way (AloneHasNoCall)', 'left_alone',
+        'a left-alone room may call the other way (AloneHasNoCall)', 'may_leave',
         'and demand == DEMAND_NEUTRAL and engage == ENGAGE_SATISFIED',
         'and engage == ENGAGE_SATISFIED',
         'tests/test_leave_alone_plan.py::test_a_run_that_ends_with_a_call_the_other_way_is_not_left_alone',
@@ -612,7 +612,7 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
     ),
     'H29': Mutant(
-        'a room without the option is left alone', 'left_alone',
+        'a room without the option is left alone', 'may_leave',
         'room.leave_alone and room.enabled and room.sensor_ok',
         'room.enabled and room.sensor_ok',
         'tests/test_properties_mode.py::test_with_no_room_flagged_decide_matches_the_recorded_parity_cases',
@@ -642,6 +642,25 @@ MUTANTS: dict[str, Mutant] = {
         '            else ""\n        )\n        return True',
         '            else ""\n        )\n        return False',
         'tests/test_leave_alone_plan.py::test_a_target_write_during_a_run_leaves_alone_a_head_found_idling_in_the_mode',
+    ),
+    'H34': Mutant(
+        "a person's fan_only at a left-alone head is put back in the shared mode (review 2, finding 2)",
+        'left_alone',
+        "    if room.head == MODE_FAN_ONLY:\n        # A person's fan_only at the head takes it out (:func:`keeps_fan_only`).\n        return None\n",
+        "",
+        'tests/test_leave_alone_plan.py::test_a_fan_only_press_at_a_left_alone_head_takes_it_out_and_keeps_fan_only',
+    ),
+    'H35': Mutant(
+        'a fan_only the plan keeps is parked by the idle action', '_head_apply',
+        'kept = state if left else MODE_FAN_ONLY if room.kept_fan_only else None',
+        'kept = state if left else None',
+        'tests/test_leave_alone_plan.py::test_the_fan_only_is_kept_until_the_room_next_runs_and_that_run_end_leaves_it_alone',
+    ),
+    'H36': Mutant(
+        'a kept fan_only is forgotten after one compute', 'keeps_fan_only',
+        'return room.head == MODE_FAN_ONLY and (was is not None or kept)',
+        'return room.head == MODE_FAN_ONLY and was is not None',
+        'tests/test_leave_alone_plan.py::test_the_fan_only_is_kept_until_the_room_next_runs_and_that_run_end_leaves_it_alone',
     ),
 
 }

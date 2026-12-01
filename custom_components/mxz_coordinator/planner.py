@@ -178,6 +178,8 @@ class Decision:
     left_alone: dict[str, str]
     # This compute turns the shared mode away from a mode a room was left alone in.
     left_alone_reversed: bool
+    # The rooms whose head the plan keeps in a person's fan_only (:func:`keeps_fan_only`).
+    kept_fan_only: frozenset[str]
 
 
 def arbitration_mode(mode: str) -> str:
@@ -372,39 +374,39 @@ def _seed_latch(
     return False
 
 
-def left_alone(
-    room: RoomInput,
-    shared: Shared,
-    *,
-    demand: str,
-    engage: str,
-    dry: bool,
-    was: str | None,
-    ended: str,
-    seeded: bool,
-) -> str | None:
-    """The mode a leave-alone room may be left alone in this compute, if the shared mode is
-    decided to be that mode; None when it parks as any room does.
-
-    ``demand`` and ``engage`` are the room's call and engage now and ``dry`` its Allow Dry,
-    ``was`` the mode it was left alone in before this compute (None for none), ``ended`` the
-    run its latch held before this compute (``""`` for none) and ``seeded`` whether its latch
-    was seeded from the head now (:func:`_seed_latch`).
+def may_leave(room: RoomInput, shared: Shared, *, demand: str, engage: str, dry: bool) -> bool:
+    """Whether the plan may leave a room's head as it is this compute instead of parking it
+    (:func:`left_alone`, :func:`keeps_fan_only`). ``demand`` and ``engage`` are the room's call
+    and engage now and ``dry`` its Allow Dry.
 
     Only an enabled room with its option and a usable reading, with no call and no run, while
-    the plan drives the heads; never a room paused for an opening, in Dry, under a floor, in
-    eco, or under that mode's lockout. One left alone stays so. Any other becomes so only when
-    its own run in the shared mode ends with its head showing that mode, or when a seed from the
-    head (a resumed start, or a target write that forgot its latch) finds its head on in the
-    shared mode with no run: after any park it waits for its next run to end, so MXZ never turns
-    a parked head on to idle it.
+    the plan drives the heads; never a room paused for an opening, in Dry, under a floor or in
+    eco.
     """
-    if not (
+    return (
         room.leave_alone and room.enabled and room.sensor_ok
         and demand == DEMAND_NEUTRAL and engage == ENGAGE_SATISFIED
         and not room.paused and not dry and room.floor is None
         and not shared.limits.eco and shared.drives
-    ):
+    )
+
+
+def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, seeded: bool) -> str | None:
+    """The mode a room the plan may leave (:func:`may_leave`) is left alone in this compute, if
+    the shared mode is decided to be that mode; None when it parks as any room does.
+
+    ``was`` is the mode it was left alone in before this compute (None for none), ``ended`` the
+    run its latch held before this compute (``""`` for none) and ``seeded`` whether its latch
+    was seeded from the head now (:func:`_seed_latch`).
+
+    Never under that mode's lockout, and never a head in fan_only. One left alone stays so. Any
+    other becomes so only when its own run in the shared mode ends with its head showing that
+    mode, or when a seed from the head (a resumed start, or a target write that forgot its
+    latch) finds its head on in the shared mode with no run: after any park it waits for its
+    next run to end, so MXZ never turns a parked head on to idle it.
+    """
+    if room.head == MODE_FAN_ONLY:
+        # A person's fan_only at the head takes it out (:func:`keeps_fan_only`).
         return None
     current = arbitration_mode(shared.mode)
     if was in (MODE_COOL, MODE_HEAT):
@@ -419,22 +421,36 @@ def left_alone(
     return None if (limits.heat_lockout if mode == MODE_HEAT else limits.cool_lockout) else mode
 
 
+def keeps_fan_only(room: RoomInput, *, was: str | None, kept: bool) -> bool:
+    """Whether the plan keeps the head of a room it may leave (:func:`may_leave`) in a person's
+    fan_only: one pressed at a head the plan left alone (``was``, the mode it was left alone
+    in), or one the plan kept already (``kept``). It stays a manual pick until the room next
+    needs conditioning: the head is neither put back in the shared mode nor parked, and the
+    run's end leaves the room alone again. A fan_only of MXZ's own (the coil-dry run, the idle
+    action) is on a parked head, so it is never kept.
+    """
+    return room.head == MODE_FAN_ONLY and (was is not None or kept)
+
+
 def decide(
     rooms: Sequence[RoomInput],
     shared: Shared,
     latch: Mapping[str, str],
     startup: Mapping[str, str | None],
     left: Mapping[str, str] | None = None,
+    kept_fan_only: Collection[str] = (),
 ) -> Decision:
     """Each room's demand and engage, and the shared mode they arbitrate to.
 
-    It advances each room's engage latch, any pending startup seed and the mode each
-    leave-alone room is left alone in (``left``, :func:`left_alone`), and returns them with
-    the decision. A left-alone room asks nothing of arbitration: no demand, no run.
+    It advances each room's engage latch, any pending startup seed, the mode each leave-alone
+    room is left alone in (``left``, :func:`left_alone`) and the rooms whose head it keeps in a
+    person's fan_only (``kept_fan_only``, :func:`keeps_fan_only`), and returns them with the
+    decision. Such a room asks nothing of arbitration: no demand, no run.
     """
     latch = dict(latch)
     startup = dict(startup)
     left = dict(left or {})
+    fan_only: set[str] = set()
     limits = asdict(shared.limits)
     decided: list[RoomDecision] = []
     entries: list[Demand] = []
@@ -494,12 +510,13 @@ def decide(
         # room (MODE_OFF) is not coasting.
         if prior_engage and engage == ENGAGE_SATISFIED:
             coasted = True
-        alone_in = left_alone(
-            room, shared, demand=demand, engage=engage, dry=dry, was=left.get(room.slug),
-            ended=prior_engage, seeded=seeded,
-        )
-        if alone_in is not None:
-            alone[room.slug] = alone_in
+        if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
+            was_in = left.get(room.slug)
+            alone_in = left_alone(room, shared, was=was_in, ended=prior_engage, seeded=seeded)
+            if alone_in is not None:
+                alone[room.slug] = alone_in
+            elif keeps_fan_only(room, was=was_in, kept=room.slug in kept_fan_only):
+                fan_only.add(room.slug)
         # A tripped floor is this disabled room's engage (the latch stays
         # untouched: it belongs to the room's own enabled runs).
         if room.floor is not None:
@@ -582,6 +599,7 @@ def decide(
         left_alone=kept,
         # A flip with a head left alone in the old mode reverses a head MXZ put there.
         left_alone_reversed=state != current and current in was.values(),
+        kept_fan_only=frozenset(fan_only),
     )
 
 
@@ -1097,9 +1115,10 @@ def _head_apply(
         # Another room won heat: park it at its idle action below, once told. Dry is never
         # sent back.
         steps.append(DryNotice())
-    # A left-alone head idles in the shared mode at a run's setpoints, its fan handed back:
-    # no park is read for it.
-    park = IdlePark(idle=state, seeded=None, arm=None) if left else idle_for(
+    # A left-alone head idles in the shared mode at a run's setpoints, its fan handed back, and a
+    # person's fan_only the plan keeps stays as it is: no park is read for either.
+    kept = state if left else MODE_FAN_ONLY if room.kept_fan_only else None
+    park = IdlePark(idle=kept, seeded=None, arm=None) if kept else idle_for(
         cid, shared.idle_action, last_run, head.head, shared.coil_dry_seconds, shared.clock,
         dry_waiting=memory.waiting,
     )
@@ -1139,6 +1158,7 @@ def planned_act(
     eco: bool,
     idle: Callable[[], str],
     left: str | None = None,
+    kept_fan_only: bool = False,
 ) -> str | None:
     """The mode the plan wants a head in now; None when no plan says.
 
@@ -1148,7 +1168,8 @@ def planned_act(
     the room's ``engage``; None for a head no room of the plan runs) as the apply would send it,
     a disabled room parking off. ``idle`` is the head's parking mode (:func:`idle_for`), read
     for any room the plan runs, as the apply reads it, except a room the plan leaves alone in
-    its mode (``left``, the plan's, never the head's), whose idle is the shared mode.
+    its mode (``left``, the plan's, never the head's), whose idle is the shared mode, and a room
+    whose head the plan keeps in a person's fan_only (``kept_fan_only``), whose idle is fan_only.
     """
     if active is not None:
         return active
@@ -1158,7 +1179,7 @@ def planned_act(
         return None
     if engage not in _VALID_ENGAGES:
         return None
-    parked = state if left == state else idle()
+    parked = state if left == state else MODE_FAN_ONLY if kept_fan_only else idle()
     return head_action(engage=engage, mode=state, eco=eco, idle=parked if enabled else MODE_OFF)
 
 

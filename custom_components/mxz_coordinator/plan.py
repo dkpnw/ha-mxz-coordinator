@@ -68,6 +68,8 @@ class RoomPlan:
     # alone in (None while it is not). Shown only for a room with the option.
     leave_alone: bool = False
     left_alone: str | None = None
+    # The plan keeps its head in a person's fan_only until the room next runs (planner.keeps_fan_only).
+    kept_fan_only: bool = False
 
     @property
     def cloud_out(self) -> bool:
@@ -124,7 +126,10 @@ class RoomPlan:
             **self.head,
             **self.dry,
             **self.opening,
-            **({"leave_alone": True, "left_alone": self.left_alone} if self.leave_alone else {}),
+            **(
+                {"leave_alone": True, "left_alone": self.left_alone, "kept_fan_only": self.kept_fan_only}
+                if self.leave_alone else {}
+            ),
         }
 
 
