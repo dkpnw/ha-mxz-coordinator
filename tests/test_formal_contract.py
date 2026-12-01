@@ -338,6 +338,15 @@ def test_every_rule_has_a_broken_copy_that_breaks_it() -> None:
     assert rules <= broken, rules - broken
 
 
+def test_the_left_alone_rules_are_checked_in_the_ci_spec() -> None:
+    """Leave the head on at target's rules are in a config of the spec CI runs, each with a broken
+    copy that breaks it (review 2 of Ask 1 PR 2, finding 1). The stamp of a votes-only flip
+    (ReversalStamped) stays in verification/modehold/, as this spec has no hands-off votes."""
+    leave = {"AloneInSharedMode", "AloneHasNoCall", "NoWakeToIdle"}
+    assert leave <= all_rules(), leave - all_rules()
+    assert leave <= {rule for *_rest, rule in formal_tlc.MUTANTS.values()}
+
+
 def test_an_open_finding_is_checked_nowhere_it_breaks() -> None:
     """A finding's rule breaks in its own config, so no config may list it as passing there."""
     for rule, config in formal_tlc.FINDINGS.items():
