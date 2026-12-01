@@ -64,6 +64,10 @@ class RoomPlan:
     # record (the simulator) shows none.
     target_source: str | None = None
     target_set_at: str | None = None
+    # Leave the head on at target (the room's option) and the mode the plan leaves the room
+    # alone in (None while it is not). Shown only for a room with the option.
+    leave_alone: bool = False
+    left_alone: str | None = None
 
     @property
     def cloud_out(self) -> bool:
@@ -120,6 +124,7 @@ class RoomPlan:
             **self.head,
             **self.dry,
             **self.opening,
+            **({"leave_alone": True, "left_alone": self.left_alone} if self.leave_alone else {}),
         }
 
 
@@ -141,6 +146,9 @@ class Plan:
     idle_action: str
     # Only an entry with a door/window pause has the list.
     paused_rooms: list[str] | None = field(default=None)
+    # This plan turns the shared mode away from a mode a room was left alone in: the
+    # write-back stamps the flip (planner.mode_write_back). Not shown.
+    left_alone_reversed: bool = False
 
     def room(self, slug: str) -> RoomPlan | None:
         """The room with this slug, if the plan has it."""
