@@ -299,6 +299,13 @@ _room_inputs = st.fixed_dictionaries({
     "boost": st.sampled_from((0.0, 1.0, 2.5)), "action": st.sampled_from(_ACTIONS),
 })
 
+# An enabled room inside its drift, its head in heat and running.
+_RUNNING_HEAD = {
+    "temp": TARGET - 0.5, "enabled": True, "sensor_ok": True, "head": MODE_HEAT, "paused": False,
+    "dry": False, "floor": None, "safety": False, "vote": None, "holds": True, "boost": 0.0,
+    "action": "heating",
+}
+
 
 @PURE
 @given(
@@ -311,6 +318,16 @@ _room_inputs = st.fixed_dictionaries({
     accept=st.booleans(),
     eco=st.booleans(),
     drives=st.booleans(),
+)
+# Always: a head that shows its run, read at a resumed start and after a target write (no
+# latch), where a room with the option would read the head's action instead of its mode.
+@example(
+    rows=[(_RUNNING_HEAD, None, None)], mode=MODE_HEAT, elapsed=None, resting=None,
+    by_votes=False, resume=True, accept=True, eco=False, drives=True,
+)
+@example(
+    rows=[(_RUNNING_HEAD, None, "absent")], mode=MODE_HEAT, elapsed=None, resting=None,
+    by_votes=False, resume=True, accept=True, eco=False, drives=True,
 )
 def test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing(
     rows, mode, elapsed, resting, by_votes, resume, accept, eco, drives

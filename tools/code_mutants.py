@@ -615,13 +615,13 @@ MUTANTS: dict[str, Mutant] = {
         'a room without the option is left alone', 'left_alone',
         'room.leave_alone and room.enabled and room.sensor_ok',
         'room.enabled and room.sensor_ok',
-        'tests/test_properties_mode.py::test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing',
+        'tests/test_properties_mode.py::test_with_no_room_flagged_decide_matches_the_recorded_parity_cases',
     ),
     'H30': Mutant(
         "every room's run is read from its head's action", '_seed_latch',
         'run = head_run(head, room.action, by_action=room.leave_alone)',
         'run = head_run(head, room.action, by_action=True)',
-        'tests/test_properties_mode.py::test_with_no_room_flagged_decide_matches_the_recorded_parity_cases',
+        'tests/test_properties_mode.py::test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing',
     ),
 
 }

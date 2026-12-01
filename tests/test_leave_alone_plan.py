@@ -361,6 +361,9 @@ def test_after_a_park_the_room_stays_parked_until_its_next_run_ends() -> None:
         parts, _ = apply([replace(a, head=shown), replace(b, temp=67.5)], back, shared=replace(
             SHARED, mode=MODE_COOL))
         assert queued(parts[0]).mode == MODE_OFF
+        # Later computes in that mode, with no run, keep it parked too.
+        still = decide([replace(a, head=shown), b], SHARED, back.latch, {}, back.left_alone)
+        assert (still.state, still.left_alone) == (MODE_HEAT, {})
     # Its own next run, then its end, leave it alone again.
     run = decide([replace(a, temp=68.5, head=MODE_OFF), b], SHARED, back.latch, {}, back.left_alone)
     assert run.rooms[0].engage == MODE_HEAT and run.left_alone == {}
