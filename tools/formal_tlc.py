@@ -32,7 +32,7 @@ TLA2TOOLS_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e05
 CONFIGS = (
     "ci-fan", "ci-fan-crash", "ci-fan-lag", "ci-window", "ci-window-fan",
     "ci-arbitration", "ci-arbitration-rest-heat", "ci-arbitration-window",
-    "ci-apply", "ci-adopt", "ci-adopt-restart", "ci-adopt-giveup",
+    "ci-apply", "ci-adopt", "ci-adopt-restart", "ci-adopt-giveup", "ci-leave",
 )
 
 # Each goal must break in its config: a path to the behavior exists.
@@ -55,6 +55,7 @@ COVERS = {
     "NeverPressesARefusedValue": "ci-adopt-giveup",
     "NeverWritesWithNoSetpointShown": "ci-adopt-giveup",
     "NeverKeepsAShownValueApart": "ci-adopt-giveup",
+    "NeverLeftAlone": "ci-leave",
 }
 
 # An open finding's rule, which must keep breaking until the finding is fixed and the
@@ -196,6 +197,16 @@ MUTANTS = {
             "mem == StartLook(spMem, shown)",
             "mem == spMem",
             "ci-adopt-giveup", "ShownValueNeverForgotten"),
+    # Leave the head on at target (WithLeave): the code's twins are H26 to H28 in tools/code_mutants.py.
+    "L1": ("a room stays left alone in the old mode after a flip",
+           "newAl == [r \\in RoomIds |-> IF candAl[r] = state THEN state ELSE None]",
+           "newAl == candAl", "ci-leave", "AloneInSharedMode"),
+    "L2": ("a room whose run ends with a call the other way is left alone",
+           "IF WithLeave /\\ ~(r = 1 /\\ isPaused) /\\ nl[r] = \"\" /\\ dem[r] = None",
+           "IF WithLeave /\\ ~(r = 1 /\\ isPaused) /\\ nl[r] = \"\"", "ci-leave", "AloneHasNoCall"),
+    "L3": ("a parked head is turned on to idle in the shared mode",
+           "ELSE IF head[r] = mode /\\ (latch[r] = mode \\/ resumed[r]) THEN mode",
+           "ELSE IF latch[r] = mode \\/ resumed[r] THEN mode", "ci-leave", "NoWakeToIdle"),
 }
 
 def java() -> list[str]:

@@ -285,7 +285,7 @@ In order, as `_apply` now runs. Nothing is awaited from the compute to the end o
 |---|---|---|---|
 | The apply returns early | retired, Coordinator off, a fixed standby park, or no plan | No head write, no writeback | 2858–2880 |
 | The deliveries are queued | — | Each head's command is a task that has not run | 2883–3020 |
-| Writeback, mode changed | — | Set the mode, stamp the hold unless votes alone moved it, re-render, write the record | 3037–3045, now `_write_back_mode` |
+| Writeback, mode changed | — | Set the mode, stamp the hold unless votes alone moved it and no room was left alone in the old mode (after a start or a target write, a head the seed found on in it with no run counts), re-render, write the record | 3037–3045, now `_write_back_mode`, `mode_write_back` |
 | Writeback, a room runs in a mode votes chose | — | Stamp the hold, write the record | 3046–3051, now `_write_back_mode` |
 | The deliveries are awaited | — | The plan waits for every head or for a new input | 3021, 3086–3100 |
 | A person picks a mode | — | Set the mode, stamp, write the record, request a refresh. A pick during the wait comes after the apply's record, and nothing in the apply writes the mode again | 7443–7448 |
@@ -301,13 +301,22 @@ With no wait before the writeback it had nothing to guard, and it is gone.
 Two wakeups serve the hold. One re-renders the entities when it ends (2766–2784). One asks for a
 refresh when a change the hold deferred becomes allowed (2589–2667). Neither captures anything.
 
+**Leave the head on at target** (planner only; no install sets it yet). A flip only hands-off
+votes asked for starts no hold, because it runs no coordinated head into a reversal. A head left
+alone at its target sits in the old mode and may be running on its own thermostat, so a flip
+that takes such a head out of its mode is stamped like any other (`Decision.left_alone_reversed`,
+`Plan.left_alone_reversed`, `mode_write_back`'s `reversed_left_alone`). The flip itself is neither
+delayed nor hastened. `MXZModeHold.tla` checks it (`WithLeave`, `ReversalStamped`).
+
 ### 3.6 A room's run, startup resume, coast wakeup
 
 Chart R1–R4 and `Engage` in both specs. Additions:
 
 - **Startup resume** is three-valued per room (1111–1114): unknown head, known idle, or a run seen at the start. A room whose enable is resumed on is put in it (`MXZCoordinator.restore_room_enable`). The first compute with a usable sensor and a visible head takes the head's mode as the latch (1861–1881). A head reported off before that cancels the remembered run (5109–5116). A live Coordinator off, or a room turned off or on, clears it (`set_switch`, `set_room_enable`).
 - **A target write** forgets the latch, so the next compute re-reads the head (7388–7404). With changes at the head accepted, a head a person put in the other mode is not taken as a run (1882–1893).
-- **Coast wakeup**: a compute that lets a run go arms one wakeup 11 seconds later so a head with no fan echo is looked at again (622–629, 2792–2845).
+- **Coast wakeup**: a compute that lets a run go arms one wakeup 11 seconds later so a head with no fan echo is looked at again (622–629, 2792–2845). So does a compute that takes a room out of left alone (below).
+- **Left alone** (Leave the head on at target; chart R5–R8, `MXZModeHold.tla` `WithLeave`). The planner has the state; nothing in the integration sets the option yet. Per room, in memory only, beside the latch: the mode the room is left alone in, or none (`decide`'s `left`, `Decision.left_alone`, `RoomPlan.left_alone`). A room with the option enters it when its own run in the shared mode ends at target with its head still showing that mode, or when a seed from the head (a resumed start, or a target write that forgot the latch) finds its head on in the shared mode with no run by the head's own action and the room satisfied. It keeps it while it is enabled, its sensor is usable, it has no call and no run, it is not paused, in Dry, under a floor, in eco or under its mode's heat or cool lockout, the plan drives the heads (`Shared.drives`: Coordinator on, no fixed standby park), and the shared mode stays. Anything else takes it out, and the head parks by the idle action. It enters again only when its next run ends, or when a target write's re-seed finds its head on in the shared mode with no run (`left_alone`). The write forgets the latch, so a parked room is treated as one in its run (owner decision, Dec 1). A parked head shows the shared mode only if a person turned it on at the wall or the park has not been reported yet. A run that mode's lockout ends stops short of the target, so its end does not count. A flip that takes a room out stamps the hold even when votes alone asked for it, and the coast follow-up re-sends the park. In the first compute after a start or a target write, a head the seed found on in the shared mode with no run counts as left alone for both. While left alone the plan sends the head the shared mode with a run's setpoints and hands its fan to auto, and `planned_act` answers the shared mode, so an off at the head reads as a person's (adopted as "disable the room", or healed back on with Accept changes off). A start forgets it; its seed reads the head's run from the head's own action, so a head idling in the mode resumes no run (`_seed_latch`, `head_run`).
+- **A person's fan_only at a left-alone head** (owner decision, Nov 30) takes the room out of left alone, and the plan keeps the head in that fan_only as the person's pick until the room next runs: it is neither put back in the shared mode nor parked, and no coil-dry wakeup is armed for it (`keeps_fan_only`, `Decision.kept_fan_only`, `RoomPlan.kept_fan_only`, `planned_act`'s `kept_fan_only`). In memory only, beside the left-alone state, and the same exits end it, apart from a flip or a lockout, which leave a fan_only head nothing to undo. So does the head showing anything else. The run's end leaves the room alone again. MXZ's own fan_only (the coil-dry run, the idle action) is on a head it parked, never one it left alone, so it is never kept. `MXZCoordinator.tla`'s `ci-leave` checks the left-alone rules in CI, its idle action being fan_only.
 
 ### 3.7 Room sensor freshness
 
@@ -422,6 +431,7 @@ Chart F1–F11 and `MXZCoordinator.tla` (`Observe`, `Reconcile`, `Rolled`, `Star
 - **A standby release** moves each head's hold into the restore slot and clears the memory, so the fan the hold left behind is reconciled as after a start (7568–7589; now `FanHold.reseed_after_standby`).
 - **A paused head and a dry head** are read for a pick and never written (6174–6194, 6526–6549; now one method, `FanHold.read`).
 - **A cloud head** moves one rung per 300 seconds (4085–4108; now `FanHold.cloud_token`).
+- **A head left alone at its target** (3.6) is sent heat or cool with a satisfied engage, so its fan step is the hand-back to auto (`fan_act`), never a ladder rung, and nothing while a person's pick is held.
 
 The fan memory and `HeadWriteMemory` are two implementations of one rule (audit M6).
 
@@ -448,6 +458,11 @@ stopped, on the monotonic clock (1048–1054).
 | A start | nothing known → a full window if the head shows cool or fan_only | 3416–3431 |
 | The head leaves dry | → owes a dry run from now | 2950–2956, 5193–5202 |
 | A door/window pause | → straight to off, no dry run | 2890–2902 |
+| A head left alone in cool (3.6) is parked by the idle action | → owes the full dry run from now, read from the head showing cool at the apply | `owes_coil_dry`, `_head_apply` |
+| A head left alone in cool is disabled or goes to eco | → straight to off, no dry run, as for any room | `owes_coil_dry` |
+
+A head left alone in cool gets no dry step while it idles: it is on, its vanes open, its
+firmware in charge.
 
 **Allow Dry.** Per room: not in dry; pick pending; held; parked for heat; released. `DryMode`
 in `dry.py` owns all of it; the coordinator calls it from the compute, the apply, the heals and
@@ -638,6 +653,8 @@ for.
 | Delivery slots, head locks, command status, vane cleanup flag | `hass.data` (1368–1385) | kept | **lost** | **lost** |
 | Dual-switch hand-off note | `hass.data` (987–991) | consumed | lost | lost |
 | Engage latch | memory; re-read from the head (3.6) | re-read | re-read | re-read |
+| Left alone (3.6) | memory; nothing new is stored, a resumed start re-reads it from the head | re-read | re-read | re-read |
+| A person's fan_only the plan keeps (3.6) | memory; nothing new is stored. A start can't tell it from MXZ's own coil-dry run, so the head is parked by the idle action (under `off_after_dry`, after a full coil-dry window) | lost | lost | lost |
 | Adopt hold and what moved, heal timers, notice limits | memory | lost | lost | lost |
 | Sensor health, head sight and votes, cloud head record | memory, restarted with a grace or a window | restarted | restarted | restarted |
 | Dry state, Dry pick, coil-dry clock | memory; the coil-dry clock is re-seeded from the head (unchanged by the store) | lost | lost | lost |
@@ -909,6 +926,11 @@ is a change to the delivery queue (chunk 5) and a decision for the owner. The sp
 queue to `delivery.py` left it as it was: making a run wait on another head's park changes when
 heads are sent their commands, so it is a behavior change, not part of a move. If it is made, it
 goes in `DeliveryQueue.queue` and `_apply`'s order of queueing.
+
+**Leave the head on at target** makes this more reachable once an install can turn it on: a
+flip finds left-alone heads still in the old mode. A compute that takes a room out of left alone
+sets `coasted`, so the 11 s follow-up re-sends the park to a head still showing the old mode. It
+narrows the window; it does not close it.
 
 ### SM-6. A press at the head while MXZ's command to it is queued is written over
 

@@ -86,14 +86,26 @@ stateDiagram-v2
     Engaged --> Satisfied : R2 reaches its target
     Engaged --> Satisfied : R3 paused, or in Dry
     Satisfied --> Engaged : R4 a start finds the head running
+    Engaged --> LeftAlone : R5 reaches its target, head still in the shared mode
+    Satisfied --> LeftAlone : R6 a start finds the head on in the shared mode
+    Engaged --> LeftAlone : R6 a target write finds the head on in the shared mode, idling
+    LeftAlone --> Engaged : R7 past Allowed drift again
+    LeftAlone --> Satisfied : R8 parked, or a person's fan_only kept
 ```
+
+`LeftAlone` exists only for a room with Leave the head on at target, which no install can turn
+on yet: the planner has the state, and nothing sets the option.
 
 | Id | What happens | Code |
 | --- | --- | --- |
 | R1 | A room starts a run past its drift. Its call for the shared mode comes only past the larger Mode switch threshold. | `engage_with_latch`, `room_call` |
 | R2 | The run lasts to the target, not to the drift. While engaged in the shared mode it keeps Resting mode waiting (`running`). | `engage_with_latch`, `arbitrate` |
 | R3 | A paused room has no call, no run and an empty latch. Its run starts afresh on resume. | `_compute` |
-| R4 | A restart seeds the latch from the head's mode at the first compute. | `_compute` |
+| R4 | A restart seeds the latch from the head's mode at the first compute. For a room with Leave the head on at target, from the head's own action: a head idling in the mode is no run. | `_compute`, `_seed_latch`, `head_run` |
+| R5 | A room with Leave the head on at target whose own run in the shared mode ends at its target, its head still showing that mode, is left alone: the head stays in the mode at a run's setpoints, its fan back to auto, and the head's own thermostat idles it. The room has no call and no run. Not if the same compute turns the shared mode or the room calls the other way, nor when that mode's lockout ended the run short of the target. | `decide`, `left_alone`, `_head_apply` |
+| R6 | A resumed start that finds such a room's head in the shared mode, the room satisfied, leaves it alone and sends it nothing new. So does a target write that finds its head on in the shared mode with no run by the head's own action, the room inside its drift of the new target: the head stays in the mode at the new setpoint. The write forgets the latch, so this holds during the room's run and also for a room parked and waiting for its next run (owner decision, Dec 1). A parked head shows the shared mode only if a person turned it on at the wall or the park has not been reported yet. A first live enable does not. | `decide`, `_seed_latch`, `left_alone` |
+| R7 | The room drifts past its drift again: an ordinary run, and its end leaves it alone again. | `decide`, `left_alone` |
+| R8 | A flip, a call or run the other way, a stale or invalid sensor, a pause, Dry, a floor, disable, eco, that mode's heat or cool lockout, Coordinator off, a fixed standby park, or the option off: the head parks by the idle action, with the full coil-dry run when it leaves cool by the idle park. A flip that takes it out of its mode starts the hold, even one only votes asked for, and the coast follow-up re-sends the park. Both hold in the first compute after a start for a head the start found on in the shared mode with no run. It is left alone again only after its next run ends, or on a target write that finds its head on in the shared mode (R6). A person's fan_only at the head takes it out too, but the plan keeps that fan_only as the person's pick, neither the shared mode nor the park, until the room next runs; that run's end leaves it alone again. | `may_leave`, `left_alone`, `keeps_fan_only`, `owes_coil_dry`, `mode_write_back`, `planned_act` |
 
 ## A door or window (a room with the pause on)
 
