@@ -41,6 +41,18 @@
 (* window closes. The delays are the steps themselves. A paused room has   *)
 (* no demand and no run (MXZCoordinator._compute) and its head is off.     *)
 (* Its state is stored at once, so a reload or restart keeps it.          *)
+(*                                                                         *)
+(* WithLeave gives every room Leave the head on at target (planner.decide, *)
+(* planner.left_alone). A room whose own run in the shared mode ends with  *)
+(* its head showing that mode, or whose head a resumed start finds in the  *)
+(* shared mode with the room satisfied, is left alone in it (`alone`): its *)
+(* head stays in the mode, idling at its own thermostat, and the room asks *)
+(* nothing of arbitration. Anything that parks a head parks it and takes   *)
+(* the room out; after a park it waits for its next run to end. The state *)
+(* is in memory only: a start forgets it, and the start's seed reads a     *)
+(* left-on head's run from its own action, idle or running (_seed_latch).  *)
+(* A flip that takes a left-alone head out of its mode starts the hold,    *)
+(* votes-only or not (planner.mode_write_back, reversed_left_alone).       *)
 (* Safety priority, floors, Dry, Comfort priority, lost heads and eco are  *)
 (* not in this model; tests/test_modehold_properties.py checks them on the *)
 (* real logic.arbitrate for every input in its table.                      *)
@@ -59,7 +71,8 @@ CONSTANTS
     WithReload,   \* config entry reload (an options save)
     WithRestart,  \* Home Assistant stops and starts
     WithCrash,    \* Home Assistant dies without its stop (power cut, kill)
-    WithOpenings  \* each room has a door/window pause
+    WithOpenings, \* each room has a door/window pause
+    WithLeave     \* each room has Leave the head on at target
 
 None == "none"
 \* "No time": no record, no stamp. Outside every time the model reaches.
@@ -102,17 +115,28 @@ VARIABLES
     overridden,         \* each room: a person runs it with its window open
     enabled,            \* each room's own MXZ mode (its enable switch)
     pausedVoted,        \* ghost: a decision counted a paused room's call or run
-    stampMoved          \* ghost: a pause, resume or override moved the hold
+    stampMoved,         \* ghost: a pause, resume or override moved the hold
+    \* Leave the head on at target (planner.left_alone), in memory only.
+    alone,              \* each room: the mode it is left alone in, or None
+    resumed,            \* each room: a start's seed is resumed at the next decision
+    parkedSince,        \* ghost: each room's head was parked since its last run
+    aloneElsewhere,     \* ghost: a decision left a room alone in another mode than its own
+    aloneCalled,        \* ghost: a decision left a room alone with a call or a run
+    aloneWoke,          \* ghost: a decision left alone a room parked since its last run
+    reversedUnstamped   \* ghost: a flip took a left-alone head out of its mode, unstamped
 
 vars == <<real, boot, skew, pos, latch, head, vote, mode, byVotes, stamp,
           stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
           restoreAt, applied, lastChange, steppedSince,
           restartedSince, voteOwned, picked, lastStamp, steppedSinceStamp,
           holdBroken, runBroken, paused, overridden, enabled, pausedVoted,
-          stampMoved>>
+          stampMoved, alone, resumed, parkedSince, aloneElsewhere, aloneCalled,
+          aloneWoke, reversedUnstamped>>
 ghosts == <<applied, lastChange, steppedSince, restartedSince, voteOwned,
             picked, lastStamp, steppedSinceStamp, holdBroken, runBroken>>
 openings == <<paused, overridden, enabled, pausedVoted, stampMoved>>
+leave == <<alone, resumed, parkedSince, aloneElsewhere, aloneCalled, aloneWoke,
+           reversedUnstamped>>
 
 Wall == real + skew
 Mono == real - boot
@@ -159,6 +183,8 @@ TypeOK ==
     /\ applied \in {None} \cup Modes /\ picked \in {None} \cup Modes
     /\ paused \in [RoomIds -> BOOLEAN] /\ overridden \in [RoomIds -> BOOLEAN]
     /\ enabled \in [RoomIds -> BOOLEAN]
+    /\ alone \in [RoomIds -> {None} \cup Modes]
+    /\ resumed \in [RoomIds -> BOOLEAN] /\ parkedSince \in [RoomIds -> BOOLEAN]
 
 Init ==
     /\ real = 0 /\ boot = 0 /\ skew = 0
@@ -180,6 +206,10 @@ Init ==
     /\ paused = [i \in RoomIds |-> FALSE] /\ overridden = [i \in RoomIds |-> FALSE]
     /\ enabled = [i \in RoomIds |-> TRUE]
     /\ pausedVoted = FALSE /\ stampMoved = FALSE
+    /\ alone = [i \in RoomIds |-> None] /\ resumed = [i \in RoomIds |-> FALSE]
+    /\ parkedSince = [i \in RoomIds |-> TRUE]   \* no head has run yet
+    /\ aloneElsewhere = FALSE /\ aloneCalled = FALSE /\ aloneWoke = FALSE
+    /\ reversedUnstamped = FALSE
 
 (***************************************************************************)
 (* Decide: MXZCoordinator._compute then _apply.                            *)
@@ -204,6 +234,15 @@ Decide ==
         gateOpen == Len(cmd) = 0 /\ ~engaged
         votes    == IF WithVote /\ gateOpen /\ vote # None THEN <<vote>> ELSE <<>>
         running  == \E i \in RoomIds : nl[i] = mode
+        \* planner.left_alone: stays in its mode, or enters it as its own run in
+        \* the shared mode ends (latch was that mode) or a start's seed resumes,
+        \* with its head showing the shared mode; kept only if decided so.
+        candAl   == [i \in RoomIds |->
+                       IF WithLeave /\ ~paused[i] /\ nl[i] = "" /\ dem[i] = None
+                       THEN IF alone[i] \in Modes THEN alone[i]
+                            ELSE IF head[i] = mode /\ (latch[i] = mode \/ resumed[i])
+                                 THEN mode ELSE None
+                       ELSE None]
         full     == SharedMode(cmd \o votes, mode, allowed, running)
         plain    == SharedMode(cmd, mode, allowed, running)
         readOnly == Len(votes) > 0 /\ full # plain /\ gateOpen
@@ -212,7 +251,9 @@ Decide ==
         state    == full
         runs     == \E i \in RoomIds : dem[i] = state \/ nl[i] = state
         restOk   == Resting \notin Modes \/ state # Resting
-        doStamp  == IF state # mode THEN ~byV ELSE byVotes /\ runs
+        newAl    == [i \in RoomIds |-> IF candAl[i] = state THEN state ELSE None]
+        reversed == state # mode /\ \E i \in RoomIds : alone[i] = mode
+        doStamp  == IF state # mode THEN ~byV \/ reversed ELSE byVotes /\ runs
         newByV   == IF state # mode THEN byV /\ restOk
                     ELSE IF byVotes /\ runs THEN FALSE ELSE byVotes
         write    == state # mode \/ doStamp
@@ -227,7 +268,7 @@ Decide ==
         against  == \E i \in RoomIds : dem[i] = state
     IN
     /\ latch' = nl
-    /\ head' = [i \in RoomIds |-> IF nl[i] = state THEN state ELSE ""]
+    /\ head' = [i \in RoomIds |-> IF nl[i] = state \/ newAl[i] = state THEN state ELSE ""]
     /\ mode' = state
     /\ byVotes' = newByV
     /\ stamp' = IF doStamp THEN Mono ELSE stamp
@@ -250,6 +291,17 @@ Decide ==
     /\ picked' = IF picked = state THEN None ELSE picked
     /\ pausedVoted' = (pausedVoted \/ \E i \in RoomIds :
                           paused[i] /\ (dem[i] # None \/ nl[i] \in Modes \/ head'[i] # ""))
+    /\ alone' = newAl
+    /\ resumed' = [i \in RoomIds |-> FALSE]
+    /\ parkedSince' = [i \in RoomIds |-> IF nl[i] = state THEN FALSE
+                                          ELSE IF newAl[i] = state THEN parkedSince[i]
+                                          ELSE TRUE]
+    /\ aloneElsewhere' = (aloneElsewhere \/ \E i \in RoomIds : newAl[i] \notin {None, state})
+    /\ aloneCalled' = (aloneCalled \/ \E i \in RoomIds :
+                          newAl[i] # None /\ (dem[i] # None \/ nl[i] \in Modes))
+    /\ aloneWoke' = (aloneWoke \/ \E i \in RoomIds :
+                        newAl[i] # None /\ alone[i] = None /\ parkedSince[i])
+    /\ reversedUnstamped' = (reversedUnstamped \/ (reversed /\ ~doStamp))
     /\ UNCHANGED <<real, boot, skew, pos, vote, restoreMode, restoreAt,
                    paused, overridden, enabled, stampMoved>>
 
@@ -258,19 +310,19 @@ Reading == \E i \in RoomIds, p \in Positions :
     /\ pos' = [pos EXCEPT ![i] = p]
     /\ UNCHANGED <<real, boot, skew, latch, head, vote, mode, byVotes, stamp,
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings
+    /\ UNCHANGED openings /\ UNCHANGED leave
 
 \* A person runs the hands-off head (its vote, coordinator._hands_off_vote).
 HandsOff == WithVote /\ \E v \in {None} \cup Modes :
     /\ v # vote /\ vote' = v
     /\ UNCHANGED <<real, boot, skew, pos, latch, head, mode, byVotes, stamp,
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings
+    /\ UNCHANGED openings /\ UNCHANGED leave
 
 Tick == real < MaxReal /\ real' = real + 1
     /\ UNCHANGED <<boot, skew, pos, latch, head, vote, mode, byVotes, stamp,
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings
+    /\ UNCHANGED openings /\ UNCHANGED leave
 
 \* NTP steps the wall clock, or a person sets it. Monotonic does not move.
 ClockStep == \E s \in Skews :
@@ -279,7 +331,7 @@ ClockStep == \E s \in Skews :
     /\ UNCHANGED <<real, boot, pos, latch, head, vote, mode, byVotes, stamp,
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt, applied, lastChange,
                    restartedSince, voteOwned, picked, lastStamp, holdBroken,
-                   runBroken>> /\ UNCHANGED openings
+                   runBroken>> /\ UNCHANGED openings /\ UNCHANGED leave
 
 \* select.async_select_option shows the pick, then
 \* coordinator.async_select_shared_mode: a changed direction stamps the hold
@@ -294,6 +346,9 @@ Select == WithSelect /\ \E m \in Modes :
     /\ steppedSince' = FALSE /\ restartedSince' = FALSE /\ voteOwned' = FALSE
     /\ UNCHANGED <<real, boot, skew, pos, latch, head, vote, restoreMode,
                    restoreAt, applied, holdBroken, runBroken>> /\ UNCHANGED openings
+    \* A pick is a stamped change of its own; the next decision takes any room left
+    \* alone in the old mode out of it.
+    /\ UNCHANGED leave
 
 \* A new coordinator: __init__ (stamp from the record's time; mode and
 \* _mode_by_votes from the record; latch ""), then the select's restore
@@ -311,7 +366,9 @@ NewCoordinator(newBoot, selMode, selAt, newRestore, newRestoreAt) ==
     /\ boot' = newBoot
     /\ stamp' = StartStamp(stored, Wall, real - newBoot)
     /\ byVotes' = IF fromRec THEN storedByV ELSE FALSE
-    /\ latch' = head
+    \* A left-on head's run is read from its own action: running, or idling.
+    /\ \E idle \in [RoomIds -> BOOLEAN] :
+          latch' = [i \in RoomIds |-> IF WithLeave /\ idle[i] THEN "" ELSE head[i]]
     /\ mode' = newMode
     /\ modeAt' = Wall
     /\ storedMode' = IF rewrite THEN newMode ELSE storedMode
@@ -326,6 +383,9 @@ NewCoordinator(newBoot, selMode, selAt, newRestore, newRestoreAt) ==
     \* change (OpeningPause._store_write) and read by the next start
     \* (async_load_openings).
     /\ UNCHANGED openings
+    \* Left alone is in memory only: forgotten, and each room's seed resumes.
+    /\ alone' = [i \in RoomIds |-> None] /\ resumed' = [i \in RoomIds |-> TRUE]
+    /\ UNCHANGED <<parkedSince, aloneElsewhere, aloneCalled, aloneWoke, reversedUnstamped>>
 
 \* __init__.async_reload: same process. The Store instance is shared
 \* (_mode_change_store), and the select restores the state it had.
@@ -348,7 +408,7 @@ RestoreDump == WithCrash /\ <<restoreMode, restoreAt>> # <<mode, modeAt>>
     /\ restoreMode' = mode /\ restoreAt' = modeAt
     /\ UNCHANGED <<real, boot, skew, pos, latch, head, vote, mode, byVotes,
                    stamp, stored, storedMode, storedAt, storedByV, modeAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings
+    /\ UNCHANGED openings /\ UNCHANGED leave
 
 (***************************************************************************)
 (* The door/window pause (OpeningPause.step, logic.opening_state).         *)
@@ -366,6 +426,7 @@ Open == WithOpenings /\ \E i \in RoomIds :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
                    restoreAt, overridden, pausedVoted>> /\ UNCHANGED ghosts
     /\ stampMoved' = (stampMoved \/ stamp' # stamp)
+    /\ UNCHANGED leave
 
 \* Closed past the close delay (a paused room resumes), or closed at all (an
 \* override ends, so the next opening pauses again).
@@ -378,6 +439,7 @@ Close == WithOpenings /\ \E i \in RoomIds :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
                    restoreAt, enabled, pausedVoted>> /\ UNCHANGED ghosts
     /\ stampMoved' = (stampMoved \/ stamp' # stamp)
+    /\ UNCHANGED leave
 
 \* A person changes the paused head, or turns on its Window Override.
 Override == WithOpenings /\ \E i \in RoomIds :
@@ -389,6 +451,7 @@ Override == WithOpenings /\ \E i \in RoomIds :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
                    restoreAt, enabled, pausedVoted>> /\ UNCHANGED ghosts
     /\ stampMoved' = (stampMoved \/ stamp' # stamp)
+    /\ UNCHANGED leave
 
 Next == Decide \/ Reading \/ HandsOff \/ Tick \/ ClockStep \/ Select
         \/ Reload \/ Restart \/ Crash \/ RestoreDump
@@ -439,4 +502,20 @@ OverrideNeverPaused == \A i \in RoomIds : ~(paused[i] /\ overridden[i])
 
 \* A pause never sets a room's own MXZ mode to Off.
 PauseKeepsMode == \A i \in RoomIds : enabled[i]
+
+\* A flip that takes a head left alone in the old mode out of it starts the
+\* hold, even when hands-off votes alone asked for it: that head is
+\* coordinated, and the outdoor unit reverses under it.
+ReversalStamped == ~reversedUnstamped
+
+\* A decision leaves a room alone only in the shared mode it decides.
+AloneInSharedMode == ~aloneElsewhere
+
+\* A left-alone room has no call and no run: it asks nothing of arbitration.
+AloneHasNoCall == ~aloneCalled
+
+\* After any park, a room is left alone again only once its next run ends
+\* (or a start finds its head on in the shared mode): MXZ never turns a
+\* parked head on to idle it.
+NoWakeToIdle == ~aloneWoke
 =============================================================================

@@ -84,7 +84,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C3': Mutant(
         "a flip isn't stamped", 'mode_write_back',
-        'stamp=not by_hands_off,',
+        'stamp=not by_hands_off or reversed_left_alone,',
         'stamp=False,',
         'tests/test_properties_mode.py::test_no_flip_inside_the_hold_and_no_wait_after_it',
     ),
@@ -527,8 +527,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H15': Mutant(
         'a change votes made is not written to the record', 'mode_write_back',
-        'stamp=not by_hands_off,\n            record=True,',
-        'stamp=not by_hands_off,\n            record=False,',
+        'stamp=not by_hands_off or reversed_left_alone,\n            record=True,',
+        'stamp=not by_hands_off or reversed_left_alone,\n            record=False,',
         'tests/test_modehold_findings.py::test_f2_a_reload_forgets_that_a_room_now_runs_in_the_voted_mode[finding]',
     ),
     'H16': Mutant(
@@ -584,6 +584,44 @@ MUTANTS: dict[str, Mutant] = {
         'return HeadApply(cid, steps=(FanRead(MODE_OFF), Queue(_PAUSE_OFF)))',
         'return HeadApply(cid, steps=(FanRead(MODE_OFF), Queue(replace(_PAUSE_OFF, mode=idle_for(cid, shared.idle_action, head.coil_dry().last_run, head.head, shared.coil_dry_seconds, shared.clock, dry_waiting=head.coil_dry().waiting).idle))))',
         'tests/test_door_window.py::test_open_for_the_open_delay_pauses_straight_to_off',
+    ),
+    # Leave the head on at target (the WithLeave rules of MXZModeHold.tla).
+    'H25': Mutant(
+        'a votes-only flip that takes a left-alone head out of its mode is not stamped (ReversalStamped)',
+        'mode_write_back',
+        'stamp=not by_hands_off or reversed_left_alone,',
+        'stamp=not by_hands_off,',
+        'tests/test_leave_alone_plan.py::test_a_votes_only_flip_that_parks_a_left_alone_head_starts_the_hold',
+    ),
+    'H26': Mutant(
+        'a room stays left alone in the old mode after a flip (AloneInSharedMode)', 'decide',
+        'kept = {slug: mode for slug, mode in alone.items() if mode == state}',
+        'kept = dict(alone)',
+        'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
+    ),
+    'H27': Mutant(
+        'a left-alone room may call the other way (AloneHasNoCall)', 'left_alone',
+        'and demand == DEMAND_NEUTRAL and engage == ENGAGE_SATISFIED',
+        'and engage == ENGAGE_SATISFIED',
+        'tests/test_leave_alone_plan.py::test_a_run_that_ends_with_a_call_the_other_way_is_not_left_alone',
+    ),
+    'H28': Mutant(
+        'a parked head is turned on to idle in the shared mode (NoWakeToIdle)', 'left_alone',
+        'if room.head == current and (ended == current or resumed):',
+        'if True:',
+        'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
+    ),
+    'H29': Mutant(
+        'a room without the option is left alone', 'left_alone',
+        'room.leave_alone and room.enabled and room.sensor_ok',
+        'room.enabled and room.sensor_ok',
+        'tests/test_properties_mode.py::test_with_no_room_flagged_the_leave_alone_inputs_decide_nothing',
+    ),
+    'H30': Mutant(
+        "every room's run is read from its head's action", '_seed_latch',
+        'run = head_run(head, room.action, by_action=room.leave_alone)',
+        'run = head_run(head, room.action, by_action=True)',
+        'tests/test_properties_mode.py::test_with_no_room_flagged_decide_matches_the_recorded_parity_cases',
     ),
 
 }

@@ -49,6 +49,12 @@ CONFIGS = {
     # pause never moves the hold, an override is never paused.
     "ci-openings": None,
     "ci-openings-restarts": None,
+    # Leave the head on at target (WithLeave): a room is left alone only in the
+    # mode decided, with no call or run, never woken from a park, and a flip
+    # that takes it out of its mode is stamped.
+    "ci-leave": None,
+    "ci-leave-votes": None,
+    "ci-leave-openings": None,
 }
 PROPS = "tests/test_modehold_properties.py"
 FINDINGS = "tests/test_modehold_findings.py"
@@ -56,6 +62,8 @@ PROMISES = "tests/test_hold_promises.py"
 # The door/window pause on the real logic and the real integration.
 OPENINGS_LOGIC = "tests/test_door_window_logic.py"
 OPENINGS = "tests/test_door_window.py"
+# Leave the head on at target, on the real planner.
+LEAVE = "tests/test_leave_alone_plan.py"
 # The replays of fixed findings: the finding case and its control must pass.
 REPLAYS = {
     f"{FINDINGS}::test_f1_resting_mode_takes_the_mode_from_a_room_still_running": "F1",
@@ -99,8 +107,8 @@ MODEL_MUTANTS = [
      "IF rec = NoTime THEN monoNow ELSE monoNow - Max0(wallNow - rec)",
      "ci-restarts", "FreshNoWait"),
     ("M5", "model: a room's run in the voted mode is not stamped",
-     "doStamp  == IF state # mode THEN ~byV ELSE byVotes /\\ runs",
-     "doStamp  == IF state # mode THEN ~byV ELSE FALSE",
+     "doStamp  == IF state # mode THEN ~byV \\/ reversed ELSE byVotes /\\ runs",
+     "doStamp  == IF state # mode THEN ~byV \\/ reversed ELSE FALSE",
      "ci-votes", "HoldKept"),
     ("M6", "model: votes count while a room is mid-run",
      "gateOpen == Len(cmd) = 0 /\\ ~engaged",
@@ -138,6 +146,22 @@ MODEL_MUTANTS = [
      "    /\\ enabled' = enabled    \\* nor does it touch the room's own mode",
      "    /\\ enabled' = [enabled EXCEPT ![i] = FALSE]",
      "ci-openings-restarts", "PauseKeepsMode"),
+    ("M15", "model: a votes-only flip that takes a left-alone head out is not stamped",
+     "doStamp  == IF state # mode THEN ~byV \\/ reversed ELSE byVotes /\\ runs",
+     "doStamp  == IF state # mode THEN ~byV ELSE byVotes /\\ runs",
+     "ci-leave-votes", "ReversalStamped"),
+    ("M16", "model: a room stays left alone in the old mode after a flip",
+     "newAl    == [i \\in RoomIds |-> IF candAl[i] = state THEN state ELSE None]",
+     "newAl    == candAl",
+     "ci-leave", "AloneInSharedMode"),
+    ("M17", "model: a left-alone room may call or run",
+     "IF WithLeave /\\ ~paused[i] /\\ nl[i] = \"\" /\\ dem[i] = None",
+     "IF WithLeave /\\ ~paused[i]",
+     "ci-leave", "AloneHasNoCall"),
+    ("M18", "model: a parked head is turned on to idle in the shared mode",
+     "ELSE IF head[i] = mode /\\ (latch[i] = mode \\/ resumed[i])",
+     "ELSE IF TRUE",
+     "ci-leave", "NoWakeToIdle"),
 ]
 
 
@@ -232,6 +256,10 @@ def check(out: Path) -> int:
         tail = (out / f"openings-{name}.log").read_text().strip().splitlines()[-1]
         ok &= code == 0
         print(f"{'ok ' if code == 0 else 'BAD'} openings {name:6} {tail}")
+        code = pytest(ROOT, [LEAVE], out / f"leave-{name}.log", fakeboot=clock)
+        tail = (out / f"leave-{name}.log").read_text().strip().splitlines()[-1]
+        ok &= code == 0
+        print(f"{'ok ' if code == 0 else 'BAD'} leave {name:9} {tail}")
     print(f"evidence {out}")
     print("VERIFY_OK" if ok else "VERIFY_FAILED")
     return 0 if ok else 1
