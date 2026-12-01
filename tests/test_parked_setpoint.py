@@ -5379,6 +5379,8 @@ async def test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_com
 # the plan sensor whether a parked write happened, was refused, or silently didn't fire").
 # ---------------------------------------------------------------------------
 
+PLAN_SENSOR = "sensor.mxz_coordinator_plan"
+
 COMMAND_FIELDS = (
     "command_status", "command_attempted_at", "command_returned_at", "command_failed_at",
     "command_error",
@@ -5563,15 +5565,91 @@ async def test_a_head_report_that_changes_no_parked_record_adds_no_room_thermost
 ) -> None:
     """The room surfaces are published for a report only when it changes the guard's record:
     an attribute-only report from a parked head with a settled record adds no room thermostat
-    event (``test_head_attribute_only_update_adds_no_room_thermostat_event``)."""
+    event (``test_head_attribute_only_update_adds_no_room_thermostat_event``) and no plan
+    sensor event. The plan sensor is the surface a needless publish shows on: the room
+    thermostat's attributes don't change for such a report, so its state is written unchanged
+    and fires nothing (independent review, round 2)."""
     head = ParkedHead("a")
     house = await _house(hass, freezer, head=head)
     await house.later(120)
     record = _guard_record(house)
     assert record["status"] == "shown"
     changes = _room_changes(house)
+    plan: list[str] = []
+    hass.bus.async_listen(
+        EVENT_STATE_CHANGED,
+        callback(lambda event: plan.append(event.data["entity_id"])
+                 if event.data["entity_id"] == PLAN_SENSOR else None),
+    )
     head._attr_native_current_temperature = 21.5  # the room tile shows the room sensor
     head.async_write_ha_state()
     await hass.async_block_till_done()
+    assert hass.states.get(PLAN_SENSOR) is not None
     assert _guard_record(house) == record
     assert changes == []
+    assert plan == []
+
+
+def _surfaces_read_the_guard(house: House) -> dict[str, Any]:
+    """The plan row and the room thermostat both read the guard's own record now; returns it."""
+    record = _guard_record(house)
+    assert house.row()["parked_setpoint"] == record
+    assert _thermostat(house)["parked_setpoint"] == record
+    return record
+
+
+async def test_a_head_that_ignores_a_write_reads_stopped_for_that_write_after_the_target_moves_to_what_it_shows(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A head that ignores parked setpoints shows 74.3. MXZ sends it 70; twenty seconds later
+    the target is set to 74, which it shows, so the park sends nothing. The guard still waits
+    for the 70, so the room reads that write, not ``not_needed``, and the stop a minute after
+    it is for the 70, with its time (independent review, round 2)."""
+    head = ParkedHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    sent = _surfaces_read_the_guard(house)
+    assert (sent["status"], sent["value"]) in {("sent", TARGET), ("held", TARGET)}
+    assert sent["sent_at"] is not None
+    await house.later(20)
+    await house.target(74.0, temp=76.0)
+    assert house.parked_writes() == [_bare(TARGET)]
+    waiting = _surfaces_read_the_guard(house)
+    assert (waiting["status"], waiting["value"], waiting["sent_at"]) == (
+        sent["status"], TARGET, sent["sent_at"],
+    )
+    await house.later(ECHO_TIMEOUT)
+    record = _surfaces_read_the_guard(house)
+    assert (record["status"], record["stopped_reason"]) == ("stopped", "ignored")
+    assert (record["value"], record["sent_at"], record["shown_at"]) == (TARGET, sent["sent_at"], None)
+    (reason,) = _stopped_reasons(house)
+    assert "didn't show one" in reason["reason"]
+
+
+async def test_a_head_woken_by_a_write_reads_stopped_for_that_write_after_the_target_moves_back(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """MXZ sends 69, which the head doesn't show; three seconds later the target goes back to
+    70, which it shows; then it turns on at 69. The stop is for the 69 MXZ sent, with its time
+    (independent review, round 2)."""
+    head = ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    head.parked = "ignore"
+    await house.target(69.0)
+    sent = _surfaces_read_the_guard(house)
+    assert (sent["value"], sent["shown_at"]) == (69.0, None)
+    await house.later(3)
+    await house.target(TARGET)
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
+    waiting = _surfaces_read_the_guard(house)
+    assert (waiting["value"], waiting["sent_at"]) == (69.0, sent["sent_at"])
+    assert waiting["status"] in ("sent", "held")
+    freezer.tick(2)
+    head.person(mode=HVACMode.HEAT, setpoint=20.5)  # on at 69 °F, inside the wake window
+    await hass.async_block_till_done()
+    record = _surfaces_read_the_guard(house)
+    assert (record["status"], record["stopped_reason"]) == ("stopped", "woke")
+    assert (record["value"], record["sent_at"]) == (69.0, sent["sent_at"])
+    (reason,) = _stopped_reasons(house)
+    assert "turned on right after one" in reason["reason"]

@@ -1727,3 +1727,60 @@ def test_a_write_the_head_left_off_before_showing_stays_sent_while_it_shows_anot
     assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 60.0) == "send"
     guard.sent(HEAD_A, 68.0, 60.0, 74.5)
     assert _view(guard) == ("sent", 68.0, later, None, None)
+
+
+def test_a_write_still_waited_for_reads_as_sent_when_the_target_moves_to_what_the_head_shows() -> None:
+    """The target moves to the setpoint the head already shows while a write is still unshown:
+    the guard still waits for that write, so the record stays on it rather than reading
+    ``not_needed``, and the stop for it carries the write's value and time (independent review,
+    round 2)."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    wall.now = "2030-01-01T08:00:20+00:00"
+    guard.settled(HEAD_A, 74.5)
+    assert _view(guard) == ("sent", 68.0, SENT_AT, None, None)
+    assert guard.expire(HEAD_A, ECHO_TIMEOUT) is True
+    assert _view(guard) == ("stopped", 68.0, SENT_AT, None, "ignored")
+
+
+def test_a_wake_after_the_target_moves_to_what_the_head_shows_carries_the_write_that_woke_it() -> None:
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.settled(HEAD_A, 74.5)
+    assert guard.observe(HEAD_A, MODE_HEAT, 68.0, F_GRID, 3.0) is True
+    assert _view(guard) == ("stopped", 68.0, SENT_AT, None, "woke")
+
+
+def test_a_dropped_stop_after_a_park_found_another_target_carries_the_write_the_head_left() -> None:
+    """The head showed the write of 68, the target then moved to 69, which the head showed, and
+    the head went back to 74.5, the setpoint from before the 68, a second time: the stop is for
+    the 68 write, so it carries that write's value and times, not the 69 nothing was sent for."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 1.0)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 5.0)
+    second = "2030-01-01T08:01:05+00:00"
+    wall.now = second
+    assert guard.allow(HEAD_A, 68.0, 74.5, F_GRID, 65.0) == "send"
+    guard.sent(HEAD_A, 68.0, 65.0, 74.5)
+    third = "2030-01-01T08:01:06+00:00"
+    wall.now = third
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 66.0)
+    guard.observe(HEAD_A, MODE_OFF, 69.0, F_GRID, 100.0)
+    guard.settled(HEAD_A, 69.0)
+    assert _view(guard) == ("not_needed", 69.0, None, None, None)
+    guard.observe(HEAD_A, MODE_OFF, 74.5, F_GRID, 200.0)
+    assert guard.allow(HEAD_A, 69.0, 74.5, F_GRID, 201.0) == "dropped"
+    assert _view(guard) == ("stopped", 68.0, second, third, "dropped")
+
+
+def test_a_write_no_longer_waited_for_gives_way_to_not_needed_for_another_target() -> None:
+    """The head left off before showing the write, so the guard no longer waits for it: a park
+    that finds the head at another target reads ``not_needed``. Passes before and after the
+    round-2 fix; it keeps that fix from holding the record on every unshown write."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.observe(HEAD_A, "unavailable", None, F_GRID, 1.0)
+    guard.observe(HEAD_A, MODE_OFF, 66.0, F_GRID, 2.0)
+    guard.settled(HEAD_A, 66.0)
+    assert _view(guard) == ("not_needed", 66.0, None, None, None)
