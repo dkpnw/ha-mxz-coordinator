@@ -17,6 +17,7 @@ on your equipment.
 - Docs only: the simulator lists only the two scenarios where stock leaves a room waiting, its page is shorter, and its controls are under "Try it yourself".
 - Docs only: the simulator's speed buttons are 1×, 10× and 25×. The 100× button is gone.
 - Docs and tests only: the GitHub Pages site builds again. The two Home Assistant template examples in [Where a room's target came from](docs/FEATURES.md#where-a-rooms-target-came-from) are wrapped so Jekyll doesn't read them as its own templates, and a new test fails if a page under `docs/` has a template Jekyll would read.
+- CI only: the TLA+ model check runs each of its 13 configs in its own parallel job, with that config's reachability goals and broken copies of the spec, instead of all of them one after another in one job that had started to pass its 30-minute limit. Together the jobs run every case `tools/formal_tlc.py all` runs, which a new test holds; `formal_tlc.py all --config NAME` runs one config's cases. The model, its bounds and its rules are unchanged.
 - CI and tests only: ruff moves to 0.17.6 in the CI tools and the pre-commit hook, hypothesis moves to 6.170.16 in the test requirements and each HA test-lane lock, each lock regenerated from a fresh venv, and the hassfest and OpenSSF Scorecard actions move to newer pinned commits. This takes Dependabot PRs #159 and #160.
 
 ## 3.23.0 (November 18, 2026)

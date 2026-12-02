@@ -10,10 +10,12 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tools import formal_tlc
 
 ROOT = Path(__file__).parents[1]
+RUN = 'tools/formal_tlc.py all --config "$CONFIG"'
 
 
 def fake_tlc(ran: list[str]):
@@ -93,3 +95,45 @@ def test_a_mutant_id_inside_the_selection_runs(monkeypatch, tmp_path) -> None:
     status, ran = run_main(monkeypatch, tmp_path, "mutants", "A1", "--config", "ci-adopt")
     assert (status, ran) == (0, ["mutant-A1.out"])
 
+
+def matrix_violations(flow: dict) -> list[str]:
+    """What keeps the workflow's jobs, together, from running every case ``all`` runs."""
+    job = flow.get("jobs", {}).get("tlc", {})
+    strategy = job.get("strategy", {})
+    configs = strategy.get("matrix", {}).get("config", [])
+    errors = []
+    if sorted(configs) != sorted(formal_tlc.CONFIGS):
+        errors.append("matrix configs")
+    if len(configs) != len(set(configs)):
+        errors.append("a config twice")
+    if strategy.get("fail-fast") != "false":
+        errors.append("fail-fast")
+    if set(strategy.get("matrix", {})) != {"config"}:
+        errors.append("extra matrix axis")
+    runners = [step for step in job.get("steps", []) if RUN in step.get("run", "")]
+    if len(runners) != 1 or runners[0].get("env", {}).get("CONFIG") != "${{ matrix.config }}":
+        errors.append("runner")
+    return errors
+
+
+@pytest.fixture
+def flow() -> dict:
+    return yaml.load((ROOT / ".github/workflows/tla.yml").read_text(), Loader=yaml.BaseLoader)
+
+
+def test_the_workflow_runs_each_config_in_its_own_job(flow) -> None:
+    assert matrix_violations(flow) == []
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    (lambda f: f["jobs"]["tlc"]["strategy"]["matrix"]["config"].pop(), "matrix configs"),
+    (lambda f: f["jobs"]["tlc"]["strategy"]["matrix"]["config"].append("ci-fan"), "a config twice"),
+    (lambda f: f["jobs"]["tlc"]["strategy"]["matrix"]["config"].append("ci-invented"), "matrix configs"),
+    (lambda f: f["jobs"]["tlc"]["strategy"].update({"fail-fast": "true"}), "fail-fast"),
+    (lambda f: f["jobs"]["tlc"]["strategy"]["matrix"].update(include=[{"config": "ci-fan"}]), "extra matrix axis"),
+    (lambda f: f["jobs"]["tlc"]["steps"][-1].update(run="python3 tools/formal_tlc.py all"), "runner"),
+    (lambda f: f["jobs"]["tlc"]["steps"][-1]["env"].update(CONFIG="ci-fan"), "runner"),
+], ids=["dropped", "twice", "invented", "fail_fast", "include", "no_selector", "one_config_everywhere"])
+def test_a_matrix_that_drops_or_bends_a_case_is_refused(flow, change, expected) -> None:
+    change(flow)
+    assert expected in matrix_violations(flow)
