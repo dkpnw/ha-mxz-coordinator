@@ -1510,7 +1510,8 @@ and local heads on other integrations behave as before.
   ([Accept changes made at the head](#accept-changes-made-at-the-head)). Off at the head
   disables the room. With Accept changes made at the head off, the head is put back on.
 - `fan_only` set at the head is kept as your pick until the room next needs heating or
-  cooling. MXZ then runs the room, and the head is left on again when the run ends.
+  cooling. MXZ then runs the room, and the head is left on again when the run ends. MXZ keeps
+  the pick in memory only, so a restart or reload forgets it (see Restarts and reloads below).
 
 **What still parks it.** MXZ parks the head with **When a room reaches target**, as it would
 without the option, when:
@@ -1544,8 +1545,12 @@ option stays beta at least until a cooling season is reported.
 
 **Restarts and reloads.** A head found in the shared mode with its room at target is left on
 and sent nothing. A head found heating or cooling resumes the room's run. A head found off
-stays parked. Turning the option off saves the room's page and reloads MXZ, and the head is
-parked then, with coil drying after cool.
+stays parked. A head found in `fan_only` is parked as any head MXZ finds in `fan_only` at a
+start, also when the `fan_only` was your pick at a head left on: under `Dry the coil (fan
+only), then off` it runs for the full Coil drying time from the start and then turns off. The
+room stays on, and the head is left on again when the room's next run ends. Turning the option
+off saves the room's page and reloads MXZ, and the head is parked then, with coil drying after
+cool.
 
 **Per-head checks.** MXZ takes the head back, and goes back to parking it, when:
 

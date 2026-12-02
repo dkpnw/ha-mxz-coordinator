@@ -389,6 +389,35 @@ async def test_a_fan_only_press_while_left_on_is_kept_until_the_room_next_needs_
     assert home.row()["kept_fan_only"] is False
 
 
+async def test_a_reload_does_not_keep_a_fan_only_pick_and_parks_it_after_the_coil_dry_time(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """What a start does with a kept fan_only (review 2, finding 2). The pick is in memory
+    only, so a start cannot tell it from MXZ's own coil-dry fan_only: it reads the head as
+    mid-dwell, runs the full coil-dry time from the start, then parks it off. The room stays
+    on, and its next run's end leaves the head on again."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.heads[0].person(mode="fan_only")
+    await hass.async_block_till_done()
+    await home.later(max(ADOPT_DELAY, OFF_WHILE_ENABLED_DELAY, REFRESH_COOLDOWN) + 1)
+    await home.recompute()
+    assert home.row()["kept_fan_only"] is True
+    home.forget()
+    await home.reload()
+    row = home.row()
+    assert (row["left_alone"], row["kept_fan_only"], row["leave_alone_status"]) == (None, False, "parked")
+    assert home.shows()[0] == "fan_only"
+    await home.later(COIL_DRY - 60)
+    assert home.shows()[0] == "fan_only"
+    assert _modes(home.sent()) == []
+    await home.later(120)
+    assert home.shows()[0] == "off"
+    assert _modes(home.sent()) == ["off"]
+    assert hass.states.get(home.eid("_primary_enable")).state == "on"
+    await _parked_until_next_run(home)
+
+
 async def test_an_off_pressed_while_a_fan_only_is_kept_disables_the_room(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
