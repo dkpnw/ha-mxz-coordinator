@@ -50,6 +50,9 @@ from custom_components.mxz_coordinator.const import (
     ZONE_OPENING_PAUSE,
     ZONE_SENSOR,
 )
+from custom_components.mxz_coordinator.timing import (
+    REQUEST_COOLDOWN as REFRESH_COOLDOWN,
+)
 from tests.cloud_heads import COMFORT, ESPHOME, SENSORS, past_startup, set_room
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import COLD, HOT, LEAVE, TARGET, House, LeftOnHead, house
@@ -404,6 +407,32 @@ async def test_a_standby_hold_parks_it_and_release_does_not_relight_it(
     await _parked_until_next_run(home)
 
 
+@pytest.mark.parametrize("action", [INHIBIT_ACTION_OFF, INHIBIT_ACTION_FAN_ONLY])
+async def test_a_fixed_standby_park_that_ends_before_any_compute_still_parks_it(
+    hass: HomeAssistant, freezer: Any, action: str,
+) -> None:
+    """The hold starts and ends inside Home Assistant's refresh cooldown, so no compute sees it.
+    MXZ forgets the left-alone state when the park begins, so the next compute parks the head
+    as after any standby park, whatever the timing."""
+    hass.states.async_set(HOLD, "off")
+    home = await house(hass, freezer, options={
+        CONF_INHIBIT_ENTITY: HOLD, CONF_INHIBIT_ACTIVE_STATE: "on", CONF_INHIBIT_ACTION: action,
+    })
+    await home.left_on("heat")
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    hass.states.async_set(HOLD, "on")
+    await hass.async_block_till_done()
+    hass.states.async_set(HOLD, "off")
+    await hass.async_block_till_done()
+    assert home.coord.data is computed  # no compute saw the hold
+    assert home.shows()[0] == "heat"
+    await home.later(REFRESH_COOLDOWN + 1)
+    assert home.shows()[0] != "heat"
+    await _parked_until_next_run(home)
+
+
 async def test_disabling_the_room_parks_it_off(hass: HomeAssistant, freezer: Any) -> None:
     home = await house(hass, freezer)
     await home.left_on("heat")
@@ -496,6 +525,25 @@ async def test_the_coordinator_switch_leaves_the_head_then_a_live_enable_parks_i
     assert home.shows()[0] == "heat"  # untouched, as every head is
     await home.switch("_coordinator_enable", True)
     await home.recompute()
+    assert home.shows()[0] == "off"
+    await _parked_until_next_run(home)
+
+
+async def test_the_coordinator_switch_off_and_on_before_any_compute_still_parks_it(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Off and on inside Home Assistant's refresh cooldown, so no compute sees the switch off:
+    back on is still a live enable, which parks the satisfied room's head."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    await home.switch("_coordinator_enable", False)
+    await home.switch("_coordinator_enable", True)
+    assert home.coord.data is computed  # no compute saw the switch off
+    assert home.shows()[0] == "heat"
+    await home.later(REFRESH_COOLDOWN + 1)
     assert home.shows()[0] == "off"
     await _parked_until_next_run(home)
 
@@ -655,10 +703,18 @@ async def test_a_head_that_keeps_running_past_target_is_parked_then_stopped(
 async def test_a_head_that_keeps_leaving_its_mode_is_stopped(hass: HomeAssistant, freezer: Any) -> None:
     home = await house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
     await home.left_on("heat")
-    for _ in range(3):
+    cid = home.heads[0].entity_id
+    for changes in (1, 2, 3):
         home.heads[0].person(mode="off")
         await hass.async_block_till_done()
+        # The off heal, and before Home Assistant 2025.11 the request cooldown the report
+        # waits out during a plan.
         await home.later(OFF_WHILE_ENABLED_DELAY + 1)
+        await home.later(REFRESH_COOLDOWN + 1)
+        assert home.coord.heads.leave_alone_attributes(cid)["leave_alone"]["mode_changes"] == changes
+        if changes < 3:
+            assert home.shows()[0] == "heat"  # healed back on, still left on
+            assert _status(home) == ("heat", "left_alone", None)
     await home.recompute()
     assert _status(home) == (None, "stopped", "mode_changes")
     assert home.shows()[0] == "off"

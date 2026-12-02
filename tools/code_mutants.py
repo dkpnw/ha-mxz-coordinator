@@ -441,6 +441,33 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_accept_head_changes.py::test_one_target_change_takes_no_later_press_back_to_it',
         HA_BEFORE_2025_11,
     ),
+    # Leave the head on at target, wired into the coordinator (the plan's own rules are H25-H40).
+    'C59': Mutant(
+        'a fixed standby park that no compute sees keeps the left-alone memory, so the head stays on',
+        '_evaluate_inhibit',
+        '            self._forget_left_alone()\n',
+        '            pass\n',
+        'tests/test_leave_alone.py::test_a_fixed_standby_park_that_ends_before_any_compute_still_parks_it',
+    ),
+    'C60': Mutant(
+        'the Coordinator switch off and on with no compute between keeps the head on',
+        'set_switch',
+        '            self._forget_left_alone()\n',
+        '            pass\n',
+        'tests/test_leave_alone.py::test_the_coordinator_switch_off_and_on_before_any_compute_still_parks_it',
+    ),
+    'C61': Mutant(
+        'the option acts for a head the guard does not allow', '_compute',
+        'leave = zone.leave_alone and self._leave_alone_off(zone) is None',
+        'leave = zone.leave_alone',
+        'tests/test_leave_alone.py::test_a_head_that_reports_no_action_is_not_eligible',
+    ),
+    'C62': Mutant(
+        'an overrun trip leaves the head on', '_compute',
+        '                del left[zone.slug]\n',
+        '                pass\n',
+        'tests/test_leave_alone.py::test_a_head_that_keeps_running_past_target_is_parked_then_stopped',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',
