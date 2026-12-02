@@ -305,3 +305,28 @@ async def test_mxz_cannot_hide_a_key_behind_the_ha_core_list(
     )
     with pytest.raises(AssertionError, match="renders"):
         await house.snapshot("start")
+
+
+# -- Leave the head on at target (Discussion #166, Ask 1): only an opted-in room's row ------
+
+LEAVE_ALONE_KEYS = ("leave_alone", "left_alone", "kept_fan_only", "leave_alone_status", "leave_alone_reason")
+
+
+async def test_only_a_room_with_leave_alone_shows_its_keys(hass: HomeAssistant, freezer) -> None:
+    from tests.left_on import LEAVE, house
+
+    home = await house(hass, freezer, rooms=(LEAVE, {}))
+    await home.left_on("heat")
+    opted, plain = home.row(0), home.row(1)
+    assert {key: opted[key] for key in LEAVE_ALONE_KEYS} == {
+        "leave_alone": True, "left_alone": "heat", "kept_fan_only": False,
+        "leave_alone_status": "left_alone", "leave_alone_reason": None,
+    }
+    # The opted-in keys are together, in this order, after the plan's other room keys; the other
+    # row has none of them.
+    keys = list(opted)
+    start = keys.index("leave_alone")
+    assert keys[start:start + len(LEAVE_ALONE_KEYS)] == list(LEAVE_ALONE_KEYS)
+    assert not set(LEAVE_ALONE_KEYS) & set(plain)
+    assert not any("left_alone" in key or "leave_alone" in key for key in home.coord.data.to_attributes()
+                   if key != "zones")

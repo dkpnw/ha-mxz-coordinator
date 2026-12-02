@@ -109,6 +109,7 @@ from .const import (
     ZONE_HANDS_OFF,
     ZONE_HANDS_OFF_VOTE_BASIS,
     ZONE_HEAD_TYPE,
+    ZONE_LEAVE_ALONE,
     ZONE_MAX_AGE,
     ZONE_NAME,
     ZONE_OPENING_CLOSE_DELAY,
@@ -428,6 +429,11 @@ DRIVE_OFFSET = "drive_offset"
 # The room page's collapsed sections, in display order.
 ROOM_SECTIONS = ("drift", "freshness", "floor", "dual", "cloud", "opening")
 
+# What a room-page field can need of its head to be shown (RoomField.needs): the head lists
+# dry (Allow Dry mode), or it may be left on at target (leave_alone.ineligible says None).
+NEEDS_DRY = "dry"
+NEEDS_LEAVE_ALONE = "leave_alone"
+
 
 @dataclass(frozen=True, slots=True)
 class RoomField:
@@ -435,8 +441,9 @@ class RoomField:
 
     ``default`` is what the page shows while the record stores nothing.
     ``custom_value``: a choice the page keeps as typed, even outside its
-    choices. ``needs_dry``: shown, and stored, only for a head that lists dry,
-    so a page that doesn't show it leaves what is stored alone.
+    choices. ``needs``: a requirement of the head (NEEDS_DRY, NEEDS_LEAVE_ALONE) without
+    which the field is neither shown nor stored, so a page that doesn't show it leaves what
+    is stored alone (:func:`shows`).
     """
 
     key: str
@@ -452,7 +459,7 @@ class RoomField:
     translation_key: str = ""
     custom_value: bool = False
     domains: tuple[str, ...] = ()
-    needs_dry: bool = False
+    needs: str | None = None
 
 
 ROOM_FIELDS: tuple[RoomField, ...] = (
@@ -472,7 +479,8 @@ ROOM_FIELDS: tuple[RoomField, ...] = (
         "hands_off_vote_basis", ZONE_HANDS_OFF_VOTE_BASIS, kind=CHOICE, store=STORE_CHOICE,
         default=VOTE_BASIS_MODE, choices=VOTE_BASES, translation_key="hands_off_vote_basis",
     ),
-    RoomField("allow_dry", ZONE_ALLOW_DRY, kind=FLAG, store=STORE_TRUE, needs_dry=True),
+    RoomField("allow_dry", ZONE_ALLOW_DRY, kind=FLAG, store=STORE_TRUE, needs=NEEDS_DRY),
+    RoomField("leave_alone", ZONE_LEAVE_ALONE, kind=FLAG, store=STORE_TRUE, needs=NEEDS_LEAVE_ALONE),
     # The room's own uneven drift. The page keys differ from the global
     # CONF_DRIFT_* keys on purpose: page keys are scrubbed from flat storage,
     # and the global ones are stored flat.
@@ -550,6 +558,13 @@ ROOM_FIELDS: tuple[RoomField, ...] = (
 ROOM_FIELD: dict[str, RoomField] = {field.key: field for field in ROOM_FIELDS}
 
 
+def shows(field: RoomField, *, dry: bool, leave_alone: bool) -> bool:
+    """Whether a room page shows ``field`` for its head: one that lists dry (``dry``) and
+    may be left on at target (``leave_alone``) shows every field."""
+    met = {NEEDS_DRY: dry, NEEDS_LEAVE_ALONE: leave_alone}
+    return field.needs is None or met[field.needs]
+
+
 def room_fields(section: str | None) -> tuple[RoomField, ...]:
     """The room page's fields in one section (None: the top of the page), in order."""
     return tuple(field for field in ROOM_FIELDS if field.section == section)
@@ -596,14 +611,18 @@ def room_view(zone: Mapping[str, Any]) -> dict[str, Any]:
     return view
 
 
-def store_room(zone: dict[str, Any], values: Mapping[str, Any], *, dry: bool) -> None:
+def store_room(
+    zone: dict[str, Any], values: Mapping[str, Any], *, dry: bool, leave_alone: bool = True,
+) -> None:
     """Fold one room page's submitted ``values`` into the room's record ``zone``.
 
     Every field is rendered and an untouched field is submitted with its
     value, so an absent or empty field is the user clearing it. A field the
-    page didn't show (Allow Dry for a head that lists no dry) leaves what is
-    stored alone, and the hook fields are the page's own to store. A wholly
-    empty freshness profile is an explicit return to the unknown cadence.
+    page didn't show (:func:`shows`: Allow Dry for a head that lists no dry,
+    ``dry``, and Leave the head on at target for a head that may not be left on,
+    ``leave_alone``) leaves what is stored alone, and the hook fields are the
+    page's own to store. A wholly empty freshness profile is an explicit return
+    to the unknown cadence.
     """
     empty_profile = all(
         values.get(field.key) in (None, "", EVIDENCE_UNKNOWN)
@@ -611,7 +630,7 @@ def store_room(zone: dict[str, Any], values: Mapping[str, Any], *, dry: bool) ->
         for field in room_fields("freshness")
     )
     for field in ROOM_FIELDS:
-        if field.store == STORE_HOOK or (field.needs_dry and not dry):
+        if field.store == STORE_HOOK or not shows(field, dry=dry, leave_alone=leave_alone):
             continue
         value: Any = values.get(field.key)
         if field.store == STORE_TRUE:

@@ -1795,3 +1795,76 @@ async def test_clean_snapshot_matches_extra_before_fan_service_returns(
     await _startup(hass, entry)
     assert hass.states.get(switch).state == "off"
     assert _fan_hold(hass, entry, 0) is True
+
+
+# --- Leave the head on at target (Discussion #166, Ask 1): a head left on across a restart ---
+
+
+async def _left_on_then_restart(hass: HomeAssistant, freezer: Any, *, running: bool) -> Any:
+    """A room left on in heat reads 0.3 under its target (inside its drift); its head reports
+    its own thermostat ``running`` or idle; then Home Assistant restarts."""
+    from tests.left_on import house
+
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.room(0, 20.7)
+    assert home.row(0)["left_alone"] == "heat"
+    home.heads[0].run(running)
+    await hass.async_block_till_done()
+    await _shutdown(hass, home.entry)
+    home.forget()
+    await _startup(hass, home.entry)
+    await home.recompute()
+    return home
+
+
+async def test_restart_with_a_head_left_on_and_idle_sends_nothing(hass: HomeAssistant, freezer: Any) -> None:
+    home = await _left_on_then_restart(hass, freezer, running=False)
+    assert home.sent(0) == []
+    assert _engage(hass, home.entry, 0) == "satisfied"
+    assert home.row(0)["left_alone"] == "heat"
+    assert home.shows(0)[0] == "heat"
+
+
+async def test_restart_with_a_head_left_on_and_heating_resumes_the_run(hass: HomeAssistant, freezer: Any) -> None:
+    home = await _left_on_then_restart(hass, freezer, running=True)
+    assert _engage(hass, home.entry, 0) == "heat"
+    assert home.row(0)["left_alone"] is None
+    assert home.shows(0)[0] == "heat"
+    # The resumed run ends at the target and leaves the head on again.
+    home.heads[0].run(False)
+    await home.room(0, 21.0)
+    assert home.row(0)["left_alone"] == "heat"
+
+
+async def test_restart_with_the_coordinator_off_then_a_live_enable_parks_it(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    from tests.left_on import house
+
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.switch("_coordinator_enable", False)
+    await _shutdown(hass, home.entry)
+    await _startup(hass, home.entry)
+    await home.recompute()
+    assert home.shows(0)[0] == "heat"  # the Coordinator is off: untouched
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    assert home.shows(0)[0] == "off"
+    assert home.row(0)["left_alone"] is None
+
+
+async def test_restart_of_a_room_without_the_option_keeps_its_old_seed(hass: HomeAssistant, freezer: Any) -> None:
+    """The negative: a room without the option whose head shows heat resumes a run from the mode,
+    as test_restored_run_inside_drift_resumes_to_target does, whatever the head's action."""
+    from tests.left_on import house
+
+    home = await house(hass, freezer, rooms=({}, {}))
+    await home.room(0, 18.0)
+    await home.room(0, 20.7)
+    assert _engage(hass, home.entry, 0) == "heat"
+    await _shutdown(hass, home.entry)
+    await _startup(hass, home.entry)
+    await home.recompute()
+    assert _engage(hass, home.entry, 0) == "heat"

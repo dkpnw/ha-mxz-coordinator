@@ -67,9 +67,9 @@ AREAS: dict[str, Area] = {
         ("ci-apply",),
         # The write-back's stamp for a flip that takes a left-alone head out of its mode, and
         # the rest of Leave the head on at target's plan (its model is MXZModeHold.tla's,
-        # run by verification/run).
-        ("tests/test_head_fault.py", "tests/test_leave_alone_plan.py"),
-        ("C42", "C43"),
+        # run by verification/run), and the option on the real integration.
+        ("tests/test_head_fault.py", "tests/test_leave_alone_plan.py", "tests/test_leave_alone.py"),
+        ("C42", "C43", "C59", "C60", "C61", "C62", "C63", "C64", "C65", "C66"),
     ),
 }
 

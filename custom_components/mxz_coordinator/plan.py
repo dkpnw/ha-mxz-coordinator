@@ -70,6 +70,14 @@ class RoomPlan:
     left_alone: str | None = None
     # The plan keeps its head in a person's fan_only until the room next runs (planner.keeps_fan_only).
     kept_fan_only: bool = False
+    # This compute took the room out of left alone. Not shown. owes_coil_dry reads it for the
+    # guard stop's own park; any other park of a room whose option acts reads leave_alone_status.
+    left_alone_ended: bool = False
+    # Whether the option acts now: "left_alone", "parked" (not left on this compute: running, or
+    # parked as without the option), "not_eligible" or "stopped" (by the per-head guard, until
+    # the next start), and why for the last two (leave_alone.Ineligible, leave_alone.StopReason).
+    leave_alone_status: str | None = None
+    leave_alone_reason: str | None = None
 
     @property
     def cloud_out(self) -> bool:
@@ -127,7 +135,12 @@ class RoomPlan:
             **self.dry,
             **self.opening,
             **(
-                {"leave_alone": True, "left_alone": self.left_alone, "kept_fan_only": self.kept_fan_only}
+                {
+                    "leave_alone": True, "left_alone": self.left_alone,
+                    "kept_fan_only": self.kept_fan_only,
+                    "leave_alone_status": self.leave_alone_status,
+                    "leave_alone_reason": self.leave_alone_reason,
+                }
                 if self.leave_alone else {}
             ),
         }

@@ -375,9 +375,11 @@ async def test_with_no_room_flagged_decide_matches_the_recorded_parity_cases(
     kept: frozenset[str] = frozenset()
     computes: list[Any] = []
 
-    def wired(rooms, shared, latch, startup, *args: Any, **kwargs: Any) -> Any:
+    def wired(rooms, shared, latch, startup, left_in: Any, kept_in: Any, **kwargs: Any) -> Any:
         nonlocal left, kept
-        assert not args and not kwargs, "the coordinator passes no left-alone state yet"
+        # The coordinator hands back exactly the left-alone state the last decision returned.
+        assert not kwargs
+        assert (left_in, kept_in) == (left, kept)
         # The rooms come in zone order, which is the order of the scenario's heads.
         heads = [hass.states.get(head.entity_id) for head in house.heads]
         assert len(heads) == len(rooms)

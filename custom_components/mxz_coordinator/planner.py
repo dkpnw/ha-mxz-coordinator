@@ -178,6 +178,8 @@ class Decision:
     left_alone: dict[str, str]
     # This compute turns the shared mode away from a mode a room was left alone in.
     left_alone_reversed: bool
+    # The rooms left alone going into this compute that it takes out of left alone.
+    left_alone_ended: frozenset[str]
     # The rooms whose head the plan keeps in a person's fan_only (:func:`keeps_fan_only`).
     kept_fan_only: frozenset[str]
 
@@ -574,9 +576,10 @@ def decide(
     kept = {slug: mode for slug, mode in alone.items() if mode == state}
     # The rooms left alone going into this compute, a head a seed found left on included.
     was = {**found, **{room.slug: left[room.slug] for room in rooms if room.slug in left}}
+    ended = frozenset(slug for slug in was if slug not in kept)
     # A room taken out of left alone parks: the coast follow-up re-sends the park to a head
     # still showing the old mode (STATE-MACHINES.md SM-5).
-    coasted = coasted or any(slug not in kept for slug in was)
+    coasted = coasted or bool(ended)
     floors = [room.floor for room in rooms]
     calls = [
         *(room.held_demand for room in decided),
@@ -602,6 +605,7 @@ def decide(
         left_alone=kept,
         # A flip with a head left alone in the old mode reverses a head MXZ put there.
         left_alone_reversed=state != current and current in was.values(),
+        left_alone_ended=ended,
         kept_fan_only=frozenset(fan_only),
     )
 
@@ -1051,13 +1055,19 @@ _VALID_ENGAGES = (MODE_COOL, MODE_HEAT, ENGAGE_SATISFIED, MODE_OFF)
 _PAUSE_OFF = HeadCommand(mode=MODE_OFF, low=0.0, high=0.0, delta=0.0, fan=None)
 
 
-def owes_coil_dry(room: RoomPlan, head: ApplyHead, state: str, *, eco: bool, left: bool) -> bool:
+def owes_coil_dry(room: RoomPlan, head: ApplyHead, state: str, *, eco: bool) -> bool:
     """Whether this apply's park of a leave-alone room's head owes the full coil-dry run from
-    now: the head shows cool and parks at its idle action (not left alone, ``left``, nor run in
-    the plan's ``state``). A disabled room, eco and a door/window pause park off at once, as
-    for any room."""
+    now: the option acts for the room and it is not left alone (``leave_alone_status``
+    ``"parked"``), or this compute is the guard stop that took it out of left alone
+    (``RoomPlan.left_alone_ended``); its head shows cool; and it parks at its idle action (not
+    run in the plan's ``state``). Any such park counts, whichever compute ended left alone: one
+    whose apply skipped the head (Coordinator off, a hold, a head unavailable) leaves the
+    run owed to the next. A head that may not be left on, or one the guard stopped, parks from
+    its last run, as without the option. A disabled room, eco and a door/window pause park off
+    at once, as for any room."""
     return (
-        room.leave_alone and not left and head.head == MODE_COOL and head.enabled
+        room.leave_alone and (room.leave_alone_status == "parked" or room.left_alone_ended)
+        and head.head == MODE_COOL and head.enabled
         and room.engage not in (MODE_OFF, state)
         and not (eco and room.engage == ENGAGE_SATISFIED)
     )
@@ -1097,9 +1107,9 @@ def _head_apply(
     last_run = memory.last_run
     steps: list[HeadStep] = []
     left = room.left_alone == state
-    if owes_coil_dry(room, head, state, eco=shared.eco, left=left):
-        # A leave-alone head in cool has been cooling until now, on MXZ's run or its own: its
-        # park owes the full coil-dry run from now, as leaving Dry does.
+    if owes_coil_dry(room, head, state, eco=shared.eco):
+        # A head left alone in cool has been cooling until now, on its own: its park owes the
+        # full coil-dry run from now, as leaving Dry does.
         last_run = (MODE_COOL, shared.clock)
         steps.append(LastRun(last_run))
     dry = room.dry_state

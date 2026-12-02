@@ -152,6 +152,9 @@ neither to decide anything. Automations can use them; see
   steps and does not re-send. See
   [Setpoints on °C-native heads](MIGRATION.md#setpoints-on-c-native-heads-in-a-f-system-341).
 - While eco/away is on, heads get fixed eco setpoints instead of the room target.
+- A head [left on at target](FEATURES.md#leave-the-head-on-at-target-beta) (beta, an opt-in
+  per room) keeps the mode and setpoint its run ended with, so MXZ sends it nothing more
+  until the target changes; then it gets the new target as one setpoint in its mode.
 - A parked head is sent its mode. A single-setpoint head on ESPHome (such as a CN105) that
   MXZ parks `off` is also sent its room's target, as a setpoint with no mode, on the next
   compute after it shows `off`, and again whenever the target changes while it stays parked.
@@ -347,6 +350,12 @@ climate:
 The timeout is the safety: if the sensor drops out, the head falls back to its internal
 reading instead of holding a stale number.
 
+This matters most in a room with
+[Leave the head on at target (beta)](FEATURES.md#leave-the-head-on-at-target-beta): its head
+holds the room at target by its own reading. A head that keeps heating or cooling while
+the room sensor reads 2 °F (1 °C) past the target for 5 minutes is parked, and after three
+of those in 24 hours MXZ stops leaving it on until the next start.
+
 ## Service-manual note: a parked room warming in heating season
 
 For the MXZ-4C36NAHZ, 5C42NAHZ, 8C48NAHZ, 8C48NA, and 8C60NA families covered by
@@ -364,7 +373,7 @@ power; `off` is not a refrigerant-seal setting.
 ## Limits of control
 
 **If Home Assistant goes down**, heads use their own loops. A head last commanded cooling
-can continue cooling; one last parked stays parked. Their thermistors and firmware
+can continue cooling; one last parked stays parked. A head left on at target keeps holding its last setpoint on its own reading. Their thermistors and firmware
 safeguards still matter. On the system MXZ was developed on, compressor pauses and
 reversal lag outlast the HA mode report.
 

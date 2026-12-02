@@ -1,6 +1,6 @@
 ---
 name: verify-mxz
-description: "Drive the MXZ Coordinator Home Assistant integration (custom_components/mxz_coordinator) the way a person and the heads do, inside pytest-homeassistant-custom-component, and keep a JSON transcript of what it showed and sent. The surface is the HA entities MXZ creates (room thermostats, enable and Fan auto switches, target numbers, the shared-mode select, the plan sensor) and the head and room-sensor states it reads. Use to prove a change to coordination, mode changes, restarts, fan handling, or Dry behaves for a user: mixed-mode rooms, unavailable or stale heads, restart continuity, manual fan choices, and Dry refused by a head."
+description: "Drive the MXZ Coordinator Home Assistant integration (custom_components/mxz_coordinator) the way a person and the heads do, inside pytest-homeassistant-custom-component, and keep a JSON transcript of what it showed and sent. The surface is the HA entities MXZ creates (room thermostats, enable and Fan auto switches, target numbers, the shared-mode select, the plan sensor) and the head and room-sensor states it reads. Use to prove a change to coordination, mode changes, restarts, fan handling, Dry, or Leave the head on at target behaves for a user: mixed-mode rooms, unavailable or stale heads, restart continuity, manual fan choices, Dry refused by a head, and a head left on at target."
 ---
 
 # Verify MXZ Coordinator
@@ -136,7 +136,8 @@ evidence yourself when you no longer need it.
 
 - `scripts/verify doctor|run [feature ...]|clean` (executable; usage above).
   Feature names: `mixed-mode-rooms`, `unavailable-stale-heads`,
-  `restart-continuity`, `manual-fan-preserved`, `dry-refused-by-head`. Exit
+  `restart-continuity`, `manual-fan-preserved`, `dry-refused-by-head`,
+  `leave-head-on-at-target`. Exit
   status 0 only when both clocks pass.
 - `journeys/mxz_journey.py`: `Transcript` (the evidence), `entity(hass,
   entry, key)` (an MXZ entity_id by its unique_id key, such as

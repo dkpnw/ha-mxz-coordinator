@@ -70,6 +70,7 @@ section with the detail.
 - [A room needs heating or cooling but its head waits](#faq-waiting)
 - [The room reached its target, drifted away, and the head did not start again](#faq-no-restart)
 - [The setpoint on the head is not the room's target](#faq-setpoint)
+- [The wall controller went dark again with Leave the head on at target on](#faq-left-on-dark)
 - [The fan is stuck on one speed](#faq-fan-stuck)
 - [I changed a head with its remote or app and it changed back](#faq-changed-back)
 - [I want to run one room from its own remote](#faq-own-remote)
@@ -324,6 +325,37 @@ Usually expected:
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).
+
+</details>
+
+<a id="faq-left-on-dark"></a>
+
+<details>
+<summary><b>The wall controller went dark again with Leave the head on at target on</b></summary>
+
+MXZ parked the head. Look at the room's row on `sensor.*_plan`:
+
+- **`leave_alone_status: parked`.** Something that parks any head happened: the house changed
+  between heat and cool, the room needs the other mode, its sensor is stale or invalid,
+  eco/away, a standby hold, a door/window pause, a freeze floor or overheat ceiling run, a
+  seasonal lockout of the head's mode, Dry held at the head, the room was disabled, or
+  **Coordinator enable** was turned off and on. The head stays parked until the room's next run
+  ends at its target; MXZ doesn't turn it on just to idle it. A head that ran 2 °F (1 °C) past
+  the target for 5 minutes is parked this way too.
+- **`leave_alone_status: stopped`.** The head ran past the target three times in 24 hours
+  (`leave_alone_reason: overrun`) or changed mode without MXZ three times in an hour
+  (`mode_changes`). A repair issue says which. MXZ parks it until Home Assistant restarts or
+  MXZ Coordinator is reloaded. For an overrun, feed the head your room sensor
+  ([best practice](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too)).
+- **`leave_alone_status: not_eligible`.** The head isn't on ESPHome (`not_esphome`), shows a
+  low and a high setpoint (`range_head`), or hasn't reported `hvac_action` since MXZ started
+  (`no_hvac_action`). It is parked as usual.
+
+**Two heads on one wall controller.** If the controller copies one head's changes to the other,
+two rooms with different plans can turn each other off or on, and MXZ stops leaving a head on
+after three mode changes in an hour. Give both rooms the same sensor and target, and turn the
+option on for both or neither. [Leave the head on at target](FEATURES.md#leave-the-head-on-at-target-beta)
+has a check you can run on the pair first.
 
 </details>
 

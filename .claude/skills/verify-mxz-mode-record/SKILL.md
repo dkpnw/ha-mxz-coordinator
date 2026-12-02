@@ -51,6 +51,7 @@ them, and run both commands under Run.
 | Model `Select` during an apply | `select.py` `async_select_option`; `coordinator.py` `async_select_shared_mode` |
 | Model `Reload`, `Restart` during an apply | `delivery.py` `DeliveryQueue.retire`, `DeliveryQueue.owned`; the record's load as in `verify-mxz-formal` |
 | Code mutants C42, C43 | `_apply` (the writeback after the wait), `DeliveryQueue._async_call` (a non-Home-Assistant error fails the plan) |
+| Code mutants C59-C66 | `coordinator.py` `_evaluate_inhibit` and `set_switch` (`_forget_left_alone`), `_compute` (the guard's eligibility, an overrun trip, and the kept fan_only passed to `decide`), `_planned_act_for` (the kept fan_only in the plan's act), `_on_head_change` (the compute a guard stop asks for), `planner.py` `owes_coil_dry` (any idle park of a head showing cool, in a room whose option acts now, or the guard stop's own park, owes the full coil-dry run) |
 
 Does a change touch it?
 
@@ -83,10 +84,10 @@ python3 tools/formal_area.py mutants apply   # under a minute
 ```
 
 `check` runs TLC on `ci-apply` (it must pass every rule it lists), requires `NeverRefused` and
-`NeverCutShort` to break, then runs `tests/test_head_fault.py`. `mutants` breaks a scratch
+`NeverCutShort` to break, then runs `tests/test_head_fault.py`. `check apply` also runs `tests/test_leave_alone_plan.py` and `tests/test_leave_alone.py`. `mutants` breaks a scratch
 copy, never the checkout: P1 (the record isn't written before the heads) and P2 (an apply an
 input overtook counts as a decision) break the spec; C42 (the heads are sent the mode before it
-is recorded) and C43 (a head's unexpected error fails the plan) break the code. Each must be
+is recorded) and C43 (a head's unexpected error fails the plan) break the code; `mutants apply` also breaks C59-C66. Each must be
 caught by its named rule or test. `python3 tools/formal_area.py list` prints what each part
 runs. Output is kept in the folder printed on the first line (`--out` chooses it).
 

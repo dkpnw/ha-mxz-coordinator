@@ -441,6 +441,61 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_accept_head_changes.py::test_one_target_change_takes_no_later_press_back_to_it',
         HA_BEFORE_2025_11,
     ),
+    # Leave the head on at target, wired into the coordinator (the plan's own rules are H25-H40).
+    'C59': Mutant(
+        'a fixed standby park that no compute sees keeps the left-alone memory, so the head stays on',
+        '_evaluate_inhibit',
+        '            self._forget_left_alone()\n',
+        '            pass\n',
+        'tests/test_leave_alone.py::test_a_fixed_standby_park_that_ends_before_any_compute_still_parks_it',
+    ),
+    'C60': Mutant(
+        'the Coordinator switch off and on with no compute between keeps the head on',
+        'set_switch',
+        '            self._forget_left_alone()\n',
+        '            pass\n',
+        'tests/test_leave_alone.py::test_the_coordinator_switch_off_and_on_before_any_compute_still_parks_it',
+    ),
+    'C61': Mutant(
+        'the option acts for a head the guard does not allow', '_compute',
+        'leave = zone.leave_alone and self._leave_alone_off(zone) is None',
+        'leave = zone.leave_alone',
+        'tests/test_leave_alone.py::test_a_head_that_reports_no_action_is_not_eligible',
+    ),
+    'C62': Mutant(
+        'an overrun trip leaves the head on', '_compute',
+        '                leave = False\n',
+        '                pass\n',
+        'tests/test_leave_alone.py::test_a_head_that_keeps_running_past_target_is_parked_then_stopped',
+    ),
+    'C63': Mutant(
+        "the plan forgets a person's fan_only it kept, so the next compute parks the head", '_compute',
+        '            self._kept_fan_only,\n',
+        '            frozenset(),\n',
+        'tests/test_leave_alone.py::test_a_fan_only_press_while_left_on_is_kept_until_the_room_next_needs_conditioning',
+    ),
+    'C64': Mutant(
+        "a head report reads the plan as wanting the park, not a person's kept fan_only, so an off "
+        "pressed at the head does not disable the room", '_planned_act_for',
+        'kept_fan_only=found is not None and found[1].kept_fan_only,',
+        'kept_fan_only=False,',
+        'tests/test_leave_alone.py::test_an_off_pressed_while_a_fan_only_is_kept_disables_the_room',
+    ),
+    'C65': Mutant(
+        'a head report that stops the guard asks for no compute, so the head stays on until one runs',
+        '_on_head_change',
+        '            # The guard stopped the head for changing mode without MXZ: the plan parks it.\n'
+        '            self.ask(Refresh.REQUEST)\n',
+        '            pass\n',
+        'tests/test_leave_alone.py::test_a_head_that_keeps_leaving_its_mode_is_stopped',
+    ),
+    'C66': Mutant(
+        'a stored option on a head that was never left alone (one that may not be, or one the '
+        'guard stopped) restamps its last run at every park after cooling', 'owes_coil_dry',
+        'room.leave_alone and (room.leave_alone_status == "parked" or room.left_alone_ended)\n',
+        'room.leave_alone\n',
+        'tests/test_leave_alone.py::test_a_head_that_may_not_be_left_on_parks_after_cool_as_before[local_not_esphome-300]',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',

@@ -39,6 +39,7 @@ OUT = Path(
 ROW_KEYS = (
     "name", "demand", "engage", "temp", "target", "sensor_health", "sensor_age",
     "vote_status", "hands_off_vote", "lost_since", "fan_hold", "dry", "dry_vote",
+    "target_source", "left_alone", "leave_alone_status", "leave_alone_reason",
 )
 PLAN_KEYS = (
     "standoff", "mode_change_allowed", "seconds_since_mode_change",

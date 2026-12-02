@@ -1,5 +1,16 @@
 # Upgrading and migrating MXZ Coordinator
 
+## Leave the head on at target (beta, unreleased)
+
+**Nothing to do, and nothing changes until you turn it on.** No config-entry version change,
+and no migration writes anything. **Leave the head on at target** is a new flag on each room's
+page (Configure → Rooms), off for every room. The page shows it only for a local ESPHome head
+with one setpoint that reports `hvac_action`. Turned on, it is stored as `leave_alone: true`;
+turned off, the key is removed, MXZ reloads, and the room's head is parked as before. A room
+without it decides exactly as before, and its row in the plan sensor gets no new field. A
+rollback to an earlier release ignores the stored key, and the head is parked as it was then.
+See [Leave the head on at target (beta)](FEATURES.md#leave-the-head-on-at-target-beta).
+
 ## Each room's state is kept in one store (3.23.0)
 
 **Nothing to do.** MXZ now keeps each room's state in its own store,

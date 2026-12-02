@@ -21,7 +21,8 @@ named here live in Configure; see [Configuration](CONFIGURATION.md) for the menu
 - [Door/window pause](#doorwindow-pause)
 - [Freeze floor and overheat ceiling](#freeze-floor-and-overheat-ceiling)
 - [Who drives the fan](#who-drives-the-fan)
-- [How a satisfied head idles](#how-a-satisfied-head-idles)
+- [How a satisfied head idles](#how-a-satisfied-head-idles):
+  [leave the head on at target (beta)](#leave-the-head-on-at-target-beta)
 - [Dashboard cards](#dashboard-cards)
 
 ## Everyday control
@@ -402,6 +403,10 @@ where MXZ writes nothing:
 - A setpoint on a [cloud](#cloud-heads-beta) or [generic](#generic-heads-beta) head with a drive
   offset. It runs past the room's target by that offset, so what it shows isn't the target. Its
   off and on are adopted; set the offset to 0 and its setpoint is too.
+
+A room with [Leave the head on at target (beta)](#leave-the-head-on-at-target-beta) keeps its
+head on at the target while the room is satisfied, so a setpoint set at the head is adopted
+then too, as during a run.
 
 **Safety still wins.** An adopted target is held to the room's bounds: the Lowest and Highest
 setpoint, and what the head accepts. A room turned off at its head still has its freeze floor
@@ -1387,6 +1392,10 @@ in. On compatible heads it follows the supported ladder
 | Turn **Fan auto** ON, or set the head's fan to `auto` | Releases the hold. |
 | Change targets or room drift | Nothing: they do not release the hold. The hold has no timeout. |
 
+A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to
+`auto` when its run ends, unless you hold a speed; a speed you pick while it is left on is held
+the same way.
+
 **What the controls show**
 
 - The room thermostat exposes the head's exact settable fan names. Without advertised fan
@@ -1470,6 +1479,124 @@ Facts to know before you switch:
   same configured action as a satisfied room.
 - **Eco and standby holds come first.** While eco/away is on, a satisfied room parks off
   at once, with no drying run.
+- **One room can keep its head on instead.** See
+  [Leave the head on at target (beta)](#leave-the-head-on-at-target-beta).
+
+### Leave the head on at target (beta)
+
+A head that MXZ parks goes dark on its wall controller, which then shows no setpoint. With
+**Leave the head on at target** on for a room (Configure → Rooms → the room), MXZ doesn't park
+that room's head when the room reaches its target. The head stays in heat or cool at the
+room's target, and its own thermostat starts and stops it from there, so a wall controller
+stays lit and shows the target. The room can then sit a little further from its target than
+MXZ would hold it, because the head goes by its own temperature reading.
+
+It is off by default, and stored as `leave_alone: true` only when on. The room page shows it
+only for a local ESPHome head with one setpoint (not a low and high pair) that reports what it
+is doing (`hvac_action`). A room page that doesn't show it leaves what is stored alone, and a
+raw save that turns it on for any other head is refused. Cloud and generic heads, range heads
+and local heads on other integrations behave as before.
+
+**While the head is left on**
+
+- MXZ sends it no mode or setpoint, and hands its fan back to `auto` unless you hold a speed.
+- The room counts as a satisfied room: no demand and no vote toward heat or cool.
+- The room's thermostat shows the head's own action (heating, cooling or idle) instead of
+  *Idle*.
+- When the room drifts past its start point, MXZ runs it as usual, with fan boost. When that
+  run ends at the target, the head is left on again.
+- A new target is sent to the head as one setpoint in its mode.
+- A setpoint set at the wall or the head's remote becomes the room's target, as during a run
+  ([Accept changes made at the head](#accept-changes-made-at-the-head)). Off at the head
+  disables the room. With Accept changes made at the head off, the head is put back on.
+- `fan_only` set at the head is kept as your pick until the room next needs heating or
+  cooling. MXZ then runs the room, and the head is left on again when the run ends. MXZ keeps
+  the pick in memory only, so a restart or reload forgets it (see Restarts and reloads below).
+
+**What still parks it.** MXZ parks the head with **When a room reaches target**, as it would
+without the option, when:
+
+- the house changes between heat and cool, for another room's demand, Resting mode or a vote;
+- the room needs the other mode and waits for it;
+- the room sensor goes stale or invalid;
+- eco/away, a standby hold, a door/window pause, a freeze floor or overheat ceiling run, or a
+  seasonal lockout of the head's mode;
+- a head someone puts in Dry in an [Allow Dry mode](#allow-dry-mode) room;
+- the room is disabled;
+- **Coordinator enable** is turned off and on again. Off leaves the heads as they are; back on
+  parks a satisfied room's head, as at a first start;
+- the per-head checks below take the head back.
+
+After any park the head stays parked until the room's next run ends. MXZ never turns a parked
+head on just to leave it idling.
+
+**Coil drying.** MXZ runs no coil-drying step while a head idles in cool: the head is on with
+its vanes open. Whenever MXZ parks a head that shows cool in a room where the option acts, it
+owes the full **Coil drying time** from that park under `Dry the coil (fan only), then off`,
+however long the head was left on. That covers a flip, a sensor fault, a seasonal lockout, a
+per-head check and **Coordinator enable** turned off and on, also when the head gets the park
+later than the change (held for a setpoint pressed at the head, or unavailable at the time).
+Turning the option off gets the full time from the reload (Restarts and reloads below). A
+disabled room, eco/away and a door/window pause turn the head off at once with no drying run,
+and a standby hold parks it at its standby action, as for any room. A head the per-head checks
+stopped dries the full time once, at the stop. After that, and on a head that isn't eligible,
+the option does nothing: the head dries for what is left of the Coil drying time since MXZ last
+sent it cool, as without the option.
+
+**Cooling is not measured yet.** Nobody has reported how a head behaves while it idles in cool
+at its own thermostat: whether its fan keeps running, what it reports as its action, and how
+far past the target it lets the room go. Watch the room in its first cooling season. The
+option stays beta at least until a cooling season is reported.
+
+**Restarts and reloads.** A head found in the shared mode with its room at target is left on
+and sent nothing. A head found heating or cooling resumes the room's run. A head found off
+stays parked. A head found in `fan_only` is parked as any head MXZ finds in `fan_only` at a
+start, also when the `fan_only` was your pick at a head left on: under `Dry the coil (fan
+only), then off` it runs for the full Coil drying time from the start and then turns off. The
+room stays on, and the head is left on again when the room's next run ends. Turning the option
+off saves the room's page and reloads MXZ, and the head is parked then, with coil drying after
+cool.
+
+**Per-head checks.** MXZ takes the head back, and goes back to parking it, when:
+
+- the room reads 2 °F (1 °C) past its target on the far side for 5 minutes while the head
+  reports it is still heating or cooling that way. The head is parked then and left on again
+  after its next run ends. Three of these in 24 hours stop the option for that head;
+- the head changes mode without MXZ and is put back, three times in an hour. That also stops
+  the option for that head.
+
+A stopped head is parked like a room without the option until Home Assistant restarts or MXZ
+Coordinator is reloaded. MXZ logs one warning and raises a repair issue that says why, and the
+room's `control_reasons` says so too. A head that is never eligible (on another integration,
+with a low and high setpoint, or that hasn't reported `hvac_action` since MXZ started) is
+parked as usual, and `control_reasons` says why.
+
+**One wall controller for two heads.** Nothing tells MXZ that two heads share a wall
+controller. If the controller copies one head's mode or setpoint to the other, two rooms with
+different plans can turn each other off or on. Give such rooms the same sensor and target, and
+turn the option on for both or neither. To check your own pair before you turn it on: turn
+**Coordinator enable** off, put both heads in heat at one setpoint from Developer Tools, send
+`off` to one and watch the other head and the wall for two minutes, send a new setpoint to one
+and watch the other, press a setpoint at the wall and watch both, then turn Coordinator enable
+back on. If the controller copies them, a head can be stopped by the mode-change check above.
+
+**What the plan shows.** Only a room with the option on gets these fields in its row of the
+plan sensor's `zones`; every other row is unchanged:
+
+| Field | Value |
+| --- | --- |
+| `leave_alone` | `true` |
+| `left_alone` | `heat` or `cool` while the head is left on, otherwise `null` |
+| `kept_fan_only` | `true` while MXZ keeps a `fan_only` you set at the head |
+| `leave_alone_status` | `left_alone`, `parked`, `not_eligible` or `stopped` |
+| `leave_alone_reason` | for `not_eligible`: `not_esphome`, `range_head` or `no_hvac_action`; for `stopped`: `overrun` or `mode_changes`; otherwise `null` |
+
+The diagnostics download has a `leave_alone` block for each such head: its overrun trips,
+the mode changes counted, and why it was stopped, if it was.
+
+Automated tests use invented heads and rooms. The request is
+[@danolson1](https://github.com/danolson1)'s
+([Discussion #166](https://github.com/dkpnw/ha-mxz-coordinator/discussions/166)).
 
 ## Dashboard cards
 

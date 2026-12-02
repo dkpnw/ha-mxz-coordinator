@@ -7,7 +7,8 @@
 #   scripts/verify clean
 #
 # Features: mixed-mode-rooms unavailable-stale-heads restart-continuity
-#           manual-fan-preserved dry-refused-by-head   (default: all)
+#           manual-fan-preserved dry-refused-by-head leave-head-on-at-target
+#           (default: all)
 # Evidence: $MXZ_VERIFY_OUT (default ~/verify-mxz-evidence/<UTC stamp>-<pid>)
 set -euo pipefail
 
@@ -31,6 +32,7 @@ file_for() {
     restart-continuity) echo test_restart_continuity.py ;;
     manual-fan-preserved) echo test_manual_fan.py ;;
     dry-refused-by-head) echo test_dry_refused.py ;;
+    leave-head-on-at-target) echo test_left_on_at_target.py ;;
     *) echo "verify-mxz: unknown feature '$1'" >&2; exit 2 ;;
   esac
 }
@@ -96,7 +98,7 @@ run() {
   local files=() feature
   if [ $# -eq 0 ]; then
     set -- mixed-mode-rooms unavailable-stale-heads restart-continuity \
-      manual-fan-preserved dry-refused-by-head
+      manual-fan-preserved dry-refused-by-head leave-head-on-at-target
   fi
   for feature in "$@"; do files+=("$journeys/$(file_for "$feature")"); done
   export MXZ_VERIFY_OUT=${MXZ_VERIFY_OUT:-$HOME/verify-mxz-evidence/$(date -u +%Y%m%dT%H%M%SZ)-$$}

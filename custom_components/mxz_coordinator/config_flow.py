@@ -6,6 +6,7 @@ import math
 from typing import Any, cast
 
 import voluptuous as vol
+from homeassistant.components.climate.const import ATTR_HVAC_ACTION
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -82,6 +83,7 @@ from .const import (
     zone_slug,
 )
 from .coordinator import read_room_temp
+from .leave_alone import ineligible
 from .logic import evidence_contract, freshness_window, snapped_midpoint
 from .settings import (
     BY_KEY,
@@ -111,6 +113,7 @@ from .settings import (
     room_fields,
     room_view,
     shown_choice,
+    shows,
     store_room,
     tunable_errors,
 )
@@ -827,6 +830,7 @@ def _room_schema(
     *,
     temperature_unit: str = UnitOfTemperature.FAHRENHEIT,
     dry: bool = False,
+    leave_alone: bool = False,
     expanded: frozenset[str] = frozenset(),
 ) -> vol.Schema:
     """The room page: head type and wiring at the top, then the room's
@@ -834,7 +838,9 @@ def _room_schema(
     the dual setpoint opt-in, a cloud head's settings and the door/window
     pause in sections, each collapsed unless named in ``expanded`` (the cloud
     section is open for a cloud or generic head). With ``dry`` (the head
-    lists dry), Allow Dry mode follows the vote basis.
+    lists dry), Allow Dry mode follows the vote basis; with ``leave_alone``
+    (the head may be left on at target, :func:`_leave_alone_offered`), Leave
+    the head on at target follows that.
 
     Suggested values show what is wired now, and an untouched field is
     submitted back with its value, so only an explicit clear removes wiring.
@@ -851,7 +857,7 @@ def _room_schema(
     def fields(section: str | None) -> dict[vol.Marker, Any]:
         out: dict[vol.Marker, Any] = {}
         for field in room_fields(section):
-            if field.needs_dry and not dry:
+            if not shows(field, dry=dry, leave_alone=leave_alone):
                 continue
             value = view.get(field.key)
             marker: vol.Marker
@@ -913,6 +919,18 @@ def _cloud_problem(
     return None
 
 
+def _leave_alone_offered(hass: HomeAssistant, climate_id: str) -> bool:
+    """Whether the room page offers Leave the head on at target for this head: a local head
+    on ESPHome that shows one setpoint without a range and an ``hvac_action`` now
+    (``leave_alone.ineligible``, the test the coordinator makes at every compute)."""
+    state = hass.states.get(climate_id)
+    return ineligible(
+        esphome=_platform(hass, climate_id) == "esphome",
+        attributes=state.attributes if state is not None else None,
+        reports_action=state is not None and state.attributes.get(ATTR_HVAC_ACTION) is not None,
+    ) is None
+
+
 def _room_problem(
     hass: HomeAssistant,
     climate_id: str,
@@ -939,6 +957,10 @@ def _room_problem(
     if rooms < MIN_ZONES and values.get("head_type") != HEAD_TYPE_GENERIC:
         # A 1-head entry exists only for a generic head (beta).
         return "single_head_needs_generic", "base", frozenset()
+    if values.get("leave_alone") is True and (
+        values.get("head_type") in OFFSET_HEAD_TYPES or not _leave_alone_offered(hass, climate_id)
+    ):
+        return "leave_alone_unsupported", "base", frozenset()
     return None
 
 
@@ -2481,11 +2503,13 @@ class MXZOptionsFlow(OptionsFlow):
         unit = str(self.hass.config.units.temperature_unit)
         title = {"room": _room_name(zone, index)}
         dry = head_lists_dry(self.hass, zone[ZONE_CLIMATE])
+        leave_alone = _leave_alone_offered(self.hass, zone[ZONE_CLIMATE])
         if user_input is None:
             return self.async_show_form(
                 step_id="room",
                 data_schema=_room_schema(
-                    _room_view(zone, unit), temperature_unit=unit, dry=dry
+                    _room_view(zone, unit), temperature_unit=unit, dry=dry,
+                    leave_alone=leave_alone,
                 ),
                 description_placeholders=title,
             )
@@ -2495,13 +2519,14 @@ class MXZOptionsFlow(OptionsFlow):
             return self.async_show_form(
                 step_id="room",
                 data_schema=_room_schema(
-                    values, temperature_unit=unit, dry=dry, expanded=expand
+                    values, temperature_unit=unit, dry=dry, leave_alone=leave_alone,
+                    expanded=expand,
                 ),
                 errors={where: error},
                 description_placeholders=title,
             )
         was_dual = zone.get(ZONE_DUAL_SETPOINT) is True
-        store_room(zone, values, dry=dry)
+        store_room(zone, values, dry=dry, leave_alone=leave_alone)
         if (zone.get(ZONE_DUAL_SETPOINT) is True) != was_dual:
             self._hand_off_dual(zone, now_dual=not was_dual)
         _store_head_type(self.hass, zone, values, unit)
