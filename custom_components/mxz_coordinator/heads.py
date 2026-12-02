@@ -266,6 +266,9 @@ _LEAVE_ALONE_STOPPED_BECAUSE: dict[StopReason, str] = {
 
 # The one wakeup per head the parked setpoint guard asks for (``ParkedSetpointGuard.next_due``).
 _PARKED_WAIT = "parked_setpoint"
+# The one wakeup per head the leave-alone guard asks for (``LeaveAloneGuard.next_due``): the
+# overrun's deadline, when a compute checks it again (``timing.WAKEUPS``).
+_LEAVE_ALONE_WAIT = "leave_alone"
 
 
 def _warn_ignored(climate_id: str) -> None:
@@ -776,7 +779,8 @@ class HeadDrivers:
     It also owns the guard on heads left on at target for this run (``leave_alone``):
     which heads may be (``leave_alone_ineligible``), what the plan does with each
     (``leave_alone_left``), each report (``leave_alone_report``), each overrun check
-    (``leave_alone_overrun``) and its wakeup (``leave_alone_due``), a stop's warning and
+    (``leave_alone_overrun``) and its one wakeup per head at the deadline
+    (``leave_alone_due``, ``_leave_alone_wake``), a stop's warning and
     repair issue, and what it did per head (``leave_alone_attributes``). Nothing calls
     these yet: the option is not wired.
     """
@@ -1053,24 +1057,42 @@ class HeadDrivers:
         )
 
     def leave_alone_left(self, climate_id: str, mode: str | None) -> None:
-        """What the plan does with this head this compute (``LeaveAloneGuard.left``)."""
+        """What the plan does with this head this compute (``LeaveAloneGuard.left``); a change
+        stops the overrun time, and with it the wakeup (``_leave_alone_wake``)."""
         self._leave.left(climate_id, mode)
+        self._leave_alone_wake(climate_id, None)
 
     def leave_alone_report(self, climate_id: str, mode: str | None, clock: float) -> None:
         """A head's report of ``mode`` at ``clock`` (``LeaveAloneGuard.report``); a stop it
-        makes is logged and raised (``_leave_alone_stop``)."""
+        makes is logged and raised (``_leave_alone_stop``) and ends the overrun time and its
+        wakeup."""
         if self._leave.report(climate_id, mode, clock):
             self._leave_alone_stop(climate_id, "mode_changes")
+            self._leave_alone_wake(climate_id, None)
 
     def leave_alone_overrun(
         self, climate_id: str, *, temp: float, target: float, running: str | None, clock: float,
     ) -> Trip | None:
-        """One overrun check (``LeaveAloneGuard.overrun``); a stop it makes is logged and raised
-        (``_leave_alone_stop``)."""
+        """One overrun check (``LeaveAloneGuard.overrun``) at ``clock``; a stop it makes is logged
+        and raised (``_leave_alone_stop``). The wakeup is armed at the deadline it leaves, or
+        cancelled when nothing is timed (``_leave_alone_wake``)."""
         trip = self._leave.overrun(climate_id, temp=temp, target=target, running=running, clock=clock)
         if trip == "stopped":
             self._leave_alone_stop(climate_id, "overrun")
+        self._leave_alone_wake(climate_id, clock)
         return trip
+
+    def _leave_alone_wake(self, climate_id: str, clock: float | None) -> None:
+        """Keep this head's one overrun wakeup at the guard's deadline
+        (``LeaveAloneGuard.next_due``), so a compute checks the overrun again then; cancel it
+        when nothing is timed. ``clock``: the reading the deadline was set against, None where
+        the call can only have ended the time (the plan's change, a stop) and arms nothing.
+        The clock cancels it at retire."""
+        due = self._leave.next_due(climate_id)
+        if due is None:
+            self._host.perform_arm(Arm(_LEAVE_ALONE_WAIT, climate_id, None))
+        elif clock is not None:
+            self._host.perform_arm(Arm(_LEAVE_ALONE_WAIT, climate_id, due - clock))
 
     def leave_alone_due(self, climate_id: str) -> float | None:
         """When this head's overrun trips if nothing changes (``LeaveAloneGuard.next_due``)."""

@@ -73,6 +73,7 @@ WAKEUPS: Mapping[str, Refresh | None] = {
     "cloud": Refresh.REQUEST,
     "startup": Refresh.REQUEST,
     "dry_pick": Refresh.REQUEST,
+    "leave_alone": Refresh.REQUEST,
     "settle": Refresh.NOW,
     "opening": Refresh.NOW,
     "hold_end": None,
