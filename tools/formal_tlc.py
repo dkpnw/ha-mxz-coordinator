@@ -3,7 +3,11 @@
     tools/formal_tlc.py check      every config passes every rule it lists
     tools/formal_tlc.py cover      every reachability goal has a path (TLC must break it)
     tools/formal_tlc.py mutants    every broken copy of the spec breaks its named rule
-    tools/formal_tlc.py all        check, cover and mutants (what .github/workflows/tla.yml runs)
+    tools/formal_tlc.py all        check, cover and mutants
+
+--config NAME, given once or more, runs only those configs and the goals and broken copies
+that break in them. .github/workflows/tla.yml runs `all --config NAME` once per config, in
+parallel jobs; together they are `all`.
 
 Set TLA2TOOLS to a tla2tools.jar and, if `java` isn't on PATH, JAVA. A jar whose sha256
 isn't TLA2TOOLS_SHA256 is refused. TLC_WORKERS sets TLC's -workers (default auto). The
@@ -305,18 +309,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", choices=("check", "cover", "mutants", "all"))
     parser.add_argument("only", nargs="*", help="mutant ids, for mutants")
+    parser.add_argument("--config", action="append", choices=CONFIGS,
+                        help="run only this config and its goals and broken copies (may be given again)")
     parser.add_argument("--out", type=Path, help="where each run's TLC output is kept (default: a temp folder)")
     args = parser.parse_args()
+    configs = tuple(args.config) if args.config else CONFIGS
+    for name in args.only:
+        if name not in MUTANTS or MUTANTS[name][3] not in configs:
+            parser.error(f"no broken copy of the spec named {name} is in the configs run")
     out = args.out or Path(tempfile.mkdtemp(prefix="mxz-formal-"))
     out.mkdir(parents=True, exist_ok=True)
     print(f"output in {out}", flush=True)
     good = True
     if args.what in ("check", "all"):
-        good = run_check(out) and good
+        good = run_check(out, configs) and good
     if args.what in ("cover", "all"):
-        good = run_cover(out) and good
+        good = run_cover(out, configs) and good
     if args.what in ("mutants", "all"):
-        good = run_mutants(out, args.only) and good
+        good = run_mutants(out, args.only, configs) and good
     print("FORMAL_OK" if good else "FORMAL_FAILED", flush=True)
     return 0 if good else 1
 
