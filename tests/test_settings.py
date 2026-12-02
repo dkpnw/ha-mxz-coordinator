@@ -138,3 +138,36 @@ def test_allow_dry_is_left_alone_when_the_page_did_not_show_it() -> None:
     assert zone == {"allow_dry": True}
     store_room(zone, {}, dry=True)
     assert zone == {}
+
+
+# -- Leave the head on at target (Discussion #166, Ask 1): shown only where it can work --------
+
+def test_leave_alone_stores_true_while_on_and_no_key_while_off() -> None:
+    zone: dict = {}
+    store_room(zone, {"leave_alone": True}, dry=False, leave_alone=True)
+    assert zone == {"leave_alone": True}
+    store_room(zone, {"leave_alone": False}, dry=False, leave_alone=True)
+    assert zone == {}
+
+
+def test_leave_alone_is_left_alone_when_the_page_did_not_show_it() -> None:
+    zone = {"leave_alone": True}
+    store_room(zone, {}, dry=False, leave_alone=False)
+    assert zone == {"leave_alone": True}
+    store_room(zone, {}, dry=False, leave_alone=True)
+    assert zone == {}
+
+
+def test_each_requirement_gates_only_its_own_field() -> None:
+    """Allow Dry follows the head's dry, Leave the head on at target its eligibility."""
+    zone = {"allow_dry": True, "leave_alone": True}
+    store_room(zone, {}, dry=True, leave_alone=False)
+    assert zone == {"leave_alone": True}
+    zone = {"allow_dry": True, "leave_alone": True}
+    store_room(zone, {}, dry=False, leave_alone=True)
+    assert zone == {"allow_dry": True}
+
+
+def test_leave_alone_sits_beside_the_other_room_flags() -> None:
+    keys = [field.key for field in room_fields(None)]
+    assert keys.index("leave_alone") == keys.index("allow_dry") + 1

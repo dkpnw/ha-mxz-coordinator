@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
+from pathlib import Path
+from typing import Any
 
 import pytest
 import voluptuous as vol
@@ -43,11 +46,14 @@ from custom_components.mxz_coordinator.const import (
     CONF_SECONDARY_SENSOR,
     CONF_ZONES,
     DOMAIN,
+    HEAD_TYPE_CLOUD,
+    HEAD_TYPE_GENERIC,
     IDLE_ACTION_FAN_ONLY,
     IDLE_ACTION_OFF,
     IDLE_ACTION_OFF_AFTER_DRY,
     ZONE_CLIMATE,
     ZONE_EVIDENCE_BASIS,
+    ZONE_HEAD_TYPE,
     ZONE_MAX_AGE,
     ZONE_NAME,
     ZONE_REPORT_INTERVAL,
@@ -3027,3 +3033,117 @@ async def test_reconfigure_success_shows_a_sentence_not_the_reason_key(
         translations[f"component.{DOMAIN}.config.abort.{result['reason']}"]
         == "Reconfiguration was successful."
     )
+
+
+# -- Leave the head on at target (Discussion #166, Ask 1): the room page -----------------------
+
+async def _left_on_house(hass: HomeAssistant, freezer: Any, **kwargs: Any) -> Any:
+    from tests.left_on import house
+
+    return await house(hass, freezer, **kwargs)
+
+
+async def test_the_leave_alone_flag_is_offered_for_an_eligible_head_and_off_by_default(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home = await _left_on_house(hass, freezer, rooms=({}, {}))
+    entry = home.entry
+    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    result = await open_options_page(hass, entry, "room_1")
+    assert "leave_alone" in fields(result)
+    assert prefilled(result)["leave_alone"] is False
+    await submit(hass.config_entries.options, result, prefilled(result))
+    await hass.async_block_till_done()
+    assert entry.data[CONF_ZONES] == before  # off stores no key
+    result = await open_options_page(hass, entry, "room_1")
+    await submit(hass.config_entries.options, result, {**prefilled(result), "leave_alone": True})
+    await hass.async_block_till_done()
+    assert entry.data[CONF_ZONES] == [{**before[0], "leave_alone": True}, before[1]]
+    for store in (entry.data, entry.options):
+        assert "leave_alone" not in store
+    assert [zone.leave_alone for zone in entry.runtime_data.zones] == [True, False]
+
+
+@pytest.mark.parametrize("kind", ["range", "local_not_esphome", "cloud", "generic", "no_hvac_action"])
+async def test_the_leave_alone_flag_is_hidden_for_any_other_head_and_a_save_keeps_the_key(
+    hass: HomeAssistant, freezer: Any, kind: str,
+) -> None:
+    from tests.cloud_heads import COMFORT, ESPHOME
+    from tests.left_on import LEAVE, LeftOnHead
+    from tests.test_drive import MockHead
+
+    heads = [LeftOnHead("a"), LeftOnHead("b")]
+    platforms = (ESPHOME, ESPHOME)
+    room: dict[str, Any] = {}
+    if kind == "range":
+        heads = [MockHead("a"), MockHead("b")]
+    elif kind == "local_not_esphome":
+        platforms = ("invented_house", ESPHOME)
+    elif kind == "cloud":
+        platforms, room = (COMFORT, ESPHOME), {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD}
+    elif kind == "generic":
+        platforms, room = ("invented_house", ESPHOME), {ZONE_HEAD_TYPE: HEAD_TYPE_GENERIC}
+    else:
+        heads[0].reports_action = False
+    home = await _left_on_house(
+        hass, freezer, rooms=({**LEAVE, **room}, {}), heads=heads, platforms=platforms,
+    )
+    entry = home.entry
+    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    result = await open_options_page(hass, entry, "room_1")
+    assert "leave_alone" not in fields(result)
+    await submit(hass.config_entries.options, result, prefilled(result))
+    await hass.async_block_till_done()
+    assert entry.data[CONF_ZONES] == before  # the stored key is left as it was
+
+
+@pytest.mark.parametrize("kind", ["eligible", "range", "local_not_esphome", "cloud_type", "no_hvac_action"])
+async def test_a_raw_save_turning_leave_alone_on_is_refused_where_it_cannot_work(
+    hass: HomeAssistant, freezer: Any, kind: str,
+) -> None:
+    from custom_components.mxz_coordinator.config_flow import _room_problem
+    from tests.cloud_heads import ESPHOME
+    from tests.left_on import LeftOnHead
+    from tests.test_drive import MockHead
+
+    heads = [LeftOnHead("a"), LeftOnHead("b")]
+    platforms = (ESPHOME, ESPHOME)
+    values: dict[str, Any] = {"leave_alone": True}
+    if kind == "range":
+        heads = [MockHead("a"), MockHead("b")]
+    elif kind == "local_not_esphome":
+        platforms = ("invented_house", ESPHOME)
+    elif kind == "cloud_type":
+        platforms = ("invented_house", ESPHOME)
+        values["head_type"] = HEAD_TYPE_CLOUD
+    elif kind == "no_hvac_action":
+        heads[0].reports_action = False
+    home = await _left_on_house(hass, freezer, rooms=({}, {}), heads=heads, platforms=platforms)
+    head = home.heads[0].entity_id
+    unit = str(hass.config.units.temperature_unit)
+    problem = _room_problem(hass, head, values, unit, 2)
+    if kind == "eligible":
+        assert problem is None
+    else:
+        assert problem == ("leave_alone_unsupported", "base", frozenset())
+    # Off is never refused.
+    assert _room_problem(hass, head, {**values, "leave_alone": False}, unit, 2) is None
+
+
+def test_the_leave_alone_copy_is_translated_and_labelled_beta() -> None:
+    root = Path("custom_components/mxz_coordinator")
+    copies = []
+    for path in (root / "strings.json", root / "translations/en.json"):
+        strings = json.loads(path.read_text())
+        room = strings["options"]["step"]["room"]
+        copies.append((
+            room["data"]["leave_alone"], room["data_description"]["leave_alone"],
+            strings["options"]["error"]["leave_alone_unsupported"],
+        ))
+    assert copies[0] == copies[1]
+    label, description, error = copies[0]
+    assert label == "Leave the head on at target"
+    assert "(beta)" in description
+    assert "cool" in description.lower() and "wall controller" in description
+    assert "both or neither" in description
+    assert "ESPHome" in error

@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 import pytest
 from homeassistant.components.climate import (
     ClimateEntityFeature,
+    HVACAction,
     HVACMode,
 )
 from homeassistant.const import (
@@ -808,3 +809,33 @@ async def test_selecting_displayed_rung_forwards_as_hold(hass: HomeAssistant) ->
     # Now commanded == low (not auto), so the tile shows the commanded token even
     # though the stage sensor still reads GENTLE.
     assert hass.states.get(prim).attributes["fan_mode"] == "low"
+
+
+# -- Leave the head on at target (Discussion #166, Ask 1): the tile shows the head's action ----
+
+async def test_a_room_left_on_shows_its_heads_own_action(hass: HomeAssistant, freezer: Any) -> None:
+    from tests.left_on import LEAVE, house
+
+    home = await house(hass, freezer, rooms=(LEAVE, {}))
+    await home.left_on("heat")
+    assert home.tile() == HVACAction.IDLE
+    # Its own thermostat starts inside MXZ's drift: the tile says so, with no compute.
+    home.heads[0].run(True)
+    await hass.async_block_till_done()
+    assert home.tile() == HVACAction.HEATING
+    home.heads[0].run(False)
+    await hass.async_block_till_done()
+    assert home.tile() == HVACAction.IDLE
+
+
+async def test_a_parked_room_still_reads_idle_whatever_its_head_says(hass: HomeAssistant, freezer: Any) -> None:
+    """The negative: a room without the option reads the plan, not the head."""
+    from tests.left_on import house
+
+    home = await house(hass, freezer, rooms=({}, {}))
+    await home.left_on("heat")
+    assert home.shows()[0] == "off"
+    home.heads[0].person(mode="heat")  # a head on by itself, before MXZ answers it
+    home.heads[0].run(True)
+    await hass.async_block_till_done()
+    assert home.tile() == HVACAction.IDLE
