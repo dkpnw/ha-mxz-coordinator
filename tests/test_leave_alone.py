@@ -823,6 +823,91 @@ async def test_an_overrun_trip_in_cool_owes_the_full_coil_dry_run(hass: HomeAssi
     assert _modes(home.sent()) == ["fan_only", "off"]
 
 
+async def _dries_the_full_coil_dry_time_then_off(home: House) -> None:
+    """The park the cooling answer owes a head left on in cool: fan_only from now for the whole
+    coil-dry time, then off, and no other mode sent (the oracle is the design's, not the last
+    run MXZ remembers)."""
+    assert home.shows()[0] == "fan_only", (home.shows(), _modes(home.sent()))
+    await home.later(COIL_DRY - 30)
+    assert home.shows()[0] == "fan_only"
+    await home.later(60)
+    assert home.shows()[0] == "off"
+    assert _modes(home.sent()) == ["fan_only", "off"]
+
+
+async def _left_on_in_cool_past_the_coil_dry_time(home: House) -> None:
+    await home.left_on("cool")
+    await home.later(COIL_DRY + 601)
+    assert home.shows()[0] == "cool"
+    assert _status(home) == ("cool", "left_alone", None)
+    home.forget()
+
+
+async def test_the_coordinator_switch_off_and_on_from_cool_owes_the_full_coil_dry_run(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 3, finding 1: off forgets the left-alone state and the apply sends nothing, so
+    the park comes from the live enable. The head has been cooling until then, so it owes the
+    full run from that park, not what is left of a last run long gone."""
+    home = await house(hass, freezer)
+    await _left_on_in_cool_past_the_coil_dry_time(home)
+    await home.switch("_coordinator_enable", False)
+    await home.recompute()
+    assert home.sent() == []
+    await home.later(60)
+    assert home.shows()[0] == "cool"
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    await home.later(REFRESH_COOLDOWN + 1)
+    assert _status(home) == (None, "parked", None)
+    await _dries_the_full_coil_dry_time_then_off(home)
+
+
+async def test_a_flip_inside_a_wall_press_hold_owes_the_full_coil_dry_run(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 3, finding 1: the flip's compute takes the room out of left alone while a
+    setpoint pressed at the head is held, so that apply skips the head; the park after the
+    hold still owes the full run."""
+    home = await house(hass, freezer)
+    await _left_on_in_cool_past_the_coil_dry_time(home)
+    home.heads[0].person(setpoint=21.5)
+    await hass.async_block_till_done()
+    await home.room(1, COLD)
+    assert home.coord.data.state == "heat"
+    assert home.shows()[0] == "cool"  # the hold: nothing sent yet
+    assert _modes(home.sent()) == []
+    await home.later(ADOPT_DELAY + 1)
+    await home.later(REFRESH_COOLDOWN + 1)
+    await home.recompute()
+    await _dries_the_full_coil_dry_time_then_off(home)
+
+
+async def test_a_flip_while_the_head_is_unavailable_owes_the_full_coil_dry_run_when_it_returns_in_cool(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 3, finding 1: the flip's compute takes the room out of left alone while the head
+    shows unavailable, so nothing is restamped then; it comes back still in cool, and that park
+    owes the full run."""
+    home = await house(hass, freezer)
+    await _left_on_in_cool_past_the_coil_dry_time(home)
+    head = home.heads[0]
+    head._attr_available = False
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    await home.room(1, COLD)
+    assert home.coord.data.state == "heat"
+    await home.later(30)
+    head._attr_available = True
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert home.shows()[0] == "cool"
+    home.forget()
+    await home.later(REFRESH_COOLDOWN + 1)
+    await home.recompute()
+    await _dries_the_full_coil_dry_time_then_off(home)
+
+
 async def test_the_pair_check_tells_an_eligible_head_apart(hass: HomeAssistant, freezer: Any) -> None:
     """The control for the test above: on eligible heads the same drive sends different calls."""
     home = await house(hass, freezer, rooms=(LEAVE, {}))

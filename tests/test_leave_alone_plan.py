@@ -52,6 +52,7 @@ from custom_components.mxz_coordinator.planner import (
     decide,
     head_command,
     mode_write_back,
+    owes_coil_dry,
     planned_act,
 )
 from custom_components.mxz_coordinator.timing import Arm
@@ -718,6 +719,43 @@ def test_a_room_without_the_option_keeps_its_old_stamp() -> None:
     part = _leave_cool(room(head=MODE_COOL, leave_alone=False), (MODE_COOL, CLOCK - 10 * COIL_DRY))
     assert not [step for step in part.steps if isinstance(step, (LastRun, Arm))]
     assert queued(part).mode == MODE_OFF
+
+
+@pytest.mark.parametrize(
+    ("status", "ended", "owed"),
+    [
+        # The option acts now and the room is not left alone: any idle park of a head showing
+        # cool owes the full run, whatever compute took it out of left alone (review 3).
+        ("parked", False, True),
+        # A head the option may not be used on, or one the guard stopped, keeps its last run.
+        ("not_eligible", False, False),
+        ("stopped", False, False),
+        # The stop's own compute takes the head out of left alone: that park owes the run.
+        ("stopped", True, True),
+    ],
+)
+def test_a_cool_park_owes_the_full_coil_dry_run_while_the_option_acts(
+    status: str, ended: bool, owed: bool,
+) -> None:
+    """``owes_coil_dry`` reads whether the option acts for the room now, not one compute's
+    exit: a park whose compute did not take the room out of left alone still owes the run."""
+    cool = replace(SHARED, mode=MODE_COOL)
+    a = room(head=MODE_COOL)
+    rooms = [a, plain("b", temp=67.5)]
+    # No left-alone memory going in: this compute takes nothing out of left alone.
+    decision = decide(rooms, cool, {"a": "", "b": ""}, {})
+    assert decision.state == MODE_HEAT
+    assert decision.left_alone == {} and decision.left_alone_ended == frozenset()
+    row = replace(plan_of(rooms, decision).rooms[0], leave_alone_status=status, left_alone_ended=ended)
+    assert row.engage == ENGAGE_SATISFIED
+    head = apply_head(a, last_run=(MODE_COOL, CLOCK - 10 * COIL_DRY))
+    assert owes_coil_dry(row, head, decision.state, eco=False) is owed
+    # The rule's other conditions still hold it back: eco, a disabled head, a head not in cool.
+    assert owes_coil_dry(row, head, decision.state, eco=True) is False
+    assert owes_coil_dry(row, replace(head, enabled=False), decision.state, eco=False) is False
+    assert owes_coil_dry(row, replace(head, head=MODE_HEAT), decision.state, eco=False) is False
+    # A room without the option never owes it.
+    assert owes_coil_dry(replace(row, leave_alone=False), head, decision.state, eco=False) is False
 
 
 @pytest.mark.parametrize("change", ["disabled", "eco", "paused"])
