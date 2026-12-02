@@ -63,3 +63,6 @@ result), and `Gotchas`.
 - [Dry refused by a head](./dry-refused-by-head.md): Dry picked on the
   thermostat that the head rejects or never reports goes back to Heat/Cool,
   and dry is sent once.
+- [Leave the head on at target](./leave-head-on-at-target.md): a room's head
+  left on at target after its run, its thermostat showing the head's action, a
+  wall press adopted, a quiet reload, and a flip that parks it.
