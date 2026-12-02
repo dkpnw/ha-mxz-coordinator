@@ -434,6 +434,7 @@ def _room(coordinator: Any, zone: Any, last_decision: Any, now: float) -> dict[s
         "anti_flip": _guard(_anti_flip, coordinator, zone, now),
         "sensor_health": _guard(_sensor_health, coordinator, zone),
         "cloud": coordinator.heads.cloud(zone.climate_id),
+        **coordinator.heads.leave_alone_attributes(zone.climate_id),
         "last_decision": last_decision,
     }
 

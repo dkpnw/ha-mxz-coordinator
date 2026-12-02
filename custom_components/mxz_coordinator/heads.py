@@ -58,6 +58,7 @@ from .const import (
     UNAVAILABLE_STATES,
     VOTE_BASIS_MODE,
     WRITE_INTERVAL_BOUNDS,
+    unit_profile,
 )
 from .grid import (
     Grid,
@@ -68,6 +69,7 @@ from .grid import (
 )
 from .head_writes import HEAD_WRITE_MODE
 from .host import ControllerHost, Effect
+from .leave_alone import Ineligible, LeaveAloneGuard, StopReason, Trip, ineligible
 from .logic import as_float, bounded
 from .parked_setpoint import ParkedSetpointGuard, ParkedStatus
 from .planner import DeliverySteps, conditioning, delivery_steps, fan_act
@@ -255,6 +257,12 @@ def _steps(host: HeadsHost, act: str, engage: str | None, state: State | None) -
         head_state=state.state if state is not None else None,
     )
 
+
+# Each reason the leave-alone guard stops a head, said of the head, for its log warning.
+_LEAVE_ALONE_STOPPED_BECAUSE: dict[StopReason, str] = {
+    "overrun": "it ran past the room's target three times in 24 hours",
+    "mode_changes": "it changed mode without MXZ three times in an hour",
+}
 
 # The one wakeup per head the parked setpoint guard asks for (``ParkedSetpointGuard.next_due``).
 _PARKED_WAIT = "parked_setpoint"
@@ -765,6 +773,12 @@ class HeadDrivers:
     (``note_refused``), the end of an update (``sync_timer``), its setup
     (``track_reports``) and its teardown (``retire``). It owns the guard on
     parked setpoints for this run, and shows what it did per head (``parked_attributes``).
+    It also owns the guard on heads left on at target for this run (``leave_alone``):
+    which heads may be (``leave_alone_ineligible``), what the plan does with each
+    (``leave_alone_left``), each report (``leave_alone_report``), each overrun check
+    (``leave_alone_overrun``) and its wakeup (``leave_alone_due``), a stop's warning and
+    repair issue, and what it did per head (``leave_alone_attributes``). Nothing calls
+    these yet: the option is not wired.
     """
 
     def __init__(
@@ -779,6 +793,10 @@ class HeadDrivers:
         self._host = host
         self.grid = HeadGrid(host)
         self._parked = ParkedSetpointGuard(host.clock(), wall=lambda: dt_util.utcnow().isoformat())
+        self._overrun_line = unit_profile(host.celsius)["leave_alone_overrun"]
+        self._leave = LeaveAloneGuard(self._overrun_line)
+        self._entry_id = entry_id
+        self._rooms = {zone.climate_id: zone.name for zone in zones}
         # Per head, the call MXZ is sending it now (``note_write``): its setpoint, or None, and
         # whether it runs the head; for a refusal of that call (``note_refused``).
         self._sending: dict[str, tuple[float | None, bool]] = {}
@@ -1022,6 +1040,76 @@ class HeadDrivers:
         status = self._parked.status(climate_id)
         return {} if status is None else {"parked_setpoint": asdict(status)}
 
+    def leave_alone_ineligible(self, climate_id: str, *, reports_action: bool) -> Ineligible | None:
+        """Why this head may not be left on at target, or None (``leave_alone.ineligible``): on
+        ESPHome by the registry test the parked setpoint uses (``_esphome``; never a cloud or
+        generic head), one setpoint as the head shows now, and an ``hvac_action`` reported since
+        the start (``reports_action``, ``HeadSight.reports_action``)."""
+        state = self._host.hass.states.get(climate_id)
+        return ineligible(
+            esphome=self._esphome(climate_id),
+            attributes=state.attributes if state is not None else None,
+            reports_action=reports_action,
+        )
+
+    def leave_alone_left(self, climate_id: str, mode: str | None) -> None:
+        """What the plan does with this head this compute (``LeaveAloneGuard.left``)."""
+        self._leave.left(climate_id, mode)
+
+    def leave_alone_report(self, climate_id: str, mode: str | None, clock: float) -> None:
+        """A head's report of ``mode`` at ``clock`` (``LeaveAloneGuard.report``); a stop it
+        makes is logged and raised (``_leave_alone_stop``)."""
+        if self._leave.report(climate_id, mode, clock):
+            self._leave_alone_stop(climate_id, "mode_changes")
+
+    def leave_alone_overrun(
+        self, climate_id: str, *, temp: float, target: float, running: str | None, clock: float,
+    ) -> Trip | None:
+        """One overrun check (``LeaveAloneGuard.overrun``); a stop it makes is logged and raised
+        (``_leave_alone_stop``)."""
+        trip = self._leave.overrun(climate_id, temp=temp, target=target, running=running, clock=clock)
+        if trip == "stopped":
+            self._leave_alone_stop(climate_id, "overrun")
+        return trip
+
+    def leave_alone_due(self, climate_id: str) -> float | None:
+        """When this head's overrun trips if nothing changes (``LeaveAloneGuard.next_due``)."""
+        return self._leave.next_due(climate_id)
+
+    def leave_alone_stopped(self, climate_id: str) -> StopReason | None:
+        """Why this head is no longer left on this run (``LeaveAloneGuard.stopped``), or None."""
+        return self._leave.stopped(climate_id)
+
+    def leave_alone_attributes(self, climate_id: str) -> dict[str, Any]:
+        """What the guard did with this head this run, as one ``leave_alone`` block
+        (``LeaveAloneGuard.status``); nothing for a head it has no record of, so every other
+        head's diagnostics are as they were."""
+        status = self._leave.status(climate_id)
+        return {} if status is None else {"leave_alone": asdict(status)}
+
+    def _leave_alone_issue(self, climate_id: str) -> str:
+        return f"leave_alone_stopped_{self._entry_id}_{climate_id}"
+
+    def _leave_alone_stop(self, climate_id: str, reason: StopReason) -> None:
+        """The guard has stopped this head (it says so once): one warning, and one repair issue
+        (a warning, not fixable) that stands until the coordinator retires (``retire``)."""
+        room = self._rooms.get(climate_id, climate_id)
+        _LOGGER.warning(
+            "MXZ: %s (%s) is no longer left on at target until the next start: %s; MXZ parks "
+            "it when the room reaches its target",
+            climate_id, room, _LEAVE_ALONE_STOPPED_BECAUSE[reason],
+        )
+        placeholders = {"room": room, "head": climate_id}
+        if reason == "overrun":
+            placeholders["overrun"] = f"{self._overrun_line:g} {self._host.temp_unit}"
+        ir.async_create_issue(
+            self._host.hass, DOMAIN, self._leave_alone_issue(climate_id),
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=f"leave_alone_{reason}",
+            translation_placeholders=placeholders,
+        )
+
     def cloud(self, climate_id: str) -> CloudHead | None:
         """This head's cloud write record; None for a local head."""
         driver = self._clouds.get(climate_id)
@@ -1101,10 +1189,15 @@ class HeadDrivers:
             self._host.hass.async_create_task(self._host.async_request_refresh())
 
     def retire(self) -> None:
-        """Clear each cloud head's repair issue (the clock cancels the wakeup).
+        """Clear each cloud head's repair issue (the clock cancels the wakeup), and each
+        stopped left-on head's.
 
         A stale head's issue is raised again by the next setup, if it is still
-        stale then; a removed entry leaves none behind.
+        stale then; a removed entry leaves none behind. A stopped left-on head is
+        not stopped in the next run, which starts a new guard.
         """
         for driver in self._clouds.values():
             ir.async_delete_issue(self._host.hass, DOMAIN, driver.issue_id)
+        for climate_id in self._rooms:
+            if self._leave.stopped(climate_id) is not None:
+                ir.async_delete_issue(self._host.hass, DOMAIN, self._leave_alone_issue(climate_id))

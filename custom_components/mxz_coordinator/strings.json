@@ -666,6 +666,14 @@
       "title": "Generic head {head} is not responding (beta)",
       "description": "MXZ's generic head {head} ({room}) has been unavailable for {minutes} minutes. MXZ sends it nothing, and {room}'s call for heat or cool no longer counts toward the shared mode, unless its Safety priority sensor is on. Check the head's integration and its connection. This clears by itself once the head is available again."
     },
+    "leave_alone_overrun": {
+      "title": "{room}'s head is no longer left on at target",
+      "description": "{head} ({room}) kept heating or cooling past {room}'s target by {overrun} or more for 5 minutes, three times in 24 hours. MXZ now parks it when {room} reaches its target, as Configure → Fan and idle says. The head's own thermostat probably reads a different temperature from {room}'s sensor: if the head can take the room sensor's reading, set it up to. MXZ leaves the head on at target again after Home Assistant restarts or MXZ Coordinator is reloaded, and this message clears then."
+    },
+    "leave_alone_mode_changes": {
+      "title": "{room}'s head is no longer left on at target",
+      "description": "{head} ({room}) changed mode without MXZ three times in an hour, and was put back each time. MXZ now parks it when {room} reaches its target, as Configure → Fan and idle says. A wall controller that drives this head together with another head is a likely cause: rooms whose heads share one wall controller should share one sensor and one target, and have Leave the head on at target on for both or neither. MXZ leaves the head on at target again after Home Assistant restarts or MXZ Coordinator is reloaded, and this message clears then."
+    },
     "head_unavailable": {
       "title": "Head {entity} is missing or unavailable",
       "description": "{entity} has been missing or unavailable for at least {minutes} minutes. MXZ uses it for: {uses}. Check the head's integration and its connection. If you renamed, disabled, or replaced the entity, use Reconfigure on MXZ Coordinator to pick the one it should use now. This clears by itself once the head is available again."
