@@ -393,6 +393,14 @@ def test_three_put_backs_in_an_hour_stop_the_head_and_two_do_not(away: str) -> N
     assert guard.status(HEAD) == LeaveAloneStatus(
         trips=0, mode_changes=3, stopped_reason="mode_changes",
     )
+    # Stopped for the guard's life: a plan that leaves it on again, and a fourth change after
+    # that, count nothing and say nothing (one warning, one issue).
+    guard.left(HEAD, MODE_HEAT)
+    assert _away_and_back(guard, 2100.0, away) is False
+    assert guard.stopped(HEAD) == "mode_changes"
+    assert guard.status(HEAD) == LeaveAloneStatus(
+        trips=0, mode_changes=3, stopped_reason="mode_changes",
+    )
 
 
 def test_the_first_change_after_the_plan_leaves_a_head_on_counts() -> None:
