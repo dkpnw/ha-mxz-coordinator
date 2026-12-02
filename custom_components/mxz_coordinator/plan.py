@@ -70,8 +70,8 @@ class RoomPlan:
     left_alone: str | None = None
     # The plan keeps its head in a person's fan_only until the room next runs (planner.keeps_fan_only).
     kept_fan_only: bool = False
-    # This compute took the room out of left alone, so its park owes the coil-dry run from now
-    # (planner.owes_coil_dry). Not shown.
+    # This compute took the room out of left alone. Not shown. owes_coil_dry reads it for the
+    # guard stop's own park; any other park of a room whose option acts reads leave_alone_status.
     left_alone_ended: bool = False
     # Whether the option acts now: "left_alone", "parked" (not left on this compute: running, or
     # parked as without the option), "not_eligible" or "stopped" (by the per-head guard, until

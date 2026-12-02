@@ -1057,13 +1057,17 @@ _PAUSE_OFF = HeadCommand(mode=MODE_OFF, low=0.0, high=0.0, delta=0.0, fan=None)
 
 def owes_coil_dry(room: RoomPlan, head: ApplyHead, state: str, *, eco: bool) -> bool:
     """Whether this apply's park of a leave-alone room's head owes the full coil-dry run from
-    now: this compute took the room out of left alone (``RoomPlan.left_alone_ended``), its head
-    shows cool, and it parks at its idle action (not run in the plan's ``state``). A head that
-    was never left alone (one that may not be, or one the guard stopped) parks from its last
-    run, as without the option. A disabled room, eco and a door/window pause park off at once,
-    as for any room."""
+    now: the option acts for the room and it is not left alone (``leave_alone_status``
+    ``"parked"``), or this compute is the guard stop that took it out of left alone
+    (``RoomPlan.left_alone_ended``); its head shows cool; and it parks at its idle action (not
+    run in the plan's ``state``). Any such park counts, whichever compute ended left alone: one
+    whose apply skipped the head (Coordinator off, a hold, a head unavailable) leaves the
+    run owed to the next. A head that may not be left on, or one the guard stopped, parks from
+    its last run, as without the option. A disabled room, eco and a door/window pause park off
+    at once, as for any room."""
     return (
-        room.leave_alone and room.left_alone_ended and head.head == MODE_COOL and head.enabled
+        room.leave_alone and (room.leave_alone_status == "parked" or room.left_alone_ended)
+        and head.head == MODE_COOL and head.enabled
         and room.engage not in (MODE_OFF, state)
         and not (eco and room.engage == ENGAGE_SATISFIED)
     )

@@ -106,6 +106,9 @@ def _row(source: RoomInput, decision: Decision, index: int, dry: dict[str, Any])
         left_alone=decision.left_alone.get(source.slug),
         kept_fan_only=source.slug in decision.kept_fan_only,
         left_alone_ended=source.slug in decision.left_alone_ended,
+        leave_alone_status=(
+            ("left_alone" if source.slug in decision.left_alone else "parked") if source.leave_alone else None
+        ),
     )
 
 
