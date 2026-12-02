@@ -35,7 +35,10 @@ from custom_components.mxz_coordinator.const import (
     MODE_OFF,
     unit_profile,
 )
-from custom_components.mxz_coordinator.grid import single_setpoint, takes_parked_setpoint
+from custom_components.mxz_coordinator.grid import (
+    single_setpoint,
+    takes_parked_setpoint,
+)
 from custom_components.mxz_coordinator.leave_alone import (
     LeaveAloneGuard,
     LeaveAloneStatus,
@@ -392,6 +395,16 @@ def test_three_put_backs_in_an_hour_stop_the_head_and_two_do_not(away: str) -> N
     )
 
 
+def test_the_first_change_after_the_plan_leaves_a_head_on_counts() -> None:
+    """The head showed heat during its run, before the plan left it on: the guard already
+    knows it shows heat, so an off straight after is a change, and the put-back counts."""
+    guard = LeaveAloneGuard(LINE_F)
+    guard.report(HEAD, MODE_HEAT, 0.0)
+    guard.left(HEAD, MODE_HEAT)
+    assert _away_and_back(guard, 10.0) is False
+    assert guard.status(HEAD) == LeaveAloneStatus(trips=0, mode_changes=1, stopped_reason=None)
+
+
 def test_a_change_counts_once_however_many_modes_it_passes_through() -> None:
     guard = _alone(MODE_HEAT)
     guard.report(HEAD, MODE_HEAT, 0.0)
@@ -464,7 +477,7 @@ def test_a_dropout_is_the_existing_path_and_counts_for_nothing(gone: str | None)
 
 def test_reports_while_not_left_alone_count_for_nothing() -> None:
     guard = LeaveAloneGuard(LINE_F)
-    for at in range(0, 10):
+    for at in range(10):
         assert guard.report(HEAD, MODE_OFF if at % 2 else MODE_HEAT, float(at)) is False
     assert guard.stopped(HEAD) is None
 
