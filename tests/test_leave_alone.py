@@ -39,6 +39,7 @@ from custom_components.mxz_coordinator.const import (
     LEAVE_ALONE_OVERRUN_SECONDS,
     OFF_WHILE_ENABLED_DELAY,
     ZONE_ALLOW_DRY,
+    ZONE_DRIFT_COOLER_BY,
     ZONE_DRIFT_WARMER_BY,
     ZONE_DUAL_SETPOINT,
     ZONE_EVIDENCE_BASIS,
@@ -669,6 +670,128 @@ async def test_cloud_and_generic_heads_are_unchanged(
     assert home.shows(0)[0] == home.shows(1)[0] != "heat"
     assert _status(home) == (None, "not_eligible", reason)
     assert "leave_alone" not in home.row(1)
+
+
+def _silent(suffix: str) -> LeftOnHead:
+    """A single-setpoint ESPHome head that reports no hvac_action."""
+    head = LeftOnHead(suffix)
+    head.reports_action = False
+    return head
+
+
+COOL_PAIRS = [
+    *PAIRS,
+    pytest.param(
+        lambda: [_silent("a"), _silent("b")], (ESPHOME, ESPHOME), {}, "no_hvac_action",
+        id="no_hvac_action",
+    ),
+]
+
+
+async def _cool_park_trace(home: House, quiet: float) -> list[tuple[str, str]]:
+    """Both rooms cool, then ``quiet`` seconds pass with no compute (no reading changes, no
+    wakeup fires) before both reach the target at once: what each head shows every 10 s after
+    that park, until the coil-dry time has passed."""
+    for i in (0, 1):
+        await set_room(home.hass, SENSORS[i], HOT)
+    await home.recompute()
+    assert (home.shows(0)[0], home.shows(1)[0]) == ("cool", "cool")
+    home.freezer.tick(quiet)
+    # Both readings land together, so the next compute is the park of both.
+    for i in (0, 1):
+        home.hass.states.async_set(
+            SENSORS[i], str(TARGET), {"unit_of_measurement": home.hass.config.units.temperature_unit},
+        )
+    await home.recompute()
+    trace = []
+    for _ in range(COIL_DRY // 10 + 6):
+        trace.append((home.shows(0)[0], home.shows(1)[0]))
+        await home.later(10)
+    return trace
+
+
+def _changes(trace: list[tuple[str, str]]) -> list[tuple[int, str, str]]:
+    """The trace as (seconds after the park, what each head shows) at each change."""
+    return [(i * 10, *shown) for i, shown in enumerate(trace) if i == 0 or shown != trace[i - 1]]
+
+
+@pytest.mark.parametrize("quiet", [300, 700])
+@pytest.mark.parametrize(("heads", "platforms", "room", "reason"), COOL_PAIRS)
+async def test_a_head_that_may_not_be_left_on_parks_after_cool_as_before(
+    hass: HomeAssistant, freezer: Any, heads: Any, platforms: tuple[str, str], room: dict[str, Any],
+    reason: str, quiet: float,
+) -> None:
+    """Item 30 in cool: the option stored on the first room changes nothing about its park. The
+    coil-dry run is owed from the last cooling MXZ sent, as without the option: after a quiet
+    300 s the head dries for the rest of it; after a quiet 700 s it is already owed none and
+    goes straight off (review 2, finding 1)."""
+    home = await house(
+        hass, freezer, rooms=({**LEAVE, **room}, room), heads=heads(), platforms=platforms,
+    )
+    if room:
+        await past_startup(hass, home.entry)
+    trace = await _cool_park_trace(home, quiet)
+    assert [first for first, _ in trace] == [second for _, second in trace], _changes(trace)
+    assert home.sent(0) == home.sent(1)
+    assert _status(home) == (None, "not_eligible", reason)
+    # The oracle both heads share: the rest of the coil-dry time after 300 s, none after 700 s.
+    shown = [first for first, _ in trace]
+    if quiet < COIL_DRY:
+        dried = shown.index("off") * 10
+        assert shown[0] == "fan_only"
+        assert COIL_DRY - quiet - 30 <= dried <= COIL_DRY - quiet + 30
+    else:
+        assert set(shown) == {"off"}
+
+
+async def test_a_stopped_head_parks_after_cool_as_a_room_without_the_option(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A head the guard stopped: the stop's own park owes the full coil-dry run from then, as
+    any exit from left alone in cool does; its later runs park as a room without the option."""
+    home = await house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
+    await home.left_on("cool")
+    await home.later(COIL_DRY + 60)
+    for _ in range(3):
+        home.heads[0].person(mode="off")
+        await hass.async_block_till_done()
+        await home.later(OFF_WHILE_ENABLED_DELAY + 1)
+        await home.later(REFRESH_COOLDOWN + 1)
+    assert _status(home) == (None, "stopped", "mode_changes")
+    # Left on in cool until the stop: the full coil-dry run from the stop.
+    assert home.shows()[0] == "fan_only"
+    await home.later(COIL_DRY - 60)
+    assert home.shows()[0] == "fan_only"
+    await home.later(120)
+    assert home.shows()[0] == "off"
+    for quiet in (300, 700):
+        home.forget()
+        trace = await _cool_park_trace(home, quiet)
+        assert [first for first, _ in trace] == [second for _, second in trace], (quiet, _changes(trace))
+        assert home.sent(0) == home.sent(1)
+        assert _status(home) == (None, "stopped", "mode_changes")
+
+
+async def test_an_overrun_trip_in_cool_owes_the_full_coil_dry_run(hass: HomeAssistant, freezer: Any) -> None:
+    """Design, the cooling answer: a guard trip takes a head left on in cool out of cool, so
+    its park owes the full coil-dry run from the trip, however long ago MXZ last sent cool."""
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_DRIFT_COOLER_BY: 2.0}, {}))
+    await home.left_on("cool")
+    await home.later(COIL_DRY + 60)
+    home.heads[0].run(True)
+    await home.later(SETTLE)
+    await home.room(0, TARGET - 1.0)
+    assert _status(home) == ("cool", "left_alone", None)
+    home.forget()
+    await home.later(LEAVE_ALONE_OVERRUN_SECONDS + 1)
+    home.heads[0].run(False)
+    assert _status(home) == (None, "parked", None)
+    assert home.shows()[0] == "fan_only"
+    await home.later(COIL_DRY - 60)
+    assert home.shows()[0] == "fan_only"
+    await home.later(120)
+    assert home.shows()[0] == "off"
+    assert _modes(home.sent()) == ["fan_only", "off"]
 
 
 async def test_the_pair_check_tells_an_eligible_head_apart(hass: HomeAssistant, freezer: Any) -> None:
