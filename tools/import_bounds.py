@@ -30,6 +30,8 @@ LAYERS = (
     ("grid", {"grid"}),
     # When a head parked off is sent its room's target, and when it is stopped for good.
     ("parked setpoint", {"parked_setpoint"}),
+    # Who may be left on at target, and when a head left on is stopped for good.
+    ("leave alone", {"leave_alone"}),
     # MXZ's memory of its own mode and setpoint writes to a head, field by field.
     ("head writes", {"head_writes"}),
     # The plan one compute decides and the attributes it is shown as.
@@ -66,7 +68,7 @@ LAYERS = (
 
 # Kept free of Home Assistant so their math is tested directly (docs/DEVELOPMENT.md).
 STDLIB_ONLY = {
-    "const", "units", "logic", "cloud", "grid", "parked_setpoint", "head_writes", "plan", "planner", "fan_latch", "resume",
+    "const", "units", "logic", "cloud", "grid", "parked_setpoint", "leave_alone", "head_writes", "plan", "planner", "fan_latch", "resume",
     "settings", "timing", "sim_timing",
 }
 

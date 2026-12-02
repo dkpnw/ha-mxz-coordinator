@@ -1192,6 +1192,13 @@ class HeadSight:
         elif self.stopped_at is None:
             self.stopped_at = now
 
+    def running(self) -> str | None:
+        """The heat or cool the head is confirmed running now: in sight, past its settle
+        (:meth:`observe`), and not in the hold after it stopped. None otherwise."""
+        if self.lost_at is not None or self.stopped_at is not None:
+            return None
+        return self.ran
+
     def lose(self, now: float, wall: float) -> None:
         """Record that the head can't be seen; the limit runs from the first call."""
         if self.lost_at is None:

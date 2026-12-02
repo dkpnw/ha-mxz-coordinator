@@ -69,6 +69,7 @@ def test_what_each_wakeup_asks_for() -> None:
     assert {name for name, refresh in WAKEUPS.items() if refresh is None} == {"hold_end", "heal"}
     assert {name for name, refresh in WAKEUPS.items() if refresh is Refresh.REQUEST} == {
         "fresh", "dwell", "coast", "dry", "lost", "comfort", "cloud", "startup", "dry_pick",
+        "leave_alone",
     }
 
 

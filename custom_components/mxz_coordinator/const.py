@@ -597,6 +597,7 @@ _UNIT_PROFILE_FAHRENHEIT = {
     "fan_down_at": FAN_BOOST_DOWN_AT,  # (0.5, 1.5, 2.5, 3.5) °F hysteresis
     "engage_bounds": (0.5, 5.0),  # UI + load clamp for the re-engage drift
     "dual_min_gap": 2.0,  # a dual-setpoint room's least Cool to - Heat to
+    "leave_alone_overrun": 2.0,  # past target, far side, that a left-on head may run (leave_alone.py)
     "defaults": {
         CONF_DEMAND_THRESHOLD: DEFAULT_DEMAND_THRESHOLD,
         CONF_ENGAGE_DEADBAND: DEFAULT_ENGAGE_DEADBAND,
@@ -620,6 +621,7 @@ _UNIT_PROFILE_CELSIUS = {
     "fan_down_at": (0.25, 0.75, 1.25, 1.75),  # °C hysteresis
     "engage_bounds": (0.25, 2.5),  # UI + load clamp for the re-engage drift
     "dual_min_gap": 1.0,  # a dual-setpoint room's least Cool to - Heat to
+    "leave_alone_overrun": 1.0,  # past target, far side, that a left-on head may run (leave_alone.py)
     "defaults": {
         CONF_DEMAND_THRESHOLD: 1.5,
         CONF_ENGAGE_DEADBAND: 0.5,
@@ -638,6 +640,18 @@ _UNIT_PROFILE_CELSIUS = {
 def unit_profile(celsius: bool) -> dict[str, Any]:
     """Return the tunable/resolution profile for the HA system temperature unit."""
     return _UNIT_PROFILE_CELSIUS if celsius else _UNIT_PROFILE_FAHRENHEIT
+
+
+# Leave the head on at target (Discussion #166, Ask 1): the per-head guard (leave_alone.py).
+# Fixed by the owner until hardware data says otherwise. A left-on head that runs past its
+# room's target by the unit profile's "leave_alone_overrun" this long (s) is parked: a trip.
+LEAVE_ALONE_OVERRUN_SECONDS = 300
+# This many trips inside this window (s) stop leaving the head on until the next start.
+LEAVE_ALONE_TRIPS = 3
+LEAVE_ALONE_TRIP_WINDOW = 24 * 3600
+# This many mode changes MXZ did not make and put back, inside this window (s), do the same.
+LEAVE_ALONE_MODE_CHANGES = 3
+LEAVE_ALONE_MODE_CHANGE_WINDOW = 3600
 
 # Vane "kick": a vane change while a head is OFF can't physically move the
 # louvre (and the firmware forgets the position on power-up), so the
