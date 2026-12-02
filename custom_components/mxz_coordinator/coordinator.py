@@ -1531,8 +1531,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         starts: list[dict[str, Any]] = []
         comforts: list[tuple[float, str]] = []
         all_ok = True
-        # The rooms left alone going into this compute, less any the guard trips now.
-        left = dict(self._left_alone)
         for zone in self.zones:
             sight = self._watch_head(zone.climate_id, clock, now)
             status = sight.status(clock, self.lost_vote_ttl)
@@ -1574,17 +1572,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             vote = self._hands_off_vote(zone, clock, safety=safety)
             comfort = self._zone_comfort(zone, now)
             comforts.append(comfort)
-            alone = left.get(zone.slug)
-            if alone is not None and ok and self._leave_alone_off(zone) is None and (
+            alone = self._left_alone.get(zone.slug)
+            leave = zone.leave_alone and self._leave_alone_off(zone) is None
+            if leave and alone is not None and ok and (
                 self.heads.leave_alone_overrun(
                     zone.climate_id, temp=temp,
                     target=heat_target if alone == MODE_HEAT else cool_target,
                     running=sight.running(), clock=clock,
                 ) is not None
             ):
-                # The head ran past the target for too long: parked as without the option.
-                del left[zone.slug]
-            leave = zone.leave_alone and self._leave_alone_off(zone) is None
+                # The head ran past the target for too long: this compute takes the room out
+                # of left alone, as a stop does, so decide parks it and arms the coast
+                # follow-up (design 2.8).
+                leave = False
             inputs.append(
                 RoomInput(
                     slug=zone.slug,
@@ -1637,7 +1637,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             ),
             self._engage_latch,
             self._startup_resume,
-            left,
+            self._left_alone,
             self._kept_fan_only,
         )
         self._engage_latch = decision.latch

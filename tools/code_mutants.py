@@ -464,7 +464,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C62': Mutant(
         'an overrun trip leaves the head on', '_compute',
-        '                del left[zone.slug]\n',
+        '                leave = False\n',
         '                pass\n',
         'tests/test_leave_alone.py::test_a_head_that_keeps_running_past_target_is_parked_then_stopped',
     ),
