@@ -42,6 +42,7 @@ _WAKEUP_MAPS = {
     "dry_pick": "a room's Dry pick taking effect, by room",
     "heal": "a head's put-back or adoption, by (head, kind)",
     "opening": "a room's door/window delay, by room",
+    "leave_alone": "a left-on head's overrun deadline, by head",
 }
 # A refresh asked for during one: the delivery queue holds it, a task or a wait.
 _FOLLOWUP = "refresh_followup"

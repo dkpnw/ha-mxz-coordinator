@@ -13,7 +13,11 @@ Nothing in the integration calls the guard yet (PR 4 wires the option), so these
   words that exist in both string files with every placeholder they use, and the issue is
   cleared when the coordinator retires, as the cloud head issue is;
 * diagnostics show the guard's counts for a head it has a record of, and nothing new for any
-  other head.
+  other head;
+* the overrun has one named wakeup per head (``leave_alone``), armed at its deadline on the
+  clock the check is handed, which asks for a compute when it runs, and cancelled whenever
+  nothing is timed any more: the run or the overrun breaks, the plan stops leaving the head
+  on, the head trips, or it is stopped for mode changes.
 
 Every room, head and value is invented.
 """
@@ -35,6 +39,7 @@ from custom_components.mxz_coordinator.const import (
     DOMAIN,
     HEAD_TYPE_CLOUD,
     LEAVE_ALONE_OVERRUN_SECONDS,
+    MODE_COOL,
     MODE_HEAT,
     MODE_OFF,
     ZONE_HEAD_TYPE,
@@ -167,6 +172,116 @@ async def test_a_mode_change_stop_raises_its_own_issue_and_unload_clears_it(
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert _issues(hass) == []
+
+
+_WAIT = "leave_alone"
+_OVER = {"temp": TARGET + 1.0, "target": TARGET, "running": MODE_HEAT}
+
+
+async def _held_rooms(hass: HomeAssistant) -> tuple[Any, Any, Any]:
+    """``_three_rooms`` with the overrun wakeup held off the loop: it runs only when fired."""
+    entry, one, ranged, _other = await _three_rooms(hass)
+    coord = entry.runtime_data
+    coord.clock.held.add(_WAIT)
+    return coord, one, ranged
+
+
+async def test_the_overrun_wakeup_is_armed_at_the_deadline_and_asks_for_a_compute(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coord, one, ranged = await _held_rooms(hass)
+    heads = coord.heads
+    asked: list[str] = []
+
+    async def request() -> None:
+        asked.append("request")
+
+    monkeypatch.setattr(coord, "async_request_refresh", request)
+
+    heads.leave_alone_left(one.entity_id, MODE_HEAT)
+    assert heads.leave_alone_overrun(one.entity_id, **_OVER, clock=1000.0) is None
+    assert coord.clock.keys(_WAIT) == {one.entity_id}
+    assert coord.clock.armed(_WAIT)[-1].delay == LEAVE_ALONE_OVERRUN_SECONDS
+    # A later check that still sees it re-arms the same deadline, on the clock it is handed.
+    heads.leave_alone_overrun(one.entity_id, **_OVER, clock=1100.0)
+    assert coord.clock.keys(_WAIT) == {one.entity_id}
+    assert coord.clock.armed(_WAIT)[-1].delay == LEAVE_ALONE_OVERRUN_SECONDS - 100.0
+    assert heads.leave_alone_due(one.entity_id) == 1000.0 + LEAVE_ALONE_OVERRUN_SECONDS
+
+    coord.clock.armed(_WAIT)[-1].fire()
+    await hass.async_block_till_done()
+    assert asked == ["request"]
+    assert coord.clock.keys(_WAIT) == set()
+    # One wait per head: the other head's timing is its own.
+    heads.leave_alone_left(ranged.entity_id, MODE_HEAT)
+    heads.leave_alone_overrun(ranged.entity_id, **_OVER, clock=0.0)
+    assert coord.clock.keys(_WAIT) == {ranged.entity_id}
+
+
+@pytest.mark.parametrize(
+    "ends",
+    ["the run breaks", "the overrun breaks", "the plan stops leaving it on",
+     "the plan leaves it on in another mode", "it trips"],
+)
+async def test_the_overrun_wakeup_is_cancelled_once_nothing_is_timed(
+    hass: HomeAssistant, ends: str,
+) -> None:
+    coord, one, ranged = await _held_rooms(hass)
+    heads = coord.heads
+    for head in (one.entity_id, ranged.entity_id):
+        heads.leave_alone_left(head, MODE_HEAT)
+        heads.leave_alone_overrun(head, **_OVER, clock=0.0)
+    assert coord.clock.keys(_WAIT) == {one.entity_id, ranged.entity_id}
+    armed = coord.clock.armed(_WAIT)[0]
+    assert armed.key == one.entity_id
+
+    if ends == "the run breaks":
+        heads.leave_alone_overrun(one.entity_id, **{**_OVER, "running": None}, clock=10.0)
+    elif ends == "the overrun breaks":
+        heads.leave_alone_overrun(one.entity_id, **{**_OVER, "temp": TARGET}, clock=10.0)
+    elif ends == "the plan stops leaving it on":
+        heads.leave_alone_left(one.entity_id, None)
+    elif ends == "the plan leaves it on in another mode":
+        heads.leave_alone_left(one.entity_id, MODE_COOL)
+    else:
+        assert heads.leave_alone_overrun(
+            one.entity_id, **_OVER, clock=LEAVE_ALONE_OVERRUN_SECONDS,
+        ) == "tripped"
+
+    assert heads.leave_alone_due(one.entity_id) is None
+    assert coord.clock.keys(_WAIT) == {ranged.entity_id}
+    assert armed.cancelled is True
+
+
+async def test_a_mode_change_stop_cancels_the_overrun_wakeup(hass: HomeAssistant) -> None:
+    coord, one, _ranged = await _held_rooms(hass)
+    heads = coord.heads
+    heads.leave_alone_left(one.entity_id, MODE_HEAT)
+    heads.leave_alone_report(one.entity_id, MODE_HEAT, 0.0)
+    heads.leave_alone_overrun(one.entity_id, **_OVER, clock=0.0)
+    for at in (10.0, 100.0):
+        heads.leave_alone_report(one.entity_id, MODE_OFF, at)
+        heads.leave_alone_report(one.entity_id, MODE_HEAT, at + 30.0)
+    # Two changes: still timed, still armed.
+    assert coord.clock.keys(_WAIT) == {one.entity_id}
+
+    heads.leave_alone_report(one.entity_id, MODE_OFF, 200.0)
+    heads.leave_alone_report(one.entity_id, MODE_HEAT, 230.0)
+
+    assert heads.leave_alone_stopped(one.entity_id) == "mode_changes"
+    assert coord.clock.keys(_WAIT) == set()
+
+
+async def test_a_head_that_is_not_timed_arms_no_wakeup(hass: HomeAssistant) -> None:
+    coord, one, ranged = await _held_rooms(hass)
+    heads = coord.heads
+    heads.leave_alone_overrun(one.entity_id, **_OVER, clock=0.0)  # never left on
+    heads.leave_alone_left(ranged.entity_id, MODE_HEAT)
+    heads.leave_alone_overrun(ranged.entity_id, **{**_OVER, "running": None}, clock=0.0)
+    heads.leave_alone_report(ranged.entity_id, MODE_OFF, 5.0)
+
+    assert coord.clock.keys(_WAIT) == set()
+    assert coord.clock.armed(_WAIT) == []
 
 
 @pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])
