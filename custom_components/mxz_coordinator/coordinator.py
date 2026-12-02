@@ -18,7 +18,7 @@ import asyncio
 import copy
 import logging
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
@@ -156,6 +156,7 @@ from .const import (
     ZONE_HANDS_OFF,
     ZONE_HANDS_OFF_VOTE_BASIS,
     ZONE_HEAD_TYPE,
+    ZONE_LEAVE_ALONE,
     ZONE_MAX_AGE,
     ZONE_NAME,
     ZONE_OPENING_CLOSE_DELAY,
@@ -192,8 +193,13 @@ from .head_writes import (
     writes_refused,
     writes_withdrawn,
 )
-from .heads import HeadDrivers
+from .heads import (
+    LEAVE_ALONE_INELIGIBLE_BECAUSE,
+    LEAVE_ALONE_STOPPED_BECAUSE,
+    HeadDrivers,
+)
 from .host import Effect
+from .leave_alone import Ineligible, StopReason
 from .logic import (
     HeadSight,
     HeadWriteMemory,
@@ -500,6 +506,9 @@ class Zone:
     confirm_wait: float | None = None
     # Allow Dry mode (ZONE_ALLOW_DRY), from config; only a stored True opts in.
     allow_dry: bool = False
+    # Leave the head on at target (ZONE_LEAVE_ALONE, beta), from config; only a stored True
+    # opts in. It acts only for a head the per-head guard allows (MXZCoordinator._leave_alone_off).
+    leave_alone: bool = False
     # Door/window pause (ZONE_OPENING_*), from config: the opening entity, the
     # pause (only a stored True opts in), its delays in seconds, and its
     # notices. It acts only with both an entity and the pause on.
@@ -604,6 +613,7 @@ def _parse_zones(
             write_interval=_finite(z.get(ZONE_WRITE_INTERVAL)),
             confirm_wait=_finite(z.get(ZONE_CONFIRM_WAIT)),
             allow_dry=z.get(ZONE_ALLOW_DRY) is True,
+            leave_alone=z.get(ZONE_LEAVE_ALONE) is True,
             opening_entity=z.get(ZONE_OPENING_ENTITY) or None,
             opening_pause=z.get(ZONE_OPENING_PAUSE) is True,
             opening_open_delay=bounded(
@@ -972,6 +982,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # run awaiting a usable sensor. Keep that observation across our own
         # sensor-failure park, without changing the ordinary dropout policy.
         self._startup_resume: dict[str, str | None] = {}
+        # Leave the head on at target (decision state, like the engage latch): the mode each
+        # room is left alone in, and the rooms whose head the plan keeps in a person's fan_only
+        # (planner.decide). In memory only: a start rebuilds it from the heads (planner.left_alone),
+        # and it is forgotten when the Coordinator switch changes or a fixed standby park
+        # begins, so neither relights a head.
+        self._left_alone: dict[str, str] = {}
+        self._kept_fan_only: frozenset[str] = frozenset()
         # Hands-off rooms (opted in, disabled) whose off has LANDED: the head
         # was seen off with none of our other commands still in flight. From
         # then on the coordinator leaves that head alone — nothing tells a
@@ -1514,6 +1531,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         starts: list[dict[str, Any]] = []
         comforts: list[tuple[float, str]] = []
         all_ok = True
+        # The rooms left alone going into this compute, less any the guard trips now.
+        left = dict(self._left_alone)
         for zone in self.zones:
             sight = self._watch_head(zone.climate_id, clock, now)
             status = sight.status(clock, self.lost_vote_ttl)
@@ -1555,6 +1574,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             vote = self._hands_off_vote(zone, clock, safety=safety)
             comfort = self._zone_comfort(zone, now)
             comforts.append(comfort)
+            alone = left.get(zone.slug)
+            if alone is not None and ok and self._leave_alone_off(zone) is None and (
+                self.heads.leave_alone_overrun(
+                    zone.climate_id, temp=temp,
+                    target=heat_target if alone == MODE_HEAT else cool_target,
+                    running=sight.running(), clock=clock,
+                ) is not None
+            ):
+                # The head ran past the target for too long: parked as without the option.
+                del left[zone.slug]
+            leave = zone.leave_alone and self._leave_alone_off(zone) is None
             inputs.append(
                 RoomInput(
                     slug=zone.slug,
@@ -1574,6 +1604,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     vote=vote,
                     holds=holds(status, safety, cloud_out),
                     boost=comfort[0],
+                    leave_alone=leave,
+                    action=head.attributes.get(ATTR_HVAC_ACTION) if leave and head is not None else None,
                 )
             )
             statuses.append(status)
@@ -1601,12 +1633,20 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 by_votes=self._mode_by_votes,
                 resume=self.coordinator_enable and self.restored_coordinator_on,
                 accept_head_changes=self.accept_head_changes,
+                drives=self.coordinator_enable and not self.parked_by_standby(),
             ),
             self._engage_latch,
             self._startup_resume,
+            left,
+            self._kept_fan_only,
         )
         self._engage_latch = decision.latch
         self._startup_resume = decision.startup
+        self._left_alone = decision.left_alone
+        self._kept_fan_only = decision.kept_fan_only
+        for zone in self.zones:
+            if zone.leave_alone:
+                self.heads.leave_alone_left(zone.climate_id, decision.left_alone.get(zone.slug))
         self._coasted = decision.coasted
         state = decision.state
         decided = decision.rooms
@@ -1666,6 +1706,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 head=self.heads.attributes(zone),
                 dry=self.dry.attributes(zone, decided[i].dry_vote),
                 opening=self.openings.attributes(zone),
+                **self._leave_alone_row(zone, decision.left_alone, decision.kept_fan_only),
             )
             for i, zone in enumerate(self.zones)
         ]
@@ -1688,7 +1729,37 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 [zone.name for zone in self.zones if self.openings.paused(zone)]
                 if self.openings.any_room else None
             ),
+            left_alone_reversed=decision.left_alone_reversed,
         ), effects
+
+    def _leave_alone_off(self, zone: Zone) -> tuple[str, str] | None:
+        """Why Leave the head on at target does not act for this room's head now, as the row's
+        (status, reason): ("stopped", why) once the per-head guard stopped it until the next
+        start, ("not_eligible", why) for a head it may not be used on
+        (``HeadDrivers.leave_alone_ineligible``, with the head's hvac_action as MXZ has seen it
+        since the start); None when it acts."""
+        cid = zone.climate_id
+        if (stopped := self.heads.leave_alone_stopped(cid)) is not None:
+            return "stopped", stopped
+        why = self.heads.leave_alone_ineligible(cid, reports_action=self._sight[cid].reports_action)
+        return None if why is None else ("not_eligible", why)
+
+    def _leave_alone_row(
+        self, zone: Zone, left: Mapping[str, str], kept_fan_only: Collection[str],
+    ) -> dict[str, Any]:
+        """A room with the option's row fields (``plan.RoomPlan``); nothing for any other room."""
+        if not zone.leave_alone:
+            return {}
+        off = self._leave_alone_off(zone)
+        alone = left.get(zone.slug)
+        status, reason = off if off is not None else ("left_alone" if alone else "parked", None)
+        return {
+            "leave_alone": True,
+            "left_alone": alone,
+            "kept_fan_only": zone.slug in kept_fan_only,
+            "leave_alone_status": status,
+            "leave_alone_reason": reason,
+        }
 
     def _control_reasons(self, zone: Zone) -> list[dict[str, str]]:
         """Room detail on the existing plan, including unavailable Fan-auto.
@@ -1779,6 +1850,18 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             add(f"Parked setpoints to {zone.climate_id} stopped: "
                 f"{STOPPED_BECAUSE[parked['stopped_reason']]}.",
                 "MXZ tries again after the next start (a reload or restart).")
+        if zone.leave_alone and (off := self._leave_alone_off(zone)) is not None:
+            status, why = off
+            if status == "stopped":
+                stopped = LEAVE_ALONE_STOPPED_BECAUSE[cast("StopReason", why)]
+                add(f"Leave the head on at target is stopped for {zone.climate_id} until the next "
+                    f"start: {stopped}.",
+                    "MXZ parks the head at target until then; a reload or restart tries again.")
+            else:
+                because = LEAVE_ALONE_INELIGIBLE_BECAUSE[cast("Ineligible", why)]
+                add(f"Leave the head on at target is not used for {zone.climate_id}: {because}.",
+                    "MXZ parks the head at target. It works only for a local ESPHome head with "
+                    "one setpoint that reports what it is doing.")
         entry = self.config_entry
         if not entry.options and CONF_DEMAND_THRESHOLD in entry.data:
             add("Options are empty; settings are read from the data mirror.",
@@ -2553,6 +2636,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             enabled=found is not None and found[0].enable,
             eco=self.eco_active(),
             idle=partial(self._idle_act_for, entity_id),
+            left=None if found is None else found[1].left_alone,
+            kept_fan_only=found is not None and found[1].kept_fan_only,
         )
 
     def _zone_of(self, climate_id: str) -> Zone | None:
@@ -2842,6 +2927,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 enabled=zone.enable, eco=self.eco_active(), inhibited=self.inhibited,
             ),
         )
+        if zone is not None and zone.leave_alone and self.heads.leave_alone_report(
+            entity_id, mode, self.clock(),
+        ):
+            # The guard stopped the head for changing mode without MXZ: the plan parks it.
+            self.ask(Refresh.REQUEST)
         sight = self._sight.get(entity_id)
         active = self.deliveries.current(entity_id)
         stale = self.heads.stale_report(entity_id, mode=mode)
@@ -3532,6 +3622,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if key == KEY_COORDINATOR_ENABLE and (not was_on or not on):
             self.restored_coordinator_on = False
             self._startup_resume.clear()
+            # Off leaves the heads as they are; back on is a first live enable, which parks a
+            # satisfied room's head as it does without the option.
+            self._forget_left_alone()
 
     def restore_room_enable(self, zone: Zone, on: bool, saved: dict[str, Any]) -> None:
         """A start resumed a room's enable, and a disabled room's release and floor.
@@ -4080,6 +4173,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """A zone's Comfort priority entity changed -> recompute now."""
         self.hass.async_create_task(self.async_request_refresh())
 
+    def _forget_left_alone(self) -> None:
+        """No room is left alone, and no person's fan_only is kept, from now until a room's next
+        run ends (``planner.left_alone``)."""
+        self._left_alone = {}
+        self._kept_fan_only = frozenset()
+
     async def _evaluate_inhibit(self) -> None:
         """Re-read the inhibit entity; act only on a change of hold state.
 
@@ -4091,6 +4190,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return
         released = self.inhibited and not new
         self.inhibited = new
+        if self.parked_by_standby():
+            # A fixed park sends every head its park mode; its release must not relight one.
+            self._forget_left_alone()
         if new:
             await self._async_retire_vane_kicks()
         elif released:

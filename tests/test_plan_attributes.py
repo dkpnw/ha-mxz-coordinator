@@ -322,8 +322,11 @@ async def test_only_a_room_with_leave_alone_shows_its_keys(hass: HomeAssistant, 
         "leave_alone": True, "left_alone": "heat", "kept_fan_only": False,
         "leave_alone_status": "left_alone", "leave_alone_reason": None,
     }
-    # The opted-in keys come last on its row; the other row has none of them.
-    assert list(opted)[-len(LEAVE_ALONE_KEYS):] == list(LEAVE_ALONE_KEYS)
+    # The opted-in keys are together, in this order, after the plan's other room keys; the other
+    # row has none of them.
+    keys = list(opted)
+    start = keys.index("leave_alone")
+    assert keys[start:start + len(LEAVE_ALONE_KEYS)] == list(LEAVE_ALONE_KEYS)
     assert not set(LEAVE_ALONE_KEYS) & set(plain)
     assert not any("left_alone" in key or "leave_alone" in key for key in home.coord.data.to_attributes()
                    if key != "zones")

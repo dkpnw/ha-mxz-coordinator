@@ -258,8 +258,14 @@ def _steps(host: HeadsHost, act: str, engage: str | None, state: State | None) -
     )
 
 
-# Each reason the leave-alone guard stops a head, said of the head, for its log warning.
-_LEAVE_ALONE_STOPPED_BECAUSE: dict[StopReason, str] = {
+# Why a head may not be left on, and why the leave-alone guard stopped one, each said of the
+# head: for its log warning and the room's control reasons.
+LEAVE_ALONE_INELIGIBLE_BECAUSE: dict[Ineligible, str] = {
+    "not_esphome": "it is not a local ESPHome head",
+    "range_head": "it shows a low and a high setpoint, not one",
+    "no_hvac_action": "it has not reported what it is doing (hvac_action) since MXZ started",
+}
+LEAVE_ALONE_STOPPED_BECAUSE: dict[StopReason, str] = {
     "overrun": "it ran past the room's target three times in 24 hours",
     "mode_changes": "it changed mode without MXZ three times in an hour",
 }
@@ -781,8 +787,8 @@ class HeadDrivers:
     (``leave_alone_left``), each report (``leave_alone_report``), each overrun check
     (``leave_alone_overrun``) and its one wakeup per head at the deadline
     (``leave_alone_due``, ``_leave_alone_wake``), a stop's warning and
-    repair issue, and what it did per head (``leave_alone_attributes``). Nothing calls
-    these yet: the option is not wired.
+    repair issue, and what it did per head (``leave_alone_attributes``). The coordinator
+    calls them for a room with the option on.
     """
 
     def __init__(
@@ -1062,13 +1068,15 @@ class HeadDrivers:
         self._leave.left(climate_id, mode)
         self._leave_alone_wake(climate_id, None)
 
-    def leave_alone_report(self, climate_id: str, mode: str | None, clock: float) -> None:
+    def leave_alone_report(self, climate_id: str, mode: str | None, clock: float) -> bool:
         """A head's report of ``mode`` at ``clock`` (``LeaveAloneGuard.report``); a stop it
         makes is logged and raised (``_leave_alone_stop``) and ends the overrun time and its
-        wakeup."""
-        if self._leave.report(climate_id, mode, clock):
-            self._leave_alone_stop(climate_id, "mode_changes")
-            self._leave_alone_wake(climate_id, None)
+        wakeup. True when this report stopped the head: the plan must park it."""
+        if not self._leave.report(climate_id, mode, clock):
+            return False
+        self._leave_alone_stop(climate_id, "mode_changes")
+        self._leave_alone_wake(climate_id, None)
+        return True
 
     def leave_alone_overrun(
         self, climate_id: str, *, temp: float, target: float, running: str | None, clock: float,
@@ -1119,7 +1127,7 @@ class HeadDrivers:
         _LOGGER.warning(
             "MXZ: %s (%s) is no longer left on at target until the next start: %s; MXZ parks "
             "it when the room reaches its target",
-            climate_id, room, _LEAVE_ALONE_STOPPED_BECAUSE[reason],
+            climate_id, room, LEAVE_ALONE_STOPPED_BECAUSE[reason],
         )
         placeholders = {"room": room, "head": climate_id}
         if reason == "overrun":

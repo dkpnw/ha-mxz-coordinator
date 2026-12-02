@@ -173,6 +173,11 @@ ZONE_DUAL_SETPOINT = "dual_setpoint"
 # head back to the plan; Off disables the room. A head that drops dry from its
 # list, or the option turned off, ends it with one notice.
 ZONE_ALLOW_DRY = "allow_dry"
+# Leave the head on at target (opt-in per room, beta; Discussion #166, Ask 1): only a
+# stored True opts in. When the room's run ends at its target, its head stays in the
+# shared heat or cool at the target and the head's own thermostat idles it
+# (planner.left_alone). Honoured only for a head leave_alone.ineligible allows.
+ZONE_LEAVE_ALONE = "leave_alone"
 # Door/window pause (opt-in, per room; idea from @mikepell007's MIT blueprint
 # mxz_coordinator_blueprint). A room names ONE opening entity: a binary_sensor,
 # or a group of them (on = open). With the pause on, an opening that reads open

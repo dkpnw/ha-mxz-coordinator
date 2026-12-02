@@ -150,7 +150,7 @@
         },
         "data_description": {
           "fan_boost_enable": "Runs the fan faster the further a room is from target, then eases off. Recommended.",
-          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell.",
+          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. To keep one room's head on at its target instead, turn on Leave the head on at target on that room's page (Configure → Rooms).",
           "coil_dry_minutes": "Used only by Dry the coil (fan only), then off. Heating skips it."
         }
       },
@@ -321,6 +321,7 @@
       "generic_esphome_head": "This head is on ESPHome, which MXZ drives as a local (CN105) head. Choose Local.",
       "generic_unsupported_options": "A generic head (beta) takes no vanes, airflow sensor, dual setpoint or vote by action. Clear those, or choose Local.",
       "single_head_needs_generic": "This entry has one head, which MXZ allows only for a generic head (beta). Keep Generic, or use Reconfigure to add heads first.",
+      "leave_alone_unsupported": "Leave the head on at target works only for a local ESPHome head with one setpoint that reports what it is doing. Turn it off for this room.",
       "opening_entity_invalid": "Pick an existing binary sensor (or a group of them) for the door/window.",
       "opening_entity_required": "Pick a door/window sensor to pause this room.",
       "opening_delay_invalid": "Enter each delay in seconds, inside the range shown.",
@@ -394,7 +395,7 @@
         },
         "data_description": {
           "fan_boost_enable": "Runs the fan faster the further a room is from target, then eases off. Recommended.",
-          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell.",
+          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. To keep one room's head on at its target instead, turn on Leave the head on at target on that room's page (Configure → Rooms).",
           "coil_dry_minutes": "Used only by Dry the coil (fan only), then off. Heating skips it."
         }
       },
@@ -493,7 +494,8 @@
           "comfort_priority_entity": "Comfort priority",
           "hands_off": "Let its own remote run it while disabled",
           "hands_off_vote_basis": "While its own remote runs it, its vote counts",
-          "allow_dry": "Allow Dry mode"
+          "allow_dry": "Allow Dry mode",
+          "leave_alone": "Leave the head on at target"
         },
         "data_description": {
           "head_type": "Local (the default) drives the head the way MXZ drives an ESPHome (CN105) head. Cloud (beta) is for a head behind a cloud integration that polls, such as MELCloud or Kumo Cloud. Generic (beta) is for any other unit that offers heat and cool, such as another brand or a window AC. MXZ writes to a cloud or generic head less often and sets it past the room's target. The Cloud or generic head (beta) section below has those settings. A cloud or generic head gets no vanes, airflow sensor, dual setpoint or vote by action. An ESPHome head is always local.",
@@ -502,7 +504,8 @@
           "comfort_priority_entity": "Optional. When rooms want opposite modes, a room whose entity is on, or has a higher number, wins over rooms with less. Safety priority, floors, ceilings and the mode-switch wait always come first. Leave empty to keep the room order.",
           "hands_off": "Off (the default): MXZ keeps a disabled room's head off. Turning that head on to heat or cool, with its remote or its own app, enables the room again, because \"Accept changes made at the head\" is on by default for every install. Turn that off in Configure → Comfort and MXZ turns the head back off instead. On: when you disable the room, MXZ turns the head off once, retrying until the head reports off. Then MXZ leaves the head alone until you enable the room again.",
           "hands_off_vote_basis": "Only matters with the option above on. While a person runs this room's head in heat or cool, that is a vote for the shared mode, below any enabled room's call. \"Only while it is heating or cooling\" counts it while the head itself reports it is running that way, and for 10 minutes after it stops, so a head resting at its own setpoint stops holding the outdoor unit. A head that doesn't report what it is doing counts whenever it is set. While its Safety priority sensor is on, it counts whenever it is set, running or not.",
-          "allow_dry": "Off (the default): if this head is put in Dry, MXZ puts it back in about 20 seconds. On: while the room is enabled, a head someone puts in Dry stays in it. MXZ sends it nothing, the room's target waits, and the head counts as a vote for cool, below any other room's call. If another room needs heat, MXZ turns this head to its idle setting and tells you once; it doesn't turn Dry back on. A cool lockout stops the vote. Home Assistant's HomeKit bridge shows Dry as Cool, so with this on Apple Home may show a Cool choice for this room."
+          "allow_dry": "Off (the default): if this head is put in Dry, MXZ puts it back in about 20 seconds. On: while the room is enabled, a head someone puts in Dry stays in it. MXZ sends it nothing, the room's target waits, and the head counts as a vote for cool, below any other room's call. If another room needs heat, MXZ turns this head to its idle setting and tells you once; it doesn't turn Dry back on. A cool lockout stops the vote. Home Assistant's HomeKit bridge shows Dry as Cool, so with this on Apple Home may show a Cool choice for this room.",
+          "leave_alone": "Off (the default): when this room reaches its target, MXZ parks its head as Configure → Fan and idle says. On (beta): MXZ leaves the head in heat or cool at the room's target, and the head's own thermostat starts and stops it from there, so a wall controller stays lit and shows the target. The room can then sit a little further from its target than MXZ would hold it. MXZ still parks the head when the house changes between heat and cool, when the room needs the other mode, during eco, a standby hold or a door/window pause, and when the room sensor stops reporting. How a head behaves while it idles in cool has not been measured yet, so watch the room in its first cooling season. If one wall controller drives two heads, give both rooms the same sensor and target, and turn this on for both or neither. Shown only for an ESPHome head with one setpoint that reports what it is doing."
         },
         "sections": {
           "drift": {

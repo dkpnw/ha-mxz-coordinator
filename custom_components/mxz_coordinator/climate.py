@@ -302,6 +302,8 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         mode): it shows drying, not idle. That reads the same live Dry as
         ``hvac_mode``, so a pick or a release shows its action with its mode,
         before the plan settles the room held; parked stays the plan's idle.
+        So does a room the plan leaves on at its target in the shared mode
+        (Leave the head on at target): its head may start and stop on its own.
         """
         if not self._enabled and (
             self._zone.hands_off or self.coordinator.floor.tripped(self._zone.slug)
@@ -323,6 +325,9 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         room = plan.room(self._zone.slug) if plan else None
         engage = room.engage if room is not None else None
         shared = plan.state if plan else None
+        if room is not None and room.left_alone is not None and room.left_alone == shared:
+            # Leave the head on at target: the head's own thermostat runs it, so show the head.
+            return self._head_action()
         if engage == MODE_COOL and shared == MODE_COOL:
             return HVACAction.COOLING
         if engage == MODE_HEAT and shared == MODE_HEAT:

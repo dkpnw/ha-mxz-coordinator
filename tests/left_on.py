@@ -21,9 +21,21 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
-from custom_components.mxz_coordinator.const import CONF_IDLE_ACTION, IDLE_ACTION_OFF_AFTER_DRY
+from custom_components.mxz_coordinator.const import (
+    CONF_IDLE_ACTION,
+    IDLE_ACTION_OFF_AFTER_DRY,
+)
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
-from tests.cloud_heads import ESPHOME, SENSORS, record, register, row, set_room, setup_rooms, writes
+from tests.cloud_heads import (
+    ESPHOME,
+    SENSORS,
+    record,
+    register,
+    row,
+    set_room,
+    setup_rooms,
+    writes,
+)
 from tests.ha_test import MockConfigEntry, async_fire_time_changed
 from tests.test_drive import _eid, _set_target
 from tests.test_parked_setpoint import ParkedHead

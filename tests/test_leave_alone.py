@@ -332,7 +332,9 @@ async def test_a_fan_pick_while_left_on_is_kept_through_a_run_a_park_and_a_reloa
     home = await house(hass, freezer)
     await home.left_on("heat")
     home.forget()
-    home.heads[0].person(fan="high")
+    # Not the run's last rung: a report of the speed MXZ wrote one write ago reads as its own
+    # echo (FanEcho.own), for any head, as it does without the option.
+    home.heads[0].person(fan="low")
     await hass.async_block_till_done()
     await home.recompute()
     assert home.row()["fan_hold"] is True
@@ -342,7 +344,7 @@ async def test_a_fan_pick_while_left_on_is_kept_through_a_run_a_park_and_a_reloa
     await home.room(1, TARGET)
     await home.reload()
     assert _fan(home.sent()) == []
-    assert home.shows()[2] == "high"
+    assert home.shows()[2] == "low"
 
 
 # -- item 28: each interaction parks it, and it stays parked until its next run ---------------
