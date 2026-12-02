@@ -173,7 +173,10 @@ switches the system to cool for that room and leaves the others alone.
 - **Or use the head's own remote.** A setpoint set at the head becomes the
   room's target after about 5 seconds. Off at the head turns the room off. MXZ still picks
   heat or cool. A single-setpoint ESPHome head that MXZ has parked off is kept at the room's
-  target, so it shows that target when someone turns it on at the wall. To make MXZ the only writer, turn off **Accept changes made at the head**
+  target, so it shows that target when someone turns it on at the wall. A room with
+  **Leave the head on at target** (beta, on the room's page) keeps such a head on at its
+  target when the room is satisfied, so its wall controller stays lit
+  ([details](docs/FEATURES.md#leave-the-head-on-at-target-beta)). To make MXZ the only writer, turn off **Accept changes made at the head**
   in Configure → Comfort. The room's row in the plan sensor shows whether its target was
   last set at the head or in Home Assistant, and when
   ([target source](docs/FEATURES.md#where-a-rooms-target-came-from)).
@@ -295,11 +298,11 @@ Coordinator → Configure** for a menu of six pages. Each saves only what it sho
 | Page | What you set |
 | --- | --- |
 | **Comfort** | Allowed drift, Mode switch threshold, Resting mode, Accept changes made at the head, and (under Advanced) the mode-switch wait, uneven drift, how long a lost head's vote counts, and the Comfort priority stale limit. |
-| **Fan and idle** | Fan boost and its top speed, and what a room does when it reaches target. |
+| **Fan and idle** | Fan boost and its top speed, and what a room does when it reaches target (a room can keep its head on instead with Leave the head on at target, beta, on its Rooms page). |
 | **Seasons** | A weather source and the heat and cool lockout temperatures, with safety overrides. |
 | **Away and setpoint limits** | The away band, and the lowest and highest setpoint a head may get. |
 | **Standby hold** | An optional hold signal, its active state, and what heads do during a hold. |
-| **Rooms** | One page per room: its head type, vanes, priority sensors, own-remote and Dry options, and sections for uneven drift, sensor freshness, freeze floor and overheat ceiling, dual setpoint, cloud or generic head timing, and door/window pause. |
+| **Rooms** | One page per room: its head type, vanes, priority sensors, own-remote, Dry and Leave the head on at target (beta) options, and sections for uneven drift, sensor freshness, freeze floor and overheat ceiling, dual setpoint, cloud or generic head timing, and door/window pause. |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-dark.png">
@@ -355,7 +358,7 @@ Heads keep their last commanded state; use their own controls if they stay parke
 
 MXZ Coordinator got this good because people ran it on their own systems, found the edges, and took the time to write them up. Some sent the fix too. Thank you all. [Credits](docs/CREDITS.md) has what each person did, with every issue and pull request.
 
-- [@danolson1](https://github.com/danolson1) (Daniel Olson): one temperature sensor for several heads (3.23.0), and the record of where each room's target came from.
+- [@danolson1](https://github.com/danolson1) (Daniel Olson): one temperature sensor for several heads (3.23.0), the record of where each room's target came from, and Leave the head on at target.
 - [@BHSPitMonkey](https://github.com/BHSPitMonkey) (Stephen Eisenhauer): Accept changes made at the head, built first on a fork (3.22.0).
 - [@calvindomenico](https://github.com/calvindomenico): restart fixes, the °C setpoint rounding fix, a ducted unit's vane fix, and the standby hold.
 - [@amosyuen](https://github.com/amosyuen): the room tile's mode fix, per-room drift, and the Integrations listing fix.

@@ -93,8 +93,9 @@ stateDiagram-v2
     LeftAlone --> Satisfied : R8 parked, or a person's fan_only kept
 ```
 
-`LeftAlone` exists only for a room with Leave the head on at target, which no install can turn
-on yet: the planner has the state, and nothing sets the option.
+`LeftAlone` exists only for a room with Leave the head on at target (beta) on, whose head the
+per-head guard allows (a local ESPHome head with one setpoint that reports `hvac_action`, not
+stopped).
 
 | Id | What happens | Code |
 | --- | --- | --- |
