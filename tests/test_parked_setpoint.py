@@ -26,12 +26,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
 import pytest
 from homeassistant.components.climate import ClimateEntityFeature, HVACMode
-from homeassistant.const import EVENT_CALL_SERVICE, PRECISION_TENTHS, UnitOfTemperature
+from homeassistant.const import (
+    EVENT_CALL_SERVICE,
+    EVENT_STATE_CHANGED,
+    PRECISION_TENTHS,
+    UnitOfTemperature,
+)
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
@@ -80,6 +85,7 @@ from tests.cloud_heads import (
 )
 from tests.ha_test import MockConfigEntry, async_fire_time_changed
 from tests.head_entity import HeadEntity
+from tests.peek import debug_view
 from tests.room_state_store import saved_section
 from tests.test_drive import MockHead, _eid, _set_target
 
@@ -5364,3 +5370,311 @@ async def test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_com
     kept = _memory(house)
     await _wall(house, 21.0)
     assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.0, "home_assistant"))
+
+
+# ---------------------------------------------------------------------------
+# What the guard did, on the room's surfaces (Discussion #166, a tester's 3.24.0b1 report: after
+# two parked setpoints landed, the room's ``command_status``, ``command_attempted_at`` and
+# ``command_returned_at`` all still read ``not yet recorded``, and "there's no way to tell from
+# the plan sensor whether a parked write happened, was refused, or silently didn't fire").
+# ---------------------------------------------------------------------------
+
+PLAN_SENSOR = "sensor.mxz_coordinator_plan"
+
+COMMAND_FIELDS = (
+    "command_status", "command_attempted_at", "command_returned_at", "command_failed_at",
+    "command_error",
+)
+
+
+def _commands(attributes: dict[str, Any]) -> dict[str, Any]:
+    return {key: attributes[key] for key in COMMAND_FIELDS}
+
+
+def _thermostat(house: House, suffix: str = "_primary_thermostat") -> dict[str, Any]:
+    return dict(house.hass.states.get(house.eid(suffix)).attributes)
+
+
+async def _diagnostics_rows(house: House) -> list[dict[str, Any]]:
+    """Each room's ``last_decision`` in the diagnostics download, in room order."""
+    rooms = (await debug_view(house.hass, house.entry))["rooms"]
+    return [rooms[zone.slug]["last_decision"] for zone in house.coord.zones]
+
+
+def _stopped_reasons(house: House) -> list[dict[str, str]]:
+    return [
+        reason for reason in house.row()["control_reasons"]
+        if house.head.entity_id in reason["reason"] and "parked" in reason["reason"]
+    ]
+
+
+async def test_a_parked_write_that_lands_shows_on_the_room_as_shown_with_its_value_and_times(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The report's case: parked off, the target changed, the bare setpoint landed. The target
+    moves 1 °F below the room, which stays satisfied, so the head never runs in between."""
+    house = await _house(hass, freezer)
+    before = _commands(house.row())
+    await house.later(120)
+    asked = dt_util.utcnow()
+    await house.target(69.0)
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
+    assert house.sent() == [("set_temperature", _bare(TARGET)), ("set_temperature", _bare(69.0))]
+    assert house.shows() == ("off", 68.9)
+    block = house.row()["parked_setpoint"]
+    assert (block["status"], block["value"], block["stopped_reason"]) == ("shown", 69.0, None)
+    sent_at, shown_at = datetime.fromisoformat(block["sent_at"]), datetime.fromisoformat(block["shown_at"])
+    assert asked <= sent_at <= shown_at <= dt_util.utcnow()
+    # The same block on the room thermostat and in diagnostics, next to the command fields.
+    assert _thermostat(house)["parked_setpoint"] == block
+    assert (await _diagnostics_rows(house))[0]["parked_setpoint"] == block
+    # The command fields keep their meaning: a parked write never shows up there.
+    assert _commands(house.row()) == before
+    assert _stopped_reasons(house) == []
+    # The running room's head was never parked: no block.
+    assert "parked_setpoint" not in house.row(1)
+    assert "parked_setpoint" not in _thermostat(house, "_secondary_thermostat")
+
+
+async def test_a_refused_parked_write_shows_stopped_refused_and_a_control_reason_until_the_next_start(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    head = ParkedHead("a")
+    head.parked = "refuse"
+    house = await _house(hass, freezer, head=head)
+    assert house.parked_writes() == [_bare(TARGET)]
+    block = house.row()["parked_setpoint"]
+    assert (block["status"], block["value"], block["shown_at"], block["stopped_reason"]) == (
+        "stopped", TARGET, None, "refused",
+    )
+    assert block["sent_at"] is not None
+    (reason,) = _stopped_reasons(house)
+    assert "refused" in reason["reason"]
+    assert "next start" in reason["next_step"]
+    assert _thermostat(house)["parked_setpoint"] == block
+    assert (await _diagnostics_rows(house))[0]["parked_setpoint"] == block
+    # The refusal is the parked step's alone: the command status is not rejected.
+    _honest(house)
+    # The next start clears it: a head that now takes the write shows it, and the reason is gone.
+    head.parked = None
+    await house.reload()
+    assert house.row()["parked_setpoint"]["status"] == "shown"
+    assert _stopped_reasons(house) == []
+
+
+@pytest.mark.parametrize(("kwargs", "mode"), EXCLUDED)
+async def test_a_head_never_sent_a_parked_write_shows_no_parked_block(
+    hass: HomeAssistant, freezer: Any, kwargs: dict[str, Any], mode: str,
+) -> None:
+    """A range head, a head on another integration, a cloud or generic head, and every state
+    that sends no parked write: no key at all, so their rows are as they were."""
+    house = await _house(hass, freezer, **kwargs)
+    if kwargs.get("room", {}).get(ZONE_HEAD_TYPE):
+        await past_startup(hass, house.entry)
+    await _more_targets(house)
+    assert house.parked_writes() == []
+    for index in (0, 1):
+        assert "parked_setpoint" not in house.row(index)
+    assert "parked_setpoint" not in _thermostat(house)
+    assert all("parked_setpoint" not in row for row in await _diagnostics_rows(house))
+
+
+def _guard_record(house: House) -> dict[str, Any]:
+    """The guard's own record of the parked head, read straight from it."""
+    return house.coord.heads.parked_attributes(house.head.entity_id)["parked_setpoint"]
+
+
+def _room_changes(house: House) -> list[str]:
+    """Each room thermostat state change from now on, by entity id (the list fills as they come)."""
+    changed: list[str] = []
+    room = house.eid("_primary_thermostat")
+    house.hass.bus.async_listen(
+        EVENT_STATE_CHANGED,
+        callback(lambda event: changed.append(event.data["entity_id"])
+                 if event.data["entity_id"] == room else None),
+    )
+    return changed
+
+
+async def test_a_write_the_head_shows_after_the_call_returns_reads_shown_on_the_room_at_once(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """An ESPHome head reports a setpoint a moment after the service call returns, with no
+    compute after it. The room's surfaces read what the guard recorded from that report, not
+    ``sent`` until the next compute (independent review, round 1)."""
+    head = ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    head.parked = "ignore"                       # the call returns with no report yet
+    await house.target(69.0)
+    # ``House.target`` computes twice, and the second may park again or not, depending on
+    # whether the first delivery has ended. One more compute, with every delivery ended,
+    # parks again and holds the unshown write.
+    await house.recompute()
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
+    held = house.row()["parked_setpoint"]
+    assert (held["status"], held["value"], held["shown_at"]) == ("held", 69.0, None)
+    assert _thermostat(house)["parked_setpoint"] == held == _guard_record(house)
+    changes = _room_changes(house)
+    freezer.tick(0.8)
+    head._attr_native_target_temperature = 20.5  # the head's own report: 69 °F on its grid
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert house.shows() == ("off", 68.9)
+    record = _guard_record(house)
+    assert (record["status"], record["value"]) == ("shown", 69.0)
+    assert house.row()["parked_setpoint"] == record
+    assert _thermostat(house)["parked_setpoint"] == record
+    assert changes, "the room thermostat was not re-rendered for the report"
+    assert record["sent_at"] == held["sent_at"]
+    assert house.sent()[-1] == ("set_temperature", _bare(69.0))
+    # Still so later, with no compute in between.
+    await house.later(30)
+    assert house.row()["parked_setpoint"] == _guard_record(house) == record
+
+
+async def test_a_write_never_shown_reads_stopped_on_the_room_when_the_guards_wakeup_stops_it(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The guard's own wakeup stops a head that never showed a parked write, with no compute
+    after it: the room reads ``stopped``/``ignored`` with its control reason at once."""
+    head = ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    head.parked = "ignore"
+    await house.target(69.0)
+    changes = _room_changes(house)
+    await house.later(ECHO_TIMEOUT + 1)          # the guard's own wakeup stops the head
+    assert len(_notes(caplog)) == 1
+    record = _guard_record(house)
+    assert (record["status"], record["value"], record["stopped_reason"]) == ("stopped", 69.0, "ignored")
+    assert house.row()["parked_setpoint"] == record
+    assert _thermostat(house)["parked_setpoint"] == record
+    (reason,) = _stopped_reasons(house)
+    assert "didn't show one" in reason["reason"]
+    assert any(
+        reason["reason"].startswith("Parked setpoints")
+        for reason in _thermostat(house)["control_reasons"]
+    )
+    assert changes, "the room thermostat was not re-rendered for the stop"
+
+
+async def test_a_head_report_that_changes_no_parked_record_adds_no_room_thermostat_event(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The room surfaces are published for a report only when it changes the guard's record:
+    an attribute-only report from a parked head with a settled record adds no room thermostat
+    event (``test_head_attribute_only_update_adds_no_room_thermostat_event``) and no plan
+    sensor event. The plan sensor is the surface a needless publish shows on: the room
+    thermostat's attributes don't change for such a report, so its state is written unchanged
+    and fires nothing (independent review, round 2)."""
+    head = ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    record = _guard_record(house)
+    assert record["status"] == "shown"
+    changes = _room_changes(house)
+    plan: list[str] = []
+    hass.bus.async_listen(
+        EVENT_STATE_CHANGED,
+        callback(lambda event: plan.append(event.data["entity_id"])
+                 if event.data["entity_id"] == PLAN_SENSOR else None),
+    )
+    head._attr_native_current_temperature = 21.5  # the room tile shows the room sensor
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert hass.states.get(PLAN_SENSOR) is not None
+    assert _guard_record(house) == record
+    assert changes == []
+    assert plan == []
+
+
+def _surfaces_read_the_guard(house: House) -> dict[str, Any]:
+    """The plan row and the room thermostat both read the guard's own record now; returns it."""
+    record = _guard_record(house)
+    assert house.row()["parked_setpoint"] == record
+    assert _thermostat(house)["parked_setpoint"] == record
+    return record
+
+
+async def test_a_head_that_ignores_a_write_reads_stopped_for_that_write_after_the_target_moves_to_what_it_shows(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A head that ignores parked setpoints shows 74.3. MXZ sends it 70; twenty seconds later
+    the target is set to 74, which it shows, so the park sends nothing. The guard still waits
+    for the 70, so the room reads that write, not ``not_needed``, and the stop a minute after
+    it is for the 70, with its time (independent review, round 2)."""
+    head = ParkedHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    sent = _surfaces_read_the_guard(house)
+    assert (sent["status"], sent["value"]) in {("sent", TARGET), ("held", TARGET)}
+    assert sent["sent_at"] is not None
+    await house.later(20)
+    await house.target(74.0, temp=76.0)
+    assert house.parked_writes() == [_bare(TARGET)]
+    # The room reading 76 computes first, with the target still 70: that park may hold the 70.
+    waiting = _surfaces_read_the_guard(house)
+    assert waiting["status"] in ("sent", "held")
+    assert (waiting["value"], waiting["sent_at"], waiting["shown_at"]) == (TARGET, sent["sent_at"], None)
+    await house.later(ECHO_TIMEOUT)
+    record = _surfaces_read_the_guard(house)
+    assert (record["status"], record["stopped_reason"]) == ("stopped", "ignored")
+    assert (record["value"], record["sent_at"], record["shown_at"]) == (TARGET, sent["sent_at"], None)
+    (reason,) = _stopped_reasons(house)
+    assert "didn't show one" in reason["reason"]
+
+
+async def test_a_head_woken_by_a_write_reads_stopped_for_that_write_after_the_target_moves_back(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """MXZ sends 69, which the head doesn't show; three seconds later the target goes back to
+    70, which it shows; then it turns on at 69. The stop is for the 69 MXZ sent, with its time
+    (independent review, round 2)."""
+    head = ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    head.parked = "ignore"
+    await house.target(69.0)
+    sent = _surfaces_read_the_guard(house)
+    assert (sent["value"], sent["shown_at"]) == (69.0, None)
+    await house.later(3)
+    await house.target(TARGET)
+    assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
+    waiting = _surfaces_read_the_guard(house)
+    assert (waiting["value"], waiting["sent_at"]) == (69.0, sent["sent_at"])
+    assert waiting["status"] in ("sent", "held")
+    freezer.tick(2)
+    head.person(mode=HVACMode.HEAT, setpoint=20.5)  # on at 69 °F, inside the wake window
+    await hass.async_block_till_done()
+    record = _surfaces_read_the_guard(house)
+    assert (record["status"], record["stopped_reason"]) == ("stopped", "woke")
+    assert (record["value"], record["sent_at"]) == (69.0, sent["sent_at"])
+    (reason,) = _stopped_reasons(house)
+    assert "turned on right after one" in reason["reason"]
+
+
+async def test_after_a_start_that_finds_the_head_at_the_target_the_next_target_reads_its_write(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A reload finds the parked head already at the target, so the room reads ``not_needed``.
+    The next target change sends a write, and the room reads that write, shown, with both
+    times (independent review, round 3)."""
+    head = ParkedHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(120)
+    await house.reload()
+    await house.later(120)
+    found = _surfaces_read_the_guard(house)
+    assert (found["status"], found["value"], found["sent_at"], found["shown_at"]) == (
+        "not_needed", TARGET, None, None,
+    )
+    asked = dt_util.utcnow()
+    await house.target(69.0)
+    await house.recompute()
+    assert house.parked_writes()[-1] == _bare(69.0)
+    record = _surfaces_read_the_guard(house)
+    assert (record["status"], record["value"], record["stopped_reason"]) == ("shown", 69.0, None)
+    sent_at, shown_at = datetime.fromisoformat(record["sent_at"]), datetime.fromisoformat(record["shown_at"])
+    assert asked <= sent_at <= shown_at <= dt_util.utcnow()

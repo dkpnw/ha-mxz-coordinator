@@ -211,6 +211,7 @@ from .logic import (
     snapped_midpoint,
 )
 from .openings import OpeningPause, openings_store
+from .parked_setpoint import STOPPED_BECAUSE
 from .plan import Plan, RoomPlan
 from .planner import (
     AdoptGates,
@@ -1773,6 +1774,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if observed["command_ownership_retired"] and status == "pending":
             add(f"Command ownership retired at {observed['command_retired_at']}.",
                 "Already accepted work may return late; retired follow-on commands are suppressed.")
+        parked = self.heads.parked_attributes(zone.climate_id).get("parked_setpoint")
+        if parked is not None and parked["status"] == "stopped":
+            add(f"Parked setpoints to {zone.climate_id} stopped: "
+                f"{STOPPED_BECAUSE[parked['stopped_reason']]}.",
+                "MXZ tries again after the next start (a reload or restart).")
         entry = self.config_entry
         if not entry.options and CONF_DEMAND_THRESHOLD in entry.data:
             add("Options are empty; settings are read from the data mirror.",
@@ -2424,6 +2430,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             {
                 **(rooms[i].to_attributes() if i < len(rooms) else {"name": zone.name}),
                 **self.deliveries.attributes(zone.climate_id),
+                **self.heads.parked_attributes(zone.climate_id),
                 "head_state_updated_at": head.last_updated.isoformat() if head else "not yet recorded",
                 "control_reasons": self._control_reasons(zone),
             }

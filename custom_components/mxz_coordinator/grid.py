@@ -267,6 +267,25 @@ def takes_parked_setpoint(mode: str | None, attributes: Mapping[str, Any] | None
     return as_float(attributes.get("temperature")) is not None
 
 
+def parked_setpoint(
+    target: float,
+    *,
+    mode: str | None,
+    attributes: Mapping[str, Any] | None,
+    grid: Grid,
+) -> float | None:
+    """The setpoint a head parked off is to show for ``target``; None when it can't take one.
+
+    ``mode`` and ``attributes`` are what the head shows (None for no state). Only a head that
+    takes a parked setpoint (:func:`takes_parked_setpoint`) has one: ``target`` held to the band
+    the head accepts, as a running head's is, whether or not the head shows it already.
+    """
+    if attributes is None or not takes_parked_setpoint(mode, attributes):
+        return None
+    setpoint, _ = grid.clamp(target, target)
+    return setpoint
+
+
 def parked_setpoint_call(
     target: float,
     *,
@@ -276,17 +295,14 @@ def parked_setpoint_call(
 ) -> Call | None:
     """The call that has a head parked off show ``target``; None when it needs none or can't take one.
 
-    ``mode`` and ``attributes`` are what the head shows (None for no state). Only a head that
-    takes a parked setpoint (:func:`takes_parked_setpoint`) gets one. ``target`` is held to the
-    band the head accepts, as a running head's is, and nothing is sent once the head holds it on
-    its own grid. The call is a bare ``set_temperature`` with no ``hvac_mode``, so the head stays
+    The setpoint is :func:`parked_setpoint`'s, and nothing is sent once the head holds it on its
+    own grid. The call is a bare ``set_temperature`` with no ``hvac_mode``, so the head stays
     off (Discussion #166: a CN105 through ESPHome took it, stayed off and woke at the wall
     showing it).
     """
-    if attributes is None or not takes_parked_setpoint(mode, attributes):
+    setpoint = parked_setpoint(target, mode=mode, attributes=attributes, grid=grid)
+    if attributes is None or setpoint is None:
         return None
-    shown = as_float(attributes.get("temperature"))
-    setpoint, _ = grid.clamp(target, target)
-    if grid.already_at(shown, setpoint):
+    if grid.already_at(as_float(attributes.get("temperature")), setpoint):
         return None
     return Call("set_temperature", {"temperature": setpoint})

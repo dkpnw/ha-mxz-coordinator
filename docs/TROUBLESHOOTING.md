@@ -316,6 +316,11 @@ Usually expected:
   showed no setpoint, and a turn-on at it, even a second later, is a person's. A setpoint refused by a head that is not on ESPHome, and a refused mode or Heat to /
   Cool to pair on any head, keep the old rule: the value stays MXZ's own until a later write of
   MXZ's shows, since another integration may have sent the call before it raised.
+  To see what MXZ did with a head's parked setpoints since the last start, read the room's
+  `parked_setpoint` block in the plan sensor's `zones` (also on the room thermostat and in
+  diagnostics): its `status` is `sent`, `shown`, `held`, `not_needed` or `stopped`, with the
+  setpoint, when it was sent and shown, and, once stopped, why
+  ([fields](ENTITY-MAP.md#integration-diagnostic-surfaces-340)).
 
 The head also reads its own thermistor, which can differ from your room sensor; see
 [Best practice: give the firmware your room sensor too](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too).
