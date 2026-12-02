@@ -255,14 +255,21 @@ def local_calls(
     return (Call("set_hvac_mode", {"hvac_mode": act}),)
 
 
-def takes_parked_setpoint(mode: str | None, attributes: Mapping[str, Any] | None) -> bool:
-    """Whether a head showing ``mode`` and ``attributes`` (None for no state) is one a parked
-    setpoint is for: off, with one setpoint (TARGET_TEMPERATURE without
-    TARGET_TEMPERATURE_RANGE) and a numeric ``temperature``."""
-    if mode != MODE_OFF or attributes is None:
+def single_setpoint(attributes: Mapping[str, Any] | None) -> bool:
+    """Whether a head showing ``attributes`` (None for no state) takes one setpoint:
+    TARGET_TEMPERATURE without TARGET_TEMPERATURE_RANGE. The line both a parked setpoint
+    (:func:`takes_parked_setpoint`) and leaving a head on at target (``leave_alone``) draw."""
+    if attributes is None:
         return False
     features = int(attributes.get("supported_features") or 0)
-    if not features & _TARGET_TEMP or features & _RANGE:
+    return bool(features & _TARGET_TEMP) and not features & _RANGE
+
+
+def takes_parked_setpoint(mode: str | None, attributes: Mapping[str, Any] | None) -> bool:
+    """Whether a head showing ``mode`` and ``attributes`` (None for no state) is one a parked
+    setpoint is for: off, with one setpoint (:func:`single_setpoint`) and a numeric
+    ``temperature``."""
+    if mode != MODE_OFF or attributes is None or not single_setpoint(attributes):
         return False
     return as_float(attributes.get("temperature")) is not None
 
