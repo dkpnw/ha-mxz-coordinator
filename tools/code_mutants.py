@@ -489,6 +489,13 @@ MUTANTS: dict[str, Mutant] = {
         '            pass\n',
         'tests/test_leave_alone.py::test_a_head_that_keeps_leaving_its_mode_is_stopped',
     ),
+    'C66': Mutant(
+        'a stored option on a head that was never left alone (one that may not be, or one the '
+        'guard stopped) restamps its last run at every park after cooling', 'owes_coil_dry',
+        'room.leave_alone and room.left_alone_ended and head.head == MODE_COOL',
+        'room.leave_alone and head.head == MODE_COOL',
+        'tests/test_leave_alone.py::test_a_head_that_may_not_be_left_on_parks_after_cool_as_before[local_not_esphome-300]',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',

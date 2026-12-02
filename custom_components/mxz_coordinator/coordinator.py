@@ -1707,6 +1707,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 dry=self.dry.attributes(zone, decided[i].dry_vote),
                 opening=self.openings.attributes(zone),
                 **self._leave_alone_row(zone, decision.left_alone, decision.kept_fan_only),
+                left_alone_ended=zone.slug in decision.left_alone_ended,
             )
             for i, zone in enumerate(self.zones)
         ]

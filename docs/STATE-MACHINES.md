@@ -459,7 +459,8 @@ stopped, on the monotonic clock (1048–1054).
 | A start | nothing known → a full window if the head shows cool or fan_only | 3416–3431 |
 | The head leaves dry | → owes a dry run from now | 2950–2956, 5193–5202 |
 | A door/window pause | → straight to off, no dry run | 2890–2902 |
-| A head left alone in cool (3.6) is parked by the idle action | → owes the full dry run from now, read from the head showing cool at the apply | `owes_coil_dry`, `_head_apply` |
+| A head left alone in cool (3.6) is parked by the idle action | → owes the full dry run from now, read from the head showing cool at the apply of the compute that takes it out of left alone (`Decision.left_alone_ended`, `RoomPlan.left_alone_ended`) | `owes_coil_dry`, `_head_apply` |
+| A head with the option that was never left alone (not eligible, or stopped by the guard) is parked | → what is left of its dry run, as without the option | `owes_coil_dry` |
 | A head left alone in cool is disabled or goes to eco | → straight to off, no dry run, as for any room | `owes_coil_dry` |
 
 A head left alone in cool gets no dry step while it idles: it is on, its vanes open, its

@@ -1530,10 +1530,12 @@ After any park the head stays parked until the room's next run ends. MXZ never t
 head on just to leave it idling.
 
 **Coil drying.** MXZ runs no coil-drying step while a head idles in cool: the head is on with
-its vanes open. When MXZ takes a head out of cool for a flip, a sensor fault, a per-head check
-or the option turned off, it owes the full **Coil drying time** from that moment under `Dry the
-coil (fan only), then off`. A disabled room, eco/away, a door/window pause and a standby park
-turn the head off at once with no drying run, as for any room.
+its vanes open. When MXZ takes a head it left on out of cool for a flip, a sensor fault, a
+per-head check or the option turned off, it owes the full **Coil drying time** from that moment
+under `Dry the coil (fan only), then off`. A disabled room, eco/away, a door/window pause and a
+standby park turn the head off at once with no drying run, as for any room. A head that isn't
+eligible, or one the per-head checks stopped, is never left on: it dries for what is left of the
+Coil drying time since MXZ last sent it cool, as without the option.
 
 **Cooling is not measured yet.** Nobody has reported how a head behaves while it idles in cool
 at its own thermostat: whether its fan keeps running, what it reports as its action, and how

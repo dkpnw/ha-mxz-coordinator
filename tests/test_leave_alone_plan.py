@@ -104,6 +104,7 @@ def _row(source: RoomInput, decision: Decision, index: int, dry: dict[str, Any])
         floor={}, delivery={}, head={}, leave_alone=source.leave_alone,
         left_alone=decision.left_alone.get(source.slug),
         kept_fan_only=source.slug in decision.kept_fan_only,
+        left_alone_ended=source.slug in decision.left_alone_ended,
     )
 
 
