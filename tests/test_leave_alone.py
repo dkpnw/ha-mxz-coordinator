@@ -51,6 +51,9 @@ from custom_components.mxz_coordinator.const import (
     ZONE_SENSOR,
 )
 from custom_components.mxz_coordinator.timing import (
+    COAST_FOLLOWUP_DELAY,
+)
+from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
 from tests.cloud_heads import COMFORT, ESPHOME, SENSORS, past_startup, set_room
@@ -698,6 +701,52 @@ async def test_a_head_that_keeps_running_past_target_is_parked_then_stopped(
     await home.left_on("heat")
     assert home.shows()[0] == "off"
     assert _status(home) == (None, "stopped", "overrun")
+
+
+class DropsAnOff(LeftOnHead):
+    """A head that drops the next ``drops`` off commands it is sent, without a word."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__(suffix)
+        self.drops = 0
+
+    def _dropped(self, mode: Any) -> bool:
+        if mode == "off" and self.drops:
+            self.drops -= 1
+            return True
+        return False
+
+    async def async_set_hvac_mode(self, hvac_mode: Any) -> None:
+        if not self._dropped(hvac_mode):
+            await super().async_set_hvac_mode(hvac_mode)
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if not self._dropped(kwargs.get("hvac_mode")):
+            await super().async_set_temperature(**kwargs)
+
+
+async def test_an_overrun_park_a_head_drops_is_sent_again_by_the_coast_follow_up(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    # Design 2.8: a room the guard takes out of left alone parks as any other exit does, and
+    # the coast follow-up re-sends the park to a head still showing the mode.
+    heads = [DropsAnOff("a"), LeftOnHead("b")]
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_DRIFT_WARMER_BY: 2.0}, {}), heads=heads)
+    await home.left_on("heat")
+    home.heads[0].run(True)
+    await home.later(SETTLE)
+    await home.room(0, TARGET + 1.0)
+    assert _status(home) == ("heat", "left_alone", None)
+    home.forget()
+    heads[0].drops = 1
+    await home.later(LEAVE_ALONE_OVERRUN_SECONDS + 1)
+    # The trip parks it; the head drops that off and still shows heat.
+    assert _status(home) == (None, "parked", None)
+    assert _modes(home.sent()) == ["off"]
+    assert home.shows()[0] == "heat"
+    await home.later(COAST_FOLLOWUP_DELAY + 1)
+    assert _modes(home.sent()) == ["off", "off"]
+    assert home.shows()[0] == "off"
 
 
 async def test_a_head_that_keeps_leaving_its_mode_is_stopped(hass: HomeAssistant, freezer: Any) -> None:
