@@ -2,6 +2,9 @@ name: TLA+ model check
 
 # Not a required check. It reads only the spec and its runner, so it runs only when they
 # change. tools/formal_tlc.py checks the jar's sha256 again, and says what each step proves.
+# One job per config, so no job waits on the others: each runs that config, its reachability
+# goals and its broken copies of the spec, and the matrix together is `formal_tlc.py all`.
+# tests/test_formal_tlc_select.py holds the matrix to formal_tlc.CONFIGS.
 on:
   push:
     branches:
@@ -25,6 +28,23 @@ jobs:
     name: TLC (MXZCoordinator)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - ci-fan
+          - ci-fan-crash
+          - ci-fan-lag
+          - ci-window
+          - ci-window-fan
+          - ci-arbitration
+          - ci-arbitration-rest-heat
+          - ci-arbitration-window
+          - ci-apply
+          - ci-adopt
+          - ci-adopt-restart
+          - ci-adopt-giveup
+          - ci-leave
     env:
       TLA2TOOLS_VERSION: "1.7.4"
       TLA2TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
@@ -38,5 +58,7 @@ jobs:
             "https://github.com/tlaplus/tlaplus/releases/download/v$TLA2TOOLS_VERSION/tla2tools.jar"
           printf '%s  %s\n' "$TLA2TOOLS_SHA256" "$RUNNER_TEMP/tla2tools.jar" | sha256sum --check --strict
           java -version
-      - name: Every config, every reachability goal, every broken copy of the spec
-        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" python3 tools/formal_tlc.py all
+      - name: The config, its reachability goals and its broken copies of the spec
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" python3 tools/formal_tlc.py all --config "$CONFIG"
