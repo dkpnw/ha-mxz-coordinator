@@ -337,6 +337,9 @@ async def test_a_fan_pick_while_left_on_is_kept_through_a_run_a_park_and_a_reloa
 ) -> None:
     home = await house(hass, freezer)
     await home.left_on("heat")
+    # The pick is made at a head left on (without the option it would be parked off).
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone", None)
     home.forget()
     # Not the run's last rung: a report of the speed MXZ wrote one write ago reads as its own
     # echo (FanEcho.own), for any head, as it does without the option.
@@ -351,6 +354,61 @@ async def test_a_fan_pick_while_left_on_is_kept_through_a_run_a_park_and_a_reloa
     await home.reload()
     assert _fan(home.sent()) == []
     assert home.shows()[2] == "low"
+
+
+async def test_a_fan_only_press_while_left_on_is_kept_until_the_room_next_needs_conditioning(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    # Owner decision (Nov 30): a person's fan_only at a head left on is a manual pick. MXZ
+    # neither puts the head back in the shared mode nor parks it, until the room next calls.
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    assert _status(home) == ("heat", "left_alone", None)
+    home.forget()
+    home.heads[0].person(mode="fan_only")
+    await hass.async_block_till_done()
+    # Past every wait a report can start: the adopt hold, the off heal, the request cooldown.
+    await home.later(max(ADOPT_DELAY, OFF_WHILE_ENABLED_DELAY, REFRESH_COOLDOWN) + 1)
+    for _ in range(3):
+        await home.recompute()
+    # A later report from the head (a fan press) is still the plan's fan_only, not drift.
+    home.heads[0].person(fan="low")
+    await hass.async_block_till_done()
+    await home.later(max(ADOPT_DELAY, OFF_WHILE_ENABLED_DELAY, REFRESH_COOLDOWN) + 1)
+    await home.recompute()
+    assert home.shows()[0] == "fan_only"
+    assert _modes(home.sent()) == []
+    row = home.row()
+    assert (row["left_alone"], row["kept_fan_only"], row["leave_alone_status"]) == (None, True, "parked")
+    assert hass.states.get(home.eid("_primary_enable")).state == "on"
+    # The room needs heat: MXZ runs the head, and the run's end leaves it on again.
+    await home.left_on("heat")
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone", None)
+    assert home.row()["kept_fan_only"] is False
+
+
+async def test_an_off_pressed_while_a_fan_only_is_kept_disables_the_room(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    # The plan wants the kept fan_only, not the park (planner.planned_act), so an off at the
+    # head is a person's off and disables the room, as it does for a head left on.
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.heads[0].person(mode="fan_only")
+    await hass.async_block_till_done()
+    await home.later(max(ADOPT_DELAY, OFF_WHILE_ENABLED_DELAY, REFRESH_COOLDOWN) + 1)
+    await home.recompute()
+    assert home.row()["kept_fan_only"] is True
+    assert hass.states.get(home.eid("_primary_enable")).state == "on"
+    home.forget()
+    home.heads[0].person(mode="off")
+    await hass.async_block_till_done()
+    await home.later(ADOPT_DELAY + 1)
+    await home.recompute()
+    assert hass.states.get(home.eid("_primary_enable")).state == "off"
+    assert home.shows()[0] == "off"
+    assert _modes(home.sent()) == []
 
 
 # -- item 28: each interaction parks it, and it stays parked until its next run ---------------
@@ -558,6 +616,9 @@ async def test_after_a_flip_parks_it_off_a_target_change_is_a_parked_setpoint(
 ) -> None:
     home = await house(hass, freezer)
     await home.left_on("heat")
+    # Left on before the flip (without the option it would be parked off already).
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone", None)
     await home.room(1, HOT)
     assert home.shows()[0] == "off"
     home.forget()
@@ -764,7 +825,7 @@ async def test_a_head_that_keeps_leaving_its_mode_is_stopped(hass: HomeAssistant
         if changes < 3:
             assert home.shows()[0] == "heat"  # healed back on, still left on
             assert _status(home) == ("heat", "left_alone", None)
-    await home.recompute()
+    # No compute by hand: the report that stops the guard asks for one, and that parks it.
     assert _status(home) == (None, "stopped", "mode_changes")
     assert home.shows()[0] == "off"
     assert _issues(hass) == ["leave_alone_mode_changes"]

@@ -468,6 +468,27 @@ MUTANTS: dict[str, Mutant] = {
         '                pass\n',
         'tests/test_leave_alone.py::test_a_head_that_keeps_running_past_target_is_parked_then_stopped',
     ),
+    'C63': Mutant(
+        "the plan forgets a person's fan_only it kept, so the next compute parks the head", '_compute',
+        '            self._kept_fan_only,\n',
+        '            frozenset(),\n',
+        'tests/test_leave_alone.py::test_a_fan_only_press_while_left_on_is_kept_until_the_room_next_needs_conditioning',
+    ),
+    'C64': Mutant(
+        "a head report reads the plan as wanting the park, not a person's kept fan_only, so an off "
+        "pressed at the head does not disable the room", '_planned_act_for',
+        'kept_fan_only=found is not None and found[1].kept_fan_only,',
+        'kept_fan_only=False,',
+        'tests/test_leave_alone.py::test_an_off_pressed_while_a_fan_only_is_kept_disables_the_room',
+    ),
+    'C65': Mutant(
+        'a head report that stops the guard asks for no compute, so the head stays on until one runs',
+        '_on_head_change',
+        '            # The guard stopped the head for changing mode without MXZ: the plan parks it.\n'
+        '            self.ask(Refresh.REQUEST)\n',
+        '            pass\n',
+        'tests/test_leave_alone.py::test_a_head_that_keeps_leaving_its_mode_is_stopped',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',
