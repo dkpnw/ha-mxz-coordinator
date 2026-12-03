@@ -36,14 +36,19 @@ room's thermostat sometimes leaves the target where it was. From 70.0, a press t
 held at 21.0 °C, which the head shows as 70.0, so the target stays 70.0; a press to 69.0
 moves it to 69.0. From 66.0 one step up stays 66.0, and from 65.5 one step down stays 65.5.
 
-A stored target is snapped at a start only if MXZ can read the head's setpoint steps. If the
-head's integration loads after MXZ, or the head reports no step, the target stays as stored:
-a target of 65.5 held at 18.5 °C stays 65.5, and the head isn't moved. It is snapped the next
-time it is set.
+A stored target is snapped once MXZ can read the head's setpoint steps. If the head's
+integration loads after MXZ, the target stays as stored until the head loads, and is then
+snapped as a set would snap it, without moving the head: a stored 65 held at 18.5 °C becomes
+65.5, and a stored 65.5 stays 65.5. The room's target number shows the room's step from then
+on. A head that never reports a step keeps a stored target as it is.
 
-The highest and lowest targets on such a head are ones it holds. On a CN105 whose top setpoint
-is 26.0 °C, the highest target is 78.0 (25.5 °C). The head shows 26.0 °C as 79.0 °F, and a
-target of 79.0 converts to 26.1 °C, past that top.
+The highest and lowest targets on such a head are the setpoints it holds at each end of its
+range. On a CN105 whose setpoints run from 17.0 °C to 26.0 °C, the lowest target is 62.5,
+how the head shows 17.0 °C, and the highest is 79.0, how it shows 26.0 °C. 62.5 °F is 16.9 °C
+and 79.0 °F is 26.1 °C, both outside the head's range, so MXZ sends 63.0 and 78.5 instead,
+which the head holds at 17.0 °C and 26.0 °C. A press at the head to either end is kept. A
+setpoint the head shows past Configure's Lowest/Highest setpoint has no target: with a highest
+setpoint of 78.5, the highest target on that head is 78.0 (25.5 °C).
 
 On a whole-°F room, a target off the room's step (an automation writing 70.5) now goes onto
 the step, half up (71), when it is set, or restored on a head whose step MXZ can read. The same
