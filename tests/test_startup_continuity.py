@@ -1868,3 +1868,28 @@ async def test_restart_of_a_room_without_the_option_keeps_its_old_seed(hass: Hom
     await _startup(hass, home.entry)
     await home.recompute()
     assert _engage(hass, home.entry, 0) == "heat"
+
+
+async def test_restart_after_a_wall_turn_on_keeps_the_head_left_on(hass: HomeAssistant, freezer: Any) -> None:
+    """Discussion #166 Ask 1 PR 5: a person turned the parked head on at the wall in the shared
+    mode, so it was left on; Home Assistant restarts. The start finds it on in the mode, idling,
+    and leaves it on with nothing sent."""
+    from custom_components.mxz_coordinator.const import ADOPT_DELAY
+    from tests.left_on import COLD, house
+
+    home = await house(hass, freezer)
+    await home.room(1, COLD)  # the other room runs heat; room 0 stays parked off
+    assert home.shows(0)[0] == "off"
+    home.heads[0].person(mode="heat")
+    await hass.async_block_till_done()
+    await home.later(ADOPT_DELAY + 1)
+    await home.recompute()
+    assert home.row(0)["left_alone"] == "heat"
+    await _shutdown(hass, home.entry)
+    home.forget()
+    await _startup(hass, home.entry)
+    await home.recompute()
+    assert home.sent(0) == []
+    assert _engage(hass, home.entry, 0) == "satisfied"
+    assert home.row(0)["left_alone"] == "heat"
+    assert home.shows(0)[0] == "heat"

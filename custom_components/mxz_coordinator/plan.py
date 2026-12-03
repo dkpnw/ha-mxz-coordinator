@@ -73,6 +73,9 @@ class RoomPlan:
     # This compute took the room out of left alone. Not shown. owes_coil_dry reads it for the
     # guard stop's own park; any other park of a room whose option acts reads leave_alone_status.
     left_alone_ended: bool = False
+    # A person's turn-on at its head in the plan's mode leaves the room alone in it
+    # (planner.turned_on_alone): head-change adoption reads it. Not shown.
+    alone_if_turned_on: bool = False
     # Whether the option acts now: "left_alone", "parked" (not left on this compute: running, or
     # parked as without the option), "not_eligible" or "stopped" (by the per-head guard, until
     # the next start), and why for the last two (leave_alone.Ineligible, leave_alone.StopReason).

@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from custom_components.mxz_coordinator import planner
 from custom_components.mxz_coordinator.const import (
     DEMAND_NEUTRAL,
     ENGAGE_SATISFIED,
@@ -43,11 +44,16 @@ from custom_components.mxz_coordinator.planner import (
     HeadCommand,
     LastRun,
     ModeWriteBack,
+    OffHealRecheck,
+    Pressed,
     Queue,
     RoomInput,
     SetpointSettings,
+    SetTarget,
     Shared,
+    adopt_end,
     adopt_head_change,
+    adopted,
     apply_plan,
     decide,
     head_command,
@@ -1075,3 +1081,249 @@ def test_the_row_shows_a_kept_fan_only() -> None:
     a = room(head=MODE_FAN_ONLY)
     row = plan_of([a], left_alone_in(MODE_HEAT, a)).rooms[0].to_attributes()
     assert (row["leave_alone"], row["left_alone"], row["kept_fan_only"]) == (True, None, True)
+
+
+# -- PR 5: a parked head a person turns on at the head in the shared mode stays on -------------
+# Owner decision Q2 (Nov 30): in a room with the option, a head MXZ parked that a person turns on
+# at the wall (or the head) in the shared mode while the room is satisfied is left on, and the
+# room is left alone in that mode. Any other turn-on is read as before.
+
+def _parked_room(mode: str, *rooms: RoomInput, **changes: Any) -> Decision:
+    """A compute in ``mode`` over room a, satisfied, its head parked off, with no run and no
+    left-alone memory (the next run has not ended since MXZ parked it)."""
+    a = room(head=MODE_OFF, **changes)
+    sources = [a, *rooms]
+    return decide(sources, replace(SHARED, mode=mode), {r.slug: "" for r in sources}, {})
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_parked_satisfied_room_takes_a_turn_on_in_the_decided_mode(mode: str) -> None:
+    decision = _parked_room(mode)
+    assert decision.left_alone == {}
+    assert decision.alone_if_turned_on == {"a"}
+    # The plan still parks its head this compute: rule 5, MXZ never turns it on.
+    (part,), _ = apply([room(head=MODE_OFF)], decision, shared=replace(SHARED, mode=mode))
+    assert queued(part).mode == MODE_OFF
+
+
+def test_the_turn_on_is_for_the_mode_the_compute_decides() -> None:
+    """A flip in the same compute: the room takes a turn-on in the new mode, not the old one."""
+    decision = _parked_room(MODE_HEAT, plain("b", temp=72.5))
+    assert decision.state == MODE_COOL
+    assert decision.alone_if_turned_on == {"a"}
+
+
+def _not_on(change: str) -> tuple[list[RoomInput], Shared, dict[str, str]]:
+    """Room a with its head parked off and one reason a turn-on there is read as before."""
+    a = room(head=MODE_OFF)
+    shared = SHARED
+    left: dict[str, str] = {}
+    if change == "left_alone":
+        a, left = room(), {"a": MODE_HEAT}  # on already: nothing to turn on
+    elif change == "calling":
+        a = replace(a, temp=67.5)
+    elif change == "far_side":
+        a = replace(a, temp=71.5)  # past its cool drift: it engages the other way
+    elif change == "option":
+        a = replace(a, leave_alone=False)  # no option, a head that may not, or one stopped
+    elif change == "sensor":
+        a = replace(a, sensor_ok=False)
+    elif change == "paused":
+        a = replace(a, paused=True)
+    elif change == "dry":
+        # A cool lockout drops Dry's cool vote, so the house stays in heat.
+        a = replace(a, dry=True)
+        shared = replace(SHARED, limits=replace(LIMITS, cool_lockout=True))
+    elif change == "disabled":
+        a = replace(a, enabled=False)
+    elif change == "floor":
+        a = replace(a, enabled=False, holds=False, floor=MODE_HEAT, temp=50.0)
+    elif change == "eco":
+        shared = replace(SHARED, limits=replace(LIMITS, eco=True))
+    elif change == "lockout":
+        shared = replace(SHARED, limits=replace(LIMITS, heat_lockout=True))
+    elif change == "coordinator":
+        shared = replace(SHARED, drives=False)  # Coordinator off, or a fixed standby park
+    return [a], shared, left
+
+
+NOT_ON = [
+    "left_alone", "calling", "far_side", "option", "sensor", "paused", "dry", "disabled", "floor",
+    "eco", "lockout", "coordinator",
+]
+
+
+@pytest.mark.parametrize("change", NOT_ON)
+def test_no_other_room_takes_a_turn_on(change: str) -> None:
+    rooms, shared, left = _not_on(change)
+    decision = decide(rooms, shared, {"a": ""}, {}, left)
+    assert decision.state == MODE_HEAT
+    assert decision.alone_if_turned_on == frozenset()
+
+
+def test_a_kept_fan_only_takes_a_turn_on() -> None:
+    """A person's fan_only the plan keeps is no run either: a turn-on in the mode leaves it on."""
+    a = room(head=MODE_FAN_ONLY)
+    decision = left_alone_in(MODE_HEAT, a)
+    assert decision.kept_fan_only == {"a"}
+    assert decision.alone_if_turned_on == {"a"}
+
+
+def _turned_on(mode: str = MODE_HEAT, **changes: Any) -> HeadChange:
+    """A person turned room a's parked head on in ``mode`` at its 70 °F setpoint; the plan's
+    mode is heat and a turn-on there leaves the room alone (``alone_in``)."""
+    base = HeadChange(
+        moved={"mode"}, accept=True, retired=False, coordinator=True, inhibited=False, eco=False,
+        starting=False, hands_off=False, floor=False, paused=False, stale=False, mode=mode,
+        mode_own=False, enabled=True, planned=lambda: MODE_OFF, field="temperature",
+        setpoint=70.0, setpoint_own=False, setpoint_stale=False, driven=False, target=70.0,
+        current=70.0, step=0.5,
+    )
+    return replace(base, **{"alone_in": MODE_HEAT, **changes})
+
+
+def test_a_turn_on_in_the_shared_mode_leaves_the_room_alone() -> None:
+    adoption = adopt_head_change(_turned_on())
+    assert adoption == Adoption(left_alone=MODE_HEAT)
+    # Nothing else: no enable, no target, so Ask 3's target source is not touched.
+    assert adoption.as_dict() == {"left_alone": MODE_HEAT}
+    # It is adopted, so the adopt hold keeps the apply off the head until it ends.
+    assert adopted(adoption)
+
+
+def test_a_turn_on_with_a_new_setpoint_also_adopts_the_target() -> None:
+    change = _turned_on(moved={"mode", "setpoint"}, setpoint=72.5, target=72.5)
+    assert adopt_head_change(change) == Adoption(target=72.5, left_alone=MODE_HEAT)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"mode": MODE_COOL, "alone_in": MODE_HEAT}, Adoption()),  # the other mode: put back
+        ({"alone_in": None}, Adoption()),  # a room the plan would not leave alone: put back
+        ({"enabled": False}, Adoption(enable=True)),  # a disabled room's head: enabled, as before
+        ({"moved": {"setpoint"}, "setpoint": 72.5, "target": 72.5}, Adoption(target=72.5)),
+        ({"mode_own": True}, None),  # MXZ's own write of the mode is no press
+    ],
+)
+def test_any_other_change_is_read_as_before(changes: dict[str, Any], expected: Adoption | None) -> None:
+    assert adopt_head_change(_turned_on(**changes)) == expected
+    # The same change in a room the plan would not leave alone reads the same: as on main.
+    assert adopt_head_change(_turned_on(**{**changes, "alone_in": None})) == expected
+
+
+def test_a_turn_on_into_the_mode_mxz_last_wrote_with_none_of_its_writes_to_come_is_a_persons() -> None:
+    """MXZ's mode memory keeps the last mode it wrote until the head shows a later write of
+    MXZ's. A person's change MXZ neither adopts nor answers (a kept fan_only, an off while
+    Coordinator enable is off) leaves the memory on that mode (``mode_own``). With no write of
+    MXZ's still to reach the head (``mode_owed``), a turn-on back into it is a person's (review of
+    PR 5, finding 1)."""
+    assert adopt_head_change(_turned_on(mode_own=True, mode_owed=False)) == Adoption(left_alone=MODE_HEAT)
+    with_target = _turned_on(
+        moved={"mode", "setpoint"}, setpoint=72.5, target=72.5, mode_own=True, mode_owed=False,
+    )
+    assert adopt_head_change(with_target) == Adoption(target=72.5, left_alone=MODE_HEAT)
+    # While a write of MXZ's is still on its way, the report may be that write: no press.
+    assert adopt_head_change(_turned_on(mode_own=True, mode_owed=True)) is None
+    # Only a turn-on that leaves the room alone reads it so; every other change reads as on main.
+    for changes in ({"alone_in": None}, {"alone_in": MODE_COOL}, {"enabled": False}):
+        assert adopt_head_change(_turned_on(mode_own=True, mode_owed=False, **changes)) is None
+
+
+def test_a_head_change_knows_whether_a_mode_write_of_mxz_is_still_on_its_way() -> None:
+    from custom_components.mxz_coordinator.grid import Grid
+    from custom_components.mxz_coordinator.head_writes import HEAD_WRITE_MODE
+    from custom_components.mxz_coordinator.logic import HeadWriteMemory
+    from custom_components.mxz_coordinator.planner import AdoptGates, head_change
+
+    grid = Grid(
+        system_unit="°F", target_step=0.5, clamp_min=59.0, clamp_max=88.0,
+        native=(16.0, 30.0, "°C"), native_step=0.5, native_unit="°C",
+    )
+    gates = AdoptGates(
+        accept=True, retired=False, coordinator=True, inhibited=False, eco=False,
+        starting=False, hands_off=False, floor=False, paused=False,
+    )
+
+    def change(memory: HeadWriteMemory | None) -> HeadChange:
+        return head_change(
+            {"mode"}, state=MODE_HEAT, attributes={"temperature": 70.0}, cloud=False, gates=gates,
+            enabled=True, heat_target=70.0, cool_target=74.0, driven=False, step=0.5,
+            memories={} if memory is None else {HEAD_WRITE_MODE: memory}, grid=grid,
+            mode_stale=lambda mode: False, setpoint_stale=lambda shown: False,
+            planned=lambda: MODE_OFF, alone_in=MODE_HEAT,
+        )
+
+    # MXZ wrote heat, the head showed it, and nothing of MXZ's is still to come.
+    shown = HeadWriteMemory(4)
+    shown.wrote(MODE_HEAT)
+    shown.caught_up(MODE_HEAT)
+    assert (change(shown).mode_own, change(shown).mode_owed) == (True, False)
+    # MXZ wrote heat and the head has not shown it yet.
+    waited = HeadWriteMemory(4)
+    waited.wrote(MODE_HEAT, MODE_OFF)
+    assert (change(waited).mode_own, change(waited).mode_owed) == (True, True)
+    # MXZ wrote off after heat: that off is still on its way, so any mode report may be behind it.
+    parking = HeadWriteMemory(4)
+    parking.wrote(MODE_HEAT)
+    parking.caught_up(MODE_HEAT)
+    parking.wrote(MODE_OFF, MODE_HEAT)
+    assert (change(parking).mode_own, change(parking).mode_owed) == (True, True)
+    # No memory: nothing of MXZ's.
+    assert (change(None).mode_own, change(None).mode_owed) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "gate",
+    [
+        {"accept": False}, {"retired": True}, {"coordinator": False}, {"inhibited": True},
+        {"eco": True}, {"starting": True}, {"hands_off": True}, {"floor": True},
+        {"paused": True}, {"stale": True},
+    ],
+)
+def test_each_gate_still_adopts_nothing(gate: dict[str, Any]) -> None:
+    assert adopt_head_change(_turned_on(**gate)) is None
+
+
+def test_the_hold_end_leaves_the_room_alone_before_it_writes_the_target() -> None:
+    """The left-alone memory is set first, so any compute the target write starts already
+    keeps the head on; the target is written only when it changed (Ask 3)."""
+    end = adopt_end(
+        {"mode", "setpoint"}, Adoption(target=72.5, left_alone=MODE_HEAT),
+        mode=MODE_HEAT, field="temperature", dual=False,
+    )
+    assert end.steps == (
+        Pressed(("hvac_mode", "temperature")), planner.LeftAlone(MODE_HEAT),
+        SetTarget("target", 72.5), OffHealRecheck(),
+    )
+    alone = adopt_end({"mode"}, Adoption(left_alone=MODE_COOL), mode=MODE_COOL, field="temperature", dual=False)
+    assert alone.steps == (Pressed(("hvac_mode",)), planner.LeftAlone(MODE_COOL), OffHealRecheck())
+    # Any other adoption writes no left-alone step.
+    plain_end = adopt_end({"mode"}, Adoption(enable=True), mode=MODE_HEAT, field="temperature", dual=False)
+    assert not [step for step in plain_end.steps if isinstance(step, planner.LeftAlone)]
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_after_the_turn_on_the_room_is_left_alone_and_its_head_sent_its_run_setpoints(mode: str) -> None:
+    """End to end in the planner: parked, turned on in the mode, the hold's end puts the room in
+    the left-alone memory, and the next compute keeps the head in the mode at the setpoints a
+    run would get, with no park."""
+    shared = replace(SHARED, mode=mode)
+    parked = _parked_room(mode)
+    assert "a" in parked.alone_if_turned_on
+    adoption = adopt_head_change(_turned_on(mode, alone_in=parked.state))
+    assert adoption is not None and adoption.left_alone == mode
+    on = room(head=mode)
+    decision = decide([on], shared, parked.latch, {}, {**parked.left_alone, "a": adoption.left_alone})
+    assert decision.left_alone == {"a": mode}
+    assert decision.coasted is False
+    (part,), _ = apply([on], decision, shared=shared)
+    running = run_command(on, mode)
+    command = queued(part)
+    assert (command.mode, command.low, command.high) == (mode, running.low, running.high)
+    assert not [step for step in part.steps if isinstance(step, (LastRun, Arm))]
+    # The control: with no adoption, the same compute parks it again.
+    again = decide([on], shared, parked.latch, {}, parked.left_alone)
+    assert again.left_alone == {}
+    (part,), _ = apply([on], again, shared=shared)
+    assert queued(part).mode != mode

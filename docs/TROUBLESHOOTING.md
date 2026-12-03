@@ -354,7 +354,12 @@ MXZ parked the head. Look at the room's row on `sensor.*_plan`:
   seasonal lockout of the head's mode, Dry held at the head, the room was disabled, or
   **Coordinator enable** was turned off and on. The head stays parked until the room's next run
   ends at its target; MXZ doesn't turn it on just to idle it. A head that ran 2 °F (1 °C) past
-  the target for 5 minutes is parked this way too.
+  the target for 5 minutes is parked this way too. To light it again before then, turn it on at
+  the wall in the mode the house is in while the room is at its target: MXZ leaves it on.
+- **You turned it on at the wall and it went off again.** MXZ leaves a head you turn on only if
+  it is in the mode the house is in, the room is at its target, nothing above is parking it, and
+  **Accept changes made at the head** is on. Check the plan's `state` against the mode you
+  picked.
 - **`leave_alone_status: stopped`.** The head ran past the target three times in 24 hours
   (`leave_alone_reason: overrun`) or changed mode without MXZ three times in an hour
   (`mode_changes`). A repair issue says which. MXZ parks it until Home Assistant restarts or

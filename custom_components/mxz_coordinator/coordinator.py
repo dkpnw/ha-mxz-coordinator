@@ -239,6 +239,7 @@ from .planner import (
     Landed,
     LastRun,
     Latch,
+    LeftAlone,
     MemoryStep,
     ModeWriteBack,
     OffHealRecheck,
@@ -1708,6 +1709,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 opening=self.openings.attributes(zone),
                 **self._leave_alone_row(zone, decision.left_alone, decision.kept_fan_only),
                 left_alone_ended=zone.slug in decision.left_alone_ended,
+                alone_if_turned_on=zone.slug in decision.alone_if_turned_on,
             )
             for i, zone in enumerate(self.zones)
         ]
@@ -2623,11 +2625,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         awake.
         """
         active = self.deliveries.current(entity_id)
-        plan = self._applying_plan if self._applying_plan is not None else self.data
-        found = None if plan is None else next(
-            ((zone, room) for zone, room in zip(self.zones, plan.rooms) if zone.climate_id == entity_id),
-            None,
-        )
+        plan, found = self._plan_room(entity_id)
         return planned_act(
             active=active.act if active else None,
             paused=any(
@@ -2641,6 +2639,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             left=None if found is None else found[1].left_alone,
             kept_fan_only=found is not None and found[1].kept_fan_only,
         )
+
+    def _plan_room(self, entity_id: str) -> tuple[Plan | None, tuple[Zone, RoomPlan] | None]:
+        """The plan being applied, else the current one, and this head's room and its row in it
+        (None for a head no room of it has)."""
+        plan = self._applying_plan if self._applying_plan is not None else self.data
+        found = None if plan is None else next(
+            ((zone, room) for zone, room in zip(self.zones, plan.rooms) if zone.climate_id == entity_id),
+            None,
+        )
+        return plan, found
 
     def _zone_of(self, climate_id: str) -> Zone | None:
         return next((zone for zone in self.zones if zone.climate_id == climate_id), None)
@@ -3196,6 +3204,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         heat_target, cool_target = self.zone_side_targets(zone)
         cloud = self.heads.cloud(climate_id) is not None
         grid = self.heads.grid.read(climate_id)
+        plan, found = self._plan_room(climate_id)
         return adopt_head_change(head_change(
             moved,
             state=None if state is None else state.state,
@@ -3223,6 +3232,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # A cloud head's poll from before MXZ's last batch, as for its mode.
             setpoint_stale=lambda shown: self.heads.stale_report(climate_id, setpoint=shown),
             planned=partial(self._planned_act_for, climate_id),
+            # A turn-on in the plan's mode leaves a room the plan may leave alone in it.
+            alone_in=plan.state if plan is not None and found is not None and found[1].alone_if_turned_on else None,
         ))
 
     def _perform_head_report(self, climate_id: str, report: HeadReport) -> None:
@@ -3306,6 +3317,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         match step:
             case Pressed(fields):
                 self._head_change_seen(climate_id, state, fields)
+            case LeftAlone(left_mode):
+                # In memory, as a run's end leaves it (planner.decide): the compute this hold's
+                # end asks for keeps the head on, or parks it if the room no longer may be left.
+                self._left_alone = {**self._left_alone, zone.slug: left_mode}
             case SetTarget(number, value):
                 if eid := self._sibling_entity("number", f"{zone.slug}_{number}"):
                     # Through the number, so its rules and restore apply; the mark

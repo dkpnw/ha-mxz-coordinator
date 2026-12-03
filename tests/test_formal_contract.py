@@ -417,6 +417,44 @@ def test_a_statechart_anchor_follows_its_function_to_another_module(tmp_path) ->
     assert missing_anchors(key, root / code_mutants.PACKAGE) == []
 
 
+OUTSIDE = "Not in the spec"
+
+
+def outside_the_spec(chart: str) -> set[str]:
+    """The ids of the statechart's key rows that say the spec does not take them."""
+    rows = (line.strip().strip("|").split("|") for line in chart.splitlines() if line.startswith("| "))
+    return {cells[0].strip() for cells in rows if len(cells) == 3 and OUTSIDE in cells[1]}
+
+
+def listed_outside_the_spec(readme: str) -> set[str]:
+    """The statechart ids the README's "Not in the spec." list names."""
+    section = readme.split(f"**{OUTSIDE}.**", 1)[1].split("\n**", 1)[0]
+    return set(re.findall(r"statechart ([A-Z]+\d+)", section))
+
+
+def test_a_chart_transition_the_spec_does_not_take_is_marked_and_listed() -> None:
+    """The chart is the machine the spec checks, so a transition the spec does not
+    take says so in its key and in the README's list. A person's turn-on of a parked
+    head (R9) is one: the spec's PersonMode takes it and the next Decide parks it."""
+    chart = outside_the_spec((FORMAL / "STATECHART.md").read_text())
+    readme = (FORMAL / "README.md").read_text()
+    assert "R9" in chart
+    assert chart == listed_outside_the_spec(readme)
+    section = readme.split(f"**{OUTSIDE}.**", 1)[1].split("\n**", 1)[0]
+    assert "`PersonMode`" in section
+
+
+def test_a_chart_transition_marked_or_listed_on_one_side_only_is_refused() -> None:
+    key = (
+        "| Id | What happens | Code |\n| --- | --- | --- |\n"
+        f"| X1 | Taken. | `a` |\n| X2 | Text. {OUTSIDE}: why. | `b` |\n"
+    )
+    readme = f"**{OUTSIDE}.**\n\n- One thing (statechart X3).\n\n**Next.** statechart X2\n"
+    assert outside_the_spec(key) == {"X2"}
+    assert listed_outside_the_spec(readme) == {"X3"}
+    assert outside_the_spec(key) != listed_outside_the_spec(readme)
+
+
 @pytest.mark.parametrize("lock", LOCKS, ids=lambda path: path.stem)
 def test_every_lock_pins_what_the_properties_need(lock) -> None:
     rows = dict(line.split("==") for line in lock.read_text().splitlines())
