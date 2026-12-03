@@ -408,7 +408,9 @@ where MXZ writes nothing:
 
 A room with [Leave the head on at target (beta)](#leave-the-head-on-at-target-beta) keeps its
 head on at the target while the room is satisfied, so a setpoint set at the head is adopted
-then too, as during a run.
+then too, as during a run. In such a room, a parked head turned on at the head in the mode the
+house is in, while the room is at its target, is left on
+([details](#leave-the-head-on-at-target-beta)); any other mode is put back as above.
 
 **Safety still wins.** An adopted target is held to the room's bounds: the Lowest and Highest
 setpoint, and what the head accepts. A Lowest or Highest setpoint off the room's step limits the
@@ -1540,6 +1542,19 @@ without the option, when:
 
 After any park the head stays parked until the room's next run ends. MXZ never turns a parked
 head on just to leave it idling.
+
+**Turning a parked head on yourself.** If you turn a parked head on at the wall controller or
+its remote, in the mode the house is in (heat or cool), while the room is at its target, MXZ
+leaves it on, as if a run had just ended there. After about 5 seconds it takes the head as it
+is and sends it no mode or setpoint. Its fan goes back to `auto`, as after a run, unless you pick
+a speed as you turn it on: that speed is held. A setpoint you set as you turn it on becomes the
+room's target. This needs **Accept changes made at the head** on. In any other case the head is
+parked again, as without the option: turned on in the other mode, `fan_only`, `dry` or `auto`;
+while the room waits for the other mode; during eco/away, a standby hold or a
+door/window pause; with a stale or invalid room sensor or **Coordinator enable** off; in a
+seasonal lockout of that mode; in a disabled room, which the turn-on enables as it does without
+the option; or on a head that isn't eligible or that the per-head checks stopped. Turning the head on doesn't count as a mode change for the per-head checks, but
+an overrun after it does.
 
 **Coil drying.** MXZ runs no coil-drying step while a head idles in cool: the head is on with
 its vanes open. Whenever MXZ parks a head that shows cool in a room where the option acts, it
