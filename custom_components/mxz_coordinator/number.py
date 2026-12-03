@@ -134,9 +134,11 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         A rename's re-add keeps the target it holds (see ``_readded``).
 
         Whatever it starts from, a target lands on a setpoint the room's head holds
-        (``Grid.room_target``), as a target set here does. A restored one does once the
-        head's grid can be read; before the head's integration loads it stays as it was
-        (``Grid.restored_target``), and it is snapped when the grid can be read (``_sync``).
+        (``Grid.room_target``), as a target set here does. A restored one, from the store or
+        this number's record, does once the head's grid can be read; before the head's
+        integration loads it stays as it was (``Grid.restored_target``), and it is snapped
+        when the grid can be read: here if the head loaded after the store resumed it, else
+        on the first update after it loads (``_sync``).
         """
         await super().async_added_to_hass()
         self.async_on_remove(self.coordinator.async_add_listener(self._sync))
@@ -156,7 +158,9 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
             self._attr_native_value = grid.room_target(cid, handoff["target"])
             from_save = False
         elif self.coordinator.store_resumes("target", self._zone.slug, recorded_at):
-            self._attr_native_value = self._zone.target
+            # The store's target, as a restored one lands: the head may have loaded since the
+            # store resumed it, kept as stored then because its grid couldn't be read.
+            self._attr_native_value = grid.restored_target(cid, cast("float", self._zone.target))
         elif last is not None and saved is not None:
             # Clamp the restored value into the current bounds: a pre-narrowing
             # install can hand back a target the head would reject (a restored
