@@ -204,6 +204,22 @@ async def test_a_dual_rooms_target_moves_its_range_by_half_degrees(
     assert _shown_pair(house) == (65.5, 67.5)
 
 
+async def test_a_dual_room_adopts_a_head_report_off_its_own_steps_as_a_heat_to_it_holds(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A dual-setpoint room at Heat to 66, Cool to 74, in heat, its head parked off. The head
+    reports 18.3 °C (64.9 °F), off its own steps, turned to heat at the wall. Heat to takes
+    65.5, the setpoint the head holds for it (18.5 °C), and nothing is sent back. The room sits
+    at 70, past its new Heat to, so its head is parked off again."""
+    house = await _dual_house(hass, freezer, 66.0, 74.0)
+    before = await _press(house, 18.3)
+    assert house.head._attr_native_target_temperature == 18.3
+    assert _pair(house) == (65.5, 74.0)
+    assert _shown_pair(house) == (65.5, 74.0)
+    assert house.row()["target_source"] == "head"
+    assert _setpoint_writes(house, before) == []
+
+
 # -- switching a room to and from a dual setpoint ------------------------------------------------
 
 
