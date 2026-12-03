@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 from homeassistant.util.unit_conversion import TemperatureConverter
 
+from custom_components.mxz_coordinator import grid as grid_module
+from custom_components.mxz_coordinator.const import unit_profile
 from custom_components.mxz_coordinator.grid import Call, Grid, convert, local_calls
 
 C, F = "°C", "°F"
@@ -231,3 +233,170 @@ def test_a_head_with_no_state_is_sent_the_mode_and_its_setpoint() -> None:
 def test_a_park_is_the_mode_alone_and_nothing_once_shown(act) -> None:
     assert _calls(act, mode="cool", combined=False) == (Call("set_hvac_mode", {"hvac_mode": act}),)
     assert _calls(act, mode=act) == ()
+
+
+# -- a room's target step and the setpoints its head can hold (Discussion #166) ----------------
+#
+# The step function and the snap are reached through the module, so every test above still runs
+# where they don't exist yet. The three heads are the ones the step is decided for: a °C head on
+# a 0.5 °C grid (a CN105 through ESPHome), a °F head on a 0.5 °F grid, and a °F head on a whole
+# °F grid. The sweep below is a tester's published hardware result, not a value worked out here.
+
+PROFILE_F = unit_profile(False)["target_step"]
+PROFILE_C = unit_profile(True)["target_step"]
+
+
+def _room_step(system_unit: str, native_step: float, native_unit: str | None) -> float:
+    profile = PROFILE_C if system_unit == C else PROFILE_F
+    return grid_module.room_step(system_unit, profile, native_step, native_unit)
+
+
+def _room_grid(native_step: float, native_unit: str | None, system_unit: str = F, **change: Any) -> Grid:
+    """A room's grid as ``heads.HeadGrid.read`` builds it: its step from its head's grid."""
+    return _grid(
+        system_unit=system_unit,
+        target_step=_room_step(system_unit, native_step, native_unit),
+        native_step=native_step,
+        native_unit=native_unit,
+        **change,
+    )
+
+
+@pytest.mark.parametrize(
+    ("system_unit", "native_step", "native_unit", "step"),
+    [
+        # The three heads.
+        (F, 0.5, C, 0.5),  # a CN105: 0.5 °C is 0.9 °F, finer than a whole °F
+        (F, 0.5, F, 0.5),
+        (F, 1.0, F, 1.0),
+        # Coarser, or no grid to read: whole °F (CLOUD_STEP_F's path in heads.py).
+        (F, 1.0, C, 1.0),  # 1 °C is 1.8 °F
+        (F, 0.0, None, 1.0),
+        (F, 0.5, None, 1.0),
+        (F, 0.0, C, 1.0),
+        (F, 0.5, "K", 1.0),
+        # Never finer than half a °F.
+        (F, 0.1, F, 0.5),
+        (F, 0.1, C, 0.5),
+        # A °C system keeps its profile step, whatever the head holds.
+        (C, 0.5, C, 0.5),
+        (C, 1.0, C, 0.5),
+        (C, 0.5, F, 0.5),
+        (C, 1.0, F, 0.5),
+        (C, 0.0, None, 0.5),
+    ],
+)
+def test_a_rooms_target_step_follows_what_its_head_holds(system_unit, native_step, native_unit, step) -> None:
+    assert _room_step(system_unit, native_step, native_unit) == step
+
+
+def _shown(native: float, native_unit: str, precision: float) -> float:
+    """What Home Assistant shows in °F for a native setpoint, at the head's display precision."""
+    return round(round(convert(native, native_unit, F) / precision) * precision, 1)
+
+
+def _native_steps(low: float, high: float, step: float) -> list[float]:
+    return [low + i * step for i in range(round((high - low) / step) + 1)]
+
+
+# The three heads' native setpoints across their bands, each shown as Home Assistant shows it.
+HEAD_STATES = [
+    *((0.5, C, _shown(n, C, 0.5)) for n in _native_steps(16.0, 31.0, 0.5)),  # shown to 0.5 °F
+    *((0.5, C, _shown(n, C, 0.1)) for n in _native_steps(16.0, 31.0, 0.5)),  # shown to 0.1 °F
+    *((0.5, F, n) for n in _native_steps(61.0, 88.0, 0.5)),
+    *((1.0, F, n) for n in _native_steps(61.0, 88.0, 1.0)),
+]
+
+
+@pytest.mark.parametrize(("native_step", "native_unit", "shown"), HEAD_STATES)
+def test_every_setpoint_a_head_holds_has_a_room_target_that_leaves_it_there(native_step, native_unit, shown) -> None:
+    grid = _room_grid(native_step, native_unit)
+    target = grid.target_for_setpoint(shown)
+    assert grid.already_at(shown, target), (shown, target)
+
+
+def test_a_cn105_pressed_to_22_5_c_is_adopted_as_72_5_not_73() -> None:
+    # 22.5 °C shows 72.5 °F. On whole °F no target holds it: 72 latches 22.0 °C, 73 latches
+    # 23.0 °C, and MXZ would write 73 back over the press.
+    grid = _room_grid(0.5, C)
+    assert grid.target_for_setpoint(72.5) == 72.5
+    assert grid.already_at(72.5, 72.5)
+
+
+# A tester's sweep on a CN105 through ESPHome in a °F home (Discussion #166, Dec 1 2026): the
+# room target MXZ sent, and the setpoint the head then showed.
+SWEEP = [(66.0, 66.0), (65.0, 65.5), (64.0, 64.5), (63.0, 62.5), (62.0, 61.5), (61.0, 61.0)]
+
+
+@pytest.mark.parametrize(("requested", "shown"), SWEEP)
+def test_a_cn105_target_snaps_to_the_setpoint_the_head_shows(requested, shown) -> None:
+    grid = _room_grid(0.5, C, native=(10.0, 31.0, C))
+    assert grid.holdable(requested) == shown
+    assert grid.room_target(requested) == shown
+    # The head holds the snapped target where it holds the request.
+    assert grid.already_at(shown, requested)
+
+
+ROOM_TARGETS = _native_steps(61.0, 86.0, 0.5)
+
+
+@pytest.mark.parametrize(("native_step", "native_unit"), [(0.5, C), (0.5, F), (1.0, F)])
+def test_a_snapped_target_is_one_the_head_holds_and_snaps_to_itself(native_step, native_unit) -> None:
+    grid = _room_grid(native_step, native_unit)
+    for value in ROOM_TARGETS:
+        held = grid.holdable(value)
+        assert grid.holdable(held) == held, value
+        # Sent, the request leaves the head where the snapped target says.
+        assert grid.already_at(held, value), value
+        # Never more than half a degree from what was asked.
+        assert abs(held - value) <= 0.5, value
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"native_step": 1.0, "native_unit": F},
+        {"native_step": 1.0, "native_unit": C},
+        {"native_step": 0.0, "native_unit": None},
+    ],
+    ids=["f_whole", "c_whole", "no_grid"],
+)
+def test_a_whole_degree_target_on_a_whole_degree_room_is_left_as_it_is(change) -> None:
+    grid = _room_grid(change["native_step"], change["native_unit"])
+    assert grid.target_step == 1.0
+    for value in _native_steps(59.0, 88.0, 1.0):
+        assert grid.holdable(value) == value
+        assert grid.room_target(value) == value
+    # 1 °C heads hold 69.8 °F for 69 °F; the room still keeps whole °F as it did.
+    assert grid.holdable(69.0) == 69.0
+
+
+@pytest.mark.parametrize(("native_step", "native_unit"), [(0.5, C), (1.0, C), (0.5, F), (1.0, F), (0.0, None)])
+def test_a_celsius_room_keeps_its_half_degree_targets(native_step, native_unit) -> None:
+    grid = _room_grid(native_step, native_unit, system_unit=C, clamp_min=15.0, clamp_max=31.0)
+    assert grid.target_step == 0.5
+    for value in _native_steps(15.0, 31.0, 0.5):
+        assert grid.holdable(value) == value
+
+
+def test_a_half_degree_left_by_a_finer_grid_snaps_half_up_on_a_whole_degree_one() -> None:
+    # A head whose grid went from 0.5 to 1.0 °F between starts: 72.5 restores as 73.
+    assert _room_grid(1.0, F).room_target(72.5) == 73.0
+    assert _room_grid(0.0, None).room_target(72.5) == 73.0
+
+
+def test_a_cn105_rooms_bounds_are_setpoints_its_head_holds() -> None:
+    # 16 °C to 26 °C: 60.8 °F to 78.8 °F, shown 61.0 and 79.0. A send is held inside the native
+    # band (78.5 °F, 25.83 °C, latches 26.0 °C), so the room's top target is the 79.0 it shows.
+    grid = _room_grid(0.5, C, native=(16.0, 26.0, C))
+    assert grid.safe_band() == (61.0, 78.5)
+    assert grid.target_bounds() == (61.0, 79.0)
+    assert grid.room_target(90.0) == 79.0
+    assert grid.room_target(50.0) == 61.0
+    lo, hi = grid.target_bounds()
+    assert grid.holdable(lo) == lo and grid.holdable(hi) == hi
+
+
+def test_a_whole_degree_rooms_bounds_are_unchanged() -> None:
+    assert _room_grid(1.0, F, native=(62.0, 84.0, F)).target_bounds() == (62.0, 84.0)
+    assert _room_grid(0.0, None).target_bounds() == (59.0, 88.0)
