@@ -496,6 +496,39 @@ MUTANTS: dict[str, Mutant] = {
         'room.leave_alone\n',
         'tests/test_leave_alone.py::test_a_head_that_may_not_be_left_on_parks_after_cool_as_before[local_not_esphome-300]',
     ),
+    # A parked head a person turns on at the wall in the shared mode stays on (Ask 1 PR 5).
+    'C67': Mutant(
+        "a person's turn-on in the shared mode is nothing to adopt, so the head is parked again",
+        'adopt_head_change',
+        'alone = mode_press and change.enabled and change.mode == change.alone_in',
+        'alone = False',
+        'tests/test_leave_alone.py::test_a_parked_head_turned_on_at_the_wall_in_the_shared_mode_stays_on[heat]',
+    ),
+    'C68': Mutant(
+        "a head report reads no room as one a turn-on leaves alone", '_adoption',
+        'alone_in=plan.state if plan is not None and found is not None and found[1].alone_if_turned_on else None,',
+        'alone_in=None,',
+        'tests/test_leave_alone.py::test_a_parked_head_turned_on_at_the_wall_in_the_shared_mode_stays_on[cool]',
+    ),
+    'C69': Mutant(
+        "the adopt hold's end does not put the room in the left-alone memory", '_perform_adopt_step',
+        'self._left_alone = {**self._left_alone, zone.slug: mode}',
+        'pass',
+        'tests/test_leave_alone.py::test_a_reload_after_a_wall_turn_on_keeps_it_left_on',
+    ),
+    'C70': Mutant(
+        "a turn-on in a mode its lockout holds off is held as one to leave alone", 'turned_on_alone',
+        'if locked_out(state, limits):',
+        'if False:',
+        'tests/test_leave_alone_plan.py::test_no_other_room_takes_a_turn_on[lockout]',
+    ),
+    'C71': Mutant(
+        "a room already left alone is read as one a turn-on leaves alone, so a heat/cool press there "
+        "holds the head for the adopt delay", 'turned_on_alone',
+        'return frozenset(slug for slug in leavable if slug not in kept)',
+        'return frozenset(leavable)',
+        'tests/test_leave_alone_plan.py::test_no_other_room_takes_a_turn_on[left_alone]',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',
@@ -687,7 +720,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H32': Mutant(
         "a head is left alone in a mode its lockout holds off", 'left_alone',
-        'return None if (limits.heat_lockout if mode == MODE_HEAT else limits.cool_lockout) else mode',
+        'return None if locked_out(mode, shared.limits) else mode',
         'return mode',
         'tests/test_leave_alone_plan.py::test_a_lockout_takes_a_left_alone_room_out',
     ),

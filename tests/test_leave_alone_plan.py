@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from custom_components.mxz_coordinator import planner
 from custom_components.mxz_coordinator.const import (
     DEMAND_NEUTRAL,
     ENGAGE_SATISFIED,
@@ -30,7 +31,6 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
     MODE_OFF,
 )
-from custom_components.mxz_coordinator import planner
 from custom_components.mxz_coordinator.plan import Plan, RoomPlan
 from custom_components.mxz_coordinator.planner import (
     Adoption,

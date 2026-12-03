@@ -181,6 +181,9 @@ class Decision:
     left_alone_ended: frozenset[str]
     # The rooms whose head the plan keeps in a person's fan_only (:func:`keeps_fan_only`).
     kept_fan_only: frozenset[str]
+    # The rooms a person's turn-on at the head in the decided mode leaves alone in it
+    # (:func:`turned_on_alone`, :func:`adopt_head_change`).
+    alone_if_turned_on: frozenset[str]
 
 
 def arbitration_mode(mode: str) -> str:
@@ -419,10 +422,34 @@ def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, 
         mode = current
     else:
         return None
-    # A lockout ends a run short of the target, as eco does: the head's own thermostat would go
-    # on heating or cooling a room the lockout holds off.
-    limits = shared.limits
-    return None if (limits.heat_lockout if mode == MODE_HEAT else limits.cool_lockout) else mode
+    return None if locked_out(mode, shared.limits) else mode
+
+
+def locked_out(mode: str, limits: CallLimits) -> bool:
+    """Whether ``mode``'s lockout holds it off, so no head is left on in it.
+
+    A lockout ends a run short of the target, as eco does: a head left on would go on heating or
+    cooling, by its own thermostat, a room the lockout holds off.
+    """
+    return limits.heat_lockout if mode == MODE_HEAT else limits.cool_lockout
+
+
+def turned_on_alone(
+    leavable: Collection[str], kept: Mapping[str, str], state: str, limits: CallLimits,
+) -> frozenset[str]:
+    """The rooms a person's turn-on at the head in the decided mode ``state`` leaves alone in it
+    (owner decision Q2, Nov 30): each room the plan may leave this compute (``leavable``,
+    :func:`may_leave`) that it does not leave alone already (``kept``), unless ``state``'s lockout
+    holds it off. Such a room is satisfied with no run, so its head is parked, or kept in a
+    person's fan_only.
+
+    The plan still parks those heads: MXZ never turns a parked head on to idle it. A person who
+    turns one on in ``state`` is read by :func:`adopt_head_change`, whose adoption puts the room in
+    the left-alone memory, and the next compute keeps it (:func:`left_alone`).
+    """
+    if locked_out(state, limits):
+        return frozenset()
+    return frozenset(slug for slug in leavable if slug not in kept)
 
 
 def keeps_fan_only(room: RoomInput, *, was: str | None, kept: bool) -> bool:
@@ -463,6 +490,7 @@ def decide(
     # decides it.
     alone: dict[str, str] = {}
     found: dict[str, str] = {}
+    leavable: list[str] = []
     current = arbitration_mode(shared.mode)
     for i, room in enumerate(rooms):
         heat_band, cool_band = demand_bands(shared.demand_threshold, room.heat_drift, room.cool_drift)
@@ -515,6 +543,7 @@ def decide(
         if prior_engage and engage == ENGAGE_SATISFIED:
             coasted = True
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
+            leavable.append(room.slug)
             was_in = left.get(room.slug)
             alone_in = left_alone(room, shared, was=was_in, ended=prior_engage, seeded=seeded)
             if alone_in is not None:
@@ -606,6 +635,7 @@ def decide(
         left_alone_reversed=state != current and current in was.values(),
         left_alone_ended=ended,
         kept_fan_only=frozenset(fan_only),
+        alone_if_turned_on=turned_on_alone(leavable, kept, state, shared.limits),
     )
 
 
@@ -1422,7 +1452,8 @@ class HeadChange:
     is a cloud head run past the target by its drive offset. ``target`` is the
     room target on the room's step that leaves the head at ``setpoint``, held
     to the room's bounds, ``current`` the room's target on that side now, and
-    ``step`` the target step.
+    ``step`` the target step. ``alone_in`` is the plan's mode for a room a turn-on at its
+    head in that mode leaves alone (``RoomPlan.alone_if_turned_on``), else None.
     """
 
     moved: Collection[str]
@@ -1448,24 +1479,30 @@ class HeadChange:
     target: float | None
     current: float | None
     step: float
+    alone_in: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Adoption:
-    """What a person's change at a head asks of its room: its new enable and target.
+    """What a person's change at a head asks of its room: its new enable and target, and the
+    mode it is left alone in (``left_alone``: a turn-on in the shared mode, :func:`adopt_head_change`).
 
-    Neither is a person's change with nothing to adopt, like a heat/cool choice:
+    None of them is a person's change with nothing to adopt, like a heat/cool choice:
     the head still goes back on the plan.
     """
 
     enable: bool | None = None
     target: float | None = None
+    left_alone: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        """The change as the coordinator keeps and logs it: ``enable`` first, then ``target``."""
+        """The change as the coordinator keeps and logs it: ``enable``, ``target``, then
+        ``left_alone``."""
         change: dict[str, Any] = {} if self.enable is None else {"enable": self.enable}
         if self.target is not None:
             change["target"] = self.target
+        if self.left_alone is not None:
+            change["left_alone"] = self.left_alone
         return change
 
 
@@ -1479,7 +1516,10 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
     disabled room's head enables it. A setpoint pressed in heat or cool is the
     room's new target when it differs from the room's by half a step or more,
     except on a cloud head driven past the target. fan_only is the park, and
-    heat_cool, auto and dry are healed: none is adopted.
+    heat_cool, auto and dry are healed: none is adopted. Heat or cool pressed at an
+    enabled room's head is nothing to adopt either (MXZ picks the mode), except in a room
+    the plan would leave alone in that mode (``alone_in``, :func:`turned_on_alone`): the
+    head stays on and the room is left alone in the mode.
     """
     if (
         not change.accept or change.retired or not change.coordinator or change.inhibited
@@ -1511,7 +1551,11 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
         and abs(change.target - change.current) >= change.step / 2
     ):
         target = change.target
-    return Adoption(enable=None if change.enabled else True, target=target)
+    alone = mode_press and change.enabled and change.mode == change.alone_in
+    return Adoption(
+        enable=None if change.enabled else True, target=target,
+        left_alone=change.mode if alone else None,
+    )
 
 
 def adopted(adoption: Adoption | None) -> bool:
@@ -1579,21 +1623,26 @@ class AdoptEnd:
     (``head_writes.writes_pressed``): ``HEAD_WRITE_MODE`` when the mode moved, the setpoint field when
     the setpoint did. ``number``: the room's number the target goes to (``target``, or a dual
     room's ``target_high`` in cool and ``target_low`` otherwise), None for no target.
-    ``target`` and ``enable``: the room's new target and enable (None: unchanged). Then a
-    compute is asked for.
+    ``target`` and ``enable``: the room's new target and enable (None: unchanged).
+    ``left_alone``: the mode the room is left alone in (None: no change). Then a compute is
+    asked for.
     """
 
     seen: tuple[str, ...]
     number: str | None
     target: float | None
     enable: bool | None
+    left_alone: str | None = None
 
     @property
     def steps(self) -> tuple[AdoptStep, ...]:
-        """What the end writes, in order: the memory takes what the head shows, the room's
-        target, its enable, then the off heal is checked again against the room as it is now."""
+        """What the end writes, in order: the memory takes what the head shows, the room is
+        left alone (before a target write, so a compute that write starts keeps the head on), the
+        room's target, its enable, then the off heal is checked again against the room as it is
+        now."""
         return (
             Pressed(self.seen),
+            *((LeftAlone(self.left_alone),) if self.left_alone is not None else ()),
             *((SetTarget(self.number, self.target),)
               if self.number is not None and self.target is not None else ()),
             *((SetEnable(self.enable),) if self.enable is not None else ()),
@@ -1607,6 +1656,14 @@ class Pressed:
     person's change is what the head shows now, whatever MXZ wrote before it."""
 
     fields: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LeftAlone:
+    """The room is left alone in ``mode`` (the coordinator's left-alone memory, which
+    :func:`decide` reads as ``left``): a person turned its parked head on in the shared mode."""
+
+    mode: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1631,7 +1688,7 @@ class OffHealRecheck:
     (:func:`off_heal_recheck`): an off adopted as "disable the room" is the room's, not drift."""
 
 
-type AdoptStep = Pressed | SetTarget | SetEnable | OffHealRecheck
+type AdoptStep = Pressed | LeftAlone | SetTarget | SetEnable | OffHealRecheck
 
 
 def adopt_end(
@@ -1649,7 +1706,10 @@ def adopt_end(
         number = "target"
         if dual:
             number += "_high" if mode == MODE_COOL else "_low"
-    return AdoptEnd(seen=seen, number=number, target=adoption.target, enable=adoption.enable)
+    return AdoptEnd(
+        seen=seen, number=number, target=adoption.target, enable=adoption.enable,
+        left_alone=adoption.left_alone,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1869,6 +1929,7 @@ def head_change(
     mode_stale: Callable[[str], bool],
     setpoint_stale: Callable[[float], bool],
     planned: Callable[[], str | None],
+    alone_in: str | None = None,
 ) -> HeadChange:
     """The :class:`HeadChange` a head shows (``state`` and ``attributes``, None and empty for no
     state) for what moved since its adopt hold began.
@@ -1882,6 +1943,7 @@ def head_change(
     the room's Cool to in cool and its Heat to otherwise. ``driven`` is a cloud head run past
     the target by its drive offset. ``mode_stale`` and ``setpoint_stale`` say whether a cloud
     head's poll is from before MXZ's last batch; ``step`` is the room's target step.
+    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any.
     """
     mode = state if state is not None and state not in UNAVAILABLE_STATES else None
     field: str | None = None
@@ -1916,6 +1978,7 @@ def head_change(
         target=target,
         current=cool_target if mode == MODE_COOL else heat_target,
         step=step,
+        alone_in=alone_in,
     )
 
 
