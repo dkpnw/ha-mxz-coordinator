@@ -9,6 +9,7 @@ whichever release this suite runs.
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import Any
 
@@ -405,11 +406,13 @@ def test_a_half_degree_left_by_a_finer_grid_snaps_half_up_on_a_whole_degree_one(
 def test_a_cn105_rooms_bounds_are_setpoints_its_head_holds_inside_its_band() -> None:
     # 16 °C to 26 °C: 60.8 °F to 78.8 °F, so the band it accepts on half °F is 61.0 to 78.5.
     # 61.0 latches 16.0 °C and shows 61.0. 78.5 latches 26.0 °C and shows 79.0, past the band
-    # (79 °F is 26.1 °C, which the head refuses), so the top target is 78.0: 25.5 °C, 77.9 °F.
+    # (79 °F is 26.1 °C, which the head refuses), so the top target is 79.0, sent held into
+    # the band as 78.5, which latches 26.0 °C (review round 2; it was 78.0, 25.5 °C).
     grid = _room_grid(0.5, C, native=(16.0, 26.0, C))
     assert grid.safe_band() == (61.0, 78.5)
-    assert grid.target_bounds() == (61.0, 78.0)
-    assert grid.room_target(90.0) == 78.0
+    assert grid.target_bounds() == (61.0, 79.0)
+    assert grid.room_target(90.0) == 79.0
+    assert grid.clamp(79.0, 79.0) == (78.5, 78.5)
     assert grid.room_target(50.0) == 61.0
     # A clamp edge the head doesn't hold moves inward too: 74 shows 74.5 (23.5 °C), 73.5 is held.
     assert _room_grid(0.5, C, clamp_max=74.0).target_bounds() == (59.0, 73.5)
@@ -477,3 +480,80 @@ def test_a_celsius_room_whose_heads_grid_cannot_be_read_keeps_a_stored_target() 
     grid = _room_grid(0.0, None, system_unit=C, precision=0.0, clamp_min=15.0, clamp_max=31.0)
     assert grid.restored_target(21.3) == 21.3
     assert grid.room_target(21.3) == 21.5
+
+
+# -- every setpoint the head holds inside the clamp band has a target (review round 2) ----------
+# A CN105 shows its lowest setpoint, 17.0 °C (62.6 °F), as 62.5, and 62.5 °F is 16.94 °C, below
+# the head's minimum. The head still holds it: a target of 62.5 is sent held into the band it
+# accepts (63.0), which latches 17.0 °C. On whole °F the target was 63 and the head held 17.0 °C.
+
+_CN105_BANDS = [(16.5, 31.0), (17.0, 31.0), (16.0, 26.0), (16.0, 31.0), (10.0, 31.0), (19.0, 30.0), (17.0, 26.0)]
+
+
+def _latched(grid: Grid, target: float) -> float:
+    """The °C setpoint a CN105 latches for a room ``target``: sent held into its band, half up."""
+    sent, _ = grid.clamp(target, target)
+    return math.floor(convert(sent, F, C) / 0.5 + 0.5) * 0.5
+
+
+@pytest.mark.parametrize(("low", "high"), _CN105_BANDS)
+@pytest.mark.parametrize("precision", [HALVES, TENTHS])
+def test_every_setpoint_a_cn105_holds_inside_the_clamp_band_has_a_target_a_press_keeps(
+    low: float, high: float, precision: float,
+) -> None:
+    grid = _room_grid(0.5, C, precision=precision, native=(low, high, C))
+    bottom, top = grid.target_bounds()
+    for native in _native_steps(low, high, 0.5):
+        shown = _shown(native, C, precision)
+        if not 59.0 <= shown <= 88.0:
+            continue
+        target = grid.room_target(grid.target_for_setpoint(shown))
+        assert bottom <= target <= top, (native, shown, target)
+        assert _latched(grid, target) == native, (native, shown, target)
+        assert grid.already_at(shown, target)
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "bounds"),
+    [
+        # 16.5 °C is 61.7 °F, shown 61.5; 17.0 °C is 62.6, shown 62.5. On whole °F the bottom
+        # target was 62 or 63, which latched the same setpoint.
+        ((16.5, 31.0, (61.5, 88.0))),
+        ((17.0, 31.0, (62.5, 88.0))),
+        # 31.0 °C is 87.8 °F, shown 88.0; 26.0 °C is 78.8, shown 79.0. Each is sent held into
+        # the band (87.5, 78.5), which latches it.
+        ((16.0, 31.0, (61.0, 88.0))),
+        ((16.0, 26.0, (61.0, 79.0))),
+        ((10.0, 31.0, (59.0, 88.0))),
+    ],
+)
+def test_a_cn105_rooms_bounds_are_the_setpoints_it_holds_at_each_end(low, high, bounds) -> None:
+    grid = _room_grid(0.5, C, native=(low, high, C))
+    assert grid.target_bounds() == bounds
+    lo, hi = bounds
+    assert grid.room_target(40.0) == lo
+    assert grid.room_target(95.0) == hi
+    assert _latched(grid, lo) == low or lo == 59.0
+    assert _latched(grid, hi) == high or hi == 88.0
+
+
+def test_a_cn105_setpoint_shown_past_the_clamp_band_has_no_target() -> None:
+    # The clamp band is a person's: 26.0 °C shows 79.0, past a highest setpoint of 78.5, so the
+    # top target stays 78.0 (25.5 °C). 16.0 °C shows 61.0, below a lowest setpoint of 61.5, so
+    # the bottom target is 61.5 (16.5 °C).
+    grid = _room_grid(0.5, C, native=(16.0, 26.0, C), clamp_min=61.5, clamp_max=78.5)
+    assert grid.target_bounds() == (61.5, 78.0)
+    assert grid.room_target(79.0) == 78.0
+    assert grid.room_target(61.0) == 61.5
+
+
+@pytest.mark.parametrize(
+    ("native", "bounds"),
+    [((62.0, 84.0, F), (62.0, 84.0)), ((16.0, 26.0, C), (61.0, 78.0)), ((17.0, 31.0, C), (63.0, 87.0))],
+)
+@pytest.mark.parametrize(("native_step", "native_unit", "precision"), [(1.0, F, HALVES), (0.5, C, WHOLE), (0.0, None, HALVES)])
+def test_a_whole_degree_rooms_bounds_stay_inside_the_band_the_head_accepts(
+    native, bounds, native_step, native_unit, precision,
+) -> None:
+    grid = _room_grid(native_step, native_unit, precision=precision, native=native)
+    assert grid.target_bounds() == bounds

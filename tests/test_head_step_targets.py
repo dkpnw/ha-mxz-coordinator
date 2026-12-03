@@ -27,6 +27,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 from custom_components.mxz_coordinator.const import CONF_IDLE_ACTION, IDLE_ACTION_OFF
+from custom_components.mxz_coordinator.grid import Grid
 from tests.cloud_heads import (
     ESPHOME,
     SENSORS,
@@ -430,3 +431,133 @@ async def test_a_parked_head_whose_room_sensor_has_no_usable_reading_is_still_se
     await house.target(66.0)
     assert _setpoint_writes(house, before) == [{"temperature": 66.0}]
     assert house.shows() == ("off", 66.2)
+
+
+# -- review round 2: a head that loads after MXZ; a head's lowest and highest setpoints ---------
+
+
+async def _stored_by_an_earlier_version(
+    house: House, monkeypatch: pytest.MonkeyPatch, target: float, native: float,
+) -> None:
+    """The room's stored target is ``target``, as a release before the snap kept it (it left a
+    target where it was set), and the head holds ``native`` for it."""
+    with monkeypatch.context() as patch:
+        patch.setattr(Grid, "holdable", lambda self, value: value)
+        await house.target(target, temp=target)
+    assert house.row()["target"] == target
+    assert house.head._attr_native_target_temperature == native
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["restart", "crash"])
+@pytest.mark.parametrize(
+    ("stored", "held", "native"),
+    [(65.0, 65.5, 18.5), (63.0, 62.5, 17.0), (64.0, 64.5, 18.0), (62.0, 61.5, 16.5)],
+    ids=["65", "63", "64", "62"],
+)
+async def test_a_stored_target_off_the_heads_grid_snaps_once_a_late_head_loads(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+    stored: float, held: float, native: float, crash: bool,
+) -> None:
+    """Before the head loads its grid can't be read, so the stored target is kept. Once the
+    head loads, the target snaps to the setpoint the head shows for it, as a set does, and the
+    head isn't moved: the wall, the head and MXZ show one number."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await _stored_by_an_earlier_version(house, monkeypatch, stored, native)
+    before = len(house.sent())
+    await _start_before_the_head_loads(house, monkeypatch, crash=crash)
+    assert house.row()["target"] == held
+    assert float(_number(house).state) == held
+    assert house.shows() == ("off", held)
+    assert house.head._attr_native_target_temperature == native
+    assert _setpoint_writes(house, before) == []
+    # The snapped target is what the next start restores.
+    await house.reload()
+    assert house.row()["target"] == held
+    assert float(_number(house).state) == held
+
+
+async def test_a_stored_target_off_the_heads_grid_snaps_at_a_normal_start(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same stored 65 with the head loaded first: it snaps at the start (an oracle for the
+    late-head case above)."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await _stored_by_an_earlier_version(house, monkeypatch, 65.0, 18.5)
+    before = len(house.sent())
+    await house.reload()
+    assert house.row()["target"] == 65.5
+    assert float(_number(house).state) == 65.5
+    assert _setpoint_writes(house, before) == []
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["restart", "crash"])
+@pytest.mark.parametrize(
+    ("head", "target", "step", "bounds"),
+    [
+        # 16 °C to 31 °C: 61.0 (16.0 °C) to 88.0 (31.0 °C, sent held into the band as 87.5).
+        (lambda: HalvesHead("h"), 65.5, 0.5, (61.0, 88.0)),
+        (lambda: FahrenheitHead("f"), 70.5, 0.5, (61.0, 88.0)),
+    ],
+    ids=["cn105", "f_half"],
+)
+async def test_a_rooms_target_number_shows_its_heads_step_once_a_late_head_loads(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+    head: Any, target: float, step: float, bounds: tuple[float, float], crash: bool,
+) -> None:
+    house = await _house(hass, freezer, head=head())
+    await house.target(target, temp=target)
+    await _start_before_the_head_loads(house, monkeypatch, crash=crash)
+    await house.later(3600)
+    attributes = _number(house).attributes
+    assert (attributes["step"], attributes["min"], attributes["max"]) == (step, *bounds)
+    thermostat = hass.states.get(house.eid("_primary_thermostat")).attributes
+    assert thermostat["target_temp_step"] == step
+    assert float(_number(house).state) == target
+
+
+async def test_a_whole_degree_rooms_target_number_is_left_as_it_was_when_a_late_head_loads(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whole-°F room's step doesn't change when its head loads, and its number isn't redrawn
+    for it: its bounds refresh on its next state write, as before."""
+    house = await _house(hass, freezer, head=WholeFahrenheitHead("w"))
+    await house.target(TARGET + 1, temp=TARGET + 1)
+    await _start_before_the_head_loads(house, monkeypatch, crash=False)
+    attributes = _number(house).attributes
+    assert (attributes["step"], attributes["min"], attributes["max"]) == (1.0, 59.0, 88.0)
+    assert float(_number(house).state) == TARGET + 1
+
+
+def _edge_head(low: float, high: float) -> HalvesHead:
+    """A CN105 shown to half a °F whose setpoints run from ``low`` to ``high`` °C."""
+    head = HalvesHead("e")
+    head._attr_min_temp, head._attr_max_temp = low, high
+    return head
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "press", "shown"),
+    [
+        (17.0, 31.0, 17.0, 62.5),
+        (16.5, 31.0, 16.5, 61.5),
+        (16.0, 26.0, 26.0, 79.0),
+        (16.0, 31.0, 31.0, 88.0),
+    ],
+    ids=["lowest_17", "lowest_16_5", "highest_26", "highest_31"],
+)
+async def test_a_press_to_a_cn105s_lowest_or_highest_setpoint_is_kept(
+    hass: HomeAssistant, freezer: Any, low: float, high: float, press: float, shown: float,
+) -> None:
+    """On whole °F a press to 17.0 °C was adopted as 63, which also latches 17.0 °C. The head's
+    own end setpoints have a target: the shown value, sent held into the band the head accepts.
+    The room sits warmer than the lowest targets, so MXZ turns those heads to cool: the setpoint
+    it sends with that (63.0 for 62.5, 62.0 for 61.5) latches the pressed setpoint."""
+    house = await _house(hass, freezer, head=_edge_head(low, high))
+    before = await _press(house, press)
+    for _ in range(3):
+        await house.recompute()
+    assert house.row()["target"] == shown
+    assert house.head._attr_native_target_temperature == press
+    assert house.shows()[1] == shown
+    latched = {math.floor((w["temperature"] - 32) / 1.8 / 0.5 + 0.5) * 0.5 for w in _setpoint_writes(house, before)}
+    assert latched <= {press}
