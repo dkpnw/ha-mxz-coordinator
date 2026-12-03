@@ -3567,7 +3567,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         slots = []
         for zone in self.zones:
             grid = self.heads.grid.read(zone.climate_id)
-            slots.append(RoomSlot(zone.climate_id, zone.slug, grid.target_bounds(), grid.holdable))
+            slots.append(RoomSlot(zone.climate_id, zone.slug, grid.target_bounds(), grid.restored_target))
         stored = resume(
             saved,
             slots,

@@ -130,7 +130,9 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         A rename's re-add keeps the target it holds (see ``_readded``).
 
         Whatever it starts from, a target lands on a setpoint the room's head holds
-        (``Grid.room_target``), as a target set here does.
+        (``Grid.room_target``), as a target set here does. A restored one does once the
+        head's grid can be read; before the head's integration loads it stays as it was
+        (``Grid.restored_target``).
         """
         await super().async_added_to_hass()
         if self._readded:
@@ -154,9 +156,11 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
             # 79 °F on a 26.0 °C-native head, #10), and it would otherwise sit
             # in zone.target steering the plan until the user touches the
             # slider. It lands on a setpoint the head holds, so a half degree
-            # restored onto a head that now holds whole °F snaps half up. Best-effort — if the head's integration hasn't loaded
-            # yet the bounds are still the wide clamp band, and the apply-time
-            # head-band clamp in LocalDriver._async_apply backstops whatever gets through.
+            # restored onto a head that now holds whole °F snaps half up.
+            # Best-effort — if the head's integration hasn't loaded yet the bounds
+            # are still the wide clamp band and the value isn't snapped (there is no
+            # grid to snap it to), and the apply-time head-band clamp in
+            # LocalDriver._async_apply backstops whatever gets through.
             # A value saved in the other unit is converted first; the save holds
             # the unit it was in, so this happens once per °F/°C switch.
             self.coordinator.note_saved_unit(last.native_unit_of_measurement)
@@ -164,7 +168,7 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
                 saved, last.native_unit_of_measurement,
                 self.coordinator.temp_unit, grid.step(cid),
             )
-            self._attr_native_value = grid.room_target(cid, restored)
+            self._attr_native_value = grid.restored_target(cid, restored)
             if self._attr_native_value != self._zone.target:
                 # Another target than the store's (a release that keeps no source
                 # ran since): the source the store resumed isn't this target's.

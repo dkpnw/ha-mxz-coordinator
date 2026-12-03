@@ -211,6 +211,11 @@ class HeadGrid:
         """The target this head's room takes for ``value`` (``Grid.room_target``)."""
         return self.read(climate_id).room_target(value)
 
+    def restored_target(self, climate_id: str, value: float) -> float:
+        """The target this head's room takes for a stored ``value`` at a start
+        (``Grid.restored_target``)."""
+        return self.read(climate_id).restored_target(value)
+
     def already_at(
         self, climate_id: str, reported: float | None, desired: float
     ) -> bool:

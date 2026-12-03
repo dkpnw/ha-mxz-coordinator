@@ -48,6 +48,12 @@ def convert(value: float, from_unit: str, to_unit: str) -> float:
 HALF_STEP_F = 0.5
 
 
+def _readable(native_step: float, native_unit: str | None) -> bool:
+    """Whether a head's setpoint grid can be read: a step, in °C or °F. A head with no entity
+    yet (its integration hasn't loaded) or one that reports no step has none."""
+    return native_unit in (UNIT_C, UNIT_F) and native_step > 0 and math.isfinite(native_step)
+
+
 def _half_degree_room(
     system_unit: str, native_step: float, native_unit: str | None, precision: float
 ) -> bool:
@@ -55,9 +61,7 @@ def _half_degree_room(
     ``precision``, takes half-°F targets in a °F system: it holds setpoints closer together than
     a whole °F, and shows a half degree, so a half-degree target can be read back off it. A grid
     that can't be read (no step, no °C or °F unit) or a head shown to whole °F does not."""
-    if system_unit != UNIT_F or native_unit not in (UNIT_C, UNIT_F):
-        return False
-    if not native_step > 0 or not math.isfinite(native_step):
+    if system_unit != UNIT_F or not _readable(native_step, native_unit):
         return False
     if not 0 < precision <= HALF_STEP_F:
         return False
@@ -242,6 +246,21 @@ class Grid:
         :meth:`target_bounds`, on a setpoint the head holds (:meth:`holdable`)."""
         lo, hi = self.target_bounds()
         return self.holdable(min(max(value, lo), hi))
+
+    def restored_target(self, value: float) -> float:
+        """The target a stored ``value`` comes back as at a start: :meth:`room_target`, as a
+        set does, when the head's grid can be read.
+
+        When it can't (the head's integration hasn't loaded yet, or the head reports no step)
+        there is no step to snap to, so ``value`` stays as stored, held to
+        :meth:`target_bounds`. Snapping it to whole °F would move a half degree a CN105 holds:
+        65.5 (18.5 °C) would become 66 and the head would be sent 19.0 °C. A target set before
+        the head loads still goes on the whole-°F step (:meth:`room_target`).
+        """
+        if _readable(self.native_step, self.native_unit):
+            return self.room_target(value)
+        lo, hi = self.target_bounds()
+        return min(max(value, lo), hi)
 
     def already_at(self, reported: float | None, desired: float) -> bool:
         """True if sending ``desired`` would leave the head's setpoint unchanged.

@@ -192,20 +192,21 @@ def _as_is(value: float) -> float:
 
 @dataclass(frozen=True, slots=True)
 class RoomSlot:
-    """A room as resume reads it: its head, its slug, its head's target bounds, and the setpoint
-    its head holds for a target (``grid.Grid.holdable``; a target as it is by default)."""
+    """A room as resume reads it: its head, its slug, its head's target bounds, and the target
+    its room takes for a stored one (``grid.Grid.restored_target``; as it is by default)."""
 
     climate_id: str
     slug: str
     bounds: tuple[float, float]
-    holdable: Callable[[float], float] = _as_is
+    restore: Callable[[float], float] = _as_is
 
 
 @dataclass(frozen=True, slots=True)
 class RoomResume:
     """What the store resumes of one room; None (and ``has_drift`` False) where it holds nothing.
 
-    ``target`` is in the system unit, held to the head's bounds, on a setpoint it holds;
+    ``target`` is in the system unit, held to the head's bounds, on a setpoint it holds once
+    its grid can be read;
     ``target_range`` is the Heat to / Cool to pair, only when both edges are stored.
     ``target_source`` and ``target_set_at`` (wall clock) are where that target came from
     and when; both or neither, and only with a resumed target, which they describe.
@@ -275,8 +276,9 @@ def resume(
     ``unit`` is the system's temperature unit (``celsius`` whether it is °C), ``step`` the
     target step and ``engage_bounds`` the drift's bounds. Temperatures saved in the other
     unit are converted, as a restored target number's are, and a target is held to its
-    head's bounds, on a setpoint the head holds. MXZ's memory of its head writes resumes only in the unit it was kept in:
-    a remembered 70 °F is no report in °C. A fan record counts only if it is usable.
+    head's bounds, on a setpoint the head holds once its grid can be read. MXZ's memory of
+    its head writes resumes only in the unit it was kept in: a remembered 70 °F is no report
+    in °C. A fan record counts only if it is usable.
     """
     resumed: set[tuple[str, str]] = set()
     stored_switches = saved.section(SECTION_SWITCHES) or {}
@@ -292,7 +294,7 @@ def resume(
         target = None
         if (value := saved_temperature(room.get("target"), saved.unit, unit, step)) is not None:
             lo, hi = slot.bounds
-            target = slot.holdable(min(max(value, lo), hi))
+            target = slot.restore(min(max(value, lo), hi))
             resumed.add(("target", slug))
         source, set_at = room.get("target_source"), room.get("target_set_at")
         if target is None or source not in TARGET_SOURCES or not finite_number(set_at):
