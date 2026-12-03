@@ -16,7 +16,10 @@ See [Leave the head on at target (beta)](FEATURES.md#leave-the-head-on-at-target
 **Nothing to do.** No config-entry version change. In a °F system, a room whose head holds
 setpoints closer together than 1 °F, and whose setpoint Home Assistant shows to 0.5 °F or
 finer, now takes 0.5 °F targets: a CN105 through ESPHome, which holds 0.5 °C steps, or a head
-with a 0.5 °F step. Every other room keeps 1 °F steps, and every room in a °C system keeps
+with a 0.5 °F step. A cloud head that reports a 0.5 °C step and is shown to 0.5 °F does too: a
+target of 63 becomes 62.5, and the setpoint MXZ drives it at while it runs moves one 0.5 °C
+step with it (18.0 °C instead of 18.5 °C at the default 2 °F offset), sent once. Every other
+room keeps 1 °F steps, and every room in a °C system keeps
 0.5 °C steps. A target already on its room's step stays as it was.
 
 On those heads MXZ also puts each target on the setpoint the head shows for it, using the
@@ -42,6 +45,11 @@ snapped as a set would snap it, without moving the head: a stored 65 held at 18.
 65.5, and a stored 65.5 stays 65.5. The room's target number shows the room's step from then
 on. A head that never reports a step keeps a stored target as it is.
 
+Once the head loads, a stored target past the end of its range goes to that end, as at a
+normal start, in every room, including whole-°F rooms. A whole-°F room with a stored 86 whose
+head now goes up to 80 gets a target of 80; if the room is warmer than 80, it now calls for
+cool, and its head can turn from heat or off to cool.
+
 The highest and lowest targets on such a head are the setpoints it holds at each end of its
 range. On a CN105 whose setpoints run from 17.0 °C to 26.0 °C, the lowest target is 62.5,
 how the head shows 17.0 °C, and the highest is 79.0, how it shows 26.0 °C. 62.5 °F is 16.9 °C
@@ -50,13 +58,19 @@ which the head holds at 17.0 °C and 26.0 °C. A press at the head to either end
 setpoint the head shows past Configure's Lowest/Highest setpoint has no target: with a highest
 setpoint of 78.5, the highest target on that head is 78.0 (25.5 °C).
 
+A Lowest or Highest setpoint off the room's step now limits every room's targets to the step
+just inside it. On a whole-°F room, 59.5 and 78.5 °F give a lowest target of 60 and a highest
+of 78, where they were 59.5 and 78.5. In a °C system, 16.3 and 30.7 give 16.5 and 30.5. A
+Lowest or Highest setpoint on the step is unchanged.
+
 On a whole-°F room, a target off the room's step (an automation writing 70.5) now goes onto
 the step, half up (71), when it is set, or restored on a head whose step MXZ can read. The same
 applies in a °C system: a target of 21.3 or 21.25 °C becomes 21.5, and the head is sent 21.5.
 A target already on the room's step is unchanged.
 
 In a dual-setpoint room on such a head, Heat to and Cool to move in 0.5 °F steps, but MXZ
-doesn't yet move them onto a setpoint the head holds.
+doesn't yet move one that is set onto a setpoint the head holds. A press at the head is adopted
+as a setpoint the head holds, as for a single target.
 
 The step from 3.4.1 below still applies: MXZ compares setpoints on the head's own steps.
 

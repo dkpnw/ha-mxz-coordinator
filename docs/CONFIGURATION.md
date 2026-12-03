@@ -36,7 +36,7 @@ nothing and leave today's behavior unchanged.
 | | *Safety overrides:* Cool anyway above | 80 / 27 | A locked-out cool still runs for a room above this. |
 | **Away and setpoint limits** | Away low limit | 50 / 10 | With eco on, or under an `eco` standby hold, rooms heat only below this. Keep the equipment's own safeguards. |
 | | Away high limit | 78 / 26 | With eco on, or under an `eco` standby hold, rooms cool only above this. |
-| | *Head setpoint range:* Lowest setpoint / Highest setpoint | 59 / 15 and 88 / 31 | The head's allowed range. Commands are also bounded by usable head limits. |
+| | *Head setpoint range:* Lowest setpoint / Highest setpoint | 59 / 15 and 88 / 31 | The head's allowed range. Commands are also bounded by usable head limits. A value off a room's step limits its targets to the step just inside it: 59.5 / 78.5 give 60 / 78 on a whole-°F room, and 16.3 / 30.7 give 16.5 / 30.5 in °C. |
 | **Standby hold** | Hold signal | none | An external signal that holds enabled coordination. Missing, `unknown`, or `unavailable` input releases the hold. |
 | | Active state | `on` | The signal state that means "hold". Many grid sensors read `off` when the grid is down. |
 | | During a hold | `eco` | `eco`, `off`, or `fan_only`. |
