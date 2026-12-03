@@ -308,8 +308,10 @@ way, per side:
   cool lockout moves the cool side out to **Cool anyway above**. The freeze floor, the
   overheat ceiling, priority, and hands-off are unchanged.
 
-**The rules for heat to and cool to.** Both move in steps of 1 °F (0.5 °C) and stay inside
-the room's limits (its thermostat's `min_temp` and `max_temp`). They stay at least 2 °F
+**The rules for heat to and cool to.** Both move in the room's step: 1 °F (0.5 °C), or
+0.5 °F for a head that holds finer steps (see
+[Room target steps follow the head](MIGRATION.md#room-target-steps-follow-the-head-unreleased)).
+They stay inside the room's limits (its thermostat's `min_temp` and `max_temp`). They stay at least 2 °F
 (1 °C) apart. Move one too close to the other, or past it, and the other one is pushed
 along to keep the gap, the way an ecobee or a Nest does. If pushing it would take it past
 a limit, the change is refused. Setting both at once closer than the gap, or crossed, is

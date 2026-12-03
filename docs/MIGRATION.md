@@ -11,6 +11,34 @@ without it decides exactly as before, and its row in the plan sensor gets no new
 rollback to an earlier release ignores the stored key, and the head is parked as it was then.
 See [Leave the head on at target (beta)](FEATURES.md#leave-the-head-on-at-target-beta).
 
+## Room target steps follow the head (unreleased)
+
+**Nothing to do.** No config-entry version change. In a °F system, a room whose head holds
+setpoints closer together than 1 °F, and whose setpoint Home Assistant shows to 0.5 °F or
+finer, now takes 0.5 °F targets: a CN105 through ESPHome, which holds 0.5 °C steps, or a head
+with a 0.5 °F step. Every other room keeps 1 °F steps, and every room in a °C system keeps
+0.5 °C steps, with its targets as they were.
+
+On those heads MXZ also puts each target on the setpoint the head shows for it, using the
+head's own rounding onto its native steps (half up). A CN105 holds a sent 65 °F at 18.5 °C
+and shows it as 65.5, so a room target of 65 becomes 65.5. A tester's sweep on a CN105 found
+66 → 66.0, 65 → 65.5, 64 → 64.5, 63 → 62.5, 62 → 61.5 and 61 → 61.0, and those are the
+targets MXZ now keeps. The snap happens when a target is set (the room's thermostat or number,
+an automation or a schedule), adopted from a press at the head, or restored at a start. A
+stored target the head can't hold moves at the next start; nothing else rewrites it. The
+setpoint sent to the head, also while it is parked `off`, is the snapped target, so the wall
+controller shows what MXZ shows. If a head that held 0.5 °F steps reports whole °F at a later
+start, a stored half degree snaps half up: 72.5 becomes 73.
+
+A stored target is snapped only if the head's integration has loaded when MXZ restores it. If
+it loads later, the target stays as stored until it is next set. The head is still sent a
+setpoint that lands on the same 0.5 °C step either way.
+
+In a dual-setpoint room on such a head, Heat to and Cool to move in 0.5 °F steps, but MXZ
+doesn't yet move them onto a setpoint the head holds.
+
+The step from 3.4.1 below still applies: MXZ compares setpoints on the head's own steps.
+
 ## Each room's state is kept in one store (3.23.0)
 
 **Nothing to do.** MXZ now keeps each room's state in its own store,
@@ -1145,7 +1173,9 @@ or error key changed, and nothing is migrated.
 A head that only holds 0.5 °C steps (ESPHome CN105) reports some whole-°F setpoints
 0.5 °F off, such as 64.5 for 64. Up to 3.4.0 MXZ re-sent `set_temperature` about every
 10 seconds while such a room ran. From 3.4.1 MXZ compares setpoints in the head's own
-unit and step, so it sends once and still corrects a setpoint someone else changed.
+unit and step, so it sends once and still corrects a setpoint someone else changed. Since
+then such a room's target can also be a half °F, and lands on a setpoint the head holds; see
+[Room target steps follow the head](#room-target-steps-follow-the-head-unreleased).
 
 ## Configure value validation and older saved values (3.4.0)
 

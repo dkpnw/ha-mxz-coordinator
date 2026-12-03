@@ -145,12 +145,21 @@ neither to decide anything. Automations can use them; see
   room uses its Heat to edge in place of the target while heating, and its Cool to edge
   while cooling. A range head gets the same band built from that edge, and a
   single-setpoint head gets the edge itself.
-- Setpoints are rounded to 1 °F or 0.5 °C and kept within Configure's Lowest/Highest
+- A room's target moves in the steps its head can hold. In a °F system a head that holds
+  setpoints closer together than 1 °F, and whose setpoint Home Assistant shows to 0.5 °F or
+  finer, gets 0.5 °F steps: a CN105 through ESPHome (0.5 °C steps, 0.9 °F apart) or a head
+  with a 0.5 °F step. Every other head gets 1 °F steps, including a head that reports no step
+  and one that Home Assistant shows to whole °F, its default in a °F system. In a °C system
+  every room moves in 0.5 °C steps. Setpoints are kept within Configure's Lowest/Highest
   setpoint and the head's own limits.
-- A head that only holds 0.5 °C steps (ESPHome CN105) in a °F system shows some whole-°F
-  setpoints 0.5 °F off, such as 64.5 for 64. Since 3.4.1 MXZ compares on the head's own
-  steps and does not re-send. See
-  [Setpoints on °C-native heads](MIGRATION.md#setpoints-on-c-native-heads-in-a-f-system-341).
+- MXZ puts each room's target on the nearest setpoint its head can hold, so the room's
+  target, the head and its wall controller show the same number. A CN105 rounds a setpoint
+  onto its 0.5 °C steps, half up: a target of 65 °F lands on 18.5 °C, which the head shows
+  as 65.5, so the room's target becomes 65.5, and 63 lands on 17.0 °C and becomes 62.5. A
+  setpoint pressed at the head is adopted as the head shows it, so 72.5 (22.5 °C) stays 72.5
+  and MXZ sends nothing back. MXZ compares setpoints on the head's own steps, so it never
+  re-sends one the head already holds. See
+  [Room target steps follow the head](MIGRATION.md#room-target-steps-follow-the-head-unreleased).
 - While eco/away is on, heads get fixed eco setpoints instead of the room target.
 - A head [left on at target](FEATURES.md#leave-the-head-on-at-target-beta) (beta, an opt-in
   per room) keeps the mode and setpoint its run ended with, so MXZ sends it nothing more
@@ -163,7 +172,8 @@ neither to decide anything. Automations can use them; see
   to while it cools. Every other head keeps its last setpoint while parked: range heads,
   cloud and generic heads, local heads on other integrations, heads parked in `fan_only`,
   and heads that are off for eco, a standby hold, a door/window pause, a freeze floor, Allow
-  Dry, a disabled room or Coordinator enable turned off.
+  Dry, a disabled room or Coordinator enable turned off. A room whose sensor is stale or has
+  no usable reading counts as satisfied, so its parked head is still sent the target.
   MXZ does not adopt a setpoint someone presses at the wall during eco, a standby hold, Dry
   held at the head in an Allow Dry room, Coordinator enable off or a disabled hands-off room,
   nor in any disabled room with Accept changes made at the head off. Once that state ends and

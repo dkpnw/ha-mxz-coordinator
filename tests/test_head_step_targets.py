@@ -255,3 +255,22 @@ async def test_a_whole_degree_target_on_a_whole_degree_head_restores_unchanged(
     await house.target(TARGET + 1, temp=TARGET + 1)
     await house.reload()
     assert house.row()["target"] == TARGET + 1
+
+
+# -- a stale sensor still gets a parked write (documented with this change) ---------------------
+
+
+async def test_a_parked_head_whose_room_sensor_has_no_usable_reading_is_still_sent_the_target(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A room with no usable reading counts as satisfied, so its parked head is still a parked
+    head: a target change reaches it as a parked write, as in any satisfied room."""
+    house = await _house(hass, freezer)
+    hass.states.async_set(SENSORS[0], "unavailable")
+    await hass.async_block_till_done()
+    await house.recompute()
+    assert house.shows()[0] == "off"
+    before = len(house.sent())
+    await house.target(66.0)
+    assert _setpoint_writes(house, before) == [{"temperature": 66.0}]
+    assert house.shows() == ("off", 66.2)
