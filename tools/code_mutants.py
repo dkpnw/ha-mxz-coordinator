@@ -512,7 +512,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C69': Mutant(
         "the adopt hold's end does not put the room in the left-alone memory", '_perform_adopt_step',
-        'self._left_alone = {**self._left_alone, zone.slug: mode}',
+        'self._left_alone = {**self._left_alone, zone.slug: left_mode}',
         'pass',
         'tests/test_leave_alone.py::test_a_reload_after_a_wall_turn_on_keeps_it_left_on',
     ),
