@@ -249,6 +249,11 @@ class Grid:
         lo, hi = self.target_bounds()
         return self.holdable(min(max(value, lo), hi))
 
+    def readable(self) -> bool:
+        """Whether this head's setpoint grid can be read: a step, in °C or °F. Before its
+        integration loads, or on a head that reports no step, it can't."""
+        return _readable(self.native_step, self.native_unit)
+
     def restored_target(self, value: float) -> float:
         """The target a stored ``value`` comes back as at a start: :meth:`room_target`, as a
         set does, when the head's grid can be read.
@@ -257,9 +262,10 @@ class Grid:
         there is no step to snap to, so ``value`` stays as stored, held to
         :meth:`target_bounds`. Snapping it to whole °F would move a half degree a CN105 holds:
         65.5 (18.5 °C) would become 66 and the head would be sent 19.0 °C. A target set before
-        the head loads still goes on the whole-°F step (:meth:`room_target`).
+        the head loads still goes on the whole-°F step (:meth:`room_target`). The room's target
+        number snaps a target kept this way once the head's grid can be read.
         """
-        if _readable(self.native_step, self.native_unit):
+        if self.readable():
             return self.room_target(value)
         lo, hi = self.target_bounds()
         return min(max(value, lo), hi)

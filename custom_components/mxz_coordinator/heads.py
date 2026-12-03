@@ -211,6 +211,10 @@ class HeadGrid:
         """The target this head's room takes for ``value`` (``Grid.room_target``)."""
         return self.read(climate_id).room_target(value)
 
+    def readable(self, climate_id: str) -> bool:
+        """Whether this head's setpoint grid can be read (``Grid.readable``)."""
+        return self.read(climate_id).readable()
+
     def restored_target(self, climate_id: str, value: float) -> float:
         """The target this head's room takes for a stored ``value`` at a start
         (``Grid.restored_target``)."""

@@ -111,6 +111,10 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
     def native_step(self) -> float:
         return self.coordinator.heads.grid.step(self._zone.climate_id)
 
+    # A target restored while its head's grid couldn't be read, kept as stored
+    # (Grid.restored_target) until the grid can be read and it is snapped (_sync).
+    _kept_as_stored = False
+
     async def async_added_to_hass(self) -> None:
         """Restore the last setpoint and seed the coordinator's zone.
 
@@ -132,13 +136,15 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         Whatever it starts from, a target lands on a setpoint the room's head holds
         (``Grid.room_target``), as a target set here does. A restored one does once the
         head's grid can be read; before the head's integration loads it stays as it was
-        (``Grid.restored_target``).
+        (``Grid.restored_target``), and it is snapped when the grid can be read (``_sync``).
         """
         await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.async_add_listener(self._sync))
         if self._readded:
             return
         grid = self.coordinator.heads.grid
         cid = self._zone.climate_id
+        from_save = True  # the store's target or this number's restore record
         last_state = await self.async_get_last_state()
         last = (
             None if self._restored_state_is_stale(last_state)
@@ -148,6 +154,7 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         recorded_at = self._recorded_at(last_state) if saved is not None else None
         if (handoff := self._zone.handoff) is not None and "target" in handoff:
             self._attr_native_value = grid.room_target(cid, handoff["target"])
+            from_save = False
         elif self.coordinator.store_resumes("target", self._zone.slug, recorded_at):
             self._attr_native_value = self._zone.target
         elif last is not None and saved is not None:
@@ -175,7 +182,37 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
                 self.coordinator.restore_target_source(self._zone, None, None)
         elif (seed := self._head_setpoint()) is not None:
             self._attr_native_value = seed
+            from_save = False
+        else:
+            from_save = False
         self._zone.target = cast("float", self._attr_native_value)
+        self._kept_as_stored = from_save and not self._zone.dual and not grid.readable(cid)
+
+    @callback
+    def _sync(self) -> None:
+        """After each update: snap a target kept as stored at the start once its head's grid
+        can be read, and redraw when the value or step this number shows has changed.
+
+        The snap is the one a set makes (``Grid.room_target``). It leaves the head where it
+        is: a target and the setpoint it snaps to latch the same native setpoint, so a stored
+        65 on a CN105, held at 18.5 °C, becomes 65.5. The step changes when a head that loads
+        after MXZ turns out to hold half °F; the redraw also shows the bounds as they are then.
+        """
+        if self._kept_as_stored and self.coordinator.heads.grid.readable(self._zone.climate_id):
+            self._kept_as_stored = False
+            value = self.coordinator.heads.grid.room_target(
+                self._zone.climate_id, cast("float", self._attr_native_value),
+            )
+            if not self._zone.dual and value != self._attr_native_value:
+                self._attr_native_value = self._zone.target = value
+                self.hass.async_create_task(self.coordinator.async_request_refresh())
+        current = self.hass.states.get(self.entity_id)
+        if (
+            current is None
+            or current.state != str(self.state)
+            or current.attributes.get("step") != self.step
+        ):
+            self.async_write_ha_state()
 
     def _head_setpoint(self) -> float | None:
         """The head's current setpoint, on the room's step, as the room's target
@@ -370,11 +407,10 @@ class MXZRangeTargetNumber(MXZTargetNumber):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self._showing_midpoint = self._zone.dual
-        self.async_on_remove(self.coordinator.async_add_listener(self._sync))
 
     @callback
     def _sync(self) -> None:
-        """Redraw the midpoint when the range moved under it.
+        """Redraw the midpoint when the range moved under it, then as any target number.
 
         In a single-target room the target is only ever written here, so
         nothing moves under it, except when the room was just switched back
@@ -382,14 +418,10 @@ class MXZRangeTargetNumber(MXZTargetNumber):
         which this number then holds and restores.
         """
         zone = self._zone
-        if not zone.dual:
-            if not self._showing_midpoint:
-                return
+        if not zone.dual and self._showing_midpoint:
             self._attr_native_value = zone.target
         self._showing_midpoint = zone.dual
-        current = self.hass.states.get(self.entity_id)
-        if current is None or current.state != str(self.state):
-            self.async_write_ha_state()
+        super()._sync()
 
     async def async_set_native_value(self, value: float) -> None:
         """Move the range so it's centered on ``value``, keeping its width."""
