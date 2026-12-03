@@ -1212,6 +1212,67 @@ def test_any_other_change_is_read_as_before(changes: dict[str, Any], expected: A
     assert adopt_head_change(_turned_on(**{**changes, "alone_in": None})) == expected
 
 
+def test_a_turn_on_into_the_mode_mxz_last_wrote_with_none_of_its_writes_to_come_is_a_persons() -> None:
+    """MXZ's mode memory keeps the last mode it wrote until the head shows a later write of
+    MXZ's. A person's change MXZ neither adopts nor answers (a kept fan_only, an off while
+    Coordinator enable is off) leaves the memory on that mode (``mode_own``). With no write of
+    MXZ's still to reach the head (``mode_owed``), a turn-on back into it is a person's (review of
+    PR 5, finding 1)."""
+    assert adopt_head_change(_turned_on(mode_own=True, mode_owed=False)) == Adoption(left_alone=MODE_HEAT)
+    with_target = _turned_on(
+        moved={"mode", "setpoint"}, setpoint=72.5, target=72.5, mode_own=True, mode_owed=False,
+    )
+    assert adopt_head_change(with_target) == Adoption(target=72.5, left_alone=MODE_HEAT)
+    # While a write of MXZ's is still on its way, the report may be that write: no press.
+    assert adopt_head_change(_turned_on(mode_own=True, mode_owed=True)) is None
+    # Only a turn-on that leaves the room alone reads it so; every other change reads as on main.
+    for changes in ({"alone_in": None}, {"alone_in": MODE_COOL}, {"enabled": False}):
+        assert adopt_head_change(_turned_on(mode_own=True, mode_owed=False, **changes)) is None
+
+
+def test_a_head_change_knows_whether_a_mode_write_of_mxz_is_still_on_its_way() -> None:
+    from custom_components.mxz_coordinator.grid import Grid
+    from custom_components.mxz_coordinator.head_writes import HEAD_WRITE_MODE
+    from custom_components.mxz_coordinator.logic import HeadWriteMemory
+    from custom_components.mxz_coordinator.planner import AdoptGates, head_change
+
+    grid = Grid(
+        system_unit="°F", target_step=0.5, clamp_min=59.0, clamp_max=88.0,
+        native=(16.0, 30.0, "°C"), native_step=0.5, native_unit="°C",
+    )
+    gates = AdoptGates(
+        accept=True, retired=False, coordinator=True, inhibited=False, eco=False,
+        starting=False, hands_off=False, floor=False, paused=False,
+    )
+
+    def change(memory: HeadWriteMemory | None) -> HeadChange:
+        return head_change(
+            {"mode"}, state=MODE_HEAT, attributes={"temperature": 70.0}, cloud=False, gates=gates,
+            enabled=True, heat_target=70.0, cool_target=74.0, driven=False, step=0.5,
+            memories={} if memory is None else {HEAD_WRITE_MODE: memory}, grid=grid,
+            mode_stale=lambda mode: False, setpoint_stale=lambda shown: False,
+            planned=lambda: MODE_OFF, alone_in=MODE_HEAT,
+        )
+
+    # MXZ wrote heat, the head showed it, and nothing of MXZ's is still to come.
+    shown = HeadWriteMemory(4)
+    shown.wrote(MODE_HEAT)
+    shown.caught_up(MODE_HEAT)
+    assert (change(shown).mode_own, change(shown).mode_owed) == (True, False)
+    # MXZ wrote heat and the head has not shown it yet.
+    waited = HeadWriteMemory(4)
+    waited.wrote(MODE_HEAT, MODE_OFF)
+    assert (change(waited).mode_own, change(waited).mode_owed) == (True, True)
+    # MXZ wrote off after heat: that off is still on its way, so any mode report may be behind it.
+    parking = HeadWriteMemory(4)
+    parking.wrote(MODE_HEAT)
+    parking.caught_up(MODE_HEAT)
+    parking.wrote(MODE_OFF, MODE_HEAT)
+    assert (change(parking).mode_own, change(parking).mode_owed) == (True, True)
+    # No memory: nothing of MXZ's.
+    assert (change(None).mode_own, change(None).mode_owed) == (False, False)
+
+
 @pytest.mark.parametrize(
     "gate",
     [
