@@ -160,7 +160,7 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         elif self.coordinator.store_resumes("target", self._zone.slug, recorded_at):
             # The store's target, as a restored one lands: the head may have loaded since the
             # store resumed it, kept as stored then because its grid couldn't be read.
-            self._attr_native_value = grid.restored_target(cid, cast("float", self._zone.target))
+            self._attr_native_value = grid.restored_target(cid, self._zone.target)
         elif last is not None and saved is not None:
             # Clamp the restored value into the current bounds: a pre-narrowing
             # install can hand back a target the head would reject (a restored
