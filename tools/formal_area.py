@@ -70,7 +70,7 @@ AREAS: dict[str, Area] = {
         # run by verification/run), and the option on the real integration.
         ("tests/test_head_fault.py", "tests/test_leave_alone_plan.py", "tests/test_leave_alone.py"),
         ("C42", "C43", "C59", "C60", "C61", "C62", "C63", "C64", "C65", "C66", "C67", "C68", "C69",
-         "C70", "C71"),
+         "C70", "C71", "C72", "C73"),
     ),
 }
 

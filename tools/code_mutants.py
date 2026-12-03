@@ -500,8 +500,8 @@ MUTANTS: dict[str, Mutant] = {
     'C67': Mutant(
         "a person's turn-on in the shared mode is nothing to adopt, so the head is parked again",
         'adopt_head_change',
-        'alone = mode_press and change.enabled and change.mode == change.alone_in',
-        'alone = False',
+        'and change.enabled and change.mode == change.alone_in\n',
+        'and False\n',
         'tests/test_leave_alone.py::test_a_parked_head_turned_on_at_the_wall_in_the_shared_mode_stays_on[heat]',
     ),
     'C68': Mutant(
@@ -528,6 +528,20 @@ MUTANTS: dict[str, Mutant] = {
         'return frozenset(slug for slug in leavable if slug not in kept)',
         'return frozenset(leavable)',
         'tests/test_leave_alone_plan.py::test_no_other_room_takes_a_turn_on[left_alone]',
+    ),
+    'C72': Mutant(
+        "a turn-on into the mode MXZ last wrote reads as MXZ's own even with none of its writes "
+        "to come, so the head is parked again after a kept fan_only", 'adopt_head_change',
+        '"mode" in change.moved and (mode_press or not change.mode_owed)\n',
+        '"mode" in change.moved and mode_press\n',
+        'tests/test_leave_alone.py::test_heat_turned_on_at_a_kept_fan_only_after_a_run_stays_on',
+    ),
+    'C73': Mutant(
+        "a head change reads no mode write of MXZ's as still on its way, so its late echo can "
+        "leave a room alone", 'head_change',
+        'mode_owed=bool(writes_outstanding(memories, HEAD_WRITE_MODE)),',
+        'mode_owed=False,',
+        'tests/test_leave_alone_plan.py::test_a_head_change_knows_whether_a_mode_write_of_mxz_is_still_on_its_way',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',

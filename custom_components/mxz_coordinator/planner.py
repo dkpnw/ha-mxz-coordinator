@@ -46,7 +46,7 @@ from .const import (
     VOTE_EXPIRED,
 )
 from .grid import Grid
-from .head_writes import HEAD_WRITE_MODE, write_is_own
+from .head_writes import HEAD_WRITE_MODE, write_is_own, writes_outstanding
 from .logic import (
     PRIORITY_DEMAND,
     PRIORITY_FLOOR_HEAT,
@@ -1441,8 +1441,10 @@ class HeadChange:
     (``hands_off``), a floor run (``floor``), a door/window pause (``paused``),
     and a cloud head's report of an older mode (``stale``).
 
-    ``mode`` is the mode the head shows, None for no state or unavailable, and
-    ``mode_own`` whether MXZ's own writes explain it. ``enabled`` is the room's
+    ``mode`` is the mode the head shows, None for no state or unavailable,
+    ``mode_own`` whether MXZ's own writes explain it, and ``mode_owed`` whether a
+    mode write of MXZ's is still on its way to the head (True when not known: then
+    ``mode_own`` alone decides). ``enabled`` is the room's
     enable, and ``planned`` the mode the plan wants for the head now, read only
     for an off pressed at an enabled room's head (reading it can arm the
     coil-dry wakeup). ``field`` is the setpoint carrying the room's target
@@ -1480,6 +1482,7 @@ class HeadChange:
     current: float | None
     step: float
     alone_in: str | None = None
+    mode_owed: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1519,7 +1522,10 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
     heat_cool, auto and dry are healed: none is adopted. Heat or cool pressed at an
     enabled room's head is nothing to adopt either (MXZ picks the mode), except in a room
     the plan would leave alone in that mode (``alone_in``, :func:`turned_on_alone`): the
-    head stays on and the room is left alone in the mode.
+    head stays on and the room is left alone in the mode. That turn-on is a person's also
+    when the mode is the last one MXZ wrote, as long as no mode write of MXZ's is still on
+    its way (``mode_owed``): a person's change MXZ neither adopted nor answered with a write
+    (a kept fan_only, an off while the Coordinator switch was off) leaves MXZ's memory on it.
     """
     if (
         not change.accept or change.retired or not change.coordinator or change.inhibited
@@ -1536,13 +1542,17 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
         return None
     if change.field is None:
         return None
+    alone = (
+        "mode" in change.moved and (mode_press or not change.mode_owed)
+        and change.enabled and change.mode == change.alone_in
+    )
     if not change.enabled and not mode_press:
         return None
     setpoint_press = (
         "setpoint" in change.moved and change.setpoint is not None
         and not change.setpoint_own and not change.setpoint_stale
     )
-    if not mode_press and not setpoint_press:
+    if not mode_press and not setpoint_press and not alone:
         return None
     target = None
     if (
@@ -1551,7 +1561,6 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
         and abs(change.target - change.current) >= change.step / 2
     ):
         target = change.target
-    alone = mode_press and change.enabled and change.mode == change.alone_in
     return Adoption(
         enable=None if change.enabled else True, target=target,
         left_alone=change.mode if alone else None,
@@ -1943,7 +1952,9 @@ def head_change(
     the room's Cool to in cool and its Heat to otherwise. ``driven`` is a cloud head run past
     the target by its drive offset. ``mode_stale`` and ``setpoint_stale`` say whether a cloud
     head's poll is from before MXZ's last batch; ``step`` is the room's target step.
-    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any.
+    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any. Whether a
+    mode write of MXZ's is still on its way is read off ``memories`` too
+    (:func:`head_writes.writes_outstanding`).
     """
     mode = state if state is not None and state not in UNAVAILABLE_STATES else None
     field: str | None = None
@@ -1966,6 +1977,7 @@ def head_change(
         stale=mode is not None and mode_stale(mode),
         mode=mode,
         mode_own=mode is not None and write_is_own(memories, HEAD_WRITE_MODE, mode, grid),
+        mode_owed=bool(writes_outstanding(memories, HEAD_WRITE_MODE)),
         enabled=enabled,
         planned=planned,
         field=field,
