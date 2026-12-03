@@ -147,15 +147,19 @@ async def _setup(
     zone_extra: tuple[dict, dict] = ({}, {}),
     temps: tuple[float, float] | None = None,
     sensors: tuple[str, str] = (SENSOR_A, SENSOR_B),
+    head_cls: type | None = None,
     **extra: Any,
 ) -> Floor:
     """Two mock heads. By default the primary is enabled at its target and the
     secondary is disabled (held off) with a 50 °F floor and a 90 °F ceiling.
+    ``head_cls`` replaces the mock head class for both.
 
     ``hysteresis=None`` runs the default mode-change wait, and the setup finds
     a mode change stored just before it, so that wait holds from the start."""
     hass.config.units = METRIC_SYSTEM if metric else US_CUSTOMARY_SYSTEM
-    head_a, head_b = await _setup_mock_heads(hass, cls=MockHeadC if metric else MockHead)
+    head_a, head_b = await _setup_mock_heads(
+        hass, cls=head_cls or (MockHeadC if metric else MockHead)
+    )
     target = 21 if metric else 70
     for sensor, value in zip((SENSOR_A, SENSOR_B), temps or (target, target)):
         await _set_temp(hass, sensor, value)

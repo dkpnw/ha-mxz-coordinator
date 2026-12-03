@@ -31,6 +31,7 @@ from custom_components.mxz_coordinator.grid import Grid
 from tests.cloud_heads import (
     ESPHOME,
     SENSORS,
+    MelcloudHead,
     recompute,
     record,
     register,
@@ -561,3 +562,213 @@ async def test_a_press_to_a_cn105s_lowest_or_highest_setpoint_is_kept(
     assert house.shows()[1] == shown
     latched = {math.floor((w["temperature"] - 32) / 1.8 / 0.5 + 0.5) * 0.5 for w in _setpoint_writes(house, before)}
     assert latched <= {press}
+
+
+# -- review round 3: the head loads between the store's resume and the target number -----------
+
+
+async def _head_loads_between_resume_and_number(
+    house: House, monkeypatch: pytest.MonkeyPatch, *, crash: bool,
+) -> None:
+    """Home Assistant restarts. MXZ's room state store resumes the room's target while the head
+    has no entity yet (its integration hasn't loaded), and the head's entity arrives before the
+    room's target number is added; then the head writes its state. After a clean stop the
+    number's restore record is newer than the store and brings the target back; after a crash
+    the store's resumed target is the one the number takes."""
+    from custom_components.mxz_coordinator import number as number_module
+
+    hass, head = house.hass, house.head
+    component = hass.data[DATA_INSTANCES]["climate"]
+    original = component.get_entity
+    added = number_module.MXZTargetNumber.async_added_to_hass
+
+    async def head_loads_first(self: Any) -> None:
+        if self.entity_id == house.eid("_primary_target"):
+            monkeypatch.setattr(component, "get_entity", original)
+        await added(self)
+
+    # The store's write has reached the disk; only one still on its way is lost to a crash.
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    async with stopped(hass, house.entry, crash=crash):
+        monkeypatch.setattr(component, "get_entity", lambda eid: None if eid == head.entity_id else original(eid))
+        monkeypatch.setattr(number_module.MXZTargetNumber, "async_added_to_hass", head_loads_first)
+        hass.states.async_set(head.entity_id, "unavailable", {"restored": True})
+    monkeypatch.setattr(component, "get_entity", original)
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    for _ in range(3):
+        await house.recompute()
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["restart", "crash"])
+@pytest.mark.parametrize(
+    ("stored", "held", "native"),
+    [(65.0, 65.5, 18.5), (63.0, 62.5, 17.0)],
+    ids=["65", "63"],
+)
+async def test_a_stored_target_off_the_heads_grid_snaps_when_the_head_loads_between_resume_and_number(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+    stored: float, held: float, native: float, crash: bool,
+) -> None:
+    """The store resumes the target before the head can be read, so it keeps it as stored; the
+    head can be read by the time the target number is added, so the number snaps it, as it does
+    a target from its own restore record. The head isn't moved, and the snapped target is what
+    the next start restores."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await _stored_by_an_earlier_version(house, monkeypatch, stored, native)
+    before = len(house.sent())
+    await _head_loads_between_resume_and_number(house, monkeypatch, crash=crash)
+    await house.later(3600)
+    assert house.row()["target"] == held
+    assert float(_number(house).state) == held
+    assert _number(house).attributes["step"] == 0.5
+    assert house.shows() == ("off", held)
+    assert house.head._attr_native_target_temperature == native
+    assert _setpoint_writes(house, before) == []
+    await house.reload()
+    assert house.row()["target"] == held
+    assert float(_number(house).state) == held
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["restart", "crash"])
+async def test_a_held_target_is_unchanged_when_the_head_loads_between_resume_and_number(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, crash: bool,
+) -> None:
+    """A stored target the head already holds comes back as it was in the same start order."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await house.target(64.5, temp=64.5)
+    assert house.head._attr_native_target_temperature == 18.0
+    before = len(house.sent())
+    await _head_loads_between_resume_and_number(house, monkeypatch, crash=crash)
+    assert house.row()["target"] == 64.5
+    assert float(_number(house).state) == 64.5
+    assert house.head._attr_native_target_temperature == 18.0
+    assert _setpoint_writes(house, before) == []
+
+
+# -- review round 3, owner decisions: the clamp at a late head, off-step bounds, cloud heads ------
+
+
+class WideWholeFahrenheitHead(WholeFahrenheitHead):
+    """A whole-°F head whose setpoints run past MXZ's Lowest and Highest setpoint."""
+
+    _attr_min_temp = 50.0
+    _attr_max_temp = 95.0
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["restart", "crash"])
+async def test_a_stored_target_past_a_late_heads_band_goes_to_its_end_and_can_turn_it_to_cool(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, crash: bool,
+) -> None:
+    """A whole-°F room stores 86 while its head reaches 88. Between starts the head's top
+    becomes 80, and the head loads after MXZ. Once it can be read, the target goes to the top
+    the head takes, 80, as at a normal start. The room sits at 86, above 80, so it now calls for
+    cool and its head, parked off, turns to cool at 80."""
+    house = await _house(hass, freezer, head=WholeFahrenheitHead("w"))
+    await house.target(86.0, temp=86.0)
+    assert house.row()["target"] == 86.0
+    assert house.shows() == ("off", 86.0)
+    house.head._attr_max_temp = 80.0
+    await _start_before_the_head_loads(house, monkeypatch, crash=crash)
+    await house.later(3600)
+    assert house.row()["target"] == 80.0
+    assert float(_number(house).state) == 80.0
+    assert _number(house).attributes["max"] == 80.0
+    assert house.coord.data.room("primary").demand == "cool"
+    assert house.shows() == ("cool", 80.0)
+
+
+@pytest.mark.parametrize(
+    ("units", "head", "lowest", "highest", "bounds"),
+    [
+        ("us_customary", lambda: WideWholeFahrenheitHead("w"), 59.5, 78.5, (60.0, 78.0)),
+        ("metric", lambda: ParkedHead("c", setpoint=21.0), 16.3, 30.7, (16.5, 30.5)),
+    ],
+    ids=["whole_f", "celsius"],
+)
+async def test_a_lowest_or_highest_setpoint_off_the_rooms_step_bounds_the_target_on_the_step(
+    hass: HomeAssistant, units: str, head: Any, lowest: float, highest: float,
+    bounds: tuple[float, float],
+) -> None:
+    """Configure takes a Lowest or Highest setpoint off the room's step. The room's lowest and
+    highest targets are then the steps just inside it: 59.5 / 78.5 °F give 60 / 78 on a
+    whole-°F room, and 16.3 / 30.7 °C give 16.5 / 30.5 in a °C system."""
+    from tests.flow_pages import save_options
+
+    await hass.config.async_update(unit_system=units)
+    room, runner = head(), ParkedHead("b", setpoint=21.0)
+    await register(hass, {ESPHOME: [room, runner]})
+    entry = await setup_rooms(hass, [(room, {}), (runner, {})])
+    result = await save_options(hass, entry, {"clamp_min": lowest, "clamp_max": highest})
+    assert result["type"] == "create_entry", result
+    await hass.async_block_till_done()
+    assert (entry.options["clamp_min"], entry.options["clamp_max"]) == (lowest, highest)
+    number = hass.states.get(_eid(hass, entry, "_primary_target"))
+    assert (number.attributes["min"], number.attributes["max"]) == bounds
+    thermostat = hass.states.get(_eid(hass, entry, "_primary_thermostat"))
+    assert (thermostat.attributes["min_temp"], thermostat.attributes["max_temp"]) == bounds
+    # A target past either end lands on that end.
+    await _set_target(hass, _eid(hass, entry, "_primary_target"), bounds[1])
+    await recompute(hass, entry)
+    assert entry.runtime_data.zones[0].target == bounds[1]
+
+
+class HalvesCloudHead(MelcloudHead):
+    """A cloud-type head on a 0.5 °C grid that shows its setpoint to half a °F and reports at
+    once; the device holds what it is sent on its own grid, half up."""
+
+    delayed = False
+
+    def __init__(self, suffix: str, *, precision: float) -> None:
+        super().__init__(suffix, mode="heat")
+        self._attr_precision = precision
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        if (value := kwargs.get("temperature")) is not None:
+            kwargs = {**kwargs, "temperature": math.floor(value / 0.5 + 0.5) * 0.5}
+        await super().async_set_temperature(**kwargs)
+
+
+# A cloud head is driven past the target by its drive offset (2 °F) while it runs. Worked out by
+# hand: a target of 62.5 is driven at 64.5 °F, 18.06 °C, held at 18.0 °C (sent as 64.4 °F); a
+# target of 63 would have been driven at 65 °F, 18.33 °C, held at 18.5 °C (65.3 °F). Shown to a
+# whole °F, the same head keeps whole-°F targets: 63 stays 63, driven at 18.5 °C.
+@pytest.mark.parametrize(
+    ("precision", "step", "target", "sent", "native"),
+    [(PRECISION_HALVES, 0.5, 62.5, 64.4, 18.0), (PRECISION_WHOLE, 1, 63.0, 65.3, 18.5)],
+    ids=["shown_to_halves", "shown_to_whole"],
+)
+async def test_a_cloud_head_on_a_half_degree_c_grid_shown_to_halves_makes_a_half_degree_room(
+    hass: HomeAssistant, precision: float, step: float, target: float, sent: float, native: float,
+) -> None:
+    """A target of 63 on that room becomes 62.5, and the setpoint the head is driven at moves
+    one native step, to 18.0 °C, sent once and not again."""
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    from custom_components.mxz_coordinator.const import HEAD_TYPE_CLOUD, ZONE_HEAD_TYPE
+    from tests.cloud_heads import MELCLOUD, past_startup, past_window, row
+
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    heads = [HalvesCloudHead("a", precision=precision), HalvesCloudHead("b", precision=precision)]
+    await register(hass, {MELCLOUD: heads})
+    cloud = {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD}
+    entry = await setup_rooms(hass, [(heads[0], cloud), (heads[1], cloud)])
+    calls = record(hass)
+    for sensor in SENSORS[:2]:
+        await set_room(hass, sensor, 55)
+    await past_startup(hass, entry)
+    number = _eid(hass, entry, "_primary_target")
+    assert hass.states.get(number).attributes["step"] == step
+    before = len(writes(calls, heads[0].entity_id))
+    await _set_target(hass, number, 63.0)
+    for _ in range(6):
+        past_window(entry, heads[0].entity_id)
+        await recompute(hass, entry)
+        heads[0].poll()
+        await hass.async_block_till_done()
+    assert row(hass, entry, 0)["target"] == target
+    assert float(hass.states.get(number).state) == target
+    sets = [data for service, data in writes(calls, heads[0].entity_id)[before:] if service == "set_temperature"]
+    assert sets == [{"temperature": sent}]
+    assert heads[0].device["temperature"] == native
