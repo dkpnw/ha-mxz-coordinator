@@ -1546,7 +1546,9 @@ head on just to leave it idling.
 **Turning a parked head on yourself.** If you turn a parked head on at the wall controller or
 its remote, in the mode the house is in (heat or cool), while the room is at its target, MXZ
 leaves it on, as if a run had just ended there. After about 5 seconds it takes the head as it
-is and sends it no mode or setpoint. Its fan goes back to `auto`, as after a run, unless you pick
+is and sends it no mode. It sends no setpoint either, unless the head's setpoint is not the
+room's target: then it sends the target once. A head parked
+in `fan_only` can show another setpoint, because MXZ sends no setpoint with that park. Its fan goes back to `auto`, as after a run, unless you pick
 a speed as you turn it on: that speed is held. A setpoint you set as you turn it on becomes the
 room's target. This needs **Accept changes made at the head** on. In any other case the head is
 parked again, as without the option: turned on in the other mode, `fan_only`, `dry` or `auto`;

@@ -169,11 +169,8 @@ them. An apply counts as a decision only if nothing came in since.
 room left alone keeps its head in the shared mode with no call and no run; a pause, a flip, a call,
 a run or a person's fan_only takes it out, and after a park it waits for its next run to end. A
 start forgets the state, and its seed reads a left-on head as running or idling. `parked` is a
-ghost of MXZ's last command to each head, set back by a person turning the head on. A person who
-turns room 1's head on in the shared mode while the room asks nothing, is not paused and is not
-left alone already leaves it alone in that mode (`PersonMode`; the adopt hold is one step here),
-and the three rules above are checked over that step too. The idle action here is fan_only, so a
-person's fan_only that the plan keeps is the park itself.
+ghost of MXZ's last command to each head, set back by a person turning the head on. The idle
+action here is fan_only, so a person's fan_only that the plan keeps is the park itself.
 
 **In the spec.** Rooms in priority order, enabled, with the default drift and threshold.
 Each room's reading as one of six positions, its engage latch, and its head's mode. The
