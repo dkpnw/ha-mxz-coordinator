@@ -2561,7 +2561,7 @@ class MXZOptionsFlow(OptionsFlow):
         handoffs[key] = {
             "target": snapped_midpoint(
                 low=running.target_low, high=running.target_high,
-                step=coordinator.target_step,
+                step=coordinator.heads.grid.step(key[1]),
             )
         }
 

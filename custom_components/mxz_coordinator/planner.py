@@ -75,7 +75,6 @@ from .timing import (
     hold_end_arm,
     run_changed,
 )
-from .units import clamp
 
 
 @dataclass(frozen=True, slots=True)
@@ -711,7 +710,11 @@ def stamp_mode_change(
 
 @dataclass(frozen=True, slots=True)
 class SetpointSettings:
-    """How a head's setpoints are built, in the system unit (see logic.setpoints)."""
+    """How a head's setpoints are built, in the system unit (see logic.setpoints).
+
+    ``step`` is the system's target step; a head whose room has its own
+    (``ApplyHead.step``) builds them on that.
+    """
 
     clamp_min: float
     clamp_max: float
@@ -991,6 +994,8 @@ class ApplyHead:
     ``released`` whether its parking head has landed, ``busy`` whether a delivery runs on it,
     ``startup`` whether its startup seed waits. ``floor_clear`` is a tripped floor's clear line
     (None without a floor want) and ``taken_over`` the person's run a floor run took over.
+    ``step`` is the room's target step (``grid.room_step``), which its setpoints and its parked
+    setpoint are built on; None for the system's (``ApplyShared.settings``).
     """
 
     climate_id: str
@@ -1009,6 +1014,7 @@ class ApplyHead:
     floor_clear: float | None
     taken_over: tuple[str, float, float] | None
     coil_dry: Callable[[], CoilDryMemory]
+    step: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1154,7 +1160,7 @@ def _head_apply(
         heat_target=head.heat_target,
         cool_target=head.cool_target,
         taken=None if taken is None else (taken[1], taken[2]),
-        settings=shared.settings,
+        settings=shared.settings if head.step is None else replace(shared.settings, step=head.step),
         inhibited=shared.inhibited,
         dry=dry is not None,
     )
@@ -1871,7 +1877,8 @@ def head_change(
     carrying the room's target in it (:func:`setpoint_field`), as a number. Whether MXZ's own
     writes explain each is read off ``memories`` on the head's ``grid``. The candidate target is
     the target on the room's step that leaves the head where a person put it
-    (``Grid.target_for_setpoint``), held to the bounds a target may take on it. ``current`` is
+    (``Grid.target_for_setpoint``), as the room takes it (``Grid.room_target``: held to the
+    bounds a target may take on it, on the setpoint the head shows for it). ``current`` is
     the room's Cool to in cool and its Heat to otherwise. ``driven`` is a cloud head run past
     the target by its drive offset. ``mode_stale`` and ``setpoint_stale`` say whether a cloud
     head's poll is from before MXZ's last batch; ``step`` is the room's target step.
@@ -1882,7 +1889,7 @@ def head_change(
     if mode is not None:
         field = setpoint_field(mode, features=attributes.get("supported_features"), cloud=cloud)
         shown = None if field is None else as_float(attributes.get(field))
-    target = None if shown is None else clamp(grid.target_for_setpoint(shown), grid.target_bounds())
+    target = None if shown is None else grid.room_target(grid.target_for_setpoint(shown))
     return HeadChange(
         moved=moved,
         accept=gates.accept,

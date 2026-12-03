@@ -2391,6 +2391,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             floor_clear=self.floor.clear(zone, floor) if floor else None,
             taken_over=self.floor.taken_over(zone.slug),
             coil_dry=partial(self._coil_dry_memory, cid),
+            step=self.heads.grid.step(cid),
         )
 
     def _coil_dry_memory(self, climate_id: str) -> CoilDryMemory:
@@ -3194,6 +3195,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         state = self.hass.states.get(climate_id)
         heat_target, cool_target = self.zone_side_targets(zone)
         cloud = self.heads.cloud(climate_id) is not None
+        grid = self.heads.grid.read(climate_id)
         return adopt_head_change(head_change(
             moved,
             state=None if state is None else state.state,
@@ -3214,9 +3216,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             heat_target=heat_target,
             cool_target=cool_target,
             driven=cloud and bool(zone.drive_offset),
-            step=self.target_step or 1.0,
+            step=grid.target_step,
             memories=self._head_writes.get(climate_id, {}),
-            grid=self.heads.grid.read(climate_id),
+            grid=grid,
             mode_stale=lambda mode: self.heads.stale_report(climate_id, mode=mode),
             # A cloud head's poll from before MXZ's last batch, as for its mode.
             setpoint_stale=lambda shown: self.heads.stale_report(climate_id, setpoint=shown),
@@ -3562,12 +3564,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """
         if saved.unit is not None:
             self.note_saved_unit(saved.unit)
+        slots = []
+        for zone in self.zones:
+            grid = self.heads.grid.read(zone.climate_id)
+            slots.append(RoomSlot(zone.climate_id, zone.slug, grid.target_bounds(), grid.holdable))
         stored = resume(
             saved,
-            [
-                RoomSlot(zone.climate_id, zone.slug, self.heads.grid.target_bounds(zone.climate_id))
-                for zone in self.zones
-            ],
+            slots,
             unit=self.temp_unit,
             step=self.target_step,
             celsius=self.celsius,
@@ -3878,9 +3881,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             handoffs.pop((entry.entry_id, zone.climate_id), None)
             if zone.dual:
                 if zone.target_low is not None and zone.target_high is not None:
-                    zone.target = snapped_midpoint(
-                        low=zone.target_low, high=zone.target_high, step=self.target_step
-                    )
+                    grid = self.heads.grid.read(zone.climate_id)
+                    zone.target = grid.room_target(snapped_midpoint(
+                        low=zone.target_low, high=zone.target_high, step=grid.target_step,
+                    ))
                 zone.dual = False
                 zone.target_low = zone.target_high = None
                 zone.range_note = None
@@ -3957,7 +3961,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         try:
             return shift_range(
                 width=self.dual_min_gap, center=zone.target,
-                bounds=bounds, step=self.target_step,
+                bounds=bounds, step=self.heads.grid.step(zone.climate_id),
             )
         except RangeError:
             return bounds  # a head band narrower than the gap
@@ -3980,7 +3984,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             try:
                 low, high = shift_range(
                     width=self.dual_min_gap, center=(low + high) / 2,
-                    bounds=(lo, hi), step=self.target_step,
+                    bounds=(lo, hi), step=self.heads.grid.step(zone.climate_id),
                 )
             except RangeError:
                 low, high = lo, hi  # a head band narrower than the gap

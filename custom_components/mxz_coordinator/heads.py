@@ -106,8 +106,9 @@ def _native_unit(entity: Any) -> Any:
 class HeadsHost(ControllerHost, Protocol):
     """The coordinator members the drivers read or call, beyond every controller's.
 
-    Read: the unit, step and clamp band, the standby hold, the idle action and
-    eco (for the fan's hand-back), the delivery queue and the fan hold. Called:
+    Read: the unit, the system's target step (a room's own is ``grid.room_step``) and clamp
+    band, the standby hold, the idle action and eco (for the fan's hand-back), the delivery
+    queue and the fan hold. Called:
     the publication of the plan's rows, the floor's record of an accepted
     command, the coil-dry dwell's note of what a head is being sent
     (``planner.delivery_steps`` says what it counts), the arming of a wakeup, and
@@ -176,15 +177,16 @@ class HeadGrid:
             unit = _native_unit(entity)
         except (TypeError, ValueError, AttributeError):
             step, unit = 0.0, None
-        return Grid(
+        return Grid.of_room(
             system_unit=host.temp_unit,
-            target_step=host.target_step,
+            profile_step=host.target_step,
             clamp_min=host.clamp_min,
             clamp_max=host.clamp_max,
             native=native,
             shown_band=shown_band,
             native_step=step,
             native_unit=unit,
+            precision=_shown_precision(entity),
         )
 
     def safe_band(self, climate_id: str) -> tuple[float, float] | None:
@@ -201,11 +203,27 @@ class HeadGrid:
         """UI setpoint bounds for a zone (``Grid.target_bounds``)."""
         return self.read(climate_id).target_bounds()
 
+    def step(self, climate_id: str) -> float:
+        """The target step of this head's room (``grid.room_step``)."""
+        return self.read(climate_id).target_step
+
+    def room_target(self, climate_id: str, value: float) -> float:
+        """The target this head's room takes for ``value`` (``Grid.room_target``)."""
+        return self.read(climate_id).room_target(value)
+
     def already_at(
         self, climate_id: str, reported: float | None, desired: float
     ) -> bool:
         """True if sending ``desired`` would leave the head's setpoint unchanged (``Grid.already_at``)."""
         return self.read(climate_id).already_at(reported, desired)
+
+
+def _shown_precision(entity: Any) -> float:
+    """What a head entity object shows its setpoint to, in the system unit; 0.0 if unknown."""
+    try:
+        return float(entity.precision)
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
 
 
 def _native_limits(entity: Any) -> tuple[float, float, str] | None:
