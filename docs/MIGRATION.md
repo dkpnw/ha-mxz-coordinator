@@ -35,8 +35,8 @@ it loads later, the target stays as stored until it is next set. The head is sti
 setpoint that lands on the same 0.5 °C step either way.
 
 The highest and lowest targets on such a head are ones it holds. On a CN105 whose top setpoint
-is 26.0 °C, the highest target is 78.0 (25.5 °C), because a target of 78.5 or 79 would land on
-26.0 °C and show as 79.0, past that top. On a whole-°F room, a target off the room's step (an
+is 26.0 °C, the highest target is 78.0 (25.5 °C). The head shows 26.0 °C as 79.0 °F, and a
+target of 79.0 converts to 26.1 °C, past that top. On a whole-°F room, a target off the room's step (an
 automation writing 70.5) now goes onto the step, half up (71), when it is set or restored.
 
 In a dual-setpoint room on such a head, Heat to and Cool to move in 0.5 °F steps, but MXZ
