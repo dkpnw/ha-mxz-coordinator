@@ -197,11 +197,14 @@ class Grid:
         would reject (#10). If the head band is unknown or disjoint from the clamp band, fall
         back to the plain clamp band.
 
-        Each edge then moves inward to the nearest target the head holds (:meth:`holdable`),
-        so a target held to these bounds is still one it holds: on a CN105 whose native band
-        ends at 26.0 °C, 78.5 °F latches 26.0 °C and shows 79.0, past the band, so the top
-        target is 78.0 (25.5 °C, 77.9 °F). On any other head an edge on the room's step stays
-        where it is.
+        Each edge is then the outermost target inside the clamp band that leaves the head
+        showing that target once it is sent held into the band above (:meth:`holdable`), so
+        every setpoint the head holds there has a target. On a CN105 whose native band runs from 17.0 °C to 26.0 °C,
+        the band it accepts on half °F is 63.0 to 78.5: 63.0 latches 17.0 °C, shown 62.5, so the
+        bottom target is 62.5 (sent as 63.0), and 78.5 latches 26.0 °C, shown 79.0, so the top
+        target is 79.0 (sent as 78.5). A shown value past the clamp band has no target: with a
+        highest setpoint of 78.5 the top target is 78.0 (25.5 °C). On any other head an edge on
+        the room's step stays where it is.
         """
         lo, hi = float(self.clamp_min), float(self.clamp_max)
         band = self.safe_band()
@@ -210,15 +213,14 @@ class Grid:
             if max(lo, safe_low) <= min(hi, safe_high):
                 lo, hi = max(lo, safe_low), min(hi, safe_high)
         step = self.target_step or 1.0
-        first = math.ceil(lo / step - 1e-9)
-        last = math.floor(hi / step + 1e-9)
-        held_low = next(
-            (k * step for k in range(first, last + 1) if self.holdable(k * step) == k * step), None,
-        )
-        held_high = next(
-            (k * step for k in range(last, first - 1, -1) if self.holdable(k * step) == k * step),
-            None,
-        )
+        first = math.ceil(self.clamp_min / step - 1e-9)
+        last = math.floor(self.clamp_max / step + 1e-9)
+
+        def held(target: float) -> bool:
+            return self.holdable(min(max(target, lo), hi)) == target
+
+        held_low = next((k * step for k in range(first, last + 1) if held(k * step)), None)
+        held_high = next((k * step for k in range(last, first - 1, -1) if held(k * step)), None)
         if held_low is None or held_high is None:
             return (lo, hi)
         return (held_low, held_high)
