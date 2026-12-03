@@ -808,9 +808,15 @@ WindowReads == WithWindow /\ \E x \in {"open", "closed", None} :
 PersonMode == WithWindow /\ \E m \in {"off", "fan_only"} \cup Modes :
     /\ fresh' = IF phase = "applying" THEN FALSE ELSE fresh
     /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
-    \* WithLeave: a head a person turns on is not one MXZ parked. The next Decide reads the rest.
+    \* WithLeave: a head a person turns on is not one MXZ parked. A turn-on in the shared mode of
+    \* a head the plan does not leave on, room 1 asking nothing and not paused, leaves the room
+    \* alone in that mode (owner decision Q2: planner.turned_on_alone, planner.adopt_head_change
+    \* and the adopt hold's LeftAlone step, as one step here). The next Decide reads the rest.
     /\ parked' = IF WithLeave /\ m \in Modes THEN [parked EXCEPT ![1] = FALSE] ELSE parked
-    /\ UNCHANGED <<alone, resumed, aloneWoke>>
+    /\ LET on == WithLeave /\ m = mode /\ alone[1] = None /\ latch[1] = "" /\ Demand(pos[1]) = None
+                 /\ winState \notin PausedStates
+       IN alone' = IF on THEN [alone EXCEPT ![1] = m] ELSE alone
+    /\ UNCHANGED <<resumed, aloneWoke>>
     /\ m # head[1]
     /\ head' = [head EXCEPT ![1] = m]
     /\ IF m # "off" /\ winState \in PausedStates
