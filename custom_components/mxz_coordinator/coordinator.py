@@ -3317,10 +3317,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         match step:
             case Pressed(fields):
                 self._head_change_seen(climate_id, state, fields)
-            case LeftAlone(mode):
+            case LeftAlone(left_mode):
                 # In memory, as a run's end leaves it (planner.decide): the compute this hold's
                 # end asks for keeps the head on, or parks it if the room no longer may be left.
-                self._left_alone = {**self._left_alone, zone.slug: mode}
+                self._left_alone = {**self._left_alone, zone.slug: left_mode}
             case SetTarget(number, value):
                 if eid := self._sibling_entity("number", f"{zone.slug}_{number}"):
                     # Through the number, so its rules and restore apply; the mark
