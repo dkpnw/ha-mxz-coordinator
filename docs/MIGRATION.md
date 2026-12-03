@@ -27,17 +27,28 @@ targets MXZ now keeps. The snap happens when a target is set (the room's thermos
 an automation or a schedule), adopted from a press at the head, or restored at a start. A
 stored target the head can't hold moves at the next start; nothing else rewrites it. The
 setpoint sent to the head, also while it is parked `off`, is the snapped target, so the wall
-controller shows what MXZ shows. If a head that held 0.5 °F steps reports whole °F at a later
-start, a stored half degree snaps half up: 72.5 becomes 73.
+controller shows what MXZ shows. The room's thermostat shows its target and the room's
+temperature to 0.5 °F, so a target of 65.5 reads 65.5 there too. If a head that held 0.5 °F
+steps reports whole °F at a later start, a stored half degree snaps half up: 72.5 becomes 73.
 
-A stored target is snapped only if the head's integration has loaded when MXZ restores it. If
-it loads later, the target stays as stored until it is next set. The head is still sent a
-setpoint that lands on the same 0.5 °C step either way.
+Two targets half a °F apart can land on the same 0.5 °C step, so one step up or down at the
+room's thermostat sometimes leaves the target where it was. From 70.0, a press to 69.5 is
+held at 21.0 °C, which the head shows as 70.0, so the target stays 70.0; a press to 69.0
+moves it to 69.0. From 66.0 one step up stays 66.0, and from 65.5 one step down stays 65.5.
+
+A stored target is snapped at a start only if MXZ can read the head's setpoint steps. If the
+head's integration loads after MXZ, or the head reports no step, the target stays as stored:
+a target of 65.5 held at 18.5 °C stays 65.5, and the head isn't moved. It is snapped the next
+time it is set.
 
 The highest and lowest targets on such a head are ones it holds. On a CN105 whose top setpoint
 is 26.0 °C, the highest target is 78.0 (25.5 °C). The head shows 26.0 °C as 79.0 °F, and a
-target of 79.0 converts to 26.1 °C, past that top. On a whole-°F room, a target off the room's step (an
-automation writing 70.5) now goes onto the step, half up (71), when it is set or restored.
+target of 79.0 converts to 26.1 °C, past that top.
+
+On a whole-°F room, a target off the room's step (an automation writing 70.5) now goes onto
+the step, half up (71), when it is set, or restored on a head whose step MXZ can read. The same
+applies in a °C system: a target of 21.3 or 21.25 °C becomes 21.5, and the head is sent 21.5.
+A target already on the room's step is unchanged.
 
 In a dual-setpoint room on such a head, Heat to and Cool to move in 0.5 °F steps, but MXZ
 doesn't yet move them onto a setpoint the head holds.

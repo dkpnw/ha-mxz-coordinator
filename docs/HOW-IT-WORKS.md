@@ -158,7 +158,10 @@ neither to decide anything. Automations can use them; see
   as 65.5, so the room's target becomes 65.5, and 63 lands on 17.0 °C and becomes 62.5. A
   setpoint pressed at the head is adopted as the head shows it, so 72.5 (22.5 °C) stays 72.5
   and MXZ sends nothing back. MXZ compares setpoints on the head's own steps, so it never
-  re-sends one the head already holds. See
+  re-sends one the head already holds. Two targets half a °F apart can land on the same
+  0.5 °C step, so one step up or down at the room's thermostat sometimes leaves the target
+  where it was: from 70.0, a press to 69.5 is held at 21.0 °C, which the head shows as 70.0.
+  A press to 69.0 moves it. See
   [Room target steps follow the head](MIGRATION.md#room-target-steps-follow-the-head-unreleased).
 - While eco/away is on, heads get fixed eco setpoints instead of the room target.
 - A head [left on at target](FEATURES.md#leave-the-head-on-at-target-beta) (beta, an opt-in
