@@ -17,7 +17,7 @@ See [Leave the head on at target (beta)](FEATURES.md#leave-the-head-on-at-target
 setpoints closer together than 1 °F, and whose setpoint Home Assistant shows to 0.5 °F or
 finer, now takes 0.5 °F targets: a CN105 through ESPHome, which holds 0.5 °C steps, or a head
 with a 0.5 °F step. Every other room keeps 1 °F steps, and every room in a °C system keeps
-0.5 °C steps, with its targets as they were.
+0.5 °C steps. A target already on its room's step stays as it was.
 
 On those heads MXZ also puts each target on the setpoint the head shows for it, using the
 head's own rounding onto its native steps (half up). A CN105 holds a sent 65 °F at 18.5 °C
@@ -33,6 +33,11 @@ start, a stored half degree snaps half up: 72.5 becomes 73.
 A stored target is snapped only if the head's integration has loaded when MXZ restores it. If
 it loads later, the target stays as stored until it is next set. The head is still sent a
 setpoint that lands on the same 0.5 °C step either way.
+
+The highest and lowest targets on such a head are ones it holds. On a CN105 whose top setpoint
+is 26.0 °C, the highest target is 78.0 (25.5 °C), because a target of 78.5 or 79 would land on
+26.0 °C and show as 79.0, past that top. On a whole-°F room, a target off the room's step (an
+automation writing 70.5) now goes onto the step, half up (71), when it is set or restored.
 
 In a dual-setpoint room on such a head, Heat to and Cool to move in 0.5 °F steps, but MXZ
 doesn't yet move them onto a setpoint the head holds.
