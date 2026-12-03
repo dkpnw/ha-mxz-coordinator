@@ -84,11 +84,9 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         # substituted in ("Bedroom target").
         self._attr_translation_key = "zone_target"
         self._attr_translation_placeholders = {"zone": zone.name}
-        # Track the HA system temperature unit + resolution (°F: whole degrees;
-        # °C: 0.5° steps). Match the climate tile: bound the target to the
-        # firmware operating band [clamp_min, clamp_max].
+        # Track the HA system temperature unit. Match the climate tile: bound the
+        # target to the firmware operating band [clamp_min, clamp_max].
         self._attr_native_unit_of_measurement = coordinator.temp_unit
-        self._attr_native_step = coordinator.target_step
         lo, hi = coordinator.heads.grid.target_bounds(zone.climate_id)
         self._attr_native_value = min(max(coordinator.target_default, lo), hi)
 
@@ -107,6 +105,16 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
     def native_max_value(self) -> float:
         return self.coordinator.heads.grid.target_bounds(self._zone.climate_id)[1]
 
+    # The room's step follows what its head holds (grid.room_step: half °F for a head on a
+    # finer grid in a °F system, else the unit's whole °F or 0.5 °C), LIVE like the bounds.
+    @property
+    def native_step(self) -> float:
+        return self.coordinator.heads.grid.step(self._zone.climate_id)
+
+    # A target restored while its head's grid couldn't be read, kept as stored
+    # (Grid.restored_target) until the grid can be read and it is snapped (_sync).
+    _kept_as_stored = False
+
     async def async_added_to_hass(self) -> None:
         """Restore the last setpoint and seed the coordinator's zone.
 
@@ -124,10 +132,21 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         another target leaves that unknown.
 
         A rename's re-add keeps the target it holds (see ``_readded``).
+
+        Whatever it starts from, a target lands on a setpoint the room's head holds
+        (``Grid.room_target``), as a target set here does. A restored one, from the store or
+        this number's record, does once the head's grid can be read; before the head's
+        integration loads it stays as it was (``Grid.restored_target``), and it is snapped
+        when the grid can be read: here if the head loaded after the store resumed it, else
+        on the first update after it loads (``_sync``).
         """
         await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.async_add_listener(self._sync))
         if self._readded:
             return
+        grid = self.coordinator.heads.grid
+        cid = self._zone.climate_id
+        from_save = True  # the store's target or this number's restore record
         last_state = await self.async_get_last_state()
         last = (
             None if self._restored_state_is_stale(last_state)
@@ -136,37 +155,72 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         saved = None if last is None else last.native_value
         recorded_at = self._recorded_at(last_state) if saved is not None else None
         if (handoff := self._zone.handoff) is not None and "target" in handoff:
-            self._attr_native_value = handoff["target"]
+            self._attr_native_value = grid.room_target(cid, handoff["target"])
+            from_save = False
         elif self.coordinator.store_resumes("target", self._zone.slug, recorded_at):
-            self._attr_native_value = self._zone.target
+            # The store's target, as a restored one lands: the head may have loaded since the
+            # store resumed it, kept as stored then because its grid couldn't be read.
+            self._attr_native_value = grid.restored_target(cid, self._zone.target)
         elif last is not None and saved is not None:
             # Clamp the restored value into the current bounds: a pre-narrowing
             # install can hand back a target the head would reject (a restored
             # 79 °F on a 26.0 °C-native head, #10), and it would otherwise sit
             # in zone.target steering the plan until the user touches the
-            # slider. Best-effort — if the head's integration hasn't loaded
-            # yet the bounds are still the wide clamp band, and the apply-time
-            # head-band clamp in LocalDriver._async_apply backstops whatever gets through.
+            # slider. It lands on a setpoint the head holds, so a half degree
+            # restored onto a head that now holds whole °F snaps half up.
+            # Best-effort — if the head's integration hasn't loaded yet the bounds
+            # are still the wide clamp band and the value isn't snapped (there is no
+            # grid to snap it to), and the apply-time head-band clamp in
+            # LocalDriver._async_apply backstops whatever gets through.
             # A value saved in the other unit is converted first; the save holds
             # the unit it was in, so this happens once per °F/°C switch.
             self.coordinator.note_saved_unit(last.native_unit_of_measurement)
             restored = target_in_unit(
                 saved, last.native_unit_of_measurement,
-                self.coordinator.temp_unit, self.coordinator.target_step,
+                self.coordinator.temp_unit, grid.step(cid),
             )
-            self._attr_native_value = min(
-                max(restored, self.native_min_value), self.native_max_value
-            )
+            self._attr_native_value = grid.restored_target(cid, restored)
             if self._attr_native_value != self._zone.target:
                 # Another target than the store's (a release that keeps no source
                 # ran since): the source the store resumed isn't this target's.
                 self.coordinator.restore_target_source(self._zone, None, None)
         elif (seed := self._head_setpoint()) is not None:
             self._attr_native_value = seed
+            from_save = False
+        else:
+            from_save = False
         self._zone.target = cast("float", self._attr_native_value)
+        self._kept_as_stored = from_save and not self._zone.dual and not grid.readable(cid)
+
+    @callback
+    def _sync(self) -> None:
+        """After each update: snap a target kept as stored at the start once its head's grid
+        can be read, and redraw when the value or step this number shows has changed.
+
+        The snap is the one a set makes (``Grid.room_target``). It leaves the head where it
+        is: a target and the setpoint it snaps to latch the same native setpoint, so a stored
+        65 on a CN105, held at 18.5 °C, becomes 65.5. The step changes when a head that loads
+        after MXZ turns out to hold half °F; the redraw also shows the bounds as they are then.
+        """
+        if self._kept_as_stored and self.coordinator.heads.grid.readable(self._zone.climate_id):
+            self._kept_as_stored = False
+            value = self.coordinator.heads.grid.room_target(
+                self._zone.climate_id, cast("float", self._attr_native_value),
+            )
+            if not self._zone.dual and value != self._attr_native_value:
+                self._attr_native_value = self._zone.target = value
+                self.hass.async_create_task(self.coordinator.async_request_refresh())
+        current = self.hass.states.get(self.entity_id)
+        if (
+            current is None
+            or current.state != str(self.state)
+            or current.attributes.get("step") != self.step
+        ):
+            self.async_write_ha_state()
 
     def _head_setpoint(self) -> float | None:
-        """The head's current setpoint, clamped and snapped to our resolution."""
+        """The head's current setpoint, on the room's step, as the room's target
+        (``Grid.room_target``)."""
         state = self.hass.states.get(self._zone.climate_id)
         if state is None:
             return None
@@ -184,13 +238,16 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
             value = float(raw)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return None
-        step = self.coordinator.target_step or 1.0
+        grid = self.coordinator.heads.grid
+        step = grid.step(self._zone.climate_id)
         value = round(value / step) * step
-        return min(max(value, self.native_min_value), self.native_max_value)
+        return grid.room_target(self._zone.climate_id, value)
 
     async def async_set_native_value(self, value: float) -> None:
-        """User changed the target -> store it (the coordinator resets the latch and
-        records the write), persist, recompute."""
+        """User changed the target -> store it on a setpoint the head holds
+        (``Grid.room_target``: a CN105 shows 65.5 for 65 °F, so the room's target is 65.5),
+        the coordinator resets the latch and records the write, persist, recompute."""
+        value = self.coordinator.heads.grid.room_target(self._zone.climate_id, value)
         self._attr_native_value = value
         self.coordinator.set_zone_target(self._zone, value)
         self.async_write_ha_state()
@@ -354,11 +411,10 @@ class MXZRangeTargetNumber(MXZTargetNumber):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self._showing_midpoint = self._zone.dual
-        self.async_on_remove(self.coordinator.async_add_listener(self._sync))
 
     @callback
     def _sync(self) -> None:
-        """Redraw the midpoint when the range moved under it.
+        """Redraw the midpoint when the range moved under it, then as any target number.
 
         In a single-target room the target is only ever written here, so
         nothing moves under it, except when the room was just switched back
@@ -366,14 +422,10 @@ class MXZRangeTargetNumber(MXZTargetNumber):
         which this number then holds and restores.
         """
         zone = self._zone
-        if not zone.dual:
-            if not self._showing_midpoint:
-                return
+        if not zone.dual and self._showing_midpoint:
             self._attr_native_value = zone.target
         self._showing_midpoint = zone.dual
-        current = self.hass.states.get(self.entity_id)
-        if current is None or current.state != str(self.state):
-            self.async_write_ha_state()
+        super()._sync()
 
     async def async_set_native_value(self, value: float) -> None:
         """Move the range so it's centered on ``value``, keeping its width."""
@@ -387,7 +439,7 @@ class MXZRangeTargetNumber(MXZTargetNumber):
             low, high = shift_range(
                 width=zone.target_high - zone.target_low, center=value,
                 bounds=self.coordinator.heads.grid.target_bounds(zone.climate_id),
-                step=self.coordinator.target_step,
+                step=self.coordinator.heads.grid.step(zone.climate_id),
             )
         except RangeError as err:
             raise range_error(self.coordinator, zone, err) from err
@@ -402,7 +454,7 @@ class MXZRangeNumber(MXZEntity, RestoreNumber):
 
     The restore layer and automation handle for one edge of the range, as the
     target number is for a single target. Writes follow the range rules
-    (:func:`logic.resolve_range`): snapped to the unit's step, inside the
+    (:func:`logic.resolve_range`): snapped to the room's step, inside the
     room's bounds, at least the minimum gap apart, pushing the other edge
     when this one moves too close, and refused, never clamped, otherwise.
     """
@@ -417,7 +469,10 @@ class MXZRangeNumber(MXZEntity, RestoreNumber):
         self._attr_translation_placeholders = {"zone": zone.name}
         self._attr_icon = "mdi:fire" if low else "mdi:snowflake"
         self._attr_native_unit_of_measurement = coordinator.temp_unit
-        self._attr_native_step = coordinator.target_step
+
+    @property
+    def native_step(self) -> float:
+        return self.coordinator.heads.grid.step(self._zone.climate_id)
 
     @property
     def native_min_value(self) -> float:
@@ -459,7 +514,7 @@ class MXZRangeNumber(MXZEntity, RestoreNumber):
                 self.coordinator.note_saved_unit(last.native_unit_of_measurement)
                 restored = target_in_unit(
                     float(last.native_value), last.native_unit_of_measurement,
-                    self.coordinator.temp_unit, self.coordinator.target_step,
+                    self.coordinator.temp_unit, self.coordinator.heads.grid.step(zone.climate_id),
                 )
             self.coordinator.offer_range_restore(zone, self._low, restored)
         self.async_on_remove(self.coordinator.async_add_listener(self._sync))
@@ -490,7 +545,7 @@ class MXZRangeNumber(MXZEntity, RestoreNumber):
                 new_high=high if self._low else value,
                 gap=self.coordinator.dual_min_gap,
                 bounds=self.coordinator.heads.grid.target_bounds(zone.climate_id),
-                step=self.coordinator.target_step,
+                step=self.coordinator.heads.grid.step(zone.climate_id),
             )
         except RangeError as err:
             raise range_error(self.coordinator, zone, err) from err

@@ -14,6 +14,12 @@ value, then its 0.5 °C-snapped echo, and HA displays it in °F at 0.5 °F.
 ``HouseCN105Head`` is the house as observed: only the active edge is snapped,
 the other edge keeps the raw commanded value. ``CN105Head`` snaps both edges,
 a stricter head the fix must also settle.
+
+Since #166 a room on such a head (a 0.5 °C grid shown to 0.5 °F) takes 0.5 °F
+targets, and MXZ snaps each target to the setpoint the head holds for it, as
+the head shows it (``_echo``): 64 becomes 64.5 (18.0 °C), 62 becomes 61.5. The
+band MXZ sends is built on that target (``_sent``). The sweep below still names
+each target by whether it looped before 3.4.1.
 """
 
 from __future__ import annotations
@@ -258,6 +264,11 @@ def _edges(mode: str, target: float) -> tuple[float, float]:
     return (target, target + 2)
 
 
+def _sent(mode: str, target: float) -> tuple[float, float]:
+    """The °F band MXZ sends for a room ``target`` on a CN105: the band on the snapped target."""
+    return _edges(mode, _echo(target))
+
+
 def _echo(fahrenheit: float) -> float:
     """What HA shows for a CN105 commanded ``fahrenheit``: snapped °C, back in °F at 0.5."""
     latched = _cn105_snap((fahrenheit - 32) * 5 / 9)
@@ -284,7 +295,7 @@ HEADS = {"house": HouseCN105Head, "both-edges": CN105Head}
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
     ("head", "shown"),
-    [(HouseCN105Head, (62.0, 64.5)), (CN105Head, (61.5, 64.5))],
+    [(HouseCN105Head, (62.5, 64.5)), (CN105Head, (62.5, 64.5))],
     ids=["house", "both-edges"],
 )
 async def test_target_64_cool_writes_once_not_every_cycle(
@@ -292,10 +303,11 @@ async def test_target_64_cool_writes_once_not_every_cycle(
 ) -> None:
     """°F system, CN105 head, target 64, room 65, shared cool: ONE write, not one per cycle.
 
-    The head echoes target_temp_high 64.5 (18.0 °C) for the 64 it was sent;
-    that is the only value a 0.5 °C head can hold for 64 °F, so re-sending 64
-    can never change anything on the head. The house head shows (62.0, 64.5),
-    exactly the Oct 7 snapshot; the both-edges head also snaps 62 to 61.5.
+    64.5 (18.0 °C) is the only value a 0.5 °C head can hold for 64 °F, so the
+    target snaps to 64.5 and MXZ sends (62.5, 64.5). The house head keeps the raw
+    62.5; the both-edges head latches it to 17.0 °C, which it also shows as 62.5.
+    Before #166 MXZ sent (62, 64) and the house head showed (62.0, 64.5), the
+    Oct 7 snapshot.
     """
     heads = [head("a"), head("b")]
     entry = await _start(hass, heads)
@@ -371,7 +383,7 @@ async def test_range_head_no_rewrite_after_first(
     room = await _engage(hass, entry, mode, target)
 
     shown = {
-        name: _shown(HEADS[name], mode, *_edges(mode, target)) for name in heads
+        name: _shown(HEADS[name], mode, *_sent(mode, target)) for name in heads
     }
     for name, head in heads.items():
         assert hass.states.get(head.entity_id).state == mode, name
@@ -430,27 +442,29 @@ async def _wall_set(hass: HomeAssistant, entity_id: str, **data: Any) -> None:
 @pytest.mark.parametrize(
     ("mode", "target", "edge", "moved_to"),
     [
-        ("cool", 62, "target_temp_high", 63),  # 1 °F: one 0.5 °C step (17.0 °C)
+        ("cool", 62, "target_temp_high", 63),  # 61.5 -> 63: one 0.5 °C step (16.5 -> 17.0 °C)
         ("cool", 64, "target_temp_high", 66),
         ("cool", 64, "target_temp_high", 65),
         ("cool", 64, "target_temp_low", 61),  # the low edge alone is wrong
         ("heat", 64, "target_temp_low", 65),
-        ("heat", 62, "target_temp_high", 63),  # 64 -> 63
+        ("heat", 62, "target_temp_high", 63),  # 63.5 -> 63
     ],
 )
 async def test_range_head_changed_by_someone_is_resent(
     hass: HomeAssistant, name: str, mode: str, target: int, edge: str, moved_to: float
 ) -> None:
-    """°F system, CN105: a setpoint moved by >= 1 °F is re-sent on the next cycle.
+    """°F system, CN105: a setpoint moved off the band MXZ sent is re-sent on the next cycle.
 
+    The band is the one MXZ sends on the snapped target; only ``edge`` is moved.
     On the house head the inactive edge (cool low, heat high) is shown raw, so a
-    raw edge 1 °F off must still be told apart from the raw edge MXZ sent.
+    raw edge moved (by as little as 0.5 °F: heat 62, 63.5 -> 63) must still be
+    told apart from the raw edge MXZ sent.
     """
     head = HEADS[name]
     heads = [head("a"), head("b")]
     entry = await _start(hass, heads, accept=False)
     room = await _engage(hass, entry, mode, target)
-    low, high = _edges(mode, target)
+    low, high = _sent(mode, target)
     eid = heads[0].entity_id
 
     moved = {"target_temp_low": low, "target_temp_high": high, edge: moved_to}
@@ -621,7 +635,7 @@ async def test_eco_edges_are_written_and_released(hass: HomeAssistant) -> None:
     await hass.services.async_call("switch", "turn_off", {"entity_id": eco}, blocking=True)
     await _cycle(hass, entry, 65)
     a = hass.states.get(eid)
-    assert (a.attributes["target_temp_low"], a.attributes["target_temp_high"]) == (61.5, 64.5)
+    assert (a.attributes["target_temp_low"], a.attributes["target_temp_high"]) == (62.5, 64.5)
     assert len(heads[0].writes) == 1
     await _quiet_cycles(hass, entry, 65)
     assert len(heads[0].writes) == 1

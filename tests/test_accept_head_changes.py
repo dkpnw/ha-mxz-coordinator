@@ -2071,20 +2071,22 @@ async def test_writes_remembered_in_one_unit_dont_resume_in_the_other(hass: Home
 async def test_a_head_on_its_own_grid_echoes_its_write_and_a_press_a_step_away_is_adopted(
     hass: HomeAssistant,
 ) -> None:
-    """A °C CN105 in a °F system: 64 °F comes back as 64.4 °F, and that isn't a person."""
+    """A °C CN105 in a °F system: a target of 64 °F snaps to 64.5, the setpoint the head holds
+    for it (18.0 °C, shown 64.5), so the head's echo of it isn't a person. A press a step away
+    (18.5 °C) is adopted as the head shows it, 65.5."""
     hass.config.units = US_CUSTOMARY_SYSTEM
     head, entry = await _mock_rooms(hass, CN105Head, (HOT, TARGET), 64)
     await _recompute(hass, entry)
     shown = hass.states.get(head).attributes["target_temp_high"]
     assert shown == 64.5  # on its grid and displayed at half a °F
     await _elapse(hass, HELD)
-    assert float(hass.states.get(_eid(hass, entry, "_primary_target")).state) == 64
+    assert float(hass.states.get(_eid(hass, entry, "_primary_target")).state) == 64.5
     await hass.services.async_call(
         "climate", "set_temperature",
         {"entity_id": head, "target_temp_low": 62.6, "target_temp_high": 65.3}, blocking=True,
     )
     await _elapse(hass, HELD)
-    assert float(hass.states.get(_eid(hass, entry, "_primary_target")).state) == 65
+    assert float(hass.states.get(_eid(hass, entry, "_primary_target")).state) == 65.5
 
 
 # ---------------------------------------------------------------------------

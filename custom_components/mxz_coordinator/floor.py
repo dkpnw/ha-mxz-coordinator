@@ -49,8 +49,8 @@ class FloorHost(ControllerHost, Protocol):
     """The coordinator members the floor reads or calls, beyond every controller's.
 
     Read: the kill switch and the standby park (whether a run is driven), the
-    unit, step, clamp band and setpoint band (a run's clear line and a
-    message's unit), the notification service, startup quiet, a stale room
+    unit, the system's step (a run's progress), clamp band and setpoint band (a
+    run's clear line and a message's unit), the notification service, startup quiet, a stale room
     sensor's window, a running vane kick, the head drivers (a cloud head, a
     head's grid) and the delivery queue (whether a head is busy). Called: the
     queue, for a hand-back and a yield; the hands-off phase and release, which
@@ -361,12 +361,12 @@ class FloorGuard:
 
     def _line(self, zone: Zone, direction: str) -> tuple[float, float]:
         """The setpoints of a run's clear line, as the apply computes
-        them before it keeps a person's warmer (cooler) ones."""
+        them (on the room's step) before it keeps a person's warmer (cooler) ones."""
         host = self._host
         return setpoints(
             mode=direction, target=self.clear(zone, direction), eco=False,
             clamp_min=host.clamp_min, clamp_max=host.clamp_max,
-            band=host.setpoint_band, step=host.target_step,
+            band=host.setpoint_band, step=host.heads.grid.step(zone.climate_id),
         )
 
     def _as_sent(

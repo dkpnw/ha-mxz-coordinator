@@ -346,13 +346,14 @@ async def test_a_target_change_while_parked_follows_once_per_change(hass: HomeAs
 async def test_on_the_heads_half_degree_grid_a_target_it_holds_is_not_sent_again(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """64 °F latches as 18.0 °C and shows as 64.4 °F: held, so nothing is re-sent."""
+    """A target of 64 °F snaps to 64.5, which latches as 18.0 °C and shows as 64.4 °F: held, so
+    nothing is re-sent."""
     house = await _house(hass, freezer)
     await house.target(64.0, temp=64.0)
     assert house.shows() == ("off", 64.4)
     for _ in range(3):
         await house.recompute()
-    assert house.parked_writes() == [_bare(TARGET), _bare(64.0)]
+    assert house.parked_writes() == [_bare(TARGET), _bare(64.5)]
 
 
 async def test_a_standoff_loser_parked_off_shows_its_own_target(hass: HomeAssistant, freezer: Any) -> None:
@@ -366,7 +367,7 @@ async def test_a_standoff_loser_parked_off_shows_its_own_target(hass: HomeAssist
     assert plan.state == "heat"
     assert plan.room("primary").demand == "cool"
     assert house.shows()[0] == "off"
-    assert house.parked_writes() == [_bare(TARGET), _bare(72.0)]
+    assert house.parked_writes() == [_bare(TARGET), _bare(71.5)]
 
 
 async def test_a_dual_setpoint_room_shows_heat_to_in_heat_and_cool_to_in_cool(
@@ -432,7 +433,7 @@ async def test_a_park_from_heat_sends_the_mode_alone_and_the_setpoint_once_the_h
     assert len(syncs) == 1
     assert deliveries.index(syncs[0]) > deliveries.index(parks[0])
     assert syncs[0][0][0] == "set_temperature" and "hvac_mode" not in syncs[0][0][1]
-    assert house.parked_writes() == [_bare(64.0)]
+    assert house.parked_writes() == [_bare(64.5)]
     assert house.shows() == ("off", 64.4)
     # The park is one the coast wakeup follows.
     assert len(house.coord.clock.armed("coast")) > coasts
@@ -453,7 +454,7 @@ async def test_the_write_memory_catches_up_and_a_press_at_the_head_is_still_adop
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert house.row()["target"] == 74
+    assert house.row()["target"] == 74.5
     assert house.row()["target_source"] == "head"
 
 
@@ -476,7 +477,7 @@ async def test_a_manual_fan_pick_survives_the_park_and_the_parked_write(hass: Ho
     fans_before = [w for w in writes(house.calls, house.head.entity_id) if w[0] == "set_fan_mode"]
     await house.target(64.0)
     await house.recompute()
-    assert house.parked_writes() == [_bare(64.0)]
+    assert house.parked_writes() == [_bare(64.5)]
     assert [w for w in writes(house.calls, house.head.entity_id) if w[0] == "set_fan_mode"] == fans_before
     assert house.row()["fan_hold"] is True
     assert house.hass.states.get(house.head.entity_id).attributes["fan_mode"] == "quiet"
@@ -650,7 +651,7 @@ async def test_a_head_mxz_runs_just_after_a_parked_write_did_not_wake(
     await house.later(30)
     await house.recompute()
     assert house.shows() == ("off", 64.4)
-    assert house.parked_writes() == [_bare(TARGET), _bare(64.0)]
+    assert house.parked_writes() == [_bare(TARGET), _bare(64.5)]
     assert _notes(caplog) == []
 
 
@@ -918,7 +919,7 @@ async def test_a_head_that_turns_on_well_after_each_parked_write_is_written_once
     _honest(house)
 
 
-async def _a_wall_run_that_moves_the_target(house: House, pressed: float, adopted: int, reached: float) -> int:
+async def _a_wall_run_that_moves_the_target(house: House, pressed: float, adopted: float, reached: float) -> int:
     """A person turns the synced parked head on at the wall and presses ``pressed`` °C, which
     becomes the room's target ``adopted``; the room then reaches ``reached`` and MXZ parks the
     head. Returns how many calls the head had received when the park went out."""
@@ -935,10 +936,10 @@ async def _a_wall_run_that_moves_the_target(house: House, pressed: float, adopte
     return len(house.head.received)
 
 
-@pytest.mark.parametrize(("pressed", "adopted", "reached"), [(22.0, 72, 72.0), (21.5, 71, 71.0)])
+@pytest.mark.parametrize(("pressed", "adopted", "reached"), [(22.0, 71.5, 72.0), (21.5, 70.5, 71.0)])
 async def test_a_target_back_at_the_last_parked_value_after_a_wall_run_is_sent(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
-    pressed: float, adopted: int, reached: float,
+    pressed: float, adopted: float, reached: float,
 ) -> None:
     """Review 2: the target was 70 and the parked head showed it; a person's run at the wall
     moved it to the setpoint they pressed; once MXZ has parked the head again, a schedule
@@ -970,8 +971,9 @@ async def test_a_target_moved_back_during_the_run_and_parked_is_sent(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The same, with the schedule moving the target back to 70 while the head still runs at
-    the person's 72, which leaves the room satisfied: MXZ parks it with the mode alone, and
-    the parked head, showing 72, is sent 70 though no parked delivery ever had 72."""
+    the person's 22.0 °C (adopted as 71.5), which leaves the room satisfied: MXZ parks it with
+    the mode alone, and the parked head, showing 71.6, is sent 70 though no parked delivery
+    ever had 71.5."""
     house = await _house(hass, freezer)
     assert house.parked_writes() == [_bare(TARGET)]
     await house.later(WAKE_WINDOW + 60)
@@ -980,7 +982,7 @@ async def test_a_target_moved_back_during_the_run_and_parked_is_sent(
     await house.later(HELD)
     await set_room(hass, SENSORS[0], 71.0)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
     assert house.shows() == ("heat", 71.6)
     parked = len(house.head.received)
     await house.target(TARGET)
@@ -1518,8 +1520,8 @@ async def test_with_accept_off_each_wall_press_is_replaced_with_the_target(
 
 async def _second_press_after_the_take_over_write(house: House, gap: int) -> None:
     """Default settings, the window open and the room paused. A person turns the head on at
-    72; that takes the room over, MXZ parks the head and sends it 70. ``gap`` seconds after
-    that write the person turns it on at 72 again and leaves it on."""
+    22.0 °C; that takes the room over, MXZ parks the head and sends it 70. ``gap`` seconds after
+    that write the person turns it on at 22.0 °C again and leaves it on."""
     await house.later(WAKE_WINDOW + 60)
     await _enter(house, "pause")
     await _press_at_the_wall(house, 22.0)
@@ -1543,7 +1545,7 @@ async def test_a_second_press_soon_after_the_take_over_write_is_a_person_not_a_w
     house = await _house(hass, freezer, room=PAUSING)
     assert house.parked_writes() == [_bare(TARGET)]
     await _second_press_after_the_take_over_write(house, gap)
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
     assert _notes(caplog) == []
     # The room reaches 72 and MXZ parks the head; the window closes; the schedule sets 68.
     await set_room(hass, SENSORS[0], 72.0)
@@ -2055,7 +2057,7 @@ async def test_with_default_settings_a_head_that_turns_on_at_its_old_setpoint_af
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (74, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (74.5, "head")
     assert _notes(caplog) == []
     # The schedule sets 69, the room reaches it, and the parked head is sent it.
     await set_room(hass, SENSORS[0], 69.0)
@@ -2812,7 +2814,7 @@ async def test_a_wake_reported_in_two_steps_is_not_adopted(
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
     assert _degraded(caplog) == []
 
 
@@ -2957,14 +2959,14 @@ class RefusesRunsHead(ParkedHead):
 
 
 async def _refused_run_then_parked(house: House) -> None:
-    """The room calls for heat at a target of 72, and the head refuses each setpoint MXZ sends
+    """The room calls for heat at a target of 71.5, and the head refuses each setpoint MXZ sends
     it to run. The target goes back to 70 before the room warms, so no parked setpoint is ever
-    72. The room reaches 70 and MXZ parks the head. Two minutes later a person turns the head
-    on at 22.0 °C (72, the refused runs' value)."""
+    71.5. The room reaches 70 and MXZ parks the head. Two minutes later a person turns the head
+    on at 22.0 °C (71.5, the refused runs' value)."""
     head = house.head
-    await house.target(72.0, temp=COLD)
-    # In the head's own unit: 72 °F is 22.2 °C.
-    assert any(math.isclose(value, 22.222, abs_tol=0.01) for value in head.refused), head.refused
+    await house.target(71.5, temp=COLD)
+    # In the head's own unit: 71.5 °F is 21.9 °C.
+    assert any(math.isclose(value, 21.944, abs_tol=0.01) for value in head.refused), head.refused
     await house.target(TARGET)
     await set_room(house.hass, SENSORS[0], TARGET)
     await house.recompute()
@@ -2972,7 +2974,7 @@ async def _refused_run_then_parked(house: House) -> None:
         await house.later(60)
         await house.recompute()
     assert house.shows()[0] == "off"
-    assert not any(math.isclose(data["temperature"], 72.0) for data in house.parked_writes())
+    assert not any(math.isclose(data["temperature"], 71.5) for data in house.parked_writes())
     head.person(mode="heat", setpoint=22.0)
     await house.hass.async_block_till_done()
     await house.later(HELD)
@@ -2984,11 +2986,11 @@ async def test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too(
 ) -> None:
     """Not only parked writes: on an ESPHome head MXZ parks with a setpoint, every setpoint it
     gave up on, a refused run's included, is forgotten once no write of it can land, so the
-    person's turn-on at 72 two minutes after the park is adopted. (MXZ's write memory took
+    person's turn-on at 71.5 two minutes after the park is adopted. (MXZ's write memory took
     back each refused copy and kept the value, so before this the turn-on read as MXZ's.)"""
     house = await _house(hass, freezer, head=RefusesRunsHead("a"))
     await _refused_run_then_parked(house)
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
         house.coord._head_writes_record().get(house.head.entity_id)
     )
 
@@ -2998,7 +3000,7 @@ async def test_a_refused_setpoint_on_a_head_mxz_does_not_park_with_one_stays_rem
 ) -> None:
     """A head off ESPHome is never sent a parked setpoint, so it keeps the rule MXZ has always
     had: a refused setpoint stays remembered until a later write of MXZ's shows, and the
-    person's turn-on at 72 reads as MXZ's own."""
+    person's turn-on at 71.5 reads as MXZ's own."""
     house = await _house(hass, freezer, head=RefusesRunsHead("a"), platform="invented_local")
     await _refused_run_then_parked(house)
     assert house.parked_writes() == []
@@ -3166,8 +3168,8 @@ class LaggingHead(ParkedHead):
 
 
 async def _parked_write_then_run_at_that_value(house: House, head: LaggingHead) -> None:
-    """The head shows calls late. The target moves to 74 while the room is satisfied, then the
-    room turns cold 5 s later and MXZ runs the head at 74."""
+    """The head shows calls late. The target moves to 74 (snapped to 74.5, 23.5 °C) while the
+    room is satisfied, then the room turns cold 5 s later and MXZ runs the head at 74.5."""
     hass = house.hass
     head.lagging = True
     await set_room(hass, SENSORS[0], 74.0)
@@ -3181,10 +3183,10 @@ async def _parked_write_then_run_at_that_value(house: House, head: LaggingHead) 
 async def test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_is_not_adopted_later(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 8 finding 1a, SM-11 path (i). Both writes of 74, the parked one and the run's, can
+    """Review 8 finding 1a, SM-11 path (i). Both writes of 74.5, the parked one and the run's, can
     still land, so MXZ's write memory counts a copy for each. The first lands; a person turns the
-    head on at 22.0 °C (72) and it is adopted; the second 74 lands after the press and is MXZ's
-    own, not adopted over the person's 72."""
+    head on at 22.0 °C (71.5) and it is adopted; the second 74.5 lands after the press and is
+    MXZ's own, not adopted over the person's 71.5."""
     head = LaggingHead("a")
     house = await _house(hass, freezer, head=head)
     assert house.shows() == ("off", 69.8)
@@ -3199,12 +3201,12 @@ async def test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_i
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
     head.show_next()
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
         house.coord._head_writes_record().get(head.entity_id)
     )
 
@@ -3213,7 +3215,7 @@ async def test_a_run_at_a_value_with_no_parked_write_before_it_keeps_the_press(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """The control: a head off ESPHome is sent no parked write, so only the run's calls (its
-    mode, then 74) can land; a person's press after they land is adopted and stays."""
+    mode, then 74.5) can land; a person's press after they land is adopted and stays."""
     head = LaggingHead("a")
     house = await _house(hass, freezer, head=head, platform="invented_local")
     await _parked_write_then_run_at_that_value(house, head)
@@ -3226,7 +3228,7 @@ async def test_a_run_at_a_value_with_no_parked_write_before_it_keeps_the_press(
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
 
 
 class LaggingRefusingHead(LaggingHead):
@@ -3245,7 +3247,7 @@ class LaggingRefusingHead(LaggingHead):
 
 
 async def _queued_then_refused(house: House, head: LaggingRefusingHead) -> None:
-    """The head heats at 74.3 and starts to lag: MXZ's 70 waits there, then its 72 is refused."""
+    """The head heats at 74.3 and starts to lag: MXZ's 70 waits there, then its 71.5 is refused."""
     await _set_target(house.hass, house.eid("_primary_target"), 74.0)
     await set_room(house.hass, SENSORS[0], COLD)
     await house.recompute()
@@ -3253,30 +3255,30 @@ async def _queued_then_refused(house: House, head: LaggingRefusingHead) -> None:
     head.lagging = True
     await house.target(TARGET)
     assert len(head.queue) == 1
-    head.refuse_c = 22.222
-    await house.target(72.0)
+    head.refuse_c = 21.944
+    await house.target(71.5)
     assert len(head.queue) == 1
     head.refuse_c = None
 
 
 @pytest.mark.parametrize(
-    ("presses", "kept"), [((22.0,), (72, "home_assistant")), ((22.0, 23.0), (73, "head"))],
+    ("presses", "kept"), [((22.0,), (71.5, "home_assistant")), ((22.0, 23.0), (73.5, "head"))],
     ids=["refused_value", "refused_value_then_another"],
 )
 async def test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued(
     hass: HomeAssistant, freezer: Any, presses: tuple[float, ...], kept: tuple[Any, Any],
 ) -> None:
     """Review 8 finding 1b, SM-11 path (ii) for a refused write, fixed in fix round 9. An ESPHome
-    head's refused call never went out, so ten seconds after MXZ's 72 was refused a press of
-    exactly 22.0 °C (72) is a person's, not that write landing: it passes nothing. Alone it is
-    the target already; with a press of 23.0 °C (73) after it, 73 is adopted. Either way the 70
+    head's refused call never went out, so ten seconds after MXZ's 71.5 was refused a press of
+    exactly 22.0 °C (71.5) is a person's, not that write landing: it passes nothing. Alone it is
+    the target already; with a press of 23.0 °C (73.5) after it, 73.5 is adopted. Either way the 70
     still queued is MXZ's own when it lands, and the person's value stays. (This test was
     test_known_cost_a_press_of_a_refused_value_within_its_echo_wait_reads_as_mxzs, which pinned
     the old behaviour: the press of 72 passed the 70, and the 70 was adopted over the 73.)"""
     head = LaggingRefusingHead("a")
     house = await _house(hass, freezer, head=head)
     await _queued_then_refused(house, head)
-    assert not any(value == 72.0 for value, _copies in _memory(house)), _memory(house)
+    assert not any(value == 71.5 for value, _copies in _memory(house)), _memory(house)
     await house.later(10)
     await _wall(house, *presses)
     assert _target_and_source(house) == kept
@@ -3290,8 +3292,8 @@ async def test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still
 async def test_a_press_of_another_value_after_a_refusal_keeps_the_write_still_queued(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """The negative of the known cost: a press of 73 alone passes nothing, so the 70 landing
-    after it is MXZ's own and the person's 73 stays."""
+    """The negative of the known cost: a press of 23.0 °C (73.5) alone passes nothing, so the 70
+    landing after it is MXZ's own and the person's 73.5 stays."""
     head = LaggingRefusingHead("a")
     house = await _house(hass, freezer, head=head)
     await _queued_then_refused(house, head)
@@ -3300,12 +3302,12 @@ async def test_a_press_of_another_value_after_a_refusal_keeps_the_write_still_qu
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (73, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (73.5, "head")
     head.show_next()
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (73, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (73.5, "head")
 
 
 class RefusesRunningSetpointHead(ParkedHead):
@@ -3330,14 +3332,14 @@ def _room_report(head: ParkedHead, value: float) -> None:
 
 
 async def _refused_while_running(house: House) -> None:
-    """MXZ runs the head in heat at 70, then sends 72, which it refuses; the target goes back to
-    70 while it still heats."""
+    """MXZ runs the head in heat at 70, then sends 71.5, which it refuses; the target goes back
+    to 70 while it still heats."""
     head = house.head
     await set_room(house.hass, SENSORS[0], COLD)
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
-    await house.target(72.0)
-    assert any(math.isclose(value, 22.222, abs_tol=0.01) for value in head.refused), head.refused
+    await house.target(71.5)
+    assert any(math.isclose(value, 21.944, abs_tol=0.01) for value in head.refused), head.refused
     await house.target(TARGET)
     assert house.shows() == ("heat", 69.8)
 
@@ -3347,8 +3349,8 @@ async def test_a_setpoint_a_running_head_refused_is_forgotten_a_minute_after_it_
     hass: HomeAssistant, freezer: Any, reports: int,
 ) -> None:
     """Review 8 finding 3a. Its window is timed from the write, not from a later look: an hour
-    later, with ``reports`` room-temperature reports or none in between, a person's 22.0 °C (72)
-    at the wall is adopted."""
+    later, with ``reports`` room-temperature reports or none in between, a person's 22.0 °C
+    (71.5) at the wall is adopted."""
     house = await _house(hass, freezer, head=RefusesRunningSetpointHead("a"))
     await _refused_while_running(house)
     for n in range(reports):
@@ -3360,7 +3362,7 @@ async def test_a_setpoint_a_running_head_refused_is_forgotten_a_minute_after_it_
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
         house.coord._head_writes_record().get(house.head.entity_id)
     )
 
@@ -3368,7 +3370,7 @@ async def test_a_setpoint_a_running_head_refused_is_forgotten_a_minute_after_it_
 async def test_a_press_of_another_value_after_a_refused_running_setpoint_is_adopted(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """The control: a press of 22.5 °C (73) is adopted as before."""
+    """The control: a press of 22.5 °C (72.5) is adopted as before."""
     house = await _house(hass, freezer, head=RefusesRunningSetpointHead("a"))
     await _refused_while_running(house)
     await house.later(3600)
@@ -3376,20 +3378,20 @@ async def test_a_press_of_another_value_after_a_refused_running_setpoint_is_adop
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (73, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (72.5, "head")
 
 
 async def test_a_refused_run_setpoint_is_forgotten_at_the_turn_on_that_enables_its_disabled_room(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """Review 8 finding 3a. The head, off at 69.8, refuses the one call that would run it at
-    72, and its room is disabled before MXZ sends anything more. An hour later a person turns it
-    on in cool at 22.0 °C (72): the room is enabled with 72, a person's setpoint."""
+    71.5, and its room is disabled before MXZ sends anything more. An hour later a person turns
+    it on in cool at 22.0 °C (71.5): the room is enabled with 71.5, a person's setpoint."""
     head = RefusesRunsHead("a")
     house = await _house(hass, freezer, head=head)
     assert house.shows() == ("off", 69.8)
-    await house.target(72.0)
-    assert len(head.refused) == 1 and math.isclose(head.refused[0], 22.222, abs_tol=0.01), head.refused
+    await house.target(71.5)
+    assert len(head.refused) == 1 and math.isclose(head.refused[0], 21.944, abs_tol=0.01), head.refused
     await house.switch("_primary_enable", False)
     await house.target(68.0)
     assert house.shows() == ("off", 69.8)
@@ -3399,7 +3401,7 @@ async def test_a_refused_run_setpoint_is_forgotten_at_the_turn_on_that_enables_i
     await house.later(HELD)
     await house.recompute()
     assert hass.states.get(house.eid("_primary_enable")).state == "on"
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
         house.coord._head_writes_record().get(head.entity_id)
     )
 
@@ -3531,7 +3533,7 @@ async def test_a_second_dry_soon_after_a_parked_write_is_put_back_off_and_a_late
 ) -> None:
     """Review 8 finding 4. As in the test above it: the second Dry 5 s after a parked write stops
     the head with one warning. The head is put back off, so its woken run ends there, and a
-    person's switch to cool at 22.0 °C (72) twenty minutes later is adopted."""
+    person's switch to cool at 22.0 °C (71.5) twenty minutes later is adopted."""
     house = await _house(hass, freezer, room={ZONE_ALLOW_DRY: True}, temps=(TARGET, HOT + 4))
     assert house.coord.data.state == "cool"
     await house.later(3600)
@@ -3554,7 +3556,7 @@ async def test_a_second_dry_soon_after_a_parked_write_is_put_back_off_and_a_late
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
 
 
 class NoSetpointWhenOffHead(RefusesRunningSetpointHead):
@@ -3572,7 +3574,7 @@ async def test_an_esphome_head_that_shows_no_setpoint_while_off_forgets_a_setpoi
 ) -> None:
     """Review 8 finding 5a. Such a head is never parked with a setpoint. It is an ESPHome head,
     so a setpoint it refused while running never went out (fix round 9): it is forgotten, and a
-    later turn-on at it (22.0 °C, 72) is a person's, adopted. (Until fix round 9 this test
+    later turn-on at it (22.0 °C, 71.5) is a person's, adopted. (Until fix round 9 this test
     asserted main's rule, which kept the refused value as MXZ's: the turn-on read as MXZ's and
     the target stayed 70 from Home Assistant.)"""
     head = NoSetpointWhenOffHead("a")
@@ -3582,8 +3584,8 @@ async def test_an_esphome_head_that_shows_no_setpoint_while_off_forgets_a_setpoi
     await set_room(hass, SENSORS[0], COLD)
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
-    await house.target(72.0)
-    assert any(math.isclose(value, 22.222, abs_tol=0.01) for value in head.refused), head.refused
+    await house.target(71.5)
+    assert any(math.isclose(value, 21.944, abs_tol=0.01) for value in head.refused), head.refused
     await _set_target(hass, house.eid("_primary_target"), TARGET)
     await set_room(hass, SENSORS[0], TARGET)
     await house.recompute()
@@ -3596,7 +3598,7 @@ async def test_an_esphome_head_that_shows_no_setpoint_while_off_forgets_a_setpoi
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
         house.coord._head_writes_record().get(head.entity_id)
     )
 
@@ -3633,7 +3635,7 @@ async def test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_
 ) -> None:
     """SM-11 path (i) at a dropout. A head that shows calls late drops out 20 s after its parked
     write of 70 and comes back off at its old setpoint, so the target is sent once more. Both
-    writes can still land, so both copies stay; the first lands, a person's 22.0 °C (72) is
+    writes can still land, so both copies stay; the first lands, a person's 22.0 °C (71.5) is
     adopted, and the second 70 landing after it is MXZ's own."""
     head = LaggingHead("a")
     house = await _house(hass, freezer, head=head, before_enable=_lag_from_the_start)
@@ -3651,12 +3653,12 @@ async def test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
     head.show_next()
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head"), (
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
         house.coord._head_writes_record().get(head.entity_id)
     )
 
@@ -3679,10 +3681,10 @@ class RefusesBareWhileLaggingHead(LaggingHead):
 async def test_a_refused_parked_write_leaves_no_copy_and_the_run_at_its_value_stays_mxzs(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """SM-11 path (i) through a refused call, on an ESPHome head. The parked write of 74 is
-    refused (one warning); 5 s later MXZ runs the head at 74. Home Assistant's ESPHome
-    integration raises only before it sends, so the refused 74 never went out: MXZ's write
-    memory counts only the run's copy. The run lands; a person's 22.0 °C (72) is adopted and
+    """SM-11 path (i) through a refused call, on an ESPHome head. The parked write of 74.5 is
+    refused (one warning); 5 s later MXZ runs the head at 74.5. Home Assistant's ESPHome
+    integration raises only before it sends, so the refused 74.5 never went out: MXZ's write
+    memory counts only the run's copy. The run lands; a person's 22.0 °C (71.5) is adopted and
     stays. (This test was
     test_a_refused_parked_write_that_went_through_keeps_its_copy_for_a_later_write_of_its_value,
     whose head raised after it had taken the call and kept both copies: fix round 8 took any
@@ -3703,7 +3705,7 @@ async def test_a_refused_parked_write_leaves_no_copy_and_the_run_at_its_value_st
         await hass.async_block_till_done()
     assert house.shows() == ("heat", 74.3)
     await _wall(house, 22.0)
-    assert (house.row()["target"], house.row()["target_source"]) == (72, "head")
+    assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head")
     assert _degraded(caplog) == []
 
 
@@ -3795,11 +3797,11 @@ async def test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_l
     hass: HomeAssistant, freezer: Any, platform: str,
 ) -> None:
     """Review 9 finding 1a (main's rule, test_a_refused_write_leaves_no_copy_in_the_store). The
-    head heats at 70 and refuses MXZ's 74 once; the entry reloads 5 s later while it still
-    heats, and the retry of 74 lands. An hour later no copy is left, and a person's 22.0 °C (72)
-    and then 23.5 °C (74) are both adopted. (At 49bd1a8 the ESPHome head kept the refused copy
-    in the store, and the press of 74 read as MXZ's.) A head off ESPHome, the control, keeps
-    main's rule."""
+    head heats at 70 and refuses MXZ's 74.5 (a target of 74) once; the entry reloads 5 s later
+    while it still heats, and the retry of 74.5 lands. An hour later no copy is left, and a
+    person's 22.0 °C (71.5) and then 23.5 °C (74.5) are both adopted. (At 49bd1a8 the ESPHome
+    head kept the refused copy in the store, and the press of 74 read as MXZ's.) A head off
+    ESPHome, the control, keeps main's rule."""
     head = RefusesTheNextRunningSetpointHead("a")
     house = await _house(hass, freezer, head=head, platform=platform)
     await set_room(hass, SENSORS[0], COLD)
@@ -3817,29 +3819,29 @@ async def test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_l
     await house.later(3600)
     assert _copies(house) == 0, _memory(house)
     await _wall(house, 22.0)
-    assert _target_and_source(house) == (72, "head")
+    assert _target_and_source(house) == (71.5, "head")
     await house.later(600)
     await _wall(house, 23.5)
-    assert _target_and_source(house) == (74, "head"), _memory(house)
+    assert _target_and_source(house) == (74.5, "head"), _memory(house)
 
 
 async def test_a_running_setpoint_refused_and_left_before_a_reload_is_forgotten_and_a_press_of_it_adopted(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 9 finding 1b. The head heating at 70 refuses MXZ's 72; the target goes back to 70
-    and the entry reloads 10 s later while the head still heats. An hour later a person's
-    22.0 °C (72) is adopted: the refused 72 never went out, so nothing of it is MXZ's."""
+    """Review 9 finding 1b. The head heating at 70 refuses MXZ's 71.5; the target goes back to
+    70 and the entry reloads 10 s later while the head still heats. An hour later a person's
+    22.0 °C (71.5) is adopted: the refused 71.5 never went out, so nothing of it is MXZ's."""
     head = RefusesRunningSetpointHead("a")
     house = await _house(hass, freezer, head=head)
     await _refused_while_running(house)
-    assert not any(value == 72.0 for value, _copies in _memory(house)), _memory(house)
+    assert not any(value == 71.5 for value, _copies in _memory(house)), _memory(house)
     await house.later(10)
     await house.reload()
     assert house.shows() == ("heat", 69.8)
     await house.later(3600)
     assert _copies(house) == 0
     await _wall(house, 22.0)
-    assert _target_and_source(house) == (72, "head"), _memory(house)
+    assert _target_and_source(house) == (71.5, "head"), _memory(house)
 
 
 async def test_a_refused_parked_value_leaves_no_entry_across_a_reload_while_the_head_is_unavailable(
@@ -3902,7 +3904,7 @@ async def test_a_lost_parked_value_kept_across_a_reload_leaves_the_store_a_minut
 ) -> None:
     """Review 9 finding 1b and 1c, for a write that went out. The head takes MXZ's parked 70
     with no error and never shows it, so its copy stays for its echo wait. Twenty seconds later
-    the head heats at a person's 72, is unavailable, or its room is disabled or the Coordinator
+    the head heats at a person's 71.5, is unavailable, or its room is disabled or the Coordinator
     switch off, and the entry reloads. A value kept from before the start is timed
     from the start, whatever the head or its room is doing: a minute after the reload 70 is in
     neither MXZ's write memory nor the room state store. (At 49bd1a8 the guard only watched a
@@ -3914,10 +3916,10 @@ async def test_a_lost_parked_value_kept_across_a_reload_leaves_the_store_a_minut
     assert _copies(house) == 1
     await house.later(20)
     if state == "running":
-        # A person turns the head on at 22.0 °C (72), adopted; the room is below it, so the
+        # A person turns the head on at 22.0 °C (71.5), adopted; the room is below it, so the
         # head heats on across the reload and MXZ sends it nothing that could pass 70.
         await _wall(house, 22.0)
-        assert _target_and_source(house) == (72, "head")
+        assert _target_and_source(house) == (71.5, "head")
         assert house.shows() == ("heat", 71.6)
     elif state == "unavailable":
         head._attr_available = False
@@ -3941,16 +3943,16 @@ async def test_a_lost_parked_value_kept_across_a_reload_leaves_the_store_a_minut
 async def test_a_head_that_refuses_every_running_setpoint_counts_no_copy_of_it(
     hass: HomeAssistant, freezer: Any, reload: bool,
 ) -> None:
-    """Fable's added A (review 9). The head heats and refuses MXZ's 72 at every compute, 30 s
+    """Fable's added A (review 9). The head heats and refuses MXZ's 71.5 at every compute, 30 s
     apart, for ten minutes: MXZ's write memory counts no copy at any time (at 49bd1a8 one more
     per retry, 22 in ten minutes). The target goes back to 70, and with or without a reload 5 s
-    later, an hour later nothing of 72 is left."""
+    later, an hour later nothing of 71.5 is left."""
     head = RefusesRunningSetpointHead("a")
     house = await _house(hass, freezer, head=head)
     await set_room(hass, SENSORS[0], COLD)
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
-    await house.target(72.0)
+    await house.target(71.5)
     counts = [_copies(house)]
     for _ in range(20):
         await house.later(30)
@@ -3964,16 +3966,16 @@ async def test_a_head_that_refuses_every_running_setpoint_counts_no_copy_of_it(
         await house.reload()
     await house.later(3600)
     assert _copies(house) == 0
-    assert not any(value == 72.0 for value, _copies in _memory(house)), _memory(house)
+    assert not any(value == 71.5 for value, _copies in _memory(house)), _memory(house)
 
 
 async def _ignored_then_run_at_the_shown_value(house: House) -> None:
-    """The head, off showing 70, ignores MXZ's parked 72; the target goes back to 70 and the
+    """The head, off showing 70, ignores MXZ's parked 71.5; the target goes back to 70 and the
     room turns cold, so MXZ runs the head at 70, the value it shows."""
     hass, head = house.hass, house.head
     head.parked = "ignore"
     await set_room(hass, SENSORS[0], 71.0)
-    await _set_target(hass, house.eid("_primary_target"), 72.0)
+    await _set_target(hass, house.eid("_primary_target"), 71.5)
     await house.recompute()
     assert house.shows() == ("off", 69.8)
     await _set_target(hass, house.eid("_primary_target"), TARGET)
@@ -3986,10 +3988,10 @@ async def _ignored_then_run_at_the_shown_value(house: House) -> None:
 async def test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_take_a_press_after_a_reload(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 9 finding 2a. The head shows 70, its parked 72 is ignored, and MXZ runs it at 70
-    (memory [70, 72 (one copy), 70 (one copy)]). Ten minutes later both echo waits are long
+    """Review 9 finding 2a. The head shows 70, its parked 71.5 is ignored, and MXZ runs it at 70
+    (memory [70, 71.5 (one copy), 70 (one copy)]). Ten minutes later both echo waits are long
     over: only the 70 the head shows is left, so after the head parks and the entry reloads a
-    person's turn-on at 23.5 °C (74) and then 21.0 °C (70) are both adopted. (At 49bd1a8 a
+    person's turn-on at 23.5 °C (74.5) and then 21.0 °C (70) are both adopted. (At 49bd1a8 a
     second [70, 0] was left, which the reload gave a new wait, and it took the press of 70.)"""
     head = ParkedHead("a")
     house = await _house(hass, freezer, head=head)
@@ -4003,7 +4005,7 @@ async def test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_tak
     await house.reload()
     await house.later(5)
     await _wall(house, 23.5)
-    assert _target_and_source(house) == (74, "head")
+    assert _target_and_source(house) == (74.5, "head")
     await _wall(house, 21.0)
     assert _target_and_source(house) == (70, "head"), _memory(house)
 
@@ -4012,14 +4014,14 @@ async def test_a_clean_memory_after_a_reload_adopts_a_press_back_to_its_value(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """Review 9's control for finding 2a: from [70, 0] alone, after the same wait and reload, a
-    person's 22.0 °C (72) and then 21.0 °C (70) are both adopted."""
+    person's 22.0 °C (71.5) and then 21.0 °C (70) are both adopted."""
     house = await _house(hass, freezer, head=ParkedHead("a"))
     assert _memory(house) == [[70.0, 0]]
     await house.later(600)
     await house.reload()
     await house.later(5)
     await _wall(house, 22.0)
-    assert _target_and_source(house) == (72, "head")
+    assert _target_and_source(house) == (71.5, "head")
     await _wall(house, 21.0)
     assert _target_and_source(house) == (70, "head")
 
@@ -4027,7 +4029,7 @@ async def test_a_clean_memory_after_a_reload_adopts_a_press_back_to_its_value(
 async def test_ignored_writes_followed_by_a_run_at_the_shown_value_leave_one_entry_however_often(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 9 finding 2b. Three times over, the head ignores a parked 72 and MXZ then runs it
+    """Review 9 finding 2b. Three times over, the head ignores a parked 71.5 and MXZ then runs it
     at the 70 it shows; a minute later it parks. MXZ's write memory and the store hold only the
     70 the head shows (at 49bd1a8 one more [70, 0] per cycle)."""
     head = ParkedHead("a")
@@ -4167,10 +4169,10 @@ async def test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_stil
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """SM-11 path (ii) for a lost write (review 9 finding 4b). The head heats at 74.3 and lags:
-    MXZ's 70 waits there; MXZ's 72 goes out with no error and the head loses it. Ten seconds
-    later a person presses 22.0 °C (72), which MXZ cannot tell from its 72 landing, then 23.0 °C
-    (73), which is adopted. The 70 still queued can still land, so the press of 72 passes it
-    by: when it lands it is MXZ's own and the person's 73 stays. (At 49bd1a8 the press of 72
+    MXZ's 70 waits there; MXZ's 71.5 goes out with no error and the head loses it. Ten seconds
+    later a person presses 22.0 °C (71.5), which MXZ cannot tell from its 71.5 landing, then
+    23.0 °C (73.5), which is adopted. The 70 still queued can still land, so the press of 71.5
+    passes it by: when it lands it is MXZ's own and the person's 73.5 stays. (At 49bd1a8 the press of 72
     passed the 70, which was adopted over the 73 when it landed.)"""
     head = LaggingDroppingHead("a")
     house = await _house(hass, freezer, head=head)
@@ -4181,18 +4183,18 @@ async def test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_stil
     head.lagging = True
     await house.target(TARGET)
     assert len(head.queue) == 1
-    head.drop_c = 22.222
-    await house.target(72.0)
+    head.drop_c = 21.944
+    await house.target(71.5)
     head.drop_c = None
     assert len(head.queue) == 1
     await house.later(10)
     await _wall(house, 22.0, 23.0)
-    assert _target_and_source(house) == (73, "head")
+    assert _target_and_source(house) == (73.5, "head")
     head.show_next()
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert _target_and_source(house) == (73, "head"), _memory(house)
+    assert _target_and_source(house) == (73.5, "head"), _memory(house)
 
 
 # ---------------------------------------------------------------------------
@@ -4239,68 +4241,69 @@ class LosesOneThenRefusesRunsHead(ParkedHead):
         await super().async_set_hvac_mode(hvac_mode)
 
 
-async def _a_lost_72_then(house: House, head: LosesOneThenRefusesRunsHead) -> None:
-    """The head heats at 69.8 (70); MXZ's 72 goes out with no error at t = 0 and is lost, and
+async def _a_lost_71_5_then(house: House, head: LosesOneThenRefusesRunsHead) -> None:
+    """The head heats at 69.8 (70); MXZ's 71.5 goes out with no error at t = 0 and is lost, and
     the target goes back to 70."""
     await set_room(house.hass, SENSORS[0], COLD)
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
     head.lose_next = True
-    await house.target(72.0)
+    await house.target(71.5)
     assert head.lost_count == 1
-    assert _memory(house) == [[70.0, 0], [72.0, 1]]
+    assert _memory(house) == [[70.0, 0], [71.5, 1]]
     await _set_target(house.hass, house.eid("_primary_target"), TARGET)
     await house.recompute()
-    assert _memory(house) == [[70.0, 0], [72.0, 1]]
+    assert _memory(house) == [[70.0, 0], [71.5, 1]]
 
 
 async def test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of_its_value(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 10 finding 1a. MXZ's 72 is lost at t = 0. At t = 40 one retry of 72 is refused: it
-    never went out. At t = 65, 65 s after the only 72 that went out, the 72 has left the memory
-    and a person's press of 22.0 °C (72) is adopted. (At cb0caa6 the refusal restarted 72's
+    """Review 10 finding 1a. MXZ's 71.5 is lost at t = 0. At t = 40 one retry of 71.5 is refused:
+    it never went out. At t = 65, 65 s after the only 71.5 that went out, the 71.5 has left the
+    memory and a person's press of 22.0 °C (71.5) is adopted. (At cb0caa6 the refusal restarted 72's
     echo wait, so 72 was still held at t = 65 and the press read as MXZ's.)"""
     head = LosesOneThenRefusesRunsHead("a")
     house = await _house(hass, freezer, head=head)
-    await _a_lost_72_then(house, head)
+    await _a_lost_71_5_then(house, head)
     await house.later(40)
     head.refuse_runs = True
-    await house.target(72.0)
+    await house.target(71.5)
     assert head.refused_count == 1
-    assert _memory(house) == [[70.0, 0], [72.0, 1]]
+    assert _memory(house) == [[70.0, 0], [71.5, 1]]
     await house.later(5)
     head.refuse_runs = False
     await house.target(TARGET)
     await house.later(20)
     at_65 = _memory(house)
     await _wall(house, 22.0)
-    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (72, "head")), _memory(house)
+    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (71.5, "head")), _memory(house)
 
 
 async def test_a_lost_write_leaves_the_memory_at_the_end_of_its_echo_wait_with_no_retry(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """The same steps as the test above, with no refused retry: at t = 65 the lost 72 has left
-    the memory and the press of 72 is adopted."""
+    """The same steps as the test above, with no refused retry: at t = 65 the lost 71.5 has left
+    the memory and the press of 71.5 is adopted."""
     head = LosesOneThenRefusesRunsHead("a")
     house = await _house(hass, freezer, head=head)
-    await _a_lost_72_then(house, head)
+    await _a_lost_71_5_then(house, head)
     await house.later(65)
     at_65 = _memory(house)
     await _wall(house, 22.0)
-    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (72, "head")), _memory(house)
+    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (71.5, "head")), _memory(house)
 
 
 async def test_a_refused_call_with_no_setpoint_leaves_the_echo_wait_of_a_lost_write(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """The negative of the test above: a refused call that sends no setpoint (the off call of a
-    room disabled 20 s after MXZ's lost 72) changes no echo wait. MXZ starts two minutes before
-    the 72 goes out, so a wait timed from the start would be over at once. A person's press of
-    22.0 °C (72) 30 s after the 72 went out still reads as MXZ's 72 landing, as any press of a
-    lost value inside its echo wait does, and a minute after the 72 went out it has left the
-    memory. (The head loses every 72, so whether one compute or two sent it, all are lost.)"""
+    room disabled 20 s after MXZ's lost 71.5) changes no echo wait. MXZ starts two minutes before
+    the 71.5 goes out, so a wait timed from the start would be over at once. A person's press of
+    22.0 °C (71.5) 30 s after the 71.5 went out still reads as MXZ's 71.5 landing, as any press
+    of a lost value inside its echo wait does, and a minute after the 71.5 went out it has left
+    the memory. (The head loses every 71.5, so whether one compute or two sent it, all are
+    lost.)"""
     head = LosesOneThenRefusesRunsHead("a")
     house = await _house(hass, freezer, head=head)
     await house.later(120)
@@ -4308,11 +4311,11 @@ async def test_a_refused_call_with_no_setpoint_leaves_the_echo_wait_of_a_lost_wr
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
     head.lose_runs = True
-    await house.target(72.0)
+    await house.target(71.5)
     head.lose_runs = False
     assert head.lost_count >= 1
     lost = _memory(house)
-    assert lost[0] == [70.0, 0] and lost[-1][0] == 72.0 and lost[-1][1] >= 1, lost
+    assert lost[0] == [70.0, 0] and lost[-1][0] == 71.5 and lost[-1][1] >= 1, lost
     await _set_target(hass, house.eid("_primary_target"), TARGET)
     await house.recompute()
     await house.later(20)
@@ -4326,25 +4329,25 @@ async def test_a_refused_call_with_no_setpoint_leaves_the_echo_wait_of_a_lost_wr
     await house.later(10)
     head.person(mode="heat", setpoint=22.0)
     await hass.async_block_till_done()
-    assert any(value == 72.0 for value, _ in _memory(house)), _memory(house)
+    assert any(value == 71.5 for value, _ in _memory(house)), _memory(house)
     await house.later(ECHO_TIMEOUT - 30)
-    assert not any(value == 72.0 and copies for value, copies in _memory(house)), _memory(house)
+    assert not any(value == 71.5 and copies for value, copies in _memory(house)), _memory(house)
 
 
 async def test_refused_retries_for_ten_minutes_do_not_keep_a_lost_write(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 10 finding 1b. MXZ's 72 is lost at t = 0 and every retry of it, 30 s apart for ten
-    minutes, is refused. The 72 leaves the memory and the store a minute after the one that went
-    out, and no retry ever counts a second copy. (At cb0caa6 each refusal restarted the wait, so
-    the 72 was still held with a copy after ten minutes.)"""
+    """Review 10 finding 1b. MXZ's 71.5 is lost at t = 0 and every retry of it, 30 s apart for ten
+    minutes, is refused. The 71.5 leaves the memory and the store a minute after the one that
+    went out, and no retry ever counts a second copy. (At cb0caa6 each refusal restarted the
+    wait, so the 72 was still held with a copy after ten minutes.)"""
     head = LosesOneThenRefusesRunsHead("a")
     house = await _house(hass, freezer, head=head)
     await set_room(hass, SENSORS[0], COLD)
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
     head.lose_next = True
-    await house.target(72.0)
+    await house.target(71.5)
     assert head.lost_count == 1
     assert _copies(house) == 1
     head.refuse_runs = True
@@ -4356,8 +4359,8 @@ async def test_refused_retries_for_ten_minutes_do_not_keep_a_lost_write(
     assert head.refused_count >= 20
     assert set(seen[1:]) == {0}, seen
     assert max(seen) <= 1, seen
-    assert not any(value == 72.0 for value, _ in _memory(house)), _memory(house)
-    assert not any(value == 72.0 for value, _ in await _stored(house)), await _stored(house)
+    assert not any(value == 71.5 for value, _ in _memory(house)), _memory(house)
+    assert not any(value == 71.5 for value, _ in await _stored(house)), await _stored(house)
 
 
 async def test_a_refused_retry_after_a_reload_does_not_restart_the_wait_of_a_value_kept_from_before_it(
@@ -4755,7 +4758,7 @@ async def _shown_then_parked_blank(house: House) -> None:
 
 async def _a_failed_heat_at_the_shown_value(house: House, outcome: str) -> None:
     """The room calls for heat again and the heat call at 70 fails (``outcome``); then the
-    schedule lowers the target to 64 and the room is satisfied."""
+    schedule lowers the target to 64 (held as 64.5) and the room is satisfied."""
     house.head.fail_next = outcome
     await set_room(house.hass, SENSORS[0], COLD)
     await house.recompute()
@@ -4773,7 +4776,7 @@ async def test_a_setpoint_the_head_showed_is_kept_when_a_heat_call_at_it_fails_w
     """Review 11 finding 1. The head showed 70 while it ran, then parked off showing no setpoint.
     A later heat call at 70 is refused, or lost and its echo wait ends. The 70 was what the head
     showed, so MXZ's write memory keeps it, and a plain turn-on at the wall at the head's old
-    21.0 °C (69.8) is no change: the schedule's 64 stays. (At f944ab1 the failed write merged into
+    21.0 °C (69.8) is no change: the schedule's 64 (held as 64.5) stays. (At f944ab1 the failed write merged into
     the shown entry and the forget step took both, so the turn-on was adopted as 70 from the
     head.)"""
     head = FailsTheNextHeatHead("a")
@@ -4784,7 +4787,7 @@ async def test_a_setpoint_the_head_showed_is_kept_when_a_heat_call_at_it_fails_w
     kept = (_memory(house), await _stored(house))
     await _wall(house, 21.0)
     assert (kept, _target_and_source(house)) == (
-        ([[70.0, 0]], [[70.0, 0]]), (64.0, "home_assistant"),
+        ([[70.0, 0]], [[70.0, 0]]), (64.5, "home_assistant"),
     )
 
 
@@ -4804,7 +4807,7 @@ async def test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_he
     kept = _memory(house)
     await _wall(house, 21.0)
     assert (stored, kept, _target_and_source(house)) == (
-        [[70.0, 0], [70.0, 1]], [[70.0, 0]], (64.0, "home_assistant"),
+        [[70.0, 0], [70.0, 1]], [[70.0, 0]], (64.5, "home_assistant"),
     )
 
 
@@ -4835,7 +4838,7 @@ async def test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept(
     for _ in range(10):
         await house.later(60)
         await house.recompute()
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.0, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.5, "home_assistant"))
 
 
 class RefusesRunsWhileUnknownHead(ParkedHead):
@@ -4887,7 +4890,7 @@ async def test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.0, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.5, "home_assistant"))
 
 
 class RefusesHeatHead(ParkedHead):
@@ -5342,7 +5345,7 @@ async def test_a_write_that_landed_while_mxz_reloaded_is_kept_as_shown_while_the
     assert house.shows() == ("off", None)
     kept = _memory(house)
     await _wall(house, 21.0)
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.0, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.5, "home_assistant"))
 
 
 async def test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_come_is_read_as_main_wrote_it(
@@ -5369,7 +5372,7 @@ async def test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_com
     await house.later(ECHO_TIMEOUT + 5)
     kept = _memory(house)
     await _wall(house, 21.0)
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.0, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.5, "home_assistant"))
 
 
 # ---------------------------------------------------------------------------

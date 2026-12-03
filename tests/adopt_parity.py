@@ -167,10 +167,13 @@ class HalfDegreeHead(RigHead):
 
 
 async def half_degree_head(holds: Holds) -> None:
-    """A °C head on a 0.5 °C grid that shows half degrees, in a °F house. 18.5 °C pressed reads
-    65.5 °F, whose nearest whole °F (66) would move the head on to 19 °C: the target adopted is
-    65 °F, the step below, which the head holds at 18.5 °C. 17.5 °C reads 63.5 °F, which no
-    target a step either side holds: the target adopted is the nearest, 64 °F."""
+    """A °C head on a 0.5 °C grid that shows half degrees, in a °F house. Its room takes 0.5 °F
+    targets, and a press is adopted as the half degree the head shows (#166): 18.5 °C pressed
+    reads 65.5 °F and the target adopted is 65.5 °F; 17.5 °C reads 63.5 °F and the target
+    adopted is 63.5 °F. MXZ's write of each adopted target lands on the step pressed, so the
+    edge the head shows doesn't move and no report of it cancels the hold again. The step names
+    are the recording's from before #166, when the target adopted was the whole °F the head
+    holds it for: 65 (the step below) and 64 (the nearest)."""
     holds.monkeypatch.setattr(property_rig, "RigHead", HalfDegreeHead)
     rig = await holds.open()
     holds.snap("cooling")

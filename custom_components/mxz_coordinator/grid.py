@@ -1,10 +1,12 @@
 """What a head accepts, and what a local head is sent for a command. No Home Assistant.
 
 ``heads.HeadGrid`` reads a head's live entity into a :class:`Grid`: its native band and unit,
-its setpoint step, and the system's unit, target step and clamp band. The grid holds the
-rules every caller reads it by: the band the head will accept in the system unit
-(:meth:`Grid.safe_band`), a command clamped into it, the bounds a room's target may take, and
-whether a setpoint is already where a command would put it on the head's own grid.
+its setpoint step, and the system's unit and clamp band, with the room's target step
+(:func:`room_step`). The grid holds the rules every caller reads it by: the band the head will
+accept in the system unit (:meth:`Grid.safe_band`), a command clamped into it, the bounds a
+room's target may take, the target nearest a value that the head can hold
+(:meth:`Grid.holdable`), and whether a setpoint is already where a command would put it on the
+head's own grid.
 :func:`local_calls` is the service calls a local head gets for one command; ``LocalDriver``
 sends them in order. :func:`parked_setpoint_call` is the one call a single-setpoint head parked
 ``off`` gets to show its room's target. :func:`convert` is Home Assistant's ``TemperatureConverter`` for °C and
@@ -42,6 +44,50 @@ def convert(value: float, from_unit: str, to_unit: str) -> float:
     raise ValueError(f"no conversion from {from_unit!r} to {to_unit!r}")
 
 
+# The finest room target step in a °F system (Discussion #166).
+HALF_STEP_F = 0.5
+
+
+def _readable(native_step: float, native_unit: str | None) -> bool:
+    """Whether a head's setpoint grid can be read: a step, in °C or °F. A head with no entity
+    yet (its integration hasn't loaded) or one that reports no step has none."""
+    return native_unit in (UNIT_C, UNIT_F) and native_step > 0 and math.isfinite(native_step)
+
+
+def _half_degree_room(
+    system_unit: str, native_step: float, native_unit: str | None, precision: float
+) -> bool:
+    """Whether a head on a ``native_step`` grid in ``native_unit``, its setpoint shown to
+    ``precision``, takes half-°F targets in a °F system: it holds setpoints closer together than
+    a whole °F, and shows a half degree, so a half-degree target can be read back off it. A grid
+    that can't be read (no step, no °C or °F unit) or a head shown to whole °F does not."""
+    if system_unit != UNIT_F or not _readable(native_step, native_unit):
+        return False
+    if not 0 < precision <= HALF_STEP_F:
+        return False
+    return (native_step * 9 / 5 if native_unit == UNIT_C else native_step) < 1.0
+
+
+def room_step(
+    system_unit: str,
+    profile_step: float,
+    native_step: float,
+    native_unit: str | None,
+    precision: float,
+) -> float:
+    """A room's target step: what its head's setpoint grid needs, in the system unit.
+
+    In a °F system a head whose grid is finer than a whole °F (a CN105's 0.5 °C, 0.9 °F apart,
+    or a 0.5 °F grid) gets half-°F targets, never finer, when Home Assistant shows its setpoint
+    to half a °F or finer (``precision``; 0.0 for unknown). Any other head (whole °F, 1 °C, a
+    grid that can't be read, or a setpoint shown to whole °F, Home Assistant's default in a °F
+    system) keeps ``profile_step``, the system's, as does every room in a °C system.
+    """
+    if _half_degree_room(system_unit, native_step, native_unit, precision):
+        return HALF_STEP_F
+    return profile_step
+
+
 @dataclass(frozen=True, slots=True)
 class Grid:
     """What one head accepts, read off its live entity (#10).
@@ -50,7 +96,9 @@ class Grid:
     the min and max its state shows, in the system unit (None for no state, an edge of None
     for one it lacks), read only when ``native`` is unknown. ``native_step`` and
     ``native_unit``: its setpoint step and unit (0.0 and None when it has none readable).
-    ``system_unit``, ``target_step``, ``clamp_min`` and ``clamp_max``: MXZ's.
+    ``precision``: what Home Assistant shows its setpoint to, in the system unit (0.0 unknown).
+    ``system_unit``, ``clamp_min`` and ``clamp_max``: MXZ's. ``target_step``: the room's
+    target step (:func:`room_step`).
     """
 
     system_unit: str
@@ -61,6 +109,35 @@ class Grid:
     shown_band: tuple[float | None, float | None] | None = None
     native_step: float = 0.0
     native_unit: str | None = None
+    precision: float = 0.0
+
+    @classmethod
+    def of_room(
+        cls,
+        *,
+        system_unit: str,
+        profile_step: float,
+        clamp_min: float,
+        clamp_max: float,
+        native: tuple[float, float, str] | None = None,
+        shown_band: tuple[float | None, float | None] | None = None,
+        native_step: float = 0.0,
+        native_unit: str | None = None,
+        precision: float = 0.0,
+    ) -> Grid:
+        """A room's grid: the system's ``profile_step`` turned into the room's target step for
+        this head's native grid (:func:`room_step`), with everything else as given."""
+        return cls(
+            system_unit=system_unit,
+            target_step=room_step(system_unit, profile_step, native_step, native_unit, precision),
+            clamp_min=clamp_min,
+            clamp_max=clamp_max,
+            native=native,
+            shown_band=shown_band,
+            native_step=native_step,
+            native_unit=native_unit,
+            precision=precision,
+        )
 
     def safe_band(self) -> tuple[float, float] | None:
         """The head's operating band as system-unit edges it will ACCEPT.
@@ -119,16 +196,79 @@ class Grid:
         accept-able band, so the number/thermostat facade never offers a target the head
         would reject (#10). If the head band is unknown or disjoint from the clamp band, fall
         back to the plain clamp band.
+
+        Each edge is then the outermost target inside the clamp band that leaves the head
+        showing that target once it is sent held into the band above (:meth:`holdable`), so
+        every setpoint the head holds there has a target. On a CN105 whose native band runs from 17.0 °C to 26.0 °C,
+        the band it accepts on half °F is 63.0 to 78.5: 63.0 latches 17.0 °C, shown 62.5, so the
+        bottom target is 62.5 (sent as 63.0), and 78.5 latches 26.0 °C, shown 79.0, so the top
+        target is 79.0 (sent as 78.5). A shown value past the clamp band has no target: with a
+        highest setpoint of 78.5 the top target is 78.0 (25.5 °C). On any other head an edge on
+        the room's step stays where it is.
         """
         lo, hi = float(self.clamp_min), float(self.clamp_max)
         band = self.safe_band()
-        if band is None:
+        if band is not None:
+            safe_low, safe_high = band
+            if max(lo, safe_low) <= min(hi, safe_high):
+                lo, hi = max(lo, safe_low), min(hi, safe_high)
+        step = self.target_step or 1.0
+        first = math.ceil(self.clamp_min / step - 1e-9)
+        last = math.floor(self.clamp_max / step + 1e-9)
+
+        def held(target: float) -> bool:
+            return self.holdable(min(max(target, lo), hi)) == target
+
+        held_low = next((k * step for k in range(first, last + 1) if held(k * step)), None)
+        held_high = next((k * step for k in range(last, first - 1, -1) if held(k * step)), None)
+        if held_low is None or held_high is None:
             return (lo, hi)
-        safe_low, safe_high = band
-        lo, hi = max(lo, safe_low), min(hi, safe_high)
-        if lo > hi:
-            return (float(self.clamp_min), float(self.clamp_max))
-        return (lo, hi)
+        return (held_low, held_high)
+
+    def holdable(self, value: float) -> float:
+        """The room target nearest ``value`` that this head holds: what it shows once sent it.
+
+        A head that takes half-°F targets in a °F system (:func:`room_step`) holds only
+        its own native steps, and rounds a setpoint onto them half up (as :meth:`already_at`
+        reads it). So ``value`` goes to the native unit, onto the native step, and back onto
+        the room's half-°F step, as the head shows it: on a CN105 a target of 65 °F latches
+        18.5 °C and shows 65.5, and 63 latches 17.0 °C and shows 62.5. Sending the result
+        leaves the head where sending ``value`` would. Any other head's target is ``value``
+        on the room's step (half up), which leaves a target already on it as it is.
+        """
+        step, unit = self.native_step, self.native_unit
+        if unit is not None and _half_degree_room(self.system_unit, step, unit, self.precision):
+            value = convert(
+                snap_to_step(convert(value, self.system_unit, unit), step), unit, self.system_unit,
+            )
+        return snap_to_step(value, self.target_step)
+
+    def room_target(self, value: float) -> float:
+        """The target a room takes when ``value`` is set, restored or adopted: inside
+        :meth:`target_bounds`, on a setpoint the head holds (:meth:`holdable`)."""
+        lo, hi = self.target_bounds()
+        return self.holdable(min(max(value, lo), hi))
+
+    def readable(self) -> bool:
+        """Whether this head's setpoint grid can be read: a step, in °C or °F. Before its
+        integration loads, or on a head that reports no step, it can't."""
+        return _readable(self.native_step, self.native_unit)
+
+    def restored_target(self, value: float) -> float:
+        """The target a stored ``value`` comes back as at a start: :meth:`room_target`, as a
+        set does, when the head's grid can be read.
+
+        When it can't (the head's integration hasn't loaded yet, or the head reports no step)
+        there is no step to snap to, so ``value`` stays as stored, held to
+        :meth:`target_bounds`. Snapping it to whole °F would move a half degree a CN105 holds:
+        65.5 (18.5 °C) would become 66 and the head would be sent 19.0 °C. A target set before
+        the head loads still goes on the whole-°F step (:meth:`room_target`). The room's target
+        number snaps a target kept this way once the head's grid can be read.
+        """
+        if self.readable():
+            return self.room_target(value)
+        lo, hi = self.target_bounds()
+        return min(max(value, lo), hi)
 
     def already_at(self, reported: float | None, desired: float) -> bool:
         """True if sending ``desired`` would leave the head's setpoint unchanged.

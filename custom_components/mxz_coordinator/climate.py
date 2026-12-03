@@ -116,13 +116,12 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         self._attr_translation_key = "zone_thermostat"
         self._attr_translation_placeholders = {"zone": zone.name}
 
-        # Report the HA system temperature unit + its resolution (°F: whole
-        # degrees; °C: 0.5° steps).
+        # Report the HA system temperature unit (the room's step follows its
+        # head: target_temperature_step below).
         if _NATIVE_TEMPERATURES:
             self._attr_native_temperature_unit = coordinator.temp_unit
         else:
             self._attr_temperature_unit = coordinator.temp_unit
-        self._attr_target_temperature_step = coordinator.target_step
 
         # Setpoint-slider bounds are derived live from the head (see min_temp /
         # max_temp below): [clamp_min, clamp_max] narrowed to the head's own
@@ -246,6 +245,18 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
     def max_temp(self) -> float:
         """High slider bound: clamp_max narrowed to the head's native ceiling (#10)."""
         return self.coordinator.heads.grid.target_bounds(self._head_id)[1]
+
+    @property
+    def target_temperature_step(self) -> float:
+        """The room's step: half °F for a head on a finer grid in a °F system, else the
+        unit's whole °F or 0.5 °C (``grid.room_step``)."""
+        return self.coordinator.heads.grid.step(self._head_id)
+
+    @property
+    def precision(self) -> float:
+        """Shown at least as finely as the room's step. Home Assistant shows a °F thermostat
+        to whole degrees by default, which would show a 65.5 target as 66."""
+        return min(super().precision, self.target_temperature_step)
 
     def _target_temperature(self) -> float | None:
         return self._zone.target
@@ -460,9 +471,9 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         target_eid = self._sibling_eid("number", f"{self._zone.slug}_target")
         if temp is None or target_eid is None:
             return
-        # Snap to the unit resolution (whole °F / 0.5 °C). The number entity
-        # seeds the coordinator + recomputes (number.py).
-        step = self.coordinator.target_step or 1.0
+        # Snap to the room's step. The number entity puts it on a setpoint the
+        # head holds, seeds the coordinator and recomputes (number.py).
+        step = self.coordinator.heads.grid.step(self._head_id)
         value = round(float(temp) / step) * step
         await self.hass.services.async_call(
             "number",
@@ -594,7 +605,7 @@ class MXZRangeRoomClimate(MXZRoomClimate):
                 new_high=zone.target_high if high is None else float(high),
                 gap=self.coordinator.dual_min_gap,
                 bounds=self.coordinator.heads.grid.target_bounds(zone.climate_id),
-                step=self.coordinator.target_step,
+                step=self.coordinator.heads.grid.step(zone.climate_id),
             )
         except RangeError as err:
             raise range_error(self.coordinator, zone, err) from err

@@ -107,7 +107,7 @@
     "call": "number.set_value",
     "data": {
      "entity_id": "number.mxz_coordinator_study_target",
-     "value": 65.0
+     "value": 65.5
     }
    },
    {
@@ -115,18 +115,18 @@
     "data": {
      "entity_id": "climate.property_head_a",
      "hvac_mode": "cool",
-     "target_temp_low": 63.0,
-     "target_temp_high": 65.0
+     "target_temp_low": 63.5,
+     "target_temp_high": 65.5
     }
    }
   ],
   "room": {
-   "target": "65.0",
+   "target": "65.5",
    "enable": "on",
    "mode": "cool",
    "edges": [
-    63.0,
-    65.0
+    63.5,
+    65.5
    ]
   },
   "hold": false,
@@ -141,7 +141,7 @@
     ],
     "target_temp_low": [
      [
-      63.0,
+      63.5,
       0
      ]
     ],
@@ -162,7 +162,7 @@
    }
   },
   "log": [
-   "INFO MXZ: adopting a change made at climate.property_head_a: {'target': 65.0}"
+   "INFO MXZ: adopting a change made at climate.property_head_a: {'target': 65.5}"
   ],
   "clock": [
    [
@@ -189,15 +189,11 @@
    [
     "cancel",
     "('climate.property_head_a', 'off')"
-   ],
-   [
-    "cancel",
-    "('climate.property_head_a', 'adopt')"
    ]
   ],
   "refreshes": 2,
   "numbers": {
-   "_primary_target": "65.0"
+   "_primary_target": "65.5"
   },
   "startup": {}
  },
@@ -208,7 +204,7 @@
     "call": "number.set_value",
     "data": {
      "entity_id": "number.mxz_coordinator_study_target",
-     "value": 64.0
+     "value": 63.5
     }
    },
    {
@@ -216,18 +212,18 @@
     "data": {
      "entity_id": "climate.property_head_a",
      "hvac_mode": "cool",
-     "target_temp_low": 62.0,
-     "target_temp_high": 64.0
+     "target_temp_low": 61.5,
+     "target_temp_high": 63.5
     }
    }
   ],
   "room": {
-   "target": "64.0",
+   "target": "63.5",
    "enable": "on",
    "mode": "cool",
    "edges": [
-    62.0,
-    64.0
+    61.5,
+    63.5
    ]
   },
   "hold": false,
@@ -242,13 +238,13 @@
     ],
     "target_temp_low": [
      [
-      62.0,
+      61.5,
       0
      ]
     ],
     "target_temp_high": [
      [
-      64.0,
+      63.5,
       0
      ]
     ]
@@ -263,7 +259,7 @@
    }
   },
   "log": [
-   "INFO MXZ: adopting a change made at climate.property_head_a: {'target': 64.0}"
+   "INFO MXZ: adopting a change made at climate.property_head_a: {'target': 63.5}"
   ],
   "clock": [
    [
@@ -290,15 +286,11 @@
    [
     "cancel",
     "('climate.property_head_a', 'off')"
-   ],
-   [
-    "cancel",
-    "('climate.property_head_a', 'adopt')"
    ]
   ],
   "refreshes": 2,
   "numbers": {
-   "_primary_target": "64.0"
+   "_primary_target": "63.5"
   },
   "startup": {}
  }
