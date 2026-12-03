@@ -428,3 +428,52 @@ def test_a_cn105_shown_to_whole_degrees_keeps_whole_degree_targets_as_they_are()
     for value in _native_steps(59.0, 88.0, 1.0):
         assert grid.holdable(value) == value
         assert grid.room_target(value) == value
+
+
+# A head whose grid can't be read at a start (its integration hasn't loaded yet, or it reports
+# no step) gives no step to snap a stored target to. A stored target stays as stored, held to the
+# bounds, as it did before this change: snapping it to whole °F would move a half degree that a
+# CN105 holds (65.5, 18.5 °C) to 66 (19.0 °C). A target set while the grid can't be read still
+# goes on the whole-°F step, and a readable grid snaps a stored target as a set does.
+
+_UNREADABLE = [(0.0, None), (0.5, None), (0.0, C), (0.5, "K")]
+
+
+@pytest.mark.parametrize(("native_step", "native_unit"), _UNREADABLE)
+@pytest.mark.parametrize("stored", [65.5, 64.5, 72.5, 62.5, 70.5, 70.0, 70.3])
+def test_a_stored_target_is_kept_when_its_heads_grid_cannot_be_read(native_step, native_unit, stored) -> None:
+    grid = _room_grid(native_step, native_unit)
+    assert grid.target_step == 1.0
+    assert grid.restored_target(stored) == stored
+    assert grid.room_target(stored) == float(int(stored + 0.5))
+
+
+@pytest.mark.parametrize(("native_step", "native_unit"), _UNREADABLE)
+def test_a_stored_target_on_an_unreadable_grid_is_still_held_to_the_bounds(native_step, native_unit) -> None:
+    grid = _room_grid(native_step, native_unit)
+    assert grid.restored_target(95.5) == 88.0
+    assert grid.restored_target(50.5) == 59.0
+
+
+@pytest.mark.parametrize(
+    ("native_step", "native_unit", "precision"),
+    [(0.5, C, HALVES), (0.5, C, TENTHS), (0.5, F, HALVES), (1.0, F, HALVES), (1.0, C, HALVES), (0.5, C, WHOLE)],
+    ids=["cn105", "cn105_tenths", "f_half", "f_whole", "c_whole", "cn105_shown_whole"],
+)
+def test_a_stored_target_on_a_readable_grid_restores_as_a_set_does(native_step, native_unit, precision) -> None:
+    grid = _room_grid(native_step, native_unit, precision=precision)
+    for value in _native_steps(55.0, 92.0, 0.25):
+        assert grid.restored_target(value) == grid.room_target(value)
+    # The tester's sweep, and a half degree on a whole-°F grid, still snap at a start.
+    if grid.target_step == 0.5 and native_unit == C:
+        assert [grid.restored_target(v) for v in (66.0, 65.0, 64.0, 63.0, 62.0, 61.0)] == [
+            66.0, 65.5, 64.5, 62.5, 61.5, 61.0,
+        ]
+    if grid.target_step == 1.0:
+        assert grid.restored_target(72.5) == 73.0
+
+
+def test_a_celsius_room_whose_heads_grid_cannot_be_read_keeps_a_stored_target() -> None:
+    grid = _room_grid(0.0, None, system_unit=C, precision=0.0, clamp_min=15.0, clamp_max=31.0)
+    assert grid.restored_target(21.3) == 21.3
+    assert grid.room_target(21.3) == 21.5

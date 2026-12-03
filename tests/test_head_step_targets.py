@@ -22,8 +22,24 @@ from typing import Any
 import pytest
 from homeassistant.const import PRECISION_HALVES, PRECISION_WHOLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_component import DATA_INSTANCES
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import METRIC_SYSTEM
 
-from tests.cloud_heads import SENSORS, set_room
+from custom_components.mxz_coordinator.const import CONF_IDLE_ACTION, IDLE_ACTION_OFF
+from tests.cloud_heads import (
+    ESPHOME,
+    SENSORS,
+    recompute,
+    record,
+    register,
+    set_room,
+    setup_rooms,
+    writes,
+)
+from tests.ha_test import async_fire_time_changed
+from tests.restart import stopped
+from tests.test_drive import _eid, _set_target
 from tests.test_parked_setpoint import HELD, TARGET, House, ParkedHead, _house
 
 
@@ -204,6 +220,96 @@ async def test_a_rooms_target_number_and_thermostat_step_follow_its_head(
     assert _number(house, "_secondary_target").attributes["step"] == 0.5
 
 
+@pytest.mark.parametrize(
+    ("head", "target", "shown"),
+    [
+        (lambda: HalvesHead("h"), 65.5, 65.5),
+        (lambda: ParkedHead("a"), 72.5, 72.5),
+        (lambda: FahrenheitHead("f"), 70.5, 70.5),
+        # A whole-°F room shows whole °F, as before.
+        (lambda: WholeFahrenheitHead("w"), 71.0, 71),
+        (lambda: WholeShownHead("s"), 72.0, 72),
+    ],
+    ids=["cn105_halves", "cn105_tenths", "f_half", "f_whole", "c_half_shown_whole"],
+)
+async def test_a_rooms_thermostat_shows_its_target_as_the_room_holds_it(
+    hass: HomeAssistant, freezer: Any, head: Any, target: float, shown: float,
+) -> None:
+    """Home Assistant shows a °F thermostat's setpoints to a whole °F unless it says finer, so
+    a room on half-°F steps shows its target to half a °F: 65.5, not 66."""
+    house = await _house(hass, freezer, head=head())
+    await house.target(target, temp=68.3)
+    assert house.row()["target"] == target
+    attributes = hass.states.get(house.eid("_primary_thermostat")).attributes
+    assert attributes["temperature"] == shown
+    step = attributes["target_temp_step"]
+    # The room's reading is shown to the same step: 68.3 reads 68.5 on half-°F steps, 68 on whole.
+    assert attributes["current_temperature"] == (68.5 if step == 0.5 else 68)
+
+
+# Half a °F apart, two targets can land on the same 0.5 °C step, so one step up or down at the
+# room's thermostat can come back to the target it started from. Worked out by hand, not by
+# ``grid.py``: 69.5 °F is 20.83 °C, held at 21.0 °C (69.8, shown 70.0); 66.5 °F is 19.17 °C,
+# held at 19.0 °C (66.2, shown 66.0); 65.0 °F is 18.33 °C, held at 18.5 °C (65.3, shown 65.5).
+# The presses that do move it: 70.5 °F (21.39 °C) is held at 21.5 °C (70.7, shown 70.5), and
+# 69.0 °F (20.56 °C) at 20.5 °C (68.9, shown 69.0).
+@pytest.mark.parametrize(
+    ("start", "asked", "target"),
+    [
+        (70.0, 69.5, 70.0),
+        (66.0, 66.5, 66.0),
+        (65.5, 65.0, 65.5),
+        (70.0, 70.5, 70.5),
+        (70.0, 69.0, 69.0),
+    ],
+)
+async def test_one_step_at_a_cn105_rooms_thermostat_lands_on_the_setpoint_the_head_holds(
+    hass: HomeAssistant, freezer: Any, start: float, asked: float, target: float,
+) -> None:
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    thermostat = house.eid("_primary_thermostat")
+    assert hass.states.get(thermostat).attributes["target_temp_step"] == 0.5
+    await house.target(start, temp=start)
+    assert house.row()["target"] == start
+    await hass.services.async_call(
+        "climate", "set_temperature", {"entity_id": thermostat, "temperature": asked}, blocking=True,
+    )
+    await house.recompute()
+    assert house.row()["target"] == target
+    assert hass.states.get(thermostat).attributes["temperature"] == target
+
+
+@pytest.mark.parametrize(
+    ("value", "target"), [(21.3, 21.5), (21.25, 21.5), (21.5, 21.5), (21.0, 21.0), (20.7, 20.5)],
+)
+async def test_a_celsius_target_off_the_half_degree_step_goes_onto_it_half_up(
+    hass: HomeAssistant, value: float, target: float,
+) -> None:
+    """In a °C system every room keeps 0.5 °C steps. A target written off them (an automation)
+    goes onto the step half up, as the head rounds, and that is the setpoint the parked head is
+    sent; a target on the step is unchanged."""
+    hass.config.units = METRIC_SYSTEM
+    head, runner = ParkedHead("a"), ParkedHead("b", setpoint=21.0)
+    await register(hass, {ESPHOME: [head, runner]})
+    # The runner's room is cold, so the house heats; this room sits at its target, satisfied,
+    # its head parked off.
+    entry = await setup_rooms(
+        hass, [(head, {}), (runner, {})], temps=(20.0, 18.0), options={CONF_IDLE_ACTION: IDLE_ACTION_OFF},
+    )
+    number = _eid(hass, entry, "_primary_target")
+    assert hass.states.get(number).attributes["step"] == 0.5
+    await _set_target(hass, number, 20.0)
+    await recompute(hass, entry)
+    assert hass.states.get(head.entity_id).state == "off"
+    calls = record(hass)
+    await _set_target(hass, number, value)
+    await set_room(hass, SENSORS[0], value)
+    await recompute(hass, entry)
+    assert float(hass.states.get(number).state) == target
+    sent = [data.get("temperature") for service, data in writes(calls, head.entity_id) if service == "set_temperature"]
+    assert sent == [target]
+
+
 # -- restart ---------------------------------------------------------------------------------------
 
 
@@ -246,6 +352,56 @@ async def test_a_cn105_shown_to_whole_degrees_keeps_a_whole_degree_target_and_se
         await house.recompute()
     assert _setpoint_writes(house, before) == [{"hvac_mode": "heat", "temperature": 72.0}]
     assert house.shows() == ("heat", 72)
+
+
+async def _start_before_the_head_loads(house: House, monkeypatch: pytest.MonkeyPatch, *, crash: bool) -> None:
+    """Home Assistant restarts, and MXZ starts before the head's integration has loaded: the
+    head has no entity yet, and its state is the ``unavailable`` Home Assistant restores for it.
+    Then the head loads. After a clean stop the target number's restore record is the newest and
+    brings the target back; after a crash the room state store resumes it."""
+    hass, head = house.hass, house.head
+    component = hass.data[DATA_INSTANCES]["climate"]
+    original = component.get_entity
+    # The store's write has reached the disk; only one still on its way is lost to a crash.
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    async with stopped(hass, house.entry, crash=crash):
+        monkeypatch.setattr(component, "get_entity", lambda eid: None if eid == head.entity_id else original(eid))
+        hass.states.async_set(head.entity_id, "unavailable", {"restored": True})
+    monkeypatch.setattr(component, "get_entity", original)
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    for _ in range(3):
+        await house.recompute()
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["restart", "crash"])
+@pytest.mark.parametrize(
+    ("head", "target", "native"),
+    [
+        (lambda: HalvesHead("h"), 65.5, 18.5),
+        (lambda: HalvesHead("h"), 64.5, 18.0),
+        (lambda: ParkedHead("a"), 72.5, 22.5),
+        (lambda: HalvesHead("h"), 62.5, 17.0),
+        (lambda: FahrenheitHead("f"), 70.5, 70.5),
+    ],
+    ids=["cn105_65_5", "cn105_64_5", "cn105_72_5", "cn105_62_5", "f_half_70_5"],
+)
+async def test_a_held_half_degree_target_is_kept_when_the_head_loads_after_mxz(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+    head: Any, target: float, native: float, crash: bool,
+) -> None:
+    """Before the head loads its grid can't be read, so there is no step to snap a stored target
+    to. The target stays as stored, and the head keeps the setpoint it holds: a whole-°F snap
+    would have turned 65.5 into 66 and moved the head from 18.5 °C to 19.0 °C."""
+    house = await _house(hass, freezer, head=head())
+    await house.target(target, temp=target)
+    assert house.row()["target"] == target
+    assert house.head._attr_native_target_temperature == native
+    await _start_before_the_head_loads(house, monkeypatch, crash=crash)
+    assert house.row()["target"] == target
+    assert float(_number(house).state) == target
+    assert house.head._attr_native_target_temperature == native
 
 
 async def test_a_whole_degree_target_on_a_whole_degree_head_restores_unchanged(
