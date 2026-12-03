@@ -252,6 +252,12 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         unit's whole °F or 0.5 °C (``grid.room_step``)."""
         return self.coordinator.heads.grid.step(self._head_id)
 
+    @property
+    def precision(self) -> float:
+        """Shown at least as finely as the room's step. Home Assistant shows a °F thermostat
+        to whole degrees by default, which would show a 65.5 target as 66."""
+        return min(super().precision, self.target_temperature_step)
+
     def _target_temperature(self) -> float | None:
         return self._zone.target
 
