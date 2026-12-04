@@ -624,8 +624,9 @@ which compares nothing. Window 450 seconds. After 5.1, every option at its defau
 - **When Fan auto turns off is a race.** The rooms report every 5 s, so MXZ computes once
   per 10-second request cooldown (`REQUEST_COOLDOWN`), and a head's report waits for the
   next compute. The journey picks 30 s after a compute, three cooldowns, so the pick lands
-  on a compute. On scenarios1111 the head showed `quiet` before that compute, which held
-  the pick in the same second. Here MXZ published that compute's plan at 40.060 s and the
+  on a compute. On scenarios1111, whose events were not kept, Fan auto turned off in the
+  pick's second (the GIF and the entry above); on this code path that implies the head
+  showed `quiet` before that compute. Here MXZ published that compute's plan at 40.060 s and the
   head showed `quiet` at 40.064 s, so the next compute, at 50.08 s, held it. A fan pick in
   an enabled room reaches a compute the same way at 080d686 (#144) as at 2b0e6b0: through
   `DeliveryQueue.request_for_report` and Home Assistant's debounced request, whose cooldown

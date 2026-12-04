@@ -43,7 +43,9 @@ from PIL import Image, ImageStat
 
 from custom_components.mxz_coordinator.const import (
     DEFAULT_DEMAND_THRESHOLD,
+    DEFAULT_FINISH_WAIT,
     DEFAULT_MODE_HYSTERESIS,
+    FINISH_DISTANCE_THRESHOLDS,
 )
 from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
 
@@ -911,6 +913,106 @@ def test_fan_hold_race_check_reports_a_missing_or_wrong_cause() -> None:
     ]
     text = "intro\n### 6.3 Fan\nthis\n### 6.4 Next\nnot this"
     assert _feature_map_entry(text, "6.3") == "### 6.3 Fan this"
+
+
+# Runs whose event logs were not kept: only their GIFs and their FEATURE-MAP entries remain, so
+# when a head showed a pick against a compute on them can only be inferred.
+UNKEPT_RUNS = ("scenarios1111",)
+
+
+def _unkept_order_problems(entry: str) -> list[str]:
+    """A sentence that puts a head's report before or after a compute on a run whose events
+    were not kept must say the events were not kept and that the order is implied."""
+    problems = []
+    for sentence in re.split(r"(?<=\.) ", entry):
+        if not any(run in sentence for run in UNKEPT_RUNS) or "showed `quiet`" not in sentence:
+            continue
+        problems += [f"does not say {part!r}: {sentence!r}"
+                     for part in ("were not kept", "implies") if part not in sentence]
+    return problems
+
+
+def test_fan_hold_entry_marks_the_unkept_order_as_inferred() -> None:
+    """scenarios1111's events are gone; the entry may give its order only as what Fan auto off
+    in the pick's second implies on the unchanged code path."""
+    entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), "6.3")
+    assert _unkept_order_problems(entry) == []
+
+
+def test_unkept_order_check_reports_an_order_stated_as_seen() -> None:
+    """Negative: the order stated as seen on scenarios1111 is caught, the inferred wording
+    passes, and a run whose events were kept may state its order."""
+    seen = ("On scenarios1111 the head showed `quiet` before that compute, which held the pick "
+            "in the same second.")
+    assert _unkept_order_problems(seen) == [
+        f"does not say 'were not kept': {seen!r}",
+        f"does not say 'implies': {seen!r}",
+    ]
+    inferred = ("On scenarios1111, whose events were not kept, Fan auto turned off in the pick's "
+                "second; on this code path that implies the head showed `quiet` before that compute.")
+    assert _unkept_order_problems(inferred) == []
+    kept = "On shots1204 the head showed `quiet` at 40.064 s, after that compute."
+    assert _unkept_order_problems(kept) == []
+
+
+DEN_WAITS = f"waits for Studio's run to reach {comfort.TARGET}"
+
+
+def _den_waits_for_studio(*, den: float, studio: float) -> bool:
+    """Finish-first in the comfort scene's unoccupied arm, once Studio's cool run is under way
+    and Studio is back within the Mode switch threshold: Den's heat call waits for the run to
+    reach target, unless Den is Cut in this far from target (blank: FINISH_DISTANCE_THRESHOLDS
+    times the threshold) or more under, or the run outlasts Longest wait for a running room
+    (blank: DEFAULT_FINISH_WAIT minutes). Studio's whole run, at the invented house's rate, is an
+    upper bound on the wait."""
+    distance = FINISH_DISTANCE_THRESHOLDS * DEFAULT_DEMAND_THRESHOLD
+    run_minutes = (studio - comfort.TARGET) / HOUSE_CLIMATE["run_rate"]
+    return comfort.TARGET - den < distance and run_minutes < DEFAULT_FINISH_WAIT
+
+
+def _unoccupied_arm_problems(text: str, *, waits: bool) -> list[str]:
+    """When Den waits, the text says so and gives the turn to heat for Den as Studio stops
+    calling only as the run before finish-first; when Den cuts in, it does not say Den waits."""
+    if not waits:
+        return [f"says {DEN_WAITS!r}, but Den cuts in"] if DEN_WAITS in text else []
+    problems = [] if DEN_WAITS in text else [f"does not say {DEN_WAITS!r}"]
+    if "turns to heat for Den" in text:
+        problems.append("says MXZ turns to heat for Den once Studio stops calling")
+    if "turned to heat for Den" in text and "finish-first" not in text:
+        problems.append("does not say the turn to heat for Den came before finish-first")
+    return problems
+
+
+def test_comfort_texts_say_den_waits_for_studio_to_finish() -> None:
+    """The journey's docstring once said MXZ turns to heat for Den as soon as Studio is within
+    the threshold, as the run before finish-first did at 190 s; Den, 4 °F under, now waits."""
+    waits = _den_waits_for_studio(den=comfort.START["den"], studio=comfort.START["studio"])
+    doc = " ".join((comfort.__doc__ or "").split())
+    entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), "6.5")
+    assert _unoccupied_arm_problems(doc, waits=waits) == []
+    assert _unoccupied_arm_problems(entry, waits=waits) == []
+
+
+def test_comfort_wait_check_reports_the_turn_stated_as_current() -> None:
+    """Negative: the old docstring is caught; a Den far enough under to cut in, or a run longer
+    than the cap, is not said to wait; the turn given as the run before finish-first passes."""
+    assert _den_waits_for_studio(den=66, studio=76)
+    assert not _den_waits_for_studio(den=64, studio=76)
+    assert not _den_waits_for_studio(den=66, studio=70 + DEFAULT_FINISH_WAIT + 1)
+    old = ("with no mode switch on record since the install, no wait holds the mode, and MXZ turns "
+           "to heat for Den (the comfort-off run on scenarios1111 did, at 190 s).")
+    assert _unoccupied_arm_problems(old, waits=True) == [
+        f"does not say {DEN_WAITS!r}",
+        "says MXZ turns to heat for Den once Studio stops calling",
+    ]
+    bare = "MXZ turned to heat for Den at 190 s. Den waits for Studio's run to reach 70."
+    assert _unoccupied_arm_problems(bare, waits=True) == [
+        "does not say the turn to heat for Den came before finish-first",
+    ]
+    good = ("Before finish-first MXZ turned to heat for Den at 190 s. Now Den waits for Studio's "
+            "run to reach 70.")
+    assert _unoccupied_arm_problems(good, waits=True) == []
+    assert _unoccupied_arm_problems(good, waits=False) == [f"says {DEN_WAITS!r}, but Den cuts in"]
 
 
 HOOK = "demo-stock-vs-mxz-light.gif"

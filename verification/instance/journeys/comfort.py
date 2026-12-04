@@ -9,10 +9,12 @@ loser's head is never sent its mode in the window. Every beat is checked.
 
 The window shows who goes first, and ends before Studio, the unoccupied arm's
 winner, stops calling. A room calls only while it is more than the Mode switch
-threshold (3 °F) from target. Unoccupied, Studio is within it about 180 s in;
-with no mode switch on record since the install, no wait holds the mode, and MXZ
-turns to heat for Den (the comfort-off run on scenarios1111 did, at 190 s).
-Occupied, Den is within it about 70 s in and stops calling while its head keeps
+threshold (3 °F) from target. Unoccupied, Studio is within it about 180 s in.
+Before finish-first, with no mode switch on record since the install, no wait
+held the mode, and MXZ turned to heat for Den at once (the comfort-off run on
+scenarios1111 did, at 190 s). Now Den, 4 °F under, is closer than Cut in this
+far from target (6 °F when blank), so it waits for Studio's run to reach 70
+before the mode turns to heat. Occupied, Den is within it about 70 s in and stops calling while its head keeps
 heating; the turn to heat at the start started the 600-second wait, which holds
 Studio for the rest of the window.
 """
