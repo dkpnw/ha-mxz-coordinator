@@ -269,6 +269,7 @@ from .planner import (
     apply_gate,
     apply_plan,
     arbitration_mode,
+    call_waits,
     decide,
     demand_bands,
     enable_written,
@@ -697,7 +698,7 @@ async def async_load_mode_record(
 
 async def async_load_mode_records(
     hass: HomeAssistant, entry_id: str, fallback: dict[str, Any] | None = None
-) -> tuple[ModeRecord, tuple[float, str] | None]:
+) -> tuple[ModeRecord, tuple[float, str, tuple[str, ...]] | None]:
     """:func:`async_load_mode_record`, and finish-first's wait clock kept in the same record
     (``resume.finish_wait_record``)."""
     stored = await _mode_change_store(hass, entry_id).async_load()
@@ -849,7 +850,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         record: ModeRecord | None = None,
         openings: dict[str, Any] | None = None,
         saved: SavedState | None = None,
-        wait: tuple[float, str] | None = None,
+        wait: tuple[float, str, tuple[str, ...]] | None = None,
     ) -> None:
         """Initialise from the config entry (data) and options (tunables).
 
@@ -1672,6 +1673,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 accept_head_changes=self.accept_head_changes,
                 drives=self.coordinator_enable and not self.parked_by_standby(),
                 waited=self._waited(),
+                waited_for=self._waited_for(),
                 finish_wait=self.finish_wait,
                 finish_distance=self.finish_distance,
             ),
@@ -1785,6 +1787,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             arbitration_mode(self.current_shared_mode), self.clock()
         )
 
+    def _waited_for(self) -> frozenset[str]:
+        """The rooms whose runs that wait is for (planner.FinishWait.rooms); none while no call
+        waits in the shared mode."""
+        wait = self._finish_wait
+        return frozenset() if wait is None else wait.waited_for(arbitration_mode(self.current_shared_mode))
+
     def _track_finish_wait(self, decision: Decision, effects: list[Effect]) -> str | None:
         """Advance the wait clock after ``decision`` (planner.track_wait), and write the mode
         record after the compute (an effect) when it starts or ends; return when the wait cap
@@ -1800,14 +1808,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         wait = self._finish_wait
         if self.coordinator_enable and not self.parked_by_standby() and not self.retired:
             wait = track_wait(
-                wait, waiting=decision.waiting, standing=decision.standing, mode=mode, clock=clock,
-                wall=wall,
+                wait, waiting=decision.waiting, standing=decision.standing,
+                rooms=decision.running_rooms, mode=mode, clock=clock, wall=wall,
             )
         if wait != self._finish_wait:
             self._finish_wait = wait
             effects.append(self._record_mode)
-        left = finish_left(wait, mode, clock, self.finish_wait)
-        return None if left is None or not decision.waiting_rooms else self._iso_second(wall + left)
+        left = finish_left(wait, mode, clock, self.finish_wait, waiting=bool(decision.waiting_rooms))
+        return None if left is None else self._iso_second(wall + left)
 
     def _waiting_row(self, zone: Zone, decision: Decision, until: str | None) -> dict[str, Any]:
         """A room whose call waits for a run: the running rooms' names and when the wait cap
@@ -2295,7 +2303,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             ),
             finish_left=finish_left(
                 self._finish_wait, arbitration_mode(self.current_shared_mode), clock,
-                self.finish_wait,
+                self.finish_wait, waiting=call_waits(plan.rooms),
             ),
             coasted=self._coasted,
             fresh=list(self._fresh_deadline.values()),
@@ -2385,7 +2393,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         ):
             self._finish_wait = None
         if (wait := self._finish_wait) is not None:
-            data.update(wait_keys(wait.wall, wait.mode))
+            data.update(wait_keys(wait.wall, wait.mode, wait.rooms))
         self._mode_data = data
         self.room_state.save_now(SECTION_MODE)
 

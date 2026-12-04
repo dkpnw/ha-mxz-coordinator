@@ -812,13 +812,13 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H44': Mutant(
         'a start forgets the wait', 'restored_wait',
-        'return None if since is None else FinishWait(mode=mode, since=since, wall=started)',
+        'return None if since is None else FinishWait(mode=mode, since=since, wall=started, rooms=rooms)',
         'return None',
         'tests/test_finish_first_ha.py::test_a_restart_keeps_the_wait_clock',
     ),
     'H45': Mutant(
         'the wait is not stored', 'wait_keys',
-        'return {FINISH_WAIT_SINCE_KEY: since, FINISH_WAIT_MODE_KEY: mode}',
+        'return {FINISH_WAIT_SINCE_KEY: since, FINISH_WAIT_MODE_KEY: mode, FINISH_WAIT_FOR_KEY: list(rooms)}',
         'return {}',
         'tests/test_finish_first_ha.py::test_a_restart_keeps_the_wait_clock',
     ),
@@ -836,7 +836,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H48': Mutant(
         'a start with the running head late hands the mode over before the head reports', 'vouched_run',
-        'room.slug in startup and startup[room.slug] is None and shared.waited is not None',
+        'room.slug in startup and startup[room.slug] is None and room.slug in shared.waited_for',
         'False',
         'tests/test_finish_first_ha.py::test_a_restart_with_the_running_head_late_keeps_the_mode_and_the_wait',
     ),
@@ -845,6 +845,26 @@ MUTANTS: dict[str, Mutant] = {
         'return room.temp - room.cool_target',
         'return room.temp - room.heat_target',
         'tests/test_finish_first.py::test_a_dual_setpoint_caller_measures_its_distance_from_cool_to',
+    ),
+    'H50': Mutant(
+        'the cap wakeup stays armed where room order keeps the call out, also once the cap ran out',
+        'finish_left',
+        'waited = None if wait is None or not waiting else wait.waited(mode, clock)',
+        'waited = None if wait is None else wait.waited(mode, clock)',
+        'tests/test_finish_first_ha.py::test_once_the_cap_has_run_out_while_room_order_keeps_the_mode_nothing_wakes',
+    ),
+    'H51': Mutant(
+        'a start vouches for every late head while a wait runs, not only the rooms it was for',
+        'vouched_run',
+        'room.slug in startup and startup[room.slug] is None and room.slug in shared.waited_for',
+        'room.slug in startup and startup[room.slug] is None and bool(shared.waited_for)',
+        'tests/test_finish_first_ha.py::test_a_late_head_whose_room_never_ran_is_not_waited_for',
+    ),
+    'H52': Mutant(
+        'the wait keeps the rooms it began with as runs end or begin', 'track_wait',
+        'return wait if wait.rooms == rooms else replace(wait, rooms=rooms)',
+        'return wait',
+        'tests/test_finish_first.py::test_the_wait_clock_keeps_the_rooms_it_waits_for',
     ),
 
 }

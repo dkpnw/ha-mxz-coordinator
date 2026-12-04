@@ -151,8 +151,10 @@ class Shared:
     # no room is left alone (:func:`left_alone`).
     drives: bool = True
     # Finish-first's wait clock for this mode: seconds a call for the other mode has waited
-    # for a run (:meth:`FinishWait.waited`); None while none waits.
+    # for a run (:meth:`FinishWait.waited`); None while none waits. ``waited_for``: the rooms
+    # whose runs that wait is for (:attr:`FinishWait.rooms`), empty while none waits.
     waited: float | None = None
+    waited_for: frozenset[str] = frozenset()
     # The starvation cap (:func:`cut_in`): the longest wait, in seconds, and the distance from
     # its own target at which a waiting room cuts in (None: FINISH_DISTANCE_THRESHOLDS times
     # demand_threshold).
@@ -210,6 +212,9 @@ class Decision:
     # rooms running in the shared mode that it waits for, in room order. Empty otherwise.
     waiting_rooms: frozenset[str] = frozenset()
     waiting_for: tuple[str, ...] = ()
+    # The rooms running in the shared mode (:func:`runs_on`), in room order, whatever keeps a
+    # call out: what the wait clock keeps as the rooms it waits for (:func:`track_wait`).
+    running_rooms: tuple[str, ...] = ()
 
 
 def arbitration_mode(mode: str) -> str:
@@ -360,12 +365,15 @@ def vouched_run(
     After a start the latch is empty until each room's seed sees its head (:func:`_seed_latch`).
     While a seed still lacks that evidence (``None``, not a known idle run ``""``), the run the
     room's head showed before the start is unknown. A wait the start read back from the mode
-    record in the shared mode (``shared.waited``) says a run in it was under way when the record
-    was written, so the room's own call counting (``holds``), not paused and not in Dry, is taken
-    to run on until its head reports. The wait cap still bounds the wait.
+    record in the shared mode names the rooms whose runs it was for (``shared.waited_for``):
+    such a room's run was under way when the record was written, so with its own call counting
+    (``holds``), not paused and not in Dry, it is taken to run on until its head reports. No
+    other room is: a room the wait was not for never ran as far as the record knows. A wait
+    begun after the start can name only rooms that ran since (a late head's room only through
+    the record's), so it vouches for no other. The wait cap still bounds the wait.
     """
     return (
-        room.slug in startup and startup[room.slug] is None and shared.waited is not None
+        room.slug in startup and startup[room.slug] is None and room.slug in shared.waited_for
         and room.holds and not room.paused and not dry
     )
 
@@ -409,55 +417,79 @@ def cut_in(
 @dataclass(frozen=True, slots=True)
 class FinishWait:
     """Finish-first's wait clock: since when (``since`` on MXZ's clock, ``wall`` on the wall
-    clock) a call for the other mode has waited for a run in the shared mode ``mode``."""
+    clock) a call for the other mode has waited for a run in the shared mode ``mode``, and the
+    rooms whose runs it waits for (``rooms``, in room order, as the latest decision had them;
+    a start vouches for these alone, :func:`vouched_run`)."""
 
     mode: str
     since: float
     wall: float
+    rooms: tuple[str, ...]
 
     def waited(self, mode: str, clock: float) -> float | None:
         """Seconds waited as of ``clock`` in the shared mode ``mode``; None for another mode
         (the room newly served starts a wait of its own)."""
         return clock - self.since if mode == self.mode else None
 
+    def waited_for(self, mode: str) -> frozenset[str]:
+        """The rooms it waits for in the shared mode ``mode`` (``Shared.waited_for``); none for
+        another mode."""
+        return frozenset(self.rooms) if mode == self.mode else frozenset()
+
 
 def track_wait(
-    wait: FinishWait | None, *, waiting: bool, standing: bool, mode: str, clock: float, wall: float,
+    wait: FinishWait | None, *, waiting: bool, standing: bool, rooms: tuple[str, ...], mode: str,
+    clock: float, wall: float,
 ) -> FinishWait | None:
-    """The wait clock after a decision in the shared mode ``mode`` (``Decision.waiting`` and
-    ``Decision.standing``).
+    """The wait clock after a decision in the shared mode ``mode`` (``Decision.waiting``,
+    ``Decision.standing`` and ``Decision.running_rooms``).
 
     It starts when a run first keeps the call out (``waiting``). It goes on while the call
     stands against a run under way (``standing``), also through a compute where room order
-    alone keeps the call out, so the cap counts from the start of the wait. It clears when the
-    call goes away or no run is under way any more. A wait in another mode is over: the room
-    newly served starts a wait of its own.
+    alone keeps the call out, so the cap counts from the start of the wait; the rooms it waits
+    for follow the decision's ``rooms`` without moving its start. It clears when the call goes
+    away or no run is under way any more. A wait in another mode is over: the room newly
+    served starts a wait of its own.
     """
     if not standing:
         return None
     if wait is not None and wait.mode == mode:
-        return wait
-    return FinishWait(mode=mode, since=clock, wall=wall) if waiting else None
+        return wait if wait.rooms == rooms else replace(wait, rooms=rooms)
+    return FinishWait(mode=mode, since=clock, wall=wall, rooms=rooms) if waiting else None
 
 
 def restored_wait(
-    stored: tuple[float, str] | None, now: float, wall: float,
+    stored: tuple[float, str, tuple[str, ...]] | None, now: float, wall: float,
 ) -> FinishWait | None:
-    """A stored wait (its wall-clock start and mode, ``resume.finish_wait_record``) on MXZ's
-    clock read as ``now``, at a start whose wall clock reads ``wall``. As
+    """A stored wait (its wall-clock start, mode and rooms, ``resume.finish_wait_record``) on
+    MXZ's clock read as ``now``, at a start whose wall clock reads ``wall``. As
     :func:`mode_change_stamp`, a start in the future counts as now."""
     if stored is None:
         return None
-    started, mode = stored
+    started, mode, rooms = stored
     since = mode_change_stamp(started, now, wall)
-    return None if since is None else FinishWait(mode=mode, since=since, wall=started)
+    return None if since is None else FinishWait(mode=mode, since=since, wall=started, rooms=rooms)
 
 
-def finish_left(wait: FinishWait | None, mode: str, clock: float, cap: float) -> float | None:
-    """Seconds until the wait cap lets a waiting call in, for the dwell wakeup; None while
-    nothing waits in ``mode``."""
-    waited = None if wait is None else wait.waited(mode, clock)
+def finish_left(
+    wait: FinishWait | None, mode: str, clock: float, cap: float, *, waiting: bool,
+) -> float | None:
+    """Seconds until the wait cap lets a waiting call in, for the dwell wakeup and the waiting
+    room's ``waiting_until``; None unless a call waits on a run in ``mode`` (``waiting``: the
+    decision's run kept it out and the cap did not let it in, :func:`call_waits`).
+
+    Only there can the cap's end change the answer. Where room order keeps the call out, the
+    clock goes on (:func:`track_wait`) but the cap has nothing to let in, and the compute that
+    can end that (the room's reading) asks for itself. A cap that ran out after the decision
+    gives 0: the wakeup asks at once, as the hold's does.
+    """
+    waited = None if wait is None or not waiting else wait.waited(mode, clock)
     return None if waited is None else max(0.0, cap - waited)
+
+
+def call_waits(rooms: Sequence[RoomPlan]) -> bool:
+    """Whether a computed plan has a call waiting on a run (a room with ``waiting_for``)."""
+    return any(room.waiting_for is not None for room in rooms)
 
 
 def conditioning(act: str, engage: str | None) -> bool:
@@ -825,6 +857,7 @@ def decide(
             and not room.safety
         ) if waiting and not cut else frozenset(),
         waiting_for=tuple(running_rooms) if waiting and not cut else (),
+        running_rooms=tuple(running_rooms),
     )
 
 

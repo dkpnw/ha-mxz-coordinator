@@ -783,6 +783,8 @@ class MxzRow:
                 resume=self.coordinator and self.restored_coordinator_on,
                 accept_head_changes=s.accept_head_changes,
                 waited=None if self.finish is None else self.finish.waited(pl.arbitration_mode(self.mode), self.now),
+                waited_for=frozenset() if self.finish is None else self.finish.waited_for(
+                    pl.arbitration_mode(self.mode)),
                 finish_wait=s.finish_wait,
             ),
             self.latch, self.startup,
@@ -875,7 +877,7 @@ class MxzRow:
         if self.finish is not None and self.finish.mode != pl.arbitration_mode(self.mode):
             self.finish = None
         if self.finish is not None:
-            data.update(rs.wait_keys(self.finish.wall, self.finish.mode))
+            data.update(rs.wait_keys(self.finish.wall, self.finish.mode, self.finish.rooms))
         self.mode_data = data
 
     def _track_finish(self, decision: pl.Decision) -> str | None:
@@ -885,13 +887,14 @@ class MxzRow:
         mode = pl.arbitration_mode(self.mode)
         wait = self.finish
         if self.coordinator:
-            wait = pl.track_wait(wait, waiting=decision.waiting, standing=decision.standing, mode=mode,
-                                 clock=self.now, wall=self.wall)
+            wait = pl.track_wait(wait, waiting=decision.waiting, standing=decision.standing,
+                                 rooms=decision.running_rooms, mode=mode, clock=self.now, wall=self.wall)
         if wait != self.finish:
             self.finish = wait
             self._record_mode()
-        left = pl.finish_left(wait, mode, self.now, self.settings.finish_wait)
-        return None if left is None or not decision.waiting_rooms else _iso_second(self.wall + left)
+        left = pl.finish_left(wait, mode, self.now, self.settings.finish_wait,
+                              waiting=bool(decision.waiting_rooms))
+        return None if left is None else _iso_second(self.wall + left)
 
     def _waiting(self, room: Room, decision: pl.Decision, until: str | None) -> dict[str, Any]:
         """A room whose call waits for a run: who it waits for, and until when
@@ -940,6 +943,7 @@ class MxzRow:
             ),
             finish_left=pl.finish_left(
                 self.finish, pl.arbitration_mode(self.mode), self.now, s.finish_wait,
+                waiting=pl.call_waits(plan.rooms),
             ),
             coasted=self.coasted, fresh=[], sights=sights,
             rooms=[tm.Watched(sight=sight, by_action=False, released=False) for sight in sights],

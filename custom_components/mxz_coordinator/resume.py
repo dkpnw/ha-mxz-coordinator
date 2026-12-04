@@ -64,10 +64,12 @@ MODE_KEY = "mode"
 MODE_AT_KEY = "mode_at"
 MODE_BY_VOTES_KEY = "mode_by_votes"
 # Finish-first's wait clock (planner.FinishWait), only while a call for the other mode waits
-# for a run: since when (wall clock) and in which shared mode. Absent otherwise, so a record
-# with no wait running is what earlier versions wrote.
+# for a run: since when (wall clock), in which shared mode, and the slugs of the rooms whose
+# runs it waits for. Absent otherwise, so a record with no wait running is what earlier
+# versions wrote.
 FINISH_WAIT_SINCE_KEY = "finish_wait_since"
 FINISH_WAIT_MODE_KEY = "finish_wait_mode"
+FINISH_WAIT_FOR_KEY = "finish_wait_for"
 
 
 @dataclass(frozen=True)
@@ -131,20 +133,25 @@ class ModeRecord:
         return data or None
 
 
-def wait_keys(since: float, mode: str) -> dict[str, Any]:
-    """Finish-first's wait clock as the mode record keeps it: when it started (wall clock) and
-    the shared mode it waits in."""
-    return {FINISH_WAIT_SINCE_KEY: since, FINISH_WAIT_MODE_KEY: mode}
+def wait_keys(since: float, mode: str, rooms: tuple[str, ...]) -> dict[str, Any]:
+    """Finish-first's wait clock as the mode record keeps it: when it started (wall clock), the
+    shared mode it waits in, and the rooms (slugs) whose runs it waits for."""
+    return {FINISH_WAIT_SINCE_KEY: since, FINISH_WAIT_MODE_KEY: mode, FINISH_WAIT_FOR_KEY: list(rooms)}
 
 
-def finish_wait_record(stored: Any) -> tuple[float, str] | None:
-    """Finish-first's wait clock in a stored mode record, as (wall-clock start, shared mode); None
-    when the record holds none or either key is unreadable (no call waits)."""
+def finish_wait_record(stored: Any) -> tuple[float, str, tuple[str, ...]] | None:
+    """Finish-first's wait clock in a stored mode record, as (wall-clock start, shared mode,
+    rooms); None when the record holds none or its start or mode is unreadable (no call
+    waits). Unreadable rooms read as none: the wait and its cap stand, and a start vouches for
+    no room's run on it (``planner.vouched_run``)."""
     data: Any = stored if isinstance(stored, dict) else {}
     since, mode = data.get(FINISH_WAIT_SINCE_KEY), data.get(FINISH_WAIT_MODE_KEY)
-    if finite_number(since) and mode in (MODE_COOL, MODE_HEAT):
-        return float(since), mode
-    return None
+    if not (finite_number(since) and mode in (MODE_COOL, MODE_HEAT)):
+        return None
+    rooms = data.get(FINISH_WAIT_FOR_KEY)
+    if not (isinstance(rooms, list) and all(isinstance(slug, str) for slug in rooms)):
+        rooms = []
+    return float(since), mode, tuple(rooms)
 
 
 def mode_record(stored: Any, now: float) -> tuple[ModeRecord, bool]:
