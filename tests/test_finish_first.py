@@ -302,11 +302,64 @@ def test_a_cool_anyway_call_cuts_in_at_once() -> None:
 # --- the wait clock -----------------------------------------------------------------------
 
 def test_the_wait_clock_starts_runs_and_clears() -> None:
-    started = track_wait(None, waiting=True, mode=MODE_COOL, clock=100.0, wall=5000.0)
+    started = track_wait(None, waiting=True, standing=True, mode=MODE_COOL, clock=100.0, wall=5000.0)
     assert started == FinishWait(mode=MODE_COOL, since=100.0, wall=5000.0)
-    assert track_wait(started, waiting=True, mode=MODE_COOL, clock=900.0, wall=5800.0) is started
-    assert track_wait(started, waiting=False, mode=MODE_COOL, clock=900.0, wall=5800.0) is None
+    assert track_wait(
+        started, waiting=True, standing=True, mode=MODE_COOL, clock=900.0, wall=5800.0,
+    ) is started
+    assert track_wait(
+        started, waiting=False, standing=False, mode=MODE_COOL, clock=900.0, wall=5800.0,
+    ) is None
     assert started.waited(MODE_COOL, 700.0) == 600.0
+
+
+def test_the_wait_clock_goes_on_while_the_call_stands_against_the_run() -> None:
+    """Once a run has kept the call out, the clock goes on while the call stands and a run is
+    under way, also in a compute where room order alone keeps the call out (the running room's
+    own call came back). It does not start on a call that only stands: it starts when the run
+    first keeps the call out."""
+    started = FinishWait(mode=MODE_COOL, since=100.0, wall=5000.0)
+    assert track_wait(
+        started, waiting=False, standing=True, mode=MODE_COOL, clock=1800.0, wall=6700.0,
+    ) is started
+    assert track_wait(
+        None, waiting=False, standing=True, mode=MODE_COOL, clock=1800.0, wall=6700.0,
+    ) is None
+    # A wait in another mode is over, standing or not.
+    assert track_wait(
+        started, waiting=False, standing=True, mode=MODE_HEAT, clock=1800.0, wall=6700.0,
+    ) is None
+
+
+def test_a_call_stands_against_a_run_until_the_call_or_the_run_ends() -> None:
+    """``standing``: an ordinary call for the other mode and a run under way, whatever keeps
+    the call out. Studio runs cool and Den calls heat. Studio's own call comes back (73.1,
+    first in the room order): room order keeps cool, nothing waits, but the call still stands.
+    Den's call goes away (68, inside the threshold): nothing stands. Studio reaches 70: its run
+    is over, and nothing stands either."""
+    house = _waiting_house()
+    decision = house.decide([room("studio", 72.9), room("den", 66.0)])
+    assert decision.waiting and decision.standing
+    by_order = house.decide([room("studio", 73.1), room("den", 66.0)])
+    assert by_order.state == MODE_COOL and by_order.rooms[0].demand == MODE_COOL
+    assert not by_order.waiting and by_order.standing
+    gone = decide([room("studio", 72.9), room("den", 68.0)], house.shared, house.latch, {})
+    assert gone.state == MODE_COOL and not gone.waiting and not gone.standing
+    ended = house.decide([room("studio", 70.0), room("den", 68.0)])
+    assert ended.rooms[0].engage == ENGAGE_SATISFIED and not ended.standing
+    # No run under way and no opposite call: nothing stands.
+    assert not House().decide([room("studio", 76.0), room("den", 70.0)]).standing
+
+
+def test_a_safety_want_or_a_hands_off_vote_does_not_stand_as_a_waiting_call() -> None:
+    """Only what finish-first would hold back stands: a Safety priority call takes the mode at
+    once, and a hands-off head's vote is shut out by the engaged room anyway."""
+    house = House()
+    _studio_runs(house)
+    vote = room("den", 70.0, enabled=False, vote=MODE_HEAT, head=MODE_HEAT)
+    assert not decide([room("studio", 72.9), vote], house.shared, house.latch, {}).standing
+    safety = decide([room("studio", 72.9), room("den", 66.0, safety=True)], house.shared, house.latch, {})
+    assert safety.state == MODE_HEAT and not safety.standing
 
 
 def test_the_wait_clock_resets_for_the_room_newly_served() -> None:
@@ -314,7 +367,9 @@ def test_the_wait_clock_resets_for_the_room_newly_served() -> None:
     starts from zero, not from Den's old wait."""
     old = FinishWait(mode=MODE_COOL, since=0.0, wall=5000.0)
     assert old.waited(MODE_HEAT, WAIT + 10) is None
-    new = track_wait(old, waiting=True, mode=MODE_HEAT, clock=WAIT + 10, wall=5000.0 + WAIT + 10)
+    new = track_wait(
+        old, waiting=True, standing=True, mode=MODE_HEAT, clock=WAIT + 10, wall=5000.0 + WAIT + 10,
+    )
     assert new == FinishWait(mode=MODE_HEAT, since=WAIT + 10, wall=5000.0 + WAIT + 10)
     assert new.waited(MODE_HEAT, WAIT + 10) == 0.0
 
@@ -407,6 +462,90 @@ def test_a_dual_setpoint_caller_measures_its_distance_from_heat_to() -> None:
     assert waits.state == MODE_COOL and waits.waiting
     cuts = decide([room("studio", 72.0), room("den", 62.0, **dual)], house.shared, house.latch, {})
     assert cuts.state == MODE_HEAT and cuts.cut_in
+
+
+def test_a_dual_setpoint_caller_measures_its_distance_from_cool_to() -> None:
+    """The cool side of the same rule. Den runs heat; Studio has Heat to 68 and Cool to 72
+    (midpoint 70). At 76.5 it is 4.5 °F over Cool to, inside the 6 °F cap, and waits; measured
+    from the midpoint it would be 6.5 and cut in, and from Heat to 8.5. At 78 it is 6 over Cool
+    to and cuts in."""
+    house = House(replace(SHARED, mode=MODE_HEAT), slugs=("den", "studio"))
+    house.decide([room("den", 64.0), room("studio", 70.0)])
+    dual = {"target": 70.0, "heat_target": 68.0, "cool_target": 72.0}
+    waits = decide([room("den", 68.0), room("studio", 76.5, **dual)], house.shared, house.latch, {})
+    assert waits.state == MODE_HEAT and waits.waiting and not waits.cut_in
+    assert waits.waiting_rooms == frozenset({"studio"}) and waits.waiting_for == ("den",)
+    cuts = decide([room("den", 68.0), room("studio", 78.0, **dual)], house.shared, house.latch, {})
+    assert cuts.state == MODE_COOL and cuts.cut_in
+
+
+# --- a start whose running head has not reported yet --------------------------------------
+
+def _started(studio: RoomInput, den_temp: float, waited: float | None) -> Decision:
+    """The first compute after a start: no latch yet, each room's seed waits for its head.
+    Den's head reports (off); Studio's has not, unless ``studio`` says otherwise. ``waited``
+    is the wait the start read back from the mode record (None: the record held none)."""
+    return decide(
+        [studio, room("den", den_temp)],
+        replace(SHARED, waited=waited),
+        {},
+        {"studio": None, "den": None},
+    )
+
+
+@pytest.mark.parametrize("head", ["unavailable", None])
+def test_a_running_head_not_yet_seen_after_a_start_keeps_the_mode_for_a_stored_wait(
+    head: str | None,
+) -> None:
+    """The record held a wait in cool, so a run in cool was under way when it was written.
+    Studio's head has not reported since the start (unavailable, or not there at all), so its
+    seed waits and MXZ cannot tell whether that run goes on. Studio is still short of its
+    target: it counts as running, Den's call waits, bounded by the clock the record kept."""
+    studio = room("studio", 72.9, head=head)
+    kept = _started(studio, 66.0, waited=300.0)
+    assert kept.startup == {"studio": None}
+    assert kept.state == MODE_COOL and kept.waiting and not kept.cut_in
+    assert kept.waiting_rooms == frozenset({"den"}) and kept.waiting_for == ("studio",)
+    capped = _started(studio, 66.0, waited=WAIT)
+    assert capped.state == MODE_HEAT and capped.cut_in
+    # The distance cap still lets a room that far off in.
+    assert _started(studio, 64.0, waited=300.0).state == MODE_HEAT
+
+
+def test_a_start_with_no_stored_wait_decides_afresh_while_a_head_is_late() -> None:
+    """No wait in the record: nothing vouches for a run, and the start decides as before. Studio
+    is not calling (72.9 is inside the threshold), so Den's heat call takes the mode."""
+    decision = _started(room("studio", 72.9, head="unavailable"), 66.0, waited=None)
+    assert decision.state == MODE_HEAT and not decision.waiting and not decision.standing
+
+
+def test_a_late_head_counts_only_while_its_room_is_short_of_its_target() -> None:
+    """The record vouches for a run, but Studio's reading is at its target: that run is over
+    whatever the head shows, and Den gets heat."""
+    decision = _started(room("studio", 70.0, head="unavailable"), 66.0, waited=300.0)
+    assert decision.state == MODE_HEAT and not decision.waiting
+
+
+def test_a_seen_head_ends_the_vouched_run() -> None:
+    """Studio's head reports at the start. It shows no run (fan_only, its coil dry, or off): the
+    seed is known, the run is over, and Den gets heat. It shows cool: the seed resumes the run,
+    which is running as any run is."""
+    for shown in ("fan_only", MODE_OFF):
+        idle = _started(room("studio", 72.9, head=shown), 66.0, waited=300.0)
+        assert idle.startup == {} and idle.state == MODE_HEAT, shown
+    resumed = _started(room("studio", 72.9, head=MODE_COOL), 66.0, waited=300.0)
+    assert resumed.latch["studio"] == MODE_COOL
+    assert resumed.state == MODE_COOL and resumed.waiting_for == ("studio",)
+
+
+def test_a_known_idle_seed_is_not_vouched_for() -> None:
+    """A seed already known to resume no run ("", as a room turned on from off gets) is not
+    missing evidence: it does not count as running while its head is late."""
+    decision = decide(
+        [room("studio", 72.9, head="unavailable"), room("den", 66.0)],
+        replace(SHARED, waited=300.0), {}, {"studio": "", "den": None},
+    )
+    assert decision.state == MODE_HEAT and not decision.waiting
 
 
 # --- the rule in arbitration --------------------------------------------------------------
