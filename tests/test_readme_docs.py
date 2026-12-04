@@ -600,6 +600,32 @@ def test_the_home_check_reports_each_phrase_and_leaves_the_reader_s_house_alone(
     ]
 
 
+# The README's clip is called that wherever a page names it, as its alt text does. "Simulation"
+# alone does not say where the clip came from: a test install with simulated heads and rooms.
+README_MEDIA_NAME = re.compile(r"\bREADME's (?:simulation|animation|GIF|video|demo)\b", re.IGNORECASE)
+
+
+def readme_media_names(texts: dict[str, str]) -> list[str]:
+    """Each name for the README's clip other than "clip", wherever a line wraps."""
+    return [f"{name}: {match.group(0)}" for name, text in texts.items()
+            for match in README_MEDIA_NAME.finditer(" ".join(text.split()))]
+
+
+def test_the_public_docs_call_the_readme_s_clip_a_clip() -> None:
+    assert readme_media_names(_public_docs()) == []
+
+
+def test_the_clip_name_check_reports_each_other_name() -> None:
+    """Negative: the sentence HOW-IT-WORKS had, the other names, and the README's other things."""
+    texts = {"a.md": "The README's\nsimulation applies only that rule",
+             "b.md": "the README's animation, the README's GIF, the README's video, the README's demo",
+             "c.md": "The README's clip, the README's short list, the README's exceptions, demo the README's"}
+    assert readme_media_names(texts) == [
+        "a.md: README's simulation",
+        "b.md: README's animation", "b.md: README's GIF", "b.md: README's video", "b.md: README's demo",
+    ]
+
+
 # The Allow Dry cases the 3.15.0 notes list as not tested on hardware. No later release's
 # notes report either one tested (3.16.0's hardware test covers other cases).
 DRY_UNTESTED = ("Dry as a cool vote", "parking a Dry head")

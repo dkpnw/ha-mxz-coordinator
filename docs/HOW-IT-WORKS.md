@@ -25,7 +25,7 @@ unit may be unable to switch between COOL and HEAT and enter standby.
   <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-end-light.png" width="440" alt="Last frame of the README's clip, from a test install with simulated heads and rooms, 7 minutes 30 seconds into the run. Stock: the outdoor unit runs heat, Studio reads 76 °F with its head set to cool at 70 °F and waiting in standby, a warning under the table says so, and Loft and Den read 70.3 °F with their heads idle in heat. MXZ Coordinator: shared mode cool, Studio reads 70.1 °F with its head on fan only drying the coil, and Loft and Den read 70.4 °F with their heads off.">
 </picture>
 
-The README's simulation applies only that rule: the room selected last, Studio, is still
+The README's clip applies only that rule: the room selected last, Studio, is still
 waiting at the end of the stock row. It says nothing about how long a real head waits.
 
 By default that is first come, first served, not one room governing the system. Some
