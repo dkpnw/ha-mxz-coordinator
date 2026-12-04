@@ -346,6 +346,9 @@ DEMO = re.compile(r"demo-(?P<scene>.+?)(?P<end>-end)?-(?P<theme>light|dark)\.(?:
 # journeys, card and GIFs; it is composed as a scene of its rows at the default speed.
 PUBLISHED = {name: (scene.speed, scene.window) for name, scene in SCENES.items()} | {
     "satisfied": (Scene("satisfied", (), satisfied.WINDOW, satisfied.START_STEP).speed, satisfied.WINDOW)}
+# Band pixels a published demo may differ by. A count, not a share of the band: one wrong
+# character changes the same pixels however wide the band is.
+STRAY_PIXELS = 10
 
 
 def test_the_band_says_a_test_install_with_simulated_heads_and_rooms() -> None:
@@ -360,8 +363,10 @@ def band_problems(path: Path, speed: int, window: float) -> list[str]:
 
     The first frame (0:00) and the last (the window's end) of a GIF, the end still's one frame,
     each against compose.band at that time; and, at the file's width, room between the label and
-    every clock the scene shows. A pixel counts as different past 64 of 255 in any channel, so a
-    GIF's palette and a FreeType build's antialiasing pass and other words do not."""
+    every clock the scene shows. A pixel counts as different when the difference's brightness is
+    past 64 of 255, so a GIF's palette and a FreeType build's antialiasing pass (the published
+    files differ by at most 2 on FreeType 2.13 and 2.14). More than STRAY_PIXELS such pixels is a
+    problem: one wrong character, a speed or a clock digit, is about 50."""
     theme = DEMO.fullmatch(path.name)["theme"]
     problems = []
     with Image.open(path) as image:
@@ -371,9 +376,10 @@ def band_problems(path: Path, speed: int, window: float) -> list[str]:
             image.seek(index)
             band = image.convert("RGB").crop((0, 0, image.width, compose.BAND))
             difference = ImageChops.difference(band, compose.band(image.width, theme, speed, seconds)).convert("L")
-            changed = sum(difference.histogram()[65:]) / (image.width * compose.BAND)
-            if changed > 0.005:
-                problems.append(f"{path.name} frame {index}: {changed:.1%} of the band is not what compose.py draws")
+            changed = sum(difference.histogram()[65:])
+            if changed > STRAY_PIXELS:
+                problems.append(f"{path.name} frame {index}: {changed / (image.width * compose.BAND):.1%} "
+                                "of the band is not what compose.py draws")
         if (room := min(compose.gap(image.width, speed, t) for t in compose.timeline(window))) < compose.MARGIN:
             problems.append(f"{path.name}: the label and clock are {room:.0f} px apart")
     return problems
@@ -414,3 +420,15 @@ def test_the_band_check_reports_other_words_and_a_band_too_narrow(tmp_path: Path
     fine = tmp_path / "demo-mode-wait-dark.gif"
     compose.band(880, "dark", 25, 0).save(fine)
     assert band_problems(fine, 25, 0) == []
+
+
+@pytest.mark.parametrize(("speed", "seconds"), [(10, 0), (26, 0), (25, 1), (25, 5)])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_band_check_reports_one_wrong_character(tmp_path: Path, theme: str, speed: int, seconds: float) -> None:
+    """Negative: a band with the right words but another speed (10× or 26× on a 25× scene) or a
+    clock one or five seconds on. One character is about 50 pixels, a tenth of a percent of an
+    880-wide band."""
+    wrong = tmp_path / f"demo-fan-hold-{theme}.gif"
+    compose.band(880, theme, speed, seconds).save(wrong)
+    [problem] = band_problems(wrong, 25, 0)
+    assert re.fullmatch(rf"demo-fan-hold-{theme}\.gif frame 0: \d\.\d% of the band is not what compose\.py draws", problem)
