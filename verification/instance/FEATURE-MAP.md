@@ -425,7 +425,7 @@ A setpoint or off set at a head is adopted by its room once it has held about 5 
   - Known limits are not driven here: a late report after a restart (SM-1), a press while
     MXZ's command is queued (SM-6), a press of a remembered value (SM-10); see
     `docs/STATE-MACHINES.md`.
-  - This is not the real IR remote check. That stays on the house check list for 3.22.0.
+  - This is not the real IR remote check. That stays on the hardware check list for 3.22.0.
 
 ### 5.5 Door/window pause
 

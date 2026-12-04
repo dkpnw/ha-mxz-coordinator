@@ -575,9 +575,15 @@ def particular_homes(texts: dict[str, str]) -> list[str]:
             for match in PARTICULAR_HOME.finditer(" ".join(text.split()))]
 
 
+def _public_docs() -> dict[str, str]:
+    """The README, the docs, the simulator's page and the instance's feature map, by path."""
+    public = [Path("README.md"), *sorted(Path("docs").glob("*.md")), Path("docs/simulator/README.md"),
+              Path("verification/instance/FEATURE-MAP.md")]
+    return {str(path): path.read_text() for path in public}
+
+
 def test_the_public_docs_point_at_no_particular_home() -> None:
-    public = [Path("README.md"), *sorted(Path("docs").glob("*.md")), Path("docs/simulator/README.md")]
-    assert particular_homes({str(path): path.read_text() for path in public}) == []
+    assert particular_homes(_public_docs()) == []
 
 
 def test_the_home_check_reports_each_phrase_and_leaves_the_reader_s_house_alone() -> None:
