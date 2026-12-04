@@ -23,6 +23,9 @@ import pytest
 from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.exceptions import ServiceValidationError
 
+from custom_components.mxz_coordinator.const import (
+    DEFAULT_DEMAND_THRESHOLD as THRESHOLD,
+)
 from tests.simlab_parity import WALL, Lab, climate_id, run_page, store
 from tests.test_drive import _eid
 
@@ -103,8 +106,9 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         [["until", 2000.5]],
         temps={"studio": 75.0, "den": 65.0},
     ),
-    # The same standoff, and Den's Comfort priority turns on: Den wins it and the shared mode
-    # goes to heat; when it turns off, the mode-switch hold keeps heat until it ends.
+    # The same standoff, and Den's Comfort priority turns on while Studio's cool run is under
+    # way: Den's call waits for Studio to finish and the wait cap's wakeup is armed; when
+    # Comfort priority turns off, nothing waits and the mode stays cool.
     "comfort_priority": _script(
         [
             ["until", 60.5],
@@ -197,8 +201,22 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         ],
         temps={"studio": 76.0},
     ),
-    # Den's Comfort priority wins the standoff and the shared mode goes to heat; the hold ends;
-    # Home Assistant restarts. Comfort priority is Den's own entity and is still on, so the
+    # Den's Comfort priority turns on while Studio's cool run is under way, and Den's call waits
+    # for it. Home Assistant restarts 20 minutes into the wait: the wait comes back from the
+    # store, and the 30-minute cap still ends it on time and lets Den's call in.
+    "finish_wait_cap": _script(
+        [
+            ["until", 60.5],
+            ["comfort", "den", True],
+            ["until", 1260.5],
+            ["restart"],
+            ["until", 1900.5],
+        ],
+        temps={"studio": 75.0, "den": 65.0},
+    ),
+    # Den (10 °F under its target, past the distance at which a call stops waiting for a run)
+    # turns Comfort priority on: it cuts into Studio's cool run and wins it, and the shared mode
+    # goes to heat; the hold ends; Home Assistant restarts. Den's heat run is under way, so the
     # first compute after the start keeps heat and sends nothing.
     "restart_comfort_priority": _script(
         [
@@ -418,8 +436,8 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         ],
         saved=COOL_120_S_AGO,
     ),
-    # The page's standoff: Studio cools, then Den heats once Studio is within 3 °F of its
-    # target. At 8:30 a person turns Studio's head off at its remote; at the next wakeup a person
+    # The page's standoff: Studio cools to its target, then Den heats. At 11:30, while Studio's
+    # coil dries, a person turns Studio's head off at its remote; at the next wakeup a person
     # sets Den's to 73. MXZ takes both, and Den's fan steps down at the time Home Assistant
     # steps it.
     "standoff_fan_call": _script(
@@ -527,9 +545,11 @@ def _standoff_heartbeat(real: list[dict[str, Any]]) -> None:
 
 def _comfort_priority(real: list[dict[str, Any]]) -> None:
     on = _step(real, "comfort den True")
-    assert on["plan"]["mode_by_comfort_priority"] and on["mode"] == "heat"
-    assert "dwell None" in _step(real, "comfort den False")["waits"]
-    assert real[-1]["mode"] == "cool"
+    assert not on["plan"]["mode_by_comfort_priority"] and on["mode"] == "cool"
+    assert on["plan"]["rooms"][2]["waiting_for"] == ["Studio"] and on["waits"]["dwell None"] == 1801.0
+    off = _step(real, "comfort den False")
+    assert off["plan"]["rooms"][2]["waiting_for"] is None and "dwell None" not in off["waits"]
+    assert all(snapshot["mode"] == "cool" for snapshot in real)
 
 
 def _dwell_hold(real: list[dict[str, Any]]) -> None:
@@ -571,11 +591,24 @@ def _head_changes(real: list[dict[str, Any]]) -> None:
 
 def _restart_comfort_priority(real: list[dict[str, Any]]) -> None:
     assert _step(real, "comfort den True")["mode"] == "heat"
+    assert _step(real, "comfort den True")["plan"]["mode_by_comfort_priority"]
     restart = _step(real, "restart")
     assert restart["hold"] == 0.0 and restart["mode"] == "heat"
-    assert restart["plan"]["mode_by_comfort_priority"] and restart["plan"]["rooms"][2]["comfort_priority"]
+    # Den's run, not its Comfort priority, keeps heat now: Studio's call waits for it either way.
+    assert not restart["plan"]["mode_by_comfort_priority"] and restart["plan"]["rooms"][2]["comfort_priority"]
     assert _calls(real, "studio", after="restart") == _calls(real, "den", after="restart") == []
     assert real[-1]["mode"] == "heat"
+
+
+def _finish_wait_cap(real: list[dict[str, Any]]) -> None:
+    on = _step(real, "comfort den True")
+    assert on["mode"] == "cool" and on["waits"]["dwell None"] == 1801.0
+    restart = _step(real, "restart")
+    assert restart["saved"]["mode"]["finish_wait_mode"] == "cool"
+    assert restart["mode"] == "cool" and restart["plan"]["rooms"][2]["waiting_for"] == ["Studio"]
+    assert restart["waits"]["dwell None"] == 601.0, "the wait still ends 30 minutes after it began"
+    assert [1861.5, "ask"] in real[-1]["computes"] and real[-1]["mode"] == "heat"
+    assert _calls(real, "den", after="restart")[0] == ["set_hvac_mode", {"hvac_mode": "heat"}]
 
 
 def _head_mode_change(real: list[dict[str, Any]]) -> None:
@@ -720,13 +753,13 @@ def _dwell_and_hold(real: list[dict[str, Any]]) -> None:
 
 
 def _standoff_fan_call(real: list[dict[str, Any]]) -> None:
-    assert _step(real, "until 510.0")["mode"] == "heat" and real[0]["plan"]["standoff"]
+    assert _step(real, "until 690.0")["mode"] == "heat" and real[0]["plan"]["standoff"]
     pressed = _step(real, "press den {'target_temp_low': 73.0}")
-    assert pressed["t"] == 515.0 and ADOPT_DEN in pressed["waits"]
+    assert pressed["t"] == 695.0 and ADOPT_DEN in pressed["waits"]
     assert real[-1]["rooms"]["studio"]["enable"] is False and real[-1]["rooms"]["den"]["target"] == 73.0
-    stepped = next(snapshot for snapshot in real if snapshot["t"] >= 570.0)
+    stepped = next(snapshot for snapshot in real if snapshot["t"] >= 740.0)
     assert ["den", "set_fan_mode", {"fan_mode": "middle"}] in stepped["calls"]
-    assert [570.0, "cooldown"] in stepped["computes"]
+    assert [740.0, "cooldown"] in stepped["computes"]
 
 
 def _restart_head_writes(real: list[dict[str, Any]]) -> None:
@@ -751,6 +784,7 @@ REACHES = {
     "restart_held_fan": _restart_held_fan,
     "head_changes": _head_changes,
     "restart_comfort_priority": _restart_comfort_priority,
+    "finish_wait_cap": _finish_wait_cap,
     "head_mode_change": _head_mode_change,
     "target_write": _target_write,
     "restart_target": _restart_target,
@@ -1486,8 +1520,8 @@ def presets(runs: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 
 def _stuck(views: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
     """Each room stock leaves in standby in every view and ends 2 °F or more from its set-to,
-    while MXZ brings it to that set-to and ends within 1 °F of it: its set-to, both rows' end
-    temperatures, and when MXZ first has it there."""
+    while MXZ brings it to that set-to and ends nearer it than stock, within the Mode switch
+    threshold: its set-to, both rows' end temperatures, and when MXZ first has it there."""
     out: dict[str, dict[str, float]] = {}
     for room in views[-1]["stock"]["rooms"]:
         key = room["key"]
@@ -1495,7 +1529,8 @@ def _stuck(views: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
         mxz = [_room(view, "mxz", key) for view in views]
         there = [view["now"] for view, seen in zip(views, mxz, strict=True) if seen["temperature"] == room["to"]]
         if (all(seen["doing"] == "standby" for seen in stock) and abs(stock[-1]["temperature"] - room["to"]) >= 2
-                and there and abs(mxz[-1]["temperature"] - room["to"]) <= 1):
+                and there and abs(mxz[-1]["temperature"] - room["to"]) < abs(stock[-1]["temperature"] - room["to"])
+                and abs(mxz[-1]["temperature"] - room["to"]) < THRESHOLD):
             out[key] = {"to": room["to"], "stock": stock[-1]["temperature"], "mxz": mxz[-1]["temperature"],
                         "mxz_there_at": there[0]}
     return out
@@ -1508,16 +1543,21 @@ def _without_a_difference(runs: dict[str, Any]) -> list[str]:
 
 def test_every_listed_scenario_shows_stock_doing_worse(runs: dict[str, Any]) -> None:
     """In each listed scenario stock leaves a room in standby for all 40 minutes, and MXZ brings
-    it to its set-to. Every MXZ room that is on ends within 1 °F of its target, so no other room
-    pays for it."""
+    it to its set-to. Every MXZ room that is on ends inside the Mode switch threshold of its
+    target, so no other room is left calling. In the standoff the rooms drift up toward 76 °F
+    after the one switch, and MXZ stays in heat while neither is 3 °F over: they end 1.5 and
+    1.3 °F over 70."""
     assert _without_a_difference(runs) == []
     assert {name: _stuck(runs["views"][name]) for name in runs["listed"]} == {
         "mixed": {"studio": {"to": 70.0, "stock": 76.0, "mxz": 70.5, "mxz_there_at": 360.0}},
-        "standoff": {"den": {"to": 70.0, "stock": 67.9, "mxz": 70.3, "mxz_there_at": 600.0}},
+        "standoff": {"den": {"to": 70.0, "stock": 67.9, "mxz": 71.3, "mxz_there_at": 780.0}},
     }
+    ends = {name: {room["key"]: room["temperature"] for room in runs["views"][name][-1]["mxz"]["rooms"]
+                   if room["enable"]} for name in runs["listed"]}
+    assert ends == {"mixed": {"studio": 70.5, "loft": 70.8, "den": 70.8}, "standoff": {"studio": 71.5, "den": 71.3}}
     for name in runs["listed"]:
         for room in runs["views"][name][-1]["mxz"]["rooms"]:
-            assert not room["enable"] or abs(room["temperature"] - room["target"]) <= 1, (name, room)
+            assert not room["enable"] or abs(room["temperature"] - room["target"]) < THRESHOLD, (name, room)
 
 
 # The old "Every room reaches target", listed again.
@@ -1568,17 +1608,18 @@ def test_the_stock_flag_is_the_rows_own_state(presets: dict[str, list[dict[str, 
 
 
 def test_the_mxz_flag_says_when_mxz_makes_a_room_wait(presets: dict[str, list[dict[str, Any]]]) -> None:
-    """The MXZ row flags its own waits too: Den while Studio cools first, then Studio while Den
-    heats and the 10-minute minimum runs, which MXZ's next switch does wait for. A room whose
-    mode MXZ is in has no flag."""
+    """The MXZ row flags its own waits too: Den while Studio calls cool, first in the room
+    order, then while Studio finishes its run; and a room while the 10-minute minimum runs,
+    which MXZ's next switch does wait for. A room whose mode MXZ is in has no flag."""
     views = presets["standoff"]
     assert all(_room(view, "mxz", "den")["flag"] == "Waiting: MXZ is in cool mode" for view in views[:12])
-    at_7 = views[13]
-    assert at_7["now"] == 420.0
-    assert _room(at_7, "mxz", "studio")["flag"] == "Waiting: MXZ can't switch for 9:10"
-    assert _room(at_7, "mxz", "den")["flag"] is None
-    assert all(view["mxz"]["mode"] == "heat" for view in views[13:] if view["now"] < 420 + 550)
-    assert next(view for view in views[13:] if view["mxz"]["mode"] == "cool")["now"] >= 420 + 550
+    assert [view["now"] for view in views[12:18]] == [390.0, 420.0, 450.0, 480.0, 510.0, 540.0]
+    assert all(_room(view, "mxz", "den")["flag"] == "Waiting: Studio finishes first" for view in views[12:18])
+    assert views[18]["mxz"]["mode"] == "heat" and _room(views[18], "mxz", "den")["flag"] is None
+    assert not any(_room(view, "mxz", "studio")["flag"] for view in views[:18])
+    held = presets["mode_wait"]
+    assert _room(held[0], "mxz", "studio")["flag"] == "Waiting: MXZ can't switch for 8:30"
+    assert all(view["mxz"]["mode"] == "heat" for view in held if view["now"] < 540)
     assert not any(room["flag"] for view in presets["mixed"] for room in view["mxz"]["rooms"])
 
 
@@ -1730,16 +1771,21 @@ def test_satisfied_preset_stock_idles_in_heat_and_mxz_turns_heads_off(
 def test_standoff_preset_cools_studio_then_heats_den_while_stock_den_waits(
     presets: dict[str, list[dict[str, Any]]],
 ) -> None:
-    """Studio, first in the room order, keeps cool until it is within 3 °F of its 70 °F target
-    (73 °F at 6:00); then MXZ heats Den. Stock's outdoor unit stays in cool and its Den waits in
-    standby for all 40 minutes. Loft is set to off, so it is off in both rows. (Comfort
-    priority, which the page no longer offers, is pinned by the comfort_priority script.)"""
+    """Studio, first in the room order, calls cool until it is within 3 °F of its 70 °F target
+    (73 °F at 6:00), and its run goes on to 70 °F (9:00); then MXZ switches once and heats Den.
+    Stock's outdoor unit stays in cool and its Den waits in standby for all 40 minutes. Loft is
+    set to off, so it is off in both rows. (Comfort priority, which the page no longer offers,
+    is pinned by the comfort_priority and finish_wait_cap scripts.)"""
     views = presets["standoff"]
-    before, after = views[11], views[12]
-    assert (before["now"], before["mxz"]["mode"], before["mxz"]["standoff"]) == (360.0, "cool", True)
-    assert _room(before, "mxz", "studio")["temperature"] == 73.0
-    assert all(view["mxz"]["mode"] == "cool" for view in views[:12])
+    called, before, after = views[11], views[17], views[18]
+    assert (called["now"], called["mxz"]["mode"], called["mxz"]["standoff"]) == (360.0, "cool", True)
+    assert _room(called, "mxz", "studio")["temperature"] == 73.0
+    assert (before["now"], before["mxz"]["mode"], before["mxz"]["standoff"]) == (540.0, "cool", False)
+    assert _room(before, "mxz", "studio")["temperature"] == 70.0
+    assert all(view["mxz"]["mode"] == "cool" and _room(view, "mxz", "studio")["mode"] == "cool"
+               for view in views[:18])
     assert after["mxz"]["mode"] == "heat" and _room(after, "mxz", "den")["mode"] == "heat"
+    assert all(view["mxz"]["mode"] == "heat" for view in views[18:]), "one switch"
     assert all(view["stock"]["outdoor"] == "cool" and _room(view, "stock", "den")["doing"] == "standby"
                for view in views)
     assert all(not _room(view, "mxz", "loft")["enable"] and _room(view, "stock", "loft")["mode"] == "off"

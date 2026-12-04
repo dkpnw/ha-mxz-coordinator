@@ -1140,9 +1140,11 @@ async def test_recovery_re_enters_arbitration_without_bypassing_the_mode_dwell(
     COOL, room B votes cool, and the 400 s dwell since the mode was set has
     not expired. When: one fresh valid report arrives. Then: room A is healthy
     immediately and its heat vote is back in arbitration (and wins the
-    standoff on priority) — but the flip waits for the dwell, and lands the
-    moment the dwell expires. The dwell is shorter than two of room A's
-    windows so that the recovered vote is still standing when it expires.
+    standoff on priority) — but the flip waits for the dwell. Once the dwell is
+    over, room B's cool run is still under way, so room A's call waits for it to
+    finish and lands when room B reaches its target. The dwell is shorter than
+    two of room A's windows so that the recovered vote is still standing when
+    it expires.
     """
     entry, head_a, _head_b = await _setup_fresh(
         hass,
@@ -1183,7 +1185,16 @@ async def test_recovery_re_enters_arbitration_without_bypassing_the_mode_dwell(
     await _exact(hass, freezer, timedelta(seconds=started + 400 - time.monotonic()))
     await _settle(hass, freezer)
     assert _health(coord) == HEALTH_HEALTHY, "the recovered vote is still standing"
-    assert coord.data.state == MODE_HEAT, "and the dwell, once over, lets it through"
+    assert coord.data.mode_change_allowed is True, "the dwell is over"
+    # Room B's cool run is under way: room A's call waits for it to finish.
+    assert coord.data.state == MODE_COOL
+    assert coord.data.room("primary").waiting_for == ["Room B"]
+    assert hass.states.get(head_a).state != MODE_HEAT
+
+    await _report(hass, SENSOR_A, COLD)  # still calling heat, still fresh
+    await _report(hass, SENSOR_B, NEUTRAL[False])  # room B reaches its target
+    await _settle(hass, freezer)
+    assert coord.data.state == MODE_HEAT, "the run is done: the recovered vote takes the mode"
     assert hass.states.get(head_a).state == MODE_HEAT
 
 

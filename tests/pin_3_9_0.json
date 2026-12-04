@@ -6730,10 +6730,17 @@
   {
    "calls": [
     {
-     "service": "set_temperature",
+     "service": "set_hvac_mode",
      "service_data": {
       "entity_id": "climate.mock_head_a",
-      "hvac_mode": "heat",
+      "hvac_mode": "fan_only"
+     }
+    },
+    {
+     "service": "set_temperature",
+     "service_data": {
+      "entity_id": "climate.mock_head_b",
+      "hvac_mode": "cool",
       "target_temp_high": 21.0,
       "target_temp_low": 20.0
      }
@@ -6741,7 +6748,7 @@
     {
      "service": "set_fan_mode",
      "service_data": {
-      "entity_id": "climate.mock_head_a",
+      "entity_id": "climate.mock_head_b",
       "fan_mode": "high"
      }
     },
@@ -6753,16 +6760,9 @@
      }
     },
     {
-     "service": "set_hvac_mode",
-     "service_data": {
-      "entity_id": "climate.mock_head_a",
-      "hvac_mode": "fan_only"
-     }
-    },
-    {
      "service": "set_fan_mode",
      "service_data": {
-      "entity_id": "climate.mock_head_a",
+      "entity_id": "climate.mock_head_b",
       "fan_mode": "auto"
      }
     }
@@ -6938,7 +6938,7 @@
       ]
      },
      "entity_id": "sensor.mxz_coordinator_plan",
-     "state": "heat"
+     "state": "cool"
     },
     "primary_drift": {
      "attributes": {
@@ -7088,7 +7088,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -7170,7 +7170,7 @@
       ]
      },
      "entity_id": "select.mxz_coordinator_shared_mode",
-     "state": "heat"
+     "state": "cool"
     }
    },
    "heads": {
@@ -7223,8 +7223,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 21.0,
+      "target_temp_low": 20.0
      },
      "state": "fan_only"
     }
@@ -7413,7 +7413,7 @@
       ]
      },
      "entity_id": "sensor.mxz_coordinator_plan",
-     "state": "heat"
+     "state": "cool"
     },
     "primary_drift": {
      "attributes": {
@@ -7565,7 +7565,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -7649,7 +7649,7 @@
       ]
      },
      "entity_id": "select.mxz_coordinator_shared_mode",
-     "state": "heat"
+     "state": "cool"
     }
    },
    "heads": {
@@ -7702,8 +7702,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 21.0,
+      "target_temp_low": 20.0
      },
      "state": "fan_only"
     }
@@ -8061,7 +8061,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -8198,8 +8198,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 21.0,
+      "target_temp_low": 20.0
      },
      "state": "fan_only"
     }
@@ -8549,7 +8549,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -8684,8 +8684,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 21.0,
+      "target_temp_low": 20.0
      },
      "state": "fan_only"
     }
@@ -9026,7 +9026,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -9163,8 +9163,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 21.0,
+      "target_temp_low": 20.0
      },
      "state": "fan_only"
     }
@@ -9522,7 +9522,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -9659,8 +9659,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 21.0,
+      "target_temp_low": 20.0
      },
      "state": "fan_only"
     }
@@ -10010,7 +10010,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -10145,8 +10145,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 21.0,
+      "target_temp_low": 20.0
      },
      "state": "fan_only"
     }
@@ -10491,7 +10491,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -10970,7 +10970,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -11449,7 +11449,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -11928,7 +11928,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -12407,7 +12407,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -12886,7 +12886,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -13374,7 +13374,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -13845,7 +13845,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -20725,10 +20725,17 @@
   {
    "calls": [
     {
-     "service": "set_temperature",
+     "service": "set_hvac_mode",
      "service_data": {
       "entity_id": "climate.mock_head_a",
-      "hvac_mode": "heat",
+      "hvac_mode": "fan_only"
+     }
+    },
+    {
+     "service": "set_temperature",
+     "service_data": {
+      "entity_id": "climate.mock_head_b",
+      "hvac_mode": "cool",
       "target_temp_high": 70.0,
       "target_temp_low": 68.0
      }
@@ -20736,7 +20743,7 @@
     {
      "service": "set_fan_mode",
      "service_data": {
-      "entity_id": "climate.mock_head_a",
+      "entity_id": "climate.mock_head_b",
       "fan_mode": "high"
      }
     },
@@ -20748,16 +20755,9 @@
      }
     },
     {
-     "service": "set_hvac_mode",
-     "service_data": {
-      "entity_id": "climate.mock_head_a",
-      "hvac_mode": "fan_only"
-     }
-    },
-    {
      "service": "set_fan_mode",
      "service_data": {
-      "entity_id": "climate.mock_head_a",
+      "entity_id": "climate.mock_head_b",
       "fan_mode": "auto"
      }
     }
@@ -20933,7 +20933,7 @@
       ]
      },
      "entity_id": "sensor.mxz_coordinator_plan",
-     "state": "heat"
+     "state": "cool"
     },
     "primary_drift": {
      "attributes": {
@@ -21083,7 +21083,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -21165,7 +21165,7 @@
       ]
      },
      "entity_id": "select.mxz_coordinator_shared_mode",
-     "state": "heat"
+     "state": "cool"
     }
    },
    "heads": {
@@ -21218,8 +21218,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 70,
+      "target_temp_low": 68
      },
      "state": "fan_only"
     }
@@ -21408,7 +21408,7 @@
       ]
      },
      "entity_id": "sensor.mxz_coordinator_plan",
-     "state": "heat"
+     "state": "cool"
     },
     "primary_drift": {
      "attributes": {
@@ -21560,7 +21560,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -21644,7 +21644,7 @@
       ]
      },
      "entity_id": "select.mxz_coordinator_shared_mode",
-     "state": "heat"
+     "state": "cool"
     }
    },
    "heads": {
@@ -21697,8 +21697,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 70,
+      "target_temp_low": 68
      },
      "state": "fan_only"
     }
@@ -22056,7 +22056,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -22193,8 +22193,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 70,
+      "target_temp_low": 68
      },
      "state": "fan_only"
     }
@@ -22544,7 +22544,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -22679,8 +22679,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 70,
+      "target_temp_low": 68
      },
      "state": "fan_only"
     }
@@ -23021,7 +23021,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -23158,8 +23158,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 70,
+      "target_temp_low": 68
      },
      "state": "fan_only"
     }
@@ -23517,7 +23517,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -23654,8 +23654,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 70,
+      "target_temp_low": 68
      },
      "state": "fan_only"
     }
@@ -24005,7 +24005,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -24140,8 +24140,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 70,
+      "target_temp_low": 68
      },
      "state": "fan_only"
     }
@@ -24486,7 +24486,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -24965,7 +24965,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -25444,7 +25444,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -25923,7 +25923,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -26402,7 +26402,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -26881,7 +26881,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -27369,7 +27369,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
@@ -27840,7 +27840,7 @@
       "friendly_name": "MXZ Coordinator Bedroom fan auto",
       "icon": "mdi:fan-auto",
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "high"
      },
      "entity_id": "switch.mxz_coordinator_bedroom_fan_auto",
      "state": "on"
