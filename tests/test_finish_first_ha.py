@@ -1,0 +1,122 @@
+"""Finish-first through the real coordinator: what the plan and the thermostats show, the wait
+clock across a restart, and a person's pick on the shared-mode select.
+
+Two mock heads on one outdoor unit, no wait between mode switches. Primary (first in the room
+order) cools from 76 °F; once it is back inside the Mode switch threshold, Secondary calls heat
+at 66 °F (4 °F under its target, inside the default 6 °F distance cap). Every room and entity
+here is invented.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from homeassistant.core import HomeAssistant
+
+from custom_components.mxz_coordinator.const import MODE_COOL, MODE_HEAT
+from tests.clocks import jump_wall_clock, pass_time
+from tests.ha_test import MockConfigEntry
+from tests.restart import stopped
+from tests.test_comfort_priority import _setup
+from tests.test_drive import SENSOR_A, SENSOR_B, _eid, _recompute, _set_temp
+
+WAIT = 30 * 60  # the default wait cap, seconds
+WAIT_KEYS = ("waiting_for", "waiting_until")
+
+
+async def _primary_runs_then_secondary_calls(hass: HomeAssistant) -> MockConfigEntry:
+    entry, head_a, _head_b = await _setup(hass, comfort=(None, None))
+    await _set_temp(hass, SENSOR_A, 76)
+    await _recompute(hass, entry)
+    assert hass.states.get(head_a).state == MODE_COOL
+    await _set_temp(hass, SENSOR_A, 72)
+    await _set_temp(hass, SENSOR_B, 66)
+    await _recompute(hass, entry)
+    return entry
+
+
+def _plan(hass: HomeAssistant, entry: MockConfigEntry) -> Any:
+    return hass.states.get(_eid(hass, entry, "_plan"))
+
+
+def _tile(hass: HomeAssistant, entry: MockConfigEntry, slug: str) -> dict[str, Any]:
+    return dict(hass.states.get(_eid(hass, entry, f"_{slug}_thermostat")).attributes)
+
+
+def _stored_mode(entry: MockConfigEntry) -> dict[str, Any]:
+    return dict(entry.runtime_data._mode_data or {})
+
+
+async def test_the_plan_and_the_waiting_rooms_thermostat_say_it_waits_for_the_run(
+    hass: HomeAssistant,
+) -> None:
+    entry = await _primary_runs_then_secondary_calls(hass)
+    plan = _plan(hass, entry)
+    assert plan.state == MODE_COOL
+    primary, secondary = plan.attributes["zones"]
+    assert (primary["demand"], primary["engage"]) == ("neutral", MODE_COOL)
+    assert (secondary["demand"], secondary["engage"]) == (MODE_HEAT, MODE_HEAT)
+    assert secondary["waiting_for"] == ["Primary"]
+    assert isinstance(secondary["waiting_until"], str)
+    assert not any(key in primary for key in WAIT_KEYS)
+    tile = _tile(hass, entry, "secondary")
+    assert tile["waiting_for"] == ["Primary"] and tile["waiting_until"] == secondary["waiting_until"]
+    assert not any(key in _tile(hass, entry, "primary") for key in WAIT_KEYS)
+    # The run ends at the target: Secondary gets heat and nothing waits any more.
+    await _set_temp(hass, SENSOR_A, 70)
+    await _recompute(hass, entry)
+    plan = _plan(hass, entry)
+    assert plan.state == MODE_HEAT
+    assert not any(key in row for row in plan.attributes["zones"] for key in WAIT_KEYS)
+    assert not any(key in _tile(hass, entry, "secondary") for key in WAIT_KEYS)
+
+
+async def test_the_wait_cap_lets_the_call_in(hass: HomeAssistant) -> None:
+    entry = await _primary_runs_then_secondary_calls(hass)
+    coord = entry.runtime_data
+    pass_time(coord, WAIT - 60)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_COOL
+    pass_time(coord, 60)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_HEAT
+    assert coord.current_shared_mode == MODE_HEAT
+
+
+async def test_a_restart_keeps_the_wait_clock(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """25 minutes into the wait, Home Assistant restarts. The wait is in the mode record, so the
+    new coordinator counts from when it began: 5 more minutes let the call in. Had the restart
+    reset the clock, the call would still wait then."""
+    entry = await _primary_runs_then_secondary_calls(hass)
+    stored = _stored_mode(entry)
+    assert stored["finish_wait_mode"] == MODE_COOL
+    assert isinstance(stored["finish_wait_since"], float)
+    jump_wall_clock(monkeypatch, 25 * 60)
+    async with stopped(hass, entry):
+        pass
+    coord = entry.runtime_data
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_COOL
+    assert _plan(hass, entry).attributes["zones"][1]["waiting_for"] == ["Primary"]
+    assert _stored_mode(entry)["finish_wait_since"] == stored["finish_wait_since"]
+    pass_time(coord, 5 * 60)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_HEAT
+    # The wait ended with the change: the record no longer holds it.
+    assert not any(key in _stored_mode(entry) for key in ("finish_wait_since", "finish_wait_mode"))
+
+
+async def test_a_pick_on_the_shared_mode_select_takes_the_mode_at_once(hass: HomeAssistant) -> None:
+    entry = await _primary_runs_then_secondary_calls(hass)
+    assert _plan(hass, entry).state == MODE_COOL
+    await hass.services.async_call(
+        "select", "select_option",
+        {"entity_id": _eid(hass, entry, "_shared_mode"), "option": MODE_HEAT}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    await _recompute(hass, entry)
+    assert entry.runtime_data.current_shared_mode == MODE_HEAT
+    assert _plan(hass, entry).state == MODE_HEAT
