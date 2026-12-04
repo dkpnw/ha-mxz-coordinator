@@ -25,6 +25,7 @@ Studio's row while its head is unavailable; see
 | Observation | Meaning and next step |
 | --- | --- |
 | `standoff`, demand/engage, mode dwell | Another room's priority or dwell may be holding the direction. Check targets and priority before changing a raw head. |
+| room `waiting_for`, `waiting_until` | The room's call for the other mode waits for the named rooms to finish their run to target, until `waiting_until` (UTC) at the latest. Also on the room's thermostat. See [Finish the run first](FEATURES.md#finish-the-run-first). |
 | room thermostat `mode_change_hold_remaining`, `mode_change_hold_until` | The mode-change wait had this many seconds left at the thermostat's last state update (not a live countdown) and ends at that exact UTC time. It counts from the last real cool/heat change, including one made before a restart. `0` and `null` mean a change is allowed now. See [Mode-change wait](FEATURES.md#everyday-control). |
 | room `drift_heat`, `drift_cool` | How far below (heat) and above (cool) target the room may get before a run starts: per side, the room's own Let it get cooler by or Let it get warmer by, else the room's drift number once set, else the global Let it get cooler by or Let it get warmer by, else Allowed drift. The room's drift number still shows one value, with these two as its attributes. See [Uneven drift](FEATURES.md#uneven-drift). |
 | room `heat_start`, `cool_start`, `heat_demand_below`, `cool_demand_above` | Where the room starts a run (heats below `heat_start`, cools above `cool_start`) and where it asks the whole system to switch (below `heat_demand_below`, above `cool_demand_above`), as MXZ uses them now. `start_points_mode` is `comfort` or `eco`, `start_points_lockouts` lists a heat or cool lockout in use, and `drift_source`, `drift_heat_from`, and `drift_cool_from` say where the drift came from. For a disabled room, the four edges and `start_points_mode` are `null`, and `start_points_lockouts` is `[]`. The edges are shown rounded to six decimal places; MXZ compares the unrounded values. Also on the room's thermostat. See [Start points](FEATURES.md#start-points). |
@@ -178,6 +179,7 @@ when it gets its turn:
 | Plan sensor shows | Why the room waits |
 | --- | --- |
 | `standoff: true` | Rooms want opposite modes; the higher-priority room wins. Change the order in [Reconfigure](SETUP.md#reconfigure-heads-rooms-and-sensors). |
+| room `waiting_for` | Another room is running to its target in the current mode; this room waits for it, until `waiting_until` at the latest. See [Finish the run first](FEATURES.md#finish-the-run-first). |
 | room `demand: neutral` | A room votes to flip the shared mode only once it is past the mode switch threshold (default 3 °F / 1.5 °C), or its own drift if that is wider. Closer than that, it waits. |
 | `mode_change_allowed: false` | The last flip was less than the minimum time between mode switches ago (default 600 s); see `seconds_since_mode_change`. |
 | `inhibited`, lockouts, eco, `sensor_health` | A standby hold, a seasonal lockout, away limits, or an invalid or stale room sensor is keeping the room out. |

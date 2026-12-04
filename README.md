@@ -208,8 +208,8 @@ and [how a satisfied head idles](docs/FEATURES.md#how-a-satisfied-head-idles).
   hold (`inhibited`), whether it is waiting for the other mode, and its `command_status`.
   [More](docs/TROUBLESHOOTING.md#faq-parked)
 - **A room needs heating or cooling but its head waits?** One outdoor unit runs one
-  direction at a time. On `sensor.*_plan`, check `standoff`, the room's `demand`, and
-  `mode_change_allowed`. [More](docs/TROUBLESHOOTING.md#faq-waiting)
+  direction at a time. On `sensor.*_plan`, check `standoff`, the room's `demand` and
+  `waiting_for`, and `mode_change_allowed`. [More](docs/TROUBLESHOOTING.md#faq-waiting)
 - **I changed a head with its remote and it changed back?** A setpoint or off set at the
   head is kept, but heat instead of cool is not: MXZ picks the mode.
   `auto`, `heat_cool`, and `dry` are put back. [More](docs/TROUBLESHOOTING.md#faq-changed-back)
