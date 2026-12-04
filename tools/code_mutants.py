@@ -791,6 +791,43 @@ MUTANTS: dict[str, Mutant] = {
         'left_alone_reversed=state != current and bool(was),',
         'tests/test_leave_alone_plan.py::test_a_flip_back_to_the_mode_a_room_is_left_alone_in_reverses_nothing',
     ),
+    # Finish-first: twins of FinishKept and WaitCapped in verification/modehold/MXZModeHold.tla.
+    'H41': Mutant(
+        'an ordinary call takes the mode from a running room (finish-first off)', 'settle',
+        'return finished, True, False',
+        'return plain, True, False',
+        'tests/test_finish_first.py::test_a_running_room_finishes_before_an_opposite_call_takes_the_mode',
+    ),
+    'H42': Mutant(
+        'a safety want waits for a run like an ordinary call', 'arbitrate',
+        'if d.read_only or d.priority[0] <= PRIORITY_SAFETY or d.direction in (None, current)',
+        'if d.read_only or d.direction in (None, current)',
+        'tests/test_finish_first.py::test_a_safety_priority_room_takes_the_mode_from_a_running_room_at_once',
+    ),
+    'H43': Mutant(
+        'the wait cap never lets a call in', 'cut_in',
+        'if (shared.waited or 0.0) >= shared.finish_wait:',
+        'if False:',
+        'tests/test_finish_first.py::test_the_time_cap_lets_the_waiting_call_in',
+    ),
+    'H44': Mutant(
+        'a start forgets the wait', 'restored_wait',
+        'return None if since is None else FinishWait(mode=mode, since=since, wall=started)',
+        'return None',
+        'tests/test_finish_first_ha.py::test_a_restart_keeps_the_wait_clock',
+    ),
+    'H45': Mutant(
+        'the wait is not stored', 'wait_keys',
+        'return {FINISH_WAIT_SINCE_KEY: since, FINISH_WAIT_MODE_KEY: mode}',
+        'return {}',
+        'tests/test_finish_first_ha.py::test_a_restart_keeps_the_wait_clock',
+    ),
+    'H46': Mutant(
+        "a dual-setpoint caller's distance is measured from its midpoint", 'off_target',
+        'return room.heat_target - room.temp',
+        'return room.target - room.temp',
+        'tests/test_finish_first.py::test_a_dual_setpoint_caller_measures_its_distance_from_heat_to',
+    ),
 
 }
 

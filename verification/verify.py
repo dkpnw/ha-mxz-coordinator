@@ -55,6 +55,9 @@ CONFIGS = {
     "ci-leave": None,
     "ci-leave-votes": None,
     "ci-leave-openings": None,
+    # Finish-first (every ci-* config): a running room keeps the mode against an
+    # ordinary call until the call has waited W ticks, and no call waits longer,
+    # across reloads, restarts and crashes (FinishKept, WaitCapped).
 }
 PROPS = "tests/test_modehold_properties.py"
 FINDINGS = "tests/test_modehold_findings.py"
@@ -166,6 +169,22 @@ MODEL_MUTANTS = [
      "\\/ WithLeave /\\ resumed[i] /\\ latch[i] = \"\" /\\ head[i] = mode",
      "\\/ FALSE",
      "ci-leave-votes", "ReversalStamped"),
+    ("M20", "model: an ordinary call takes the mode from a running room (finish-first off)",
+     "        held     == waiting /\\ ~cut",
+     "        held     == FALSE",
+     "ci-crash", "FinishKept"),
+    ("M21", "model: the wait cap never lets a call in",
+     "        cut      == waited >= W",
+     "        cut      == FALSE",
+     "ci-crash", "WaitCapped"),
+    ("M22", "model: a start forgets the wait",
+     "    /\\ wait' = StartStamp(storedWait, Wall, real - newBoot)",
+     "    /\\ wait' = NoTime",
+     "ci-crash", "WaitCapped"),
+    ("M23", "model: the wait is not stored",
+     "    /\\ storedWait' = newWall",
+     "    /\\ storedWait' = NoTime",
+     "ci-crash", "WaitCapped"),
 ]
 
 

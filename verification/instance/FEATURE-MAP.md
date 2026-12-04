@@ -584,11 +584,13 @@ heat. Coordinated, MXZ turns the system to cool for Studio alone. Window 450 sec
   standby for the whole window.
 
 **The turn-taking story this section used to describe is not the demo.** With Studio at
-76 and Loft at 64 it expected Studio to reach 70 before the plan turned to heat. By
-`logic.room_call` and `logic.shared_mode`, a room calls only while more than the Mode
-switch threshold off target, so the mode leaves Studio once it is back within 3 °F while
-Loft still calls (`docs/FEATURES.md` and `docs/HOW-IT-WORKS.md` step 4 say the same). That
-version was never run. Run it before trusting any number for it.
+76 and Loft at 64 it expected Studio to reach 70 before the plan turned to heat. Until
+finish-first (unreleased), the mode left Studio once it was back within the Mode switch
+threshold (3 °F) while Loft still called. With finish-first, Studio's run keeps cool until
+Studio reaches 70, unless Loft's call cuts in: after Longest wait for a running room
+(30 minutes), or with Loft at least Cut in this far from target (6 °F) from its own target,
+which Loft at 64 is (`docs/FEATURES.md#finish-the-run-first`). That version was never run.
+Run it before trusting any number for it.
 
 ### 6.3 A fan speed picked at the head is kept (`fan-hold`)
 
@@ -652,7 +654,9 @@ default. Window 150 seconds, filmed at 10 times.
   from target. Studio is within it about 180 s in. On the first comfort-off run, with a
   330 s window, Studio stopped calling at 190 s and MXZ turned to heat for Den at once:
   nothing had switched modes since the install, so no wait was on record. The clip shows
-  who goes first and ends before that.
+  who goes first and ends before that. That run predates finish-first (unreleased), under
+  which Den (4 °F under) waits for Studio's run to reach 70 before the mode turns to heat.
+  This journey has not been run since.
 
 - **Run on scenarios1111 (HA 2026.9.4, 2335f51).** Off: shared mode cool and Studio's
   head cooling with the fan on high 10 s after the start; Den's head off to the end;

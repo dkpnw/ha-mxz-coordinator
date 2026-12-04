@@ -8,8 +8,9 @@
 (* docs/formal/README.md says what is and isn't modeled. Every action      *)
 (* names the code it stands for, under custom_components/mxz_coordinator/. *)
 (* verification/modehold/MXZModeHold.tla goes deeper on one part: hands-   *)
-(* off votes and wall-clock steps across restarts. Neither is repeated     *)
-(* here.                                                                   *)
+(* off votes, wall-clock steps across restarts and finish-first's wait     *)
+(* clock. None is repeated here: a waiting call may cut in at any Decide   *)
+(* (see DecideAs).                                                         *)
 (*                                                                         *)
 (* Decide is one MXZCoordinator._compute plus its _apply, taken as a step. *)
 (* With WithSplit, Decide is the compute and the mode's record, with no    *)
@@ -144,7 +145,7 @@ VARIABLES
     pickSeen,           \* a Decide has read it
     gesture,            \* a person has touched the fan since it last read auto
     flipInDwell,        \* a Decide changed the mode inside the hold
-    flipLate,           \* a Decide held the mode with the hold over and only the other mode called
+    flipLate,           \* a Decide held the mode with the hold over and only the other mode called, no run waited for
     fanOverwritten,     \* MXZ wrote over a strict pick
     exceptionLost,      \* MXZ wrote over a pick the exceptions cover
     falseHold,          \* a live read latched with no gesture, the head at most one write behind
@@ -524,7 +525,13 @@ Init ==
 (*              engage_with_latch); OpeningPause.step (a closed reading    *)
 (*              ends an override; logic.opening_state; saved at once); a   *)
 (*              paused room has no demand, no engage and an empty latch;   *)
-(*              then logic.arbitrate with `allowed` and `running`.         *)
+(*              then logic.arbitrate with `allowed` and `running`, and     *)
+(*              planner.decide's finish-first: a room whose run held the   *)
+(*              mode going in and still holds it (planner.runs_on) keeps   *)
+(*              the mode against a call the other way unless `cut` is set. *)
+(*              `cut` is planner.cut_in (Longest wait for a running room,  *)
+(*              the distance cap, a heat-anyway or cool-anyway call), a    *)
+(*              free choice here.                                          *)
 (*   _apply   : a paused head goes to off with its fan only read           *)
 (*              (FanHold.read); any other head gets                        *)
 (*              logic.head_action, then FanHold.async_apply; a changed     *)
@@ -533,7 +540,7 @@ Init ==
 (* Idle action is fan_only; eco, standby, floors, Dry and lost heads are   *)
 (* out of this model.                                                      *)
 (***************************************************************************)
-Decide ==
+DecideAs(cut) ==
     LET override0 == IF winRead = "closed" THEN None ELSE winOverride
         newWin == IF WithWindow
                   THEN OpeningState(winRead, real - Max(winChanged, boot), winState, override0 # None)
@@ -556,7 +563,10 @@ Decide ==
         allowed == stamp = NoTime \/ real - stamp >= H
         running == \E r \in RoomIds : nl[r] = mode
         cmd == SelectSeq([k \in 1..Rooms |-> dem[k]], LAMBDA d : d # None)
-        state == SharedMode(cmd, mode, allowed, running)
+        finishing == \E r \in RoomIds : latch[r] = mode /\ nl[r] = mode
+        waiting == finishing /\ SharedMode(cmd, mode, allowed, running) # mode
+        ranked == IF waiting /\ ~cut THEN SelectSeq(cmd, LAMBDA d : d = mode) ELSE cmd
+        state == SharedMode(ranked, mode, allowed, running)
         changed == state # mode
         newAl == [r \in RoomIds |-> IF candAl[r] = state THEN state ELSE None]
         act1 == IF isPaused THEN "off" ELSE IF nl[1] = state THEN state ELSE "fan_only"
@@ -614,7 +624,7 @@ Decide ==
     /\ pickKind' = IF overwritesPick THEN None ELSE pickKind
     /\ pickSeen' = IF WithFan THEN pick # None ELSE pickSeen
     /\ flipInDwell' = (flipInDwell \/ (changed /\ tooSoon))
-    /\ flipLate' = (flipLate \/ (~changed /\ over /\ otherCalls))
+    /\ flipLate' = (flipLate \/ (~changed /\ over /\ otherCalls /\ ~waiting))
     /\ fanOverwritten' = (fanOverwritten \/ (overwritesPick /\ strict))
     /\ exceptionLost' = (exceptionLost \/ (overwritesPick /\ ~strict))
     /\ falseHold' = (falseHold \/ (newHold /\ ~twoBehind))
@@ -631,6 +641,8 @@ Decide ==
     /\ aloneWoke' = (aloneWoke \/ \E r \in RoomIds : newAl[r] # None /\ alone[r] = None /\ parked[r])
     /\ UNCHANGED <<real, boot, pos, restoredOn, saved, winRead, winChanged, restoreBroken, gesture>>
     /\ UNCHANGED <<trailing, cutShort, adoptVars>>
+
+Decide == \E cut \in BOOLEAN : DecideAs(cut)
 
 (***************************************************************************)
 (* WithSplit: one head's command from the apply in flight, as              *)
@@ -1128,7 +1140,8 @@ NoFalseHoldTwoBehind == ~falseHoldTwoBehind
 \* No mode flip inside the dwell window, from any path, across any start.
 NoFlipInDwell == ~flipInDwell
 
-\* With the hold over and only the other mode calling, a Decide changes the mode.
+\* With the hold over and only the other mode calling, a Decide changes the mode, unless a
+\* room's run in the mode is under way (finish-first; MXZModeHold.tla's WaitCapped bounds that).
 NoExtraWait == ~flipLate
 
 \* The hold's clock is the last real change: a start neither restarts nor forgets it.

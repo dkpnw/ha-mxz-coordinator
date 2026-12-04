@@ -55,6 +55,16 @@
 (* votes-only or not (planner.mode_write_back, reversed_left_alone), and   *)
 (* so does one in the first decision after a start, on a head its seed     *)
 (* found on in the shared mode with no run. A lockout is not modelled.     *)
+(* Finish-first (planner.decide, logic.arbitrate's finish): a room whose   *)
+(* run held the shared mode going into a decision and still holds it       *)
+(* (planner.runs_on) keeps the mode against an ordinary call for the other *)
+(* mode, for at most W ticks of waiting (Longest wait for a running room,  *)
+(* planner.cut_in). The wait clock counts while finish-first changes the   *)
+(* answer, and is in the mode record, read back at a start like the hold   *)
+(* stamp (planner.restored_wait). The distance cap and heat-anyway or      *)
+(* cool-anyway calls are not modelled: the positions stop at the Mode      *)
+(* switch threshold, and a lockout is not modelled.                        *)
+(* tests/test_finish_first.py checks both on the real planner.             *)
 (* Safety priority, floors, Dry, Comfort priority, lost heads and eco are  *)
 (* not in this model; tests/test_modehold_properties.py checks them on the *)
 (* real logic.arbitrate for every input in its table.                      *)
@@ -74,7 +84,8 @@ CONSTANTS
     WithRestart,  \* Home Assistant stops and starts
     WithCrash,    \* Home Assistant dies without its stop (power cut, kill)
     WithOpenings, \* each room has a door/window pause
-    WithLeave     \* each room has Leave the head on at target
+    WithLeave,    \* each room has Leave the head on at target
+    W             \* finish_wait, ticks (> 0): the longest a call waits for a run
 
 None == "none"
 \* "No time": no record, no stamp. Outside every time the model reaches.
@@ -125,7 +136,17 @@ VARIABLES
     aloneElsewhere,     \* ghost: a decision left a room alone in another mode than its own
     aloneCalled,        \* ghost: a decision left a room alone with a call or a run
     aloneWoke,          \* ghost: a decision left alone a room parked since its last run
-    reversedUnstamped   \* ghost: a flip took a head on with no run out of its mode, unstamped
+    reversedUnstamped,  \* ghost: a flip took a head on with no run out of its mode, unstamped
+    \* Finish-first's wait clock (coordinator._finish_wait, planner.FinishWait).
+    wait,               \* when the wait began (monotonic), or NoTime
+    waitMode,           \* the shared mode it waits in, or None
+    storedWait,         \* the Store record FINISH_WAIT_SINCE_KEY (wall clock), or NoTime
+    storedWaitMode,     \* the Store record FINISH_WAIT_MODE_KEY, or None
+    waitBegan,          \* ghost: true time a call began to wait for a run, or NoTime
+    waitStepped,        \* ghost: the wall clock was stepped since waitBegan
+    waitRestarted,      \* ghost: a reload/restart/crash happened since waitBegan
+    finishBroken,       \* ghost: a running room lost the mode to a call before the cap
+    overWait            \* ghost: a call was kept out for a run W ticks or more
 
 vars == <<real, boot, skew, pos, latch, head, vote, mode, byVotes, stamp,
           stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
@@ -133,12 +154,15 @@ vars == <<real, boot, skew, pos, latch, head, vote, mode, byVotes, stamp,
           restartedSince, voteOwned, picked, lastStamp, steppedSinceStamp,
           holdBroken, runBroken, paused, overridden, enabled, pausedVoted,
           stampMoved, alone, resumed, parkedSince, aloneElsewhere, aloneCalled,
-          aloneWoke, reversedUnstamped>>
+          aloneWoke, reversedUnstamped, wait, waitMode, storedWait, storedWaitMode,
+          waitBegan, waitStepped, waitRestarted, finishBroken, overWait>>
 ghosts == <<applied, lastChange, steppedSince, restartedSince, voteOwned,
             picked, lastStamp, steppedSinceStamp, holdBroken, runBroken>>
 openings == <<paused, overridden, enabled, pausedVoted, stampMoved>>
 leave == <<alone, resumed, parkedSince, aloneElsewhere, aloneCalled, aloneWoke,
            reversedUnstamped>>
+finish == <<wait, waitMode, storedWait, storedWaitMode, waitBegan, waitStepped,
+            waitRestarted, finishBroken, overWait>>
 
 Wall == real + skew
 Mono == real - boot
@@ -187,6 +211,7 @@ TypeOK ==
     /\ enabled \in [RoomIds -> BOOLEAN]
     /\ alone \in [RoomIds -> {None} \cup Modes]
     /\ resumed \in [RoomIds -> BOOLEAN] /\ parkedSince \in [RoomIds -> BOOLEAN]
+    /\ waitMode \in {None} \cup Modes /\ storedWaitMode \in {None} \cup Modes
 
 Init ==
     /\ real = 0 /\ boot = 0 /\ skew = 0
@@ -212,6 +237,10 @@ Init ==
     /\ parkedSince = [i \in RoomIds |-> TRUE]   \* no head has run yet
     /\ aloneElsewhere = FALSE /\ aloneCalled = FALSE /\ aloneWoke = FALSE
     /\ reversedUnstamped = FALSE
+    /\ wait = NoTime /\ waitMode = None
+    /\ storedWait = NoTime /\ storedWaitMode = None
+    /\ waitBegan = NoTime /\ waitStepped = FALSE /\ waitRestarted = FALSE
+    /\ finishBroken = FALSE /\ overWait = FALSE
 
 (***************************************************************************)
 (* Decide: MXZCoordinator._compute then _apply.                            *)
@@ -220,6 +249,12 @@ Init ==
 (*   grant       = logic.arbitrate(...); by_votes = grant.read_only, then  *)
 (*                 the _mode_by_votes undo rule in _compute                *)
 (*   running     = some held engage is the current mode (Resting waits)    *)
+(*   finishing   = planner.runs_on for some room: its latch going in and   *)
+(*                 its engage now are the current mode                     *)
+(*   waiting     = finish-first changes the answer (Decision.waiting)      *)
+(*   held        = waiting and the cap has not let the call in (cut_in)    *)
+(*   the wait    = planner.track_wait, then _record_mode drops a wait in   *)
+(*                 another mode; the record has it whenever it changes     *)
 (*   _apply      : a head runs the mode when its engage is that mode       *)
 (*                 (logic.head_action), else parks; then the stamp rules   *)
 (*                 at the end of _apply; a changed mode re-renders the     *)
@@ -236,6 +271,14 @@ Decide ==
         gateOpen == Len(cmd) = 0 /\ ~engaged
         votes    == IF WithVote /\ gateOpen /\ vote # None THEN <<vote>> ELSE <<>>
         running  == \E i \in RoomIds : nl[i] = mode
+        finishing == \E i \in RoomIds : latch[i] = mode /\ nl[i] = mode
+        cmdF     == SelectSeq(cmd, LAMBDA d : d = mode)
+        waiting  == finishing /\ SharedMode(cmdF \o votes, mode, allowed, running)
+                                    # SharedMode(cmd \o votes, mode, allowed, running)
+        waited   == IF wait # NoTime /\ waitMode = mode THEN Mono - wait ELSE 0
+        cut      == waited >= W
+        held     == waiting /\ ~cut
+        ranked   == IF held THEN cmdF ELSE cmd
         \* planner.left_alone: stays in its mode, or enters it as its own run in
         \* the shared mode ends (latch was that mode) or a start's seed resumes,
         \* with its head showing the shared mode; kept only if decided so.
@@ -245,8 +288,8 @@ Decide ==
                             ELSE IF head[i] = mode /\ (latch[i] = mode \/ resumed[i])
                                  THEN mode ELSE None
                        ELSE None]
-        full     == SharedMode(cmd \o votes, mode, allowed, running)
-        plain    == SharedMode(cmd, mode, allowed, running)
+        full     == SharedMode(ranked \o votes, mode, allowed, running)
+        plain    == SharedMode(ranked, mode, allowed, running)
         readOnly == Len(votes) > 0 /\ full # plain /\ gateOpen
         calls    == \E i \in RoomIds : dem[i] \in Modes \/ nl[i] \in Modes
         byV      == readOnly \/ (byVotes /\ full # mode /\ ~calls)
@@ -272,6 +315,13 @@ Decide ==
                     /\ ~(steppedSince /\ restartedSince)
         runner   == \E i \in RoomIds : head[i] = mode /\ nl[i] = mode
         against  == \E i \in RoomIds : dem[i] = state
+        kept     == waiting /\ wait # NoTime /\ waitMode = mode
+        newWait  == IF ~waiting \/ state # mode THEN NoTime
+                    ELSE IF kept THEN wait ELSE Mono
+        newWall  == IF ~waiting \/ state # mode THEN NoTime
+                    ELSE IF kept THEN storedWait ELSE Wall
+        capDue   == waitBegan # NoTime
+                    /\ (real - waitBegan >= W \/ (waitStepped /\ waitRestarted))
     IN
     /\ latch' = nl
     /\ head' = [i \in RoomIds |-> IF nl[i] = state \/ newAl[i] = state THEN state ELSE ""]
@@ -312,6 +362,16 @@ Decide ==
     /\ reversedUnstamped' = (reversedUnstamped \/
                                (state # mode /\ ~doStamp /\
                                 \E i \in RoomIds : head[i] = mode /\ latch[i] = ""))
+    /\ wait' = newWait
+    /\ waitMode' = IF newWait = NoTime THEN None ELSE mode
+    /\ storedWait' = newWall
+    /\ storedWaitMode' = IF newWait = NoTime THEN None ELSE mode
+    /\ waitBegan' = IF ~waiting \/ state # mode THEN NoTime
+                    ELSE IF waitBegan = NoTime THEN real ELSE waitBegan
+    /\ waitStepped' = IF waitBegan = NoTime THEN FALSE ELSE waitStepped
+    /\ waitRestarted' = IF waitBegan = NoTime THEN FALSE ELSE waitRestarted
+    /\ finishBroken' = (finishBroken \/ (finishing /\ state # mode /\ ~capDue))
+    /\ overWait' = (overWait \/ (held /\ capDue))
     /\ UNCHANGED <<real, boot, skew, pos, vote, restoreMode, restoreAt,
                    paused, overridden, enabled, stampMoved>>
 
@@ -320,19 +380,19 @@ Reading == \E i \in RoomIds, p \in Positions :
     /\ pos' = [pos EXCEPT ![i] = p]
     /\ UNCHANGED <<real, boot, skew, latch, head, vote, mode, byVotes, stamp,
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings /\ UNCHANGED leave
+    /\ UNCHANGED openings /\ UNCHANGED leave /\ UNCHANGED finish
 
 \* A person runs the hands-off head (its vote, coordinator._hands_off_vote).
 HandsOff == WithVote /\ \E v \in {None} \cup Modes :
     /\ v # vote /\ vote' = v
     /\ UNCHANGED <<real, boot, skew, pos, latch, head, mode, byVotes, stamp,
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings /\ UNCHANGED leave
+    /\ UNCHANGED openings /\ UNCHANGED leave /\ UNCHANGED finish
 
 Tick == real < MaxReal /\ real' = real + 1
     /\ UNCHANGED <<boot, skew, pos, latch, head, vote, mode, byVotes, stamp,
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings /\ UNCHANGED leave
+    /\ UNCHANGED openings /\ UNCHANGED leave /\ UNCHANGED finish
 
 \* NTP steps the wall clock, or a person sets it. Monotonic does not move.
 ClockStep == \E s \in Skews :
@@ -342,6 +402,9 @@ ClockStep == \E s \in Skews :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt, applied, lastChange,
                    restartedSince, voteOwned, picked, lastStamp, holdBroken,
                    runBroken>> /\ UNCHANGED openings /\ UNCHANGED leave
+    /\ waitStepped' = TRUE
+    /\ UNCHANGED <<wait, waitMode, storedWait, storedWaitMode, waitBegan,
+                   waitRestarted, finishBroken, overWait>>
 
 \* select.async_select_option shows the pick, then
 \* coordinator.async_select_shared_mode: a changed direction stamps the hold
@@ -359,6 +422,11 @@ Select == WithSelect /\ \E m \in Modes :
     \* A pick is a stamped change of its own; the next decision takes any room left
     \* alone in the old mode out of it.
     /\ UNCHANGED leave
+    \* _record_mode drops a wait in the old mode: nothing waits for a run any more.
+    /\ wait' = NoTime /\ waitMode' = None
+    /\ storedWait' = NoTime /\ storedWaitMode' = None
+    /\ waitBegan' = NoTime
+    /\ UNCHANGED <<waitStepped, waitRestarted, finishBroken, overWait>>
 
 \* A new coordinator: __init__ (stamp from the record's time; mode and
 \* _mode_by_votes from the record; latch ""), then the select's restore
@@ -396,6 +464,12 @@ NewCoordinator(newBoot, selMode, selAt, newRestore, newRestoreAt) ==
     \* Left alone is in memory only: forgotten, and each room's seed resumes.
     /\ alone' = [i \in RoomIds |-> None] /\ resumed' = [i \in RoomIds |-> TRUE]
     /\ UNCHANGED <<parkedSince, aloneElsewhere, aloneCalled, aloneWoke, reversedUnstamped>>
+    \* The wait comes back from the record onto the new monotonic clock
+    \* (resume.finish_wait_record, planner.restored_wait).
+    /\ wait' = StartStamp(storedWait, Wall, real - newBoot)
+    /\ waitMode' = storedWaitMode
+    /\ waitRestarted' = TRUE
+    /\ UNCHANGED <<storedWait, storedWaitMode, waitBegan, waitStepped, finishBroken, overWait>>
 
 \* __init__.async_reload: same process. The Store instance is shared
 \* (_mode_change_store), and the select restores the state it had.
@@ -418,7 +492,7 @@ RestoreDump == WithCrash /\ <<restoreMode, restoreAt>> # <<mode, modeAt>>
     /\ restoreMode' = mode /\ restoreAt' = modeAt
     /\ UNCHANGED <<real, boot, skew, pos, latch, head, vote, mode, byVotes,
                    stamp, stored, storedMode, storedAt, storedByV, modeAt>> /\ UNCHANGED ghosts
-    /\ UNCHANGED openings /\ UNCHANGED leave
+    /\ UNCHANGED openings /\ UNCHANGED leave /\ UNCHANGED finish
 
 (***************************************************************************)
 (* The door/window pause (OpeningPause.step, logic.opening_state).         *)
@@ -436,7 +510,7 @@ Open == WithOpenings /\ \E i \in RoomIds :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
                    restoreAt, overridden, pausedVoted>> /\ UNCHANGED ghosts
     /\ stampMoved' = (stampMoved \/ stamp' # stamp)
-    /\ UNCHANGED leave
+    /\ UNCHANGED leave /\ UNCHANGED finish
 
 \* Closed past the close delay (a paused room resumes), or closed at all (an
 \* override ends, so the next opening pauses again).
@@ -449,7 +523,7 @@ Close == WithOpenings /\ \E i \in RoomIds :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
                    restoreAt, enabled, pausedVoted>> /\ UNCHANGED ghosts
     /\ stampMoved' = (stampMoved \/ stamp' # stamp)
-    /\ UNCHANGED leave
+    /\ UNCHANGED leave /\ UNCHANGED finish
 
 \* A person changes the paused head, or turns on its Window Override.
 Override == WithOpenings /\ \E i \in RoomIds :
@@ -461,7 +535,7 @@ Override == WithOpenings /\ \E i \in RoomIds :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode,
                    restoreAt, enabled, pausedVoted>> /\ UNCHANGED ghosts
     /\ stampMoved' = (stampMoved \/ stamp' # stamp)
-    /\ UNCHANGED leave
+    /\ UNCHANGED leave /\ UNCHANGED finish
 
 Next == Decide \/ Reading \/ HandsOff \/ Tick \/ ClockStep \/ Select
         \/ Reload \/ Restart \/ Crash \/ RestoreDump
@@ -496,6 +570,16 @@ FreshNoWait == stored = NoTime => stamp = NoTime
 \* mode, or a person, takes it. (A room that has only drifted past its band
 \* in the other mode steps aside: it is not running.)
 PausedRunKept == ~runBroken
+
+\* A running room keeps the mode until it reaches its target against an
+\* ordinary call for the other mode, until that call has waited W ticks
+\* (finish-first). Across a restart the wait is timed on the wall clock, so a
+\* step of it between the wait's start and a restart moves the cap's end.
+FinishKept == ~finishBroken
+
+\* The cap bounds the wait: no decision keeps a call out for a run once it has
+\* waited W ticks, a restart in between included.
+WaitCapped == ~overWait
 
 \* A paused room never contributes a vote: no demand, no run, head off, in
 \* every decision made while it is paused.

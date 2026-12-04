@@ -20,8 +20,10 @@ itself does what the model says. A pass covers the model at these bounds and the
 drawn. It doesn't cover the whole integration, and nothing here is a hardware result.
 
 `verification/modehold/` and `.claude/skills/verify-mxz-formal/` go deeper on one part:
-hands-off votes, wall-clock steps across restarts, and the select's restore data. They
-stay as they are, and this model doesn't repeat them.
+hands-off votes, wall-clock steps across restarts, the select's restore data, and the wait
+clock of finish-first (a running room keeps the mode until it reaches its target, for at most
+Longest wait for a running room: `FinishKept`, `WaitCapped`). They stay as they are, and this
+model doesn't repeat them.
 
 ## The rules
 
@@ -32,7 +34,7 @@ stay as they are, and this model doesn't repeat them.
 | MXZ doesn't hold a speed nobody touched, with a head up to one write behind. | `NoFalseHold` | `test_a_slow_heads_own_echo_is_not_a_hold_one_write_behind` |
 | Nor with a head further behind, including at a start's first read, whether it jumps to the latest write or shows each in order (F1). [The limits](PARKED-FINDINGS.md#f1-limits) are out of order, past the memory's bound, and one moment for a start. | `NoFalseHoldTwoBehind`, in `ci-fan-lag`, for a head that jumps only | `test_no_person_no_hold_however_far_a_head_lags`, `test_no_person_no_hold_when_a_head_jumps_to_its_latest_write`, `test_no_person_no_hold_when_a_head_reports_every_write_in_order` |
 | No mode flip inside the hold, across any start. | `NoFlipInDwell` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_arbitrate_never_changes_the_mode_while_the_hold_holds` |
-| With the hold over and only the other mode calling, the mode changes. | `NoExtraWait` | `test_no_flip_inside_the_hold_and_no_wait_after_it` |
+| With the hold over and only the other mode calling, the mode changes, unless a room's run in the mode is under way (finish-first). | `NoExtraWait` | `test_no_flip_inside_the_hold_and_no_wait_after_it` |
 | A start neither restarts the hold nor forgets it. | `HoldClockKept` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_a_start_keeps_what_is_left_of_the_hold_and_never_more`, `test_no_stored_change_holds_nothing` |
 | A start restores what was stored: the mode, the hold, the door/window state and an override. | `RestartRestores` | `test_a_start_changes_nothing_anyone_can_see`, `test_a_start_resumes_the_recorded_mode`, `test_any_stored_record_loads_as_a_readable_record` |
 | After a decision no head runs against the shared mode. A run keeps Resting mode waiting. | `HeadsFollowMode` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_a_run_in_the_shared_mode_keeps_it_from_resting_mode` |
@@ -178,11 +180,17 @@ shared mode, Resting mode, the hold and its record. Room 1's door/window state, 
 override and store. Room 1's fan: reported speed, command memory with its older writes, ladder index, latch,
 pending restore, restore data, and a head that reports late. A person's pick of the mode,
 the fan and the head's mode. The Fan auto and Window Override switches. Reload, restart with
-the fan touched during the outage, and crash.
+the fan touched during the outage, and crash. Finish-first: a room whose run held the shared
+mode going into a decision and still holds it keeps the mode against a call the other way,
+unless the decision's `cut` lets the call in.
 
 **Not in the spec.**
 
 - Hands-off votes and wall-clock steps: `verification/modehold/` has them. There's one clock here.
+- What lets a waiting call in (`planner.cut_in`): the wait cap, the distance cap and a
+  heat-anyway or cool-anyway call. `cut` is a free choice at every decision here.
+  `verification/modehold/` times the wait across restarts, and `tests/test_finish_first.py`
+  checks all three on the real planner.
 - For Leave the head on at target: hands-off votes, and so the stamp of a votes-only flip that
   takes a left-alone head out of its mode (`ReversalStamped`), are in `verification/modehold/`
   only. A target write that forgets the latch (the spec's targets never do), a lockout ending a
