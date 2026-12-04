@@ -54,8 +54,9 @@ def standby_alert(key: str, name: str) -> str:
 def mxz_card(ids: dict[str, str], header: tuple[str, ...] = ()) -> str:
     """The MXZ row: each room's one target, the shared mode, and a running head's fan.
 
-    Anything a scene adds goes on the heading line, never in a column: four columns keep the
-    widest head cell, "Fan only · drying the coil", on one line in film.py's card.
+    Anything a scene adds goes on its own line under the heading, never in a column and never
+    on the heading line: four columns keep the widest head cell, "Fan only · drying the coil",
+    on one line in film.py's 440 px card, and the title alone fits the heading's line there.
 
     A head on fan only is drying its coil when MXZ's plan publishes the idle action that does
     that (`off_after_dry`, the default): under it MXZ parks a head on fan only only for the
@@ -63,7 +64,8 @@ def mxz_card(ids: dict[str, str], header: tuple[str, ...] = ()) -> str:
     a start as mid-run (`planner.rebuilt_last_run`)."""
     title = f"### MXZ Coordinator · shared mode: {{{{ states('{ids['shared_mode']}') }}}}"
     drying = f"{{%- set drying = state_attr('{ids['plan']}', 'idle_action') == 'off_after_dry' -%}}"
-    lines = [HEAD + drying, " · ".join((title, *header)), "",
+    fact = (" · ".join(header),) if header else ()
+    lines = [HEAD + drying, title, *fact, "",
              "| Room | Reads | Target | Head |", "|:--|--:|--:|:--|"]
     for (key, name), slug in zip(ROOMS, SLUGS, strict=True):
         target = f"{{{{ states('{ids[slug + '_target']}') | int(0) }}}} °F"

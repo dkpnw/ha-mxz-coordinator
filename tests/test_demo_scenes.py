@@ -187,7 +187,7 @@ def column_problems(card: str) -> list[str]:
 
     The hook's four columns fit its widest head cell, "Fan only · drying the coil", on one line
     in film.py's 440 px card; a fifth column wraps it (fan-hold, filmed after #158 at 4b0d9a2).
-    A card says anything more on its heading line instead."""
+    A card says anything more on its own line under the heading instead."""
     header = next(line for line in card.splitlines() if line.startswith("| Room"))
     columns = [cell.strip() for cell in header.split("|")[1:-1]]
     return [] if columns == HOOK_COLUMNS else [f"columns {columns}"]
@@ -213,8 +213,79 @@ def test_the_fan_card_says_whose_fan_auto_is_off(studio: str, shown: str) -> Non
     ids = _mxz_ids()
     states = {ids["shared_mode"]: ("cool", {}), ids["primary_fan_auto"]: (studio, {}),
               ids["secondary_fan_auto"]: ("on", {}), ids["zone_3_fan_auto"]: ("on", {})}
-    heading = next(line for line in render(cards.CARDS["mxz-fan"](ids), states).splitlines() if line.startswith("###"))
-    assert heading == f"### MXZ Coordinator · shared mode: cool · {shown}"
+    assert heading_problems(render(cards.CARDS["mxz-fan"](ids), states), shown) == []
+
+
+MXZ_TITLE = "### MXZ Coordinator · shared mode: cool"
+
+
+def heading_problems(shown: str, fact: str) -> list[str]:
+    """A rendered MXZ card whose heading is more than the title, or whose next line is not the
+    scene's fact ("" for none).
+
+    Film.py's 440 px card fits the title on one line, but not the title and a fact: joined on
+    the heading line they wrapped it on fan-hold, mode-wait, comfort-priority and satisfied."""
+    lines = shown.splitlines()
+    at = next(index for index, line in enumerate(lines) if line.startswith("###"))
+    problems = [] if lines[at] == MXZ_TITLE else [f"the heading is {lines[at]!r}, not the title alone"]
+    under = lines[at + 1] if at + 1 < len(lines) else None
+    return problems + ([] if under == fact else [f"the line under the heading is {under!r}, not {fact!r}"])
+
+
+def _scene_states(ids: dict[str, str]) -> dict[str, tuple[str, dict]]:
+    """Invented states every MXZ card reads: cool, Studio's Fan auto off, a wait of 5:32 and
+    Den's Comfort priority off."""
+    zones = [{"name": "Studio", "comfort_priority_status": "not_set"}, {"name": "Den", "comfort_priority_status": "off"}]
+    return {ids["shared_mode"]: ("cool", {}), "sensor.outdoor_unit": ("heat", {}),
+            ids["plan"]: ("cool", {"idle_action": "off_after_dry", "zones": zones}),
+            ids["primary_thermostat"]: ("cool", {"mode_change_hold_remaining": 332}),
+            ids["primary_fan_auto"]: ("off", {}), ids["secondary_fan_auto"]: ("on", {}),
+            ids["zone_3_fan_auto"]: ("on", {}),
+            **{ids[f"{slug}_target"]: ("70", {}) for slug in SLUGS},
+            **{f"sensor.{key}_temperature": ("72.0", {}) for key in ("studio", "loft", "den")},
+            **{f"climate.{key}_head": ("cool", {"hvac_action": "cooling", "fan_mode": "high"})
+               for key in ("studio", "loft", "den")}}
+
+
+FACTS = {"mxz": "", "mxz-outdoor": "outdoor unit: heat", "mxz-fan": "fan auto: Studio off",
+         "mxz-wait": "can switch in 5:32", "mxz-comfort": "comfort priority: Den off"}
+
+
+def test_every_mxz_card_has_a_known_fact() -> None:
+    assert set(FACTS) == set(cards.CARDS) - {"stock"}
+
+
+@pytest.mark.parametrize("name", sorted(FACTS))
+def test_every_mxz_card_puts_its_fact_on_its_own_line_under_the_title(name: str) -> None:
+    ids = _mxz_ids()
+    assert heading_problems(render(cards.CARDS[name](ids), _scene_states(ids)), FACTS[name]) == []
+
+
+def test_the_heading_check_reports_a_fact_on_the_heading_line() -> None:
+    """Negative: the fan card as 54eff84 filmed it, the fact joined to the title."""
+    shown = f"{MXZ_TITLE} · fan auto: Studio off\n\n| Room | Reads | Target | Head |"
+    assert heading_problems(shown, "fan auto: Studio off") == [
+        "the heading is '### MXZ Coordinator · shared mode: cool · fan auto: Studio off', not the title alone",
+        "the line under the heading is '', not 'fan auto: Studio off'",
+    ]
+    assert heading_problems(f"{MXZ_TITLE}\nfan auto: all on\n", "") == [
+        "the line under the heading is 'fan auto: all on', not ''",
+    ]
+
+
+def test_the_hook_card_is_the_one_the_readme_clip_was_filmed_with() -> None:
+    """The README hook (`images/demo-stock-vs-mxz-*`) shows the "mxz" card. Any change to what
+    it renders means filming the hook again."""
+    ids = _mxz_ids()
+    assert render(cards.CARDS["mxz"](ids), _scene_states(ids)).splitlines() == [
+        MXZ_TITLE,
+        "",
+        "| Room | Reads | Target | Head |",
+        "|:--|--:|--:|:--|",
+        "| **Studio** | 72.0 °F | 70 °F | Cooling · fan high |",
+        "| **Loft** | 72.0 °F | 70 °F | Cooling · fan high |",
+        "| **Den** | 72.0 °F | 70 °F | Cooling · fan high |",
+    ]
 
 
 def test_a_card_built_without_an_entity_it_needs_fails() -> None:
