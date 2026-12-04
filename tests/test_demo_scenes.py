@@ -177,6 +177,44 @@ def test_the_mxz_card_says_drying_only_under_the_idle_action_that_dries(idle_act
     assert [row[3] for row in cells(render(cards.CARDS["mxz"](ids), states))] == [studio, "Off", "Off"]
 
 
+HOOK_COLUMNS = ["Room", "Reads", "Target", "Head"]
+
+
+def column_problems(card: str) -> list[str]:
+    """A card whose table has other columns than the README hook's MXZ card.
+
+    The hook's four columns fit its widest head cell, "Fan only · drying the coil", on one line
+    in film.py's 440 px card; a fifth column wraps it (fan-hold, filmed after #158 at 4b0d9a2).
+    A card says anything more on its heading line instead."""
+    header = next(line for line in card.splitlines() if line.startswith("| Room"))
+    columns = [cell.strip() for cell in header.split("|")[1:-1]]
+    return [] if columns == HOOK_COLUMNS else [f"columns {columns}"]
+
+
+@pytest.mark.parametrize("name", sorted(set(cards.CARDS) - {"stock"}))
+def test_every_mxz_card_has_the_hook_s_four_columns(name: str) -> None:
+    assert column_problems(cards.CARDS[name](_mxz_ids())) == []
+
+
+def test_the_column_check_reports_a_fifth_column() -> None:
+    """Negative: the hook's card with a Fan auto column added, as the fan-hold card had it."""
+    card = cards.CARDS["mxz"](_mxz_ids()).replace("| Room | Reads | Target | Head |",
+                                                   "| Room | Reads | Target | Head | Fan auto |")
+    assert column_problems(card) == ["columns ['Room', 'Reads', 'Target', 'Head', 'Fan auto']"]
+
+
+@pytest.mark.parametrize(("studio", "shown"), [
+    ("off", "fan auto: Studio off"),
+    ("on", "fan auto: all on"),  # negative: nothing named while every room's Fan auto is on
+])
+def test_the_fan_card_says_whose_fan_auto_is_off(studio: str, shown: str) -> None:
+    ids = _mxz_ids()
+    states = {ids["shared_mode"]: ("cool", {}), ids["primary_fan_auto"]: (studio, {}),
+              ids["secondary_fan_auto"]: ("on", {}), ids["zone_3_fan_auto"]: ("on", {})}
+    heading = next(line for line in render(cards.CARDS["mxz-fan"](ids), states).splitlines() if line.startswith("###"))
+    assert heading == f"### MXZ Coordinator · shared mode: cool · {shown}"
+
+
 def test_a_card_built_without_an_entity_it_needs_fails() -> None:
     """Negative: the comfort card reads the plan, so ids without it cannot build one."""
     ids = {key: value for key, value in _mxz_ids().items() if key != "plan"}
@@ -295,4 +333,5 @@ def test_compose_refuses_a_row_count_the_scene_does_not_have(tmp_path: Path) -> 
     rows = [(_run(tmp_path, "comfort-off", scene.start_step, 1.0), _frames(tmp_path, "comfort-off", 1.0, (8, 8)))]
     with pytest.raises(compose.WrongRun, match="has 2 rows; got 1"):
         compose.compose(scene, tmp_path / "out", rows)
+
 

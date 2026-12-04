@@ -24,9 +24,6 @@ ROOMS = (("studio", "Studio"), ("loft", "Loft"), ("den", "Den"))
 SLUGS = ("primary", "secondary", "zone_3")  # MXZ's room keys, in the same order
 OUTDOOR = "outdoor unit: {{ states('sensor.outdoor_unit') }}"
 
-# A column after Head: its title, and its cell from MXZ's entity ids, the room's key, slug and name.
-Column = tuple[str, Callable[[dict[str, str], str, str, str], str]]
-
 
 def stock_card(ids: dict[str, str] | None = None) -> str:
     """The stock row: each head's own setpoint, and the outdoor unit that decides who waits."""
@@ -54,8 +51,11 @@ def standby_alert(key: str, name: str) -> str:
             f"{{{{ states('sensor.outdoor_unit') }}}}.</ha-alert>{{% endif %}}")
 
 
-def mxz_card(ids: dict[str, str], header: tuple[str, ...] = (), column: Column | None = None) -> str:
+def mxz_card(ids: dict[str, str], header: tuple[str, ...] = ()) -> str:
     """The MXZ row: each room's one target, the shared mode, and a running head's fan.
+
+    Anything a scene adds goes on the heading line, never in a column: four columns keep the
+    widest head cell, "Fan only · drying the coil", on one line in film.py's card.
 
     A head on fan only is drying its coil when MXZ's plan publishes the idle action that does
     that (`off_after_dry`, the default): under it MXZ parks a head on fan only only for the
@@ -64,12 +64,10 @@ def mxz_card(ids: dict[str, str], header: tuple[str, ...] = (), column: Column |
     title = f"### MXZ Coordinator · shared mode: {{{{ states('{ids['shared_mode']}') }}}}"
     drying = f"{{%- set drying = state_attr('{ids['plan']}', 'idle_action') == 'off_after_dry' -%}}"
     lines = [HEAD + drying, " · ".join((title, *header)), "",
-             "| Room | Reads | Target | Head |" + (f" {column[0]} |" if column else ""),
-             "|:--|--:|--:|:--|" + (":--|" if column else "")]
+             "| Room | Reads | Target | Head |", "|:--|--:|--:|:--|"]
     for (key, name), slug in zip(ROOMS, SLUGS, strict=True):
         target = f"{{{{ states('{ids[slug + '_target']}') | int(0) }}}} °F"
-        cell = f" {column[1](ids, key, slug, name)} |" if column else ""
-        lines.append(f"| **{name}** | {{{{ reads('{key}') }}}} | {target} | {{{{ head('climate.{key}_head', true, drying) }}}} |{cell}")
+        lines.append(f"| **{name}** | {{{{ reads('{key}') }}}} | {target} | {{{{ head('climate.{key}_head', true, drying) }}}} |")
     return "\n".join(lines)
 
 
@@ -80,8 +78,11 @@ def mode_wait(ids: dict[str, str]) -> str:
             "{{ 'can switch in %d:%02d' | format(left // 60, left % 60) if left > 0 else 'can switch now' }}")
 
 
-def fan_auto(ids: dict[str, str], key: str, slug: str, name: str) -> str:
-    return f"{{{{ states('{ids[slug + '_fan_auto']}') | capitalize }}}}"
+def fan_auto(ids: dict[str, str]) -> str:
+    """Each room whose Fan auto switch is off, or that every room's is on."""
+    switches = ", ".join(f"('{name}', '{ids[slug + '_fan_auto']}')" for (_, name), slug in zip(ROOMS, SLUGS, strict=True))
+    return (f"fan auto:{{%- for name, switch in [{switches}] if states(switch) == 'off' %}} {{{{ name }}}} off"
+            "{%- else %} all on{%- endfor %}")
 
 
 def comfort_priority(ids: dict[str, str]) -> str:
@@ -95,7 +96,7 @@ CARDS: dict[str, Callable[[dict[str, str]], str]] = {
     "stock": stock_card,
     "mxz": mxz_card,
     "mxz-outdoor": lambda ids: mxz_card(ids, header=(OUTDOOR,)),
-    "mxz-fan": lambda ids: mxz_card(ids, column=("Fan auto", fan_auto)),
+    "mxz-fan": lambda ids: mxz_card(ids, header=(fan_auto(ids),)),
     "mxz-wait": lambda ids: mxz_card(ids, header=(mode_wait(ids),)),
     "mxz-comfort": lambda ids: mxz_card(ids, header=(comfort_priority(ids),)),
 }
