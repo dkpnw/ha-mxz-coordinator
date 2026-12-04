@@ -107,8 +107,10 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         temps={"studio": 75.0, "den": 65.0},
     ),
     # The same standoff, and Den's Comfort priority turns on while Studio's cool run is under
-    # way: Den's call waits for Studio to finish and the wait cap's wakeup is armed; when
-    # Comfort priority turns off, nothing waits and the mode stays cool.
+    # way: Den's call waits for Studio to finish and the wait cap's wakeup is armed. When
+    # Comfort priority turns off, room order (Studio first, still calling) keeps Den's call out
+    # and the mode stays cool; the call still stands against the run, so the wait that began
+    # when Comfort priority turned on goes on and its wakeup stays where it was.
     "comfort_priority": _script(
         [
             ["until", 60.5],
@@ -548,7 +550,9 @@ def _comfort_priority(real: list[dict[str, Any]]) -> None:
     assert not on["plan"]["mode_by_comfort_priority"] and on["mode"] == "cool"
     assert on["plan"]["rooms"][2]["waiting_for"] == ["Studio"] and on["waits"]["dwell None"] == 1801.0
     off = _step(real, "comfort den False")
-    assert off["plan"]["rooms"][2]["waiting_for"] is None and "dwell None" not in off["waits"]
+    assert off["plan"]["rooms"][2]["waiting_for"] is None
+    assert off["waits"]["dwell None"] == 1801.0 - (300.5 - 60.5), "the wait goes on, not afresh"
+    assert real[-1]["waits"]["dwell None"] == 1801.0 - (1300.5 - 60.5)
     assert all(snapshot["mode"] == "cool" for snapshot in real)
 
 

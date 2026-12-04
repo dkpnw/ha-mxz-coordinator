@@ -885,7 +885,8 @@ class MxzRow:
         mode = pl.arbitration_mode(self.mode)
         wait = self.finish
         if self.coordinator:
-            wait = pl.track_wait(wait, waiting=decision.waiting, mode=mode, clock=self.now, wall=self.wall)
+            wait = pl.track_wait(wait, waiting=decision.waiting, standing=decision.standing, mode=mode,
+                                 clock=self.now, wall=self.wall)
         if wait != self.finish:
             self.finish = wait
             self._record_mode()

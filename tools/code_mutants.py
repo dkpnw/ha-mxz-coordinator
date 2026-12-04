@@ -799,9 +799,9 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_finish_first.py::test_a_running_room_finishes_before_an_opposite_call_takes_the_mode',
     ),
     'H42': Mutant(
-        'a safety want waits for a run like an ordinary call', 'arbitrate',
-        'if d.read_only or d.priority[0] <= PRIORITY_SAFETY or d.direction in (None, current)',
-        'if d.read_only or d.direction in (None, current)',
+        'a safety want waits for a run like an ordinary call', 'finish_holds',
+        'not d.read_only and d.priority[0] > PRIORITY_SAFETY and d.direction not in (None, current)',
+        'not d.read_only and d.direction not in (None, current)',
         'tests/test_finish_first.py::test_a_safety_priority_room_takes_the_mode_from_a_running_room_at_once',
     ),
     'H43': Mutant(
@@ -827,6 +827,24 @@ MUTANTS: dict[str, Mutant] = {
         'return room.heat_target - room.temp',
         'return room.target - room.temp',
         'tests/test_finish_first.py::test_a_dual_setpoint_caller_measures_its_distance_from_heat_to',
+    ),
+    'H47': Mutant(
+        'the wait clock starts afresh after room order keeps the call out for a compute', 'decide',
+        'standing = bool(running_rooms) and any(finish_holds(d, current) for d in entries)',
+        'standing = waiting',
+        'tests/test_finish_first_ha.py::test_the_running_rooms_own_call_coming_back_does_not_restart_the_wait',
+    ),
+    'H48': Mutant(
+        'a start with the running head late hands the mode over before the head reports', 'vouched_run',
+        'room.slug in startup and startup[room.slug] is None and shared.waited is not None',
+        'False',
+        'tests/test_finish_first_ha.py::test_a_restart_with_the_running_head_late_keeps_the_mode_and_the_wait',
+    ),
+    'H49': Mutant(
+        "a dual-setpoint cool caller's distance is measured from Heat to", 'off_target',
+        'return room.temp - room.cool_target',
+        'return room.temp - room.heat_target',
+        'tests/test_finish_first.py::test_a_dual_setpoint_caller_measures_its_distance_from_cool_to',
     ),
 
 }

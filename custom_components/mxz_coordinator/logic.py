@@ -634,6 +634,16 @@ class Grant:
     by_safety: bool
 
 
+def finish_holds(d: Demand, current: str) -> bool:
+    """Whether finish-first holds ``d`` back while a run in ``current`` is under way
+    (:func:`arbitrate`'s ``finish``): a commanding Demand at an ordinary tier (above
+    PRIORITY_SAFETY) for another direction. A freeze floor, an overheat ceiling, a Safety
+    priority want and a read-only vote are never held back."""
+    return (
+        not d.read_only and d.priority[0] > PRIORITY_SAFETY and d.direction not in (None, current)
+    )
+
+
 def arbitrate(
     demands: list[Demand],
     *,
@@ -700,10 +710,7 @@ def arbitrate(
         resting = None  # rest where the run is until it ends
     ranked = sorted(demands, key=_rank)
     if finish:
-        ranked = [
-            d for d in ranked
-            if d.read_only or d.priority[0] <= PRIORITY_SAFETY or d.direction in (None, current)
-        ]
+        ranked = [d for d in ranked if not finish_holds(d, current)]
     commanding = [d for d in ranked if not d.read_only]
     safety_votes = [
         d for d in ranked if d.read_only and d.priority[0] <= PRIORITY_SAFETY

@@ -62,6 +62,7 @@ from .logic import (
     as_float,
     comfort_boost,
     engage_with_latch,
+    finish_holds,
     head_action,
     range_delta,
     room_call,
@@ -195,8 +196,13 @@ class Decision:
     # The rooms a person's turn-on at the head in the decided mode leaves alone in it
     # (:func:`turned_on_alone`, :func:`adopt_head_change`).
     alone_if_turned_on: frozenset[str]
-    # Finish-first kept a call for the other mode out of this decision (the wait clock runs).
+    # Finish-first kept a call for the other mode out of this decision (the wait clock starts or
+    # goes on).
     waiting: bool = False
+    # An ordinary call for the other mode stands against a run under way: what finish-first
+    # holds back, whether it or room order keeps the call out this compute (the wait clock,
+    # once started, goes on; :func:`track_wait`).
+    standing: bool = False
     # And the starvation cap let it in (:func:`cut_in`): the decision is the arbitration as
     # it was.
     cut_in: bool = False
@@ -332,6 +338,38 @@ def runs_on(prior: str, engage: str, current: str) -> bool:
     return current in (MODE_COOL, MODE_HEAT) and prior == current and engage == current
 
 
+def room_engage(room: RoomInput, prior: str | None, limits: Mapping[str, Any]) -> str:
+    """The room's engage with ``prior`` in its latch (:func:`logic.engage_with_latch`):
+    ``limits`` is ``CallLimits`` as keywords."""
+    return engage_with_latch(
+        prior=prior,
+        temp=room.temp, target=room.target, enabled=room.enabled,
+        heat_target=room.heat_target, cool_target=room.cool_target,
+        sensor_ok=room.sensor_ok, heat_band=room.heat_drift, cool_band=room.cool_drift,
+        neutral=ENGAGE_SATISFIED,
+        **limits,
+    )
+
+
+def vouched_run(
+    room: RoomInput, shared: Shared, startup: Mapping[str, str | None], *, dry: bool,
+) -> bool:
+    """Whether finish-first takes a run in the shared mode as this room's latch going in
+    (:func:`runs_on`) though the latch does not hold it.
+
+    After a start the latch is empty until each room's seed sees its head (:func:`_seed_latch`).
+    While a seed still lacks that evidence (``None``, not a known idle run ``""``), the run the
+    room's head showed before the start is unknown. A wait the start read back from the mode
+    record in the shared mode (``shared.waited``) says a run in it was under way when the record
+    was written, so the room's own call counting (``holds``), not paused and not in Dry, is taken
+    to run on until its head reports. The wait cap still bounds the wait.
+    """
+    return (
+        room.slug in startup and startup[room.slug] is None and shared.waited is not None
+        and room.holds and not room.paused and not dry
+    )
+
+
 def off_target(room: RoomInput, direction: str) -> float:
     """How far a room calling ``direction`` is from its own target for that side: under Heat
     to for heat, over Cool to for cool (a single-target room's target either way)."""
@@ -384,15 +422,22 @@ class FinishWait:
 
 
 def track_wait(
-    wait: FinishWait | None, *, waiting: bool, mode: str, clock: float, wall: float,
+    wait: FinishWait | None, *, waiting: bool, standing: bool, mode: str, clock: float, wall: float,
 ) -> FinishWait | None:
-    """The wait clock after a decision in the shared mode ``mode`` (``Decision.waiting``): it
-    starts now, goes on, or clears when nothing waits. A wait in another mode is over."""
-    if not waiting:
+    """The wait clock after a decision in the shared mode ``mode`` (``Decision.waiting`` and
+    ``Decision.standing``).
+
+    It starts when a run first keeps the call out (``waiting``). It goes on while the call
+    stands against a run under way (``standing``), also through a compute where room order
+    alone keeps the call out, so the cap counts from the start of the wait. It clears when the
+    call goes away or no run is under way any more. A wait in another mode is over: the room
+    newly served starts a wait of its own.
+    """
+    if not standing:
         return None
     if wait is not None and wait.mode == mode:
         return wait
-    return FinishWait(mode=mode, since=clock, wall=wall)
+    return FinishWait(mode=mode, since=clock, wall=wall) if waiting else None
 
 
 def restored_wait(
@@ -627,14 +672,7 @@ def decide(
             # on in the shared mode with no run: it is on going into this compute, as a
             # left-alone head is.
             found[room.slug] = current
-        engage = engage_with_latch(
-            prior=prior_engage or None,
-            temp=room.temp, target=room.target, enabled=room.enabled,
-            heat_target=room.heat_target, cool_target=room.cool_target,
-            sensor_ok=room.sensor_ok, heat_band=room.heat_drift, cool_band=room.cool_drift,
-            neutral=ENGAGE_SATISFIED,
-            **limits,
-        )
+        engage = room_engage(room, prior_engage or None, limits)
         if room.slug in latch:
             latch[room.slug] = engage if engage in (MODE_COOL, MODE_HEAT) else ""
         # Door/window pause: a paused room has no call and no run. It never
@@ -684,7 +722,13 @@ def decide(
             )
         )
         decided.append(RoomDecision(demand, engage, held_demand, held_engage, dry_vote))
-        if runs_on(prior_engage, held_engage, current):
+        if vouched_run(room, shared, startup, dry=dry):
+            # The record vouches for a run in the shared mode this room's head has not shown
+            # yet: it runs on if it would with that run in its latch.
+            prior_run, run = current, room_engage(room, current, limits)
+        else:
+            prior_run, run = prior_engage, held_engage
+        if runs_on(prior_run, run, current):
             running_rooms.append(room.slug)
 
     held_engages = [room.held_engage for room in decided]
@@ -722,6 +766,7 @@ def decide(
         return finished, True, False
 
     grant, waiting, cut = settle(entries)
+    standing = bool(running_rooms) and any(finish_holds(d, current) for d in entries)
     # Comfort priority earned the answer only if the same compute with
     # every boost at 0 answers differently. Run only when one counts.
     by_comfort = any(comfort_boost(d) > 0 for d in entries) and settle(
@@ -772,6 +817,7 @@ def decide(
         kept_fan_only=frozenset(fan_only),
         alone_if_turned_on=turned_on_alone(leavable, kept, state, shared.limits),
         waiting=waiting,
+        standing=standing,
         cut_in=cut,
         waiting_rooms=frozenset(
             room.slug for room, d in zip(rooms, decided, strict=True)

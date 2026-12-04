@@ -1799,7 +1799,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         clock, wall = self.clock(), dt_util.utcnow().timestamp()
         wait = self._finish_wait
         if self.coordinator_enable and not self.parked_by_standby() and not self.retired:
-            wait = track_wait(wait, waiting=decision.waiting, mode=mode, clock=clock, wall=wall)
+            wait = track_wait(
+                wait, waiting=decision.waiting, standing=decision.standing, mode=mode, clock=clock,
+                wall=wall,
+            )
         if wait != self._finish_wait:
             self._finish_wait = wait
             effects.append(self._record_mode)
