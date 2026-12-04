@@ -7,12 +7,14 @@ reads 66 and wants heat: a standoff. With Den unoccupied, Studio wins by room
 order (it is first). With Den occupied, Den's Comfort priority wins it. The
 loser's head is never sent its mode in the window. Every beat is checked.
 
-The window shows who goes first, and ends before either winner stops calling.
-A room calls only while it is more than the Mode switch threshold (3 °F) from
-target. Unoccupied, Studio is within it about 180 s in; with no mode switch on
-record since the install, no wait holds the mode, and MXZ turns to heat for Den
-(the comfort-off run on scenarios1111 did, at 190 s). Occupied, the turn to heat
-at the start starts the 600-second wait, which holds Studio for the window.
+The window shows who goes first, and ends before Studio, the unoccupied arm's
+winner, stops calling. A room calls only while it is more than the Mode switch
+threshold (3 °F) from target. Unoccupied, Studio is within it about 180 s in;
+with no mode switch on record since the install, no wait holds the mode, and MXZ
+turns to heat for Den (the comfort-off run on scenarios1111 did, at 190 s).
+Occupied, Den is within it about 70 s in and stops calling while its head keeps
+heating; the turn to heat at the start started the 600-second wait, which holds
+Studio for the rest of the window.
 """
 
 from __future__ import annotations

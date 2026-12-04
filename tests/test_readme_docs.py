@@ -21,6 +21,12 @@
 - Every filmed demo the docs show is a <picture> with a light and a dark copy that exist and
   are in the theme their names say, and its alt text says it is a simulation. Every demo
   scene (verification/instance/scenes.py) is shown, and the README's first demo is the hook.
+- The comfort-priority clip's caption says which winner comes within the Mode switch threshold
+  before the clip ends, and what then keeps the mode (the invented house's run rate, the comfort
+  journey's start, target and window, and the defaults in const.py are the oracle).
+- The feature map's fan-hold entry explains why Fan auto turns off in the pick's second on one
+  run and at the next compute on another, while the journey picks on a compute
+  (``REQUEST_COOLDOWN``, the invented house's tick and the journey's ``LATER`` are the oracle).
 - The Quick start installs from the Marketplace (Home Assistant 2026.11 or newer) and links to
   SETUP.md's HACS steps for older versions, which keep search, Download, restart and Add
   integration. The README's main badge opens the Marketplace.
@@ -35,8 +41,15 @@ import pytest
 import yaml
 from PIL import Image, ImageStat
 
+from custom_components.mxz_coordinator.const import (
+    DEFAULT_DEMAND_THRESHOLD,
+    DEFAULT_MODE_HYSTERESIS,
+)
+from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
+
 sys.path.append(str(Path(__file__).parents[1] / "verification" / "instance"))
 from compose import EVERY
+from journeys import comfort, fan_hold
 from scenes import SCENES
 
 ROOM_STEP = json.loads(
@@ -758,6 +771,146 @@ def test_scene_check_reports_a_scene_the_docs_do_not_show() -> None:
     """Negative: only the hook's end still is shown, so neither scene's GIF is."""
     text = Path("docs/HOW-IT-WORKS.md").read_text().split("## More scenarios")[0]
     assert _unshown_scenes(text, ["stock-vs-mxz", "fan-hold"]) == ["stock-vs-mxz", "fan-hold"]
+
+
+HOUSE_CLIMATE = json.loads(Path("verification/instance/invented_house/house.json").read_text())["climate"]
+COMFORT_CLIP = "demo-comfort-priority-light.gif"
+# Each row's winner (journeys/comfort.py): Studio by room order with Den empty, Den by its
+# Comfort priority with Den occupied.
+COMFORT_WINNERS = {"Studio": "studio", "Den": "den"}
+THRESHOLD = f"{DEFAULT_DEMAND_THRESHOLD:g} °F"
+
+
+def _clip_caption(page: str, clip: str) -> str:
+    """The text under a demo's <picture>, up to the next heading, on one line."""
+    start = page.index("</picture>", page.index(f"images/{clip}")) + len("</picture>")
+    end = page.find("\n#", start)
+    return " ".join(page[start : end if end >= 0 else None].split())
+
+
+def _comes_within(start: float) -> bool:
+    """Whether a room the comfort scene runs from ``start`` comes within the Mode switch
+    threshold of its target before the window ends, at the invented house's run rate.
+
+    The run begins at the first compute after the start step, a few seconds in, which only
+    makes the moment later; at the scene's numbers Den gets there a minute in and Studio three
+    minutes in, both far from the 150-second end."""
+    minutes = (abs(start - comfort.TARGET) - DEFAULT_DEMAND_THRESHOLD) / HOUSE_CLIMATE["run_rate"]
+    return minutes * 60 < comfort.WINDOW
+
+
+def _comfort_caption_problems(caption: str, within: dict[str, bool]) -> list[str]:
+    """Each winner is said to come within the threshold, or to be still outside it, as the
+    model has it; no sentence puts a room within it that never gets there, or names no room;
+    and once a winner stops calling, the caption names the wait that keeps the mode."""
+    problems = []
+    for sentence in re.split(r"(?<=\.) ", caption):
+        if f"within {THRESHOLD}" not in sentence:
+            continue
+        named = [name for name in within if name in sentence]
+        if not named:
+            problems.append(f"names no room within {THRESHOLD}: {sentence!r}")
+        problems += [f"{name} is never within {THRESHOLD} in the clip: {sentence!r}"
+                     for name in named if not within[name]]
+    for name, inside in within.items():
+        said = (f"{name} comes within {THRESHOLD} of its target" if inside
+                else f"{name} is still more than {THRESHOLD} from its target")
+        if said not in caption:
+            problems.append(f"does not say {said!r}")
+    wait = f"**Minimum time between mode switches** holds it for {DEFAULT_MODE_HYSTERESIS // 60} minutes"
+    if any(within.values()) and wait not in caption:
+        problems.append(f"does not say {wait!r}")
+    return problems
+
+
+def test_comfort_clip_caption_says_which_winner_comes_within_the_threshold() -> None:
+    """The caption once said the clip ends before either room is within 3 °F, but Den, 4 °F
+    under, gets there a minute in and stops calling; the wait after the turn to heat, longer
+    than the clip, is what keeps the mode on heat for the rest of it."""
+    assert DEFAULT_MODE_HYSTERESIS > comfort.WINDOW
+    within = {name: _comes_within(comfort.START[key]) for name, key in COMFORT_WINNERS.items()}
+    caption = _clip_caption(Path("docs/HOW-IT-WORKS.md").read_text(), COMFORT_CLIP)
+    assert _comfort_caption_problems(caption, within) == []
+
+
+def test_comfort_caption_check_reports_each_wrong_claim() -> None:
+    """Negative: the old sentence, a room put within the threshold that never gets there, a
+    room left unmentioned, and a missing wait are each caught; the model's arithmetic splits
+    a room near its target from one far from it."""
+    assert _comes_within(66) and not _comes_within(76) and not _comes_within(80)
+    within = {"Studio": False, "Den": True}
+    good = ("In the top row Studio is still more than 3 °F from its target. In the bottom row Den comes "
+            "within 3 °F of its target and stops calling. The mode stays heat because **Minimum time "
+            "between mode switches** holds it for 10 minutes after the turn to heat.")
+    assert _comfort_caption_problems(good, within) == []
+    old = "The clip ends before either room is within 3 °F of its target."
+    assert _comfort_caption_problems(old, within) == [
+        f"names no room within 3 °F: {old!r}",
+        "does not say 'Studio is still more than 3 °F from its target'",
+        "does not say 'Den comes within 3 °F of its target'",
+        "does not say '**Minimum time between mode switches** holds it for 10 minutes'",
+    ]
+    wrong = good.replace("Studio is still more than 3 °F from", "Studio comes within 3 °F of")
+    assert _comfort_caption_problems(wrong, within) == [
+        "Studio is never within 3 °F in the clip: 'In the top row Studio comes within 3 °F of its target.'",
+        "does not say 'Studio is still more than 3 °F from its target'",
+    ]
+    page = f'<picture><img src="x/images/{COMFORT_CLIP}"></picture>\nUnder it.\n\n## Next\nNot it.'
+    assert _clip_caption(page, COMFORT_CLIP) == "Under it."
+
+
+def _feature_map_entry(text: str, number: str) -> str:
+    """One numbered section of verification/instance/FEATURE-MAP.md, on one line."""
+    start = text.index(f"\n### {number} ")
+    end = text.find("\n### ", start + 1)
+    return " ".join(text[start : end if end >= 0 else None].split())
+
+
+def _fan_hold_race_problems(entry: str, *, cooldown: int, tick: float, later: int) -> list[str]:
+    """When the rooms report more often than the request cooldown, MXZ computes once a
+    cooldown and a head's report waits for the next compute. The journey picks ``later``
+    seconds after a compute; a whole number of cooldowns puts the pick on a compute, so
+    whether the head shows it before that compute is a race, and the entry must say so with
+    those numbers. With other numbers it must not claim the race."""
+    text = entry.lower()
+    if not (tick < cooldown and later % cooldown == 0):
+        return ["claims a race the numbers don't give"] if "a race" in text else []
+    said = (f"the rooms report every {tick:g} s", f"once per {cooldown}-second request cooldown",
+            f"picks {later} s after a compute", "a race")
+    return [f"does not say {part!r}" for part in said if part not in text]
+
+
+def test_fan_hold_entry_explains_when_fan_auto_turns_off() -> None:
+    """Fan auto turned off in the pick's second on the run behind the GIF and 10 s later on
+    the replay after finish-first; the entry gives the cause from the numbers that make it."""
+    entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), "6.3")
+    assert _fan_hold_race_problems(entry, cooldown=REQUEST_COOLDOWN, tick=HOUSE_CLIMATE["tick"],
+                                   later=fan_hold.LATER) == []
+
+
+def test_fan_hold_race_check_reports_a_missing_or_wrong_cause() -> None:
+    """Negative: an entry without the cause, or with another cooldown, is caught; the race
+    claimed when the pick falls between computes is caught too."""
+    entry = ("the rooms report every 5 s, so MXZ computes once per 10-second request cooldown. "
+             "The journey picks 30 s after a compute. It is a race.")
+    assert _fan_hold_race_problems(entry, cooldown=10, tick=5, later=30) == []
+    assert _fan_hold_race_problems("The same beats.", cooldown=10, tick=5, later=30) == [
+        "does not say 'the rooms report every 5 s'",
+        "does not say 'once per 10-second request cooldown'",
+        "does not say 'picks 30 s after a compute'",
+        "does not say 'a race'",
+    ]
+    assert _fan_hold_race_problems(entry, cooldown=20, tick=5, later=30) == [
+        "claims a race the numbers don't give",
+    ]
+    assert _fan_hold_race_problems(entry, cooldown=10, tick=10, later=30) == [
+        "claims a race the numbers don't give",
+    ]
+    assert _fan_hold_race_problems(entry, cooldown=10, tick=5, later=35) == [
+        "claims a race the numbers don't give",
+    ]
+    text = "intro\n### 6.3 Fan\nthis\n### 6.4 Next\nnot this"
+    assert _feature_map_entry(text, "6.3") == "### 6.3 Fan this"
 
 
 HOOK = "demo-stock-vs-mxz-light.gif"
