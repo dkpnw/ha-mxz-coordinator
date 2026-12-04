@@ -12,13 +12,14 @@ screenshot, and error.
 
 **About the screenshots.** They show invented heads (Studio, Loft, Den) and invented
 sensors on a test instance, with Home Assistant 2026.9.4 in its light theme. Some were
-taken with MXZ 3.22.0b1 and the rest after 3.22.0; since then those pages have gained only
-an error message none of the screenshots shows. The errors and warnings below also use
-Home Assistant helpers made for the purpose: a Generic thermostat that only heats (Guest
-heater), a template sensor that reports its unit as `C` (Garage probe), and one that is
-unavailable (Porch temperature). The dashboard and the Configure menu were also taken in
-the dark theme: the README shows the one that matches your GitHub theme, and the
-[Configure](CONFIGURATION.md) page shows the dark menu.
+taken with MXZ 3.22.0b1 and the rest after 3.22.0. Configure's Comfort and Fan and idle
+pages changed after 3.24.0b1 and were retaken then. The other pages, as these heads show
+them, have since gained only error messages none of the screenshots shows. The errors and
+warnings below also use Home Assistant helpers made for the purpose: a Generic thermostat
+that only heats (Guest heater), a template sensor that reports its unit as `C` (Garage
+probe), and one that is unavailable (Porch temperature). The dashboard and the Configure
+menu were also taken in the dark theme: the README shows the one that matches your GitHub
+theme, and the [Configure](CONFIGURATION.md) page shows the dark menu.
 
 ## Requirements
 

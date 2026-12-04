@@ -99,6 +99,48 @@ def test_rooms_rows_stop_at_the_next_page() -> None:
     assert _rooms_rows(table).split("\n") == [" Head type ", " Allow Dry mode "]
 
 
+COMFORT_STEP = json.loads(
+    Path("custom_components/mxz_coordinator/strings.json").read_text()
+)["options"]["step"]["comfort"]
+COMFORT_SHOT = "mxz-configure-comfort-advanced.png"
+
+
+def _comfort_shot_alt(configuration: str) -> str:
+    alts = re.findall(rf'images/{re.escape(COMFORT_SHOT)}" alt="([^"]*)"', configuration)
+    assert len(alts) == 1, alts
+    return alts[0]
+
+
+def _comfort_page_names() -> list[str]:
+    """The Comfort page's fields, its Advanced section and that section's fields."""
+    advanced = COMFORT_STEP["sections"]["advanced"]
+    return [*COMFORT_STEP["data"].values(), advanced["name"], *advanced["data"].values()]
+
+
+def _missing_comfort_names(alt: str) -> list[str]:
+    return [name for name in _comfort_page_names() if name not in alt]
+
+
+def test_comfort_shot_alt_names_every_field_the_page_shows() -> None:
+    """The screenshot shows Comfort with Advanced open, so a field the page gains (finish-first
+    added two) must be in the alt text, which is written from a retaken image."""
+    alt = _comfort_shot_alt(Path("docs/CONFIGURATION.md").read_text())
+    assert _missing_comfort_names(alt) == []
+
+
+def test_comfort_shot_alt_check_reports_a_missing_field() -> None:
+    """Negative: alt text that lacks a field of the page, or the section, is caught."""
+    names = _comfort_page_names()
+    assert "Longest wait for a running room" in names and "Cut in this far from target" in names
+    alt = ", ".join(names)
+    assert _missing_comfort_names(alt) == []
+    assert _missing_comfort_names(alt.replace("Cut in this far from target", "")) == ["Cut in this far from target"]
+    assert _missing_comfort_names(alt.replace("Advanced", "More")) == ["Advanced"]
+    page = f'<img src="x/images/{COMFORT_SHOT}" alt="a"><img src="x/images/{COMFORT_SHOT}" alt="b">'
+    with pytest.raises(AssertionError):
+        _comfort_shot_alt(page)
+
+
 # lovelace-mushroom v5.2.3: src/shared/input-number.ts:20 and src/utils/theme.ts:78.
 MUSHROOM_DEFAULT_WAIT_MS = 2000
 MUSHROOM_THEME_VARIABLE = "mush-input-number-debounce"

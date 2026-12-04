@@ -111,11 +111,11 @@ The outdoor-unit name and **Notify on drift** service are set in setup and Recon
 <table>
 <tr>
 <td width="50%"><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-dark.png" alt="Configure's Settings menu listing six pages, each with a subtitle: Comfort, Fan and idle, Seasons, Away and setpoint limits, Standby hold, and Rooms."></td>
-<td width="50%"><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-comfort-advanced.png" alt="Comfort page: Allowed drift 1 °F, Mode switch threshold 3 °F, Resting mode Last used (default), and Accept changes made at the head on, then the Advanced section open: Minimum time between mode switches 600 s, Let it get cooler by and Let it get warmer by blank, Keep a lost head's vote for blank (minutes), and Comfort priority stale limit blank (hours), then Submit."></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-comfort-advanced.png" alt="Comfort page: Allowed drift 1 °F, Mode switch threshold 3 °F, Resting mode Last used (default), and Accept changes made at the head on, then the Advanced section open: Minimum time between mode switches 600 s, Longest wait for a running room blank (minutes), Cut in this far from target blank (°F), Let it get cooler by and Let it get warmer by blank, Keep a lost head's vote for blank (minutes), and Comfort priority stale limit blank (hours), then Submit."></td>
 </tr>
 <tr>
 <td>The menu: one page per group of settings.</td>
-<td>Comfort, with its <b>Advanced</b> section opened. <b>Keep a lost head's vote for</b> is blank, which means 30 minutes, and <b>Comfort priority stale limit</b> is blank, which means 12 hours.</td>
+<td>Comfort, with its <b>Advanced</b> section opened. A blank field uses its default: 30 minutes for <b>Longest wait for a running room</b> and <b>Keep a lost head's vote for</b>, twice the Mode switch threshold for <b>Cut in this far from target</b>, Allowed drift for <b>Let it get cooler by</b> and <b>Let it get warmer by</b>, and 12 hours for <b>Comfort priority stale limit</b>.</td>
 </tr>
 <tr>
 <td><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-needs-attention.png" alt="Settings menu headed by Needs attention: the saved lowest setpoint is above the highest setpoint. Open Away and setpoint limits to fix it. The six pages follow, each with a subtitle."></td>
