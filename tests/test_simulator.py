@@ -109,8 +109,10 @@ SCRIPTS: dict[str, dict[str, Any]] = {
     # The same standoff, and Den's Comfort priority turns on while Studio's cool run is under
     # way: Den's call waits for Studio to finish and the wait cap's wakeup is armed. When
     # Comfort priority turns off, room order (Studio first, still calling) keeps Den's call out
-    # and the mode stays cool; the call still stands against the run, so the wait that began
-    # when Comfort priority turned on goes on and its wakeup stays where it was.
+    # and the mode stays cool; the cap has nothing to let in, so its wakeup goes, but the call
+    # still stands against the run and the wait that began when Comfort priority turned on goes
+    # on. When Studio reads 72.9, its run keeps Den out again, and the wakeup is back at that
+    # wait's end, where the cap lets Den in.
     "comfort_priority": _script(
         [
             ["until", 60.5],
@@ -118,6 +120,8 @@ SCRIPTS: dict[str, dict[str, Any]] = {
             ["until", 300.5],
             ["comfort", "den", False],
             ["until", 1300.5],
+            ["reading", "studio", 72.9],
+            ["until", 1900.5],
         ],
         temps={"studio": 75.0, "den": 65.0},
     ),
@@ -551,9 +555,12 @@ def _comfort_priority(real: list[dict[str, Any]]) -> None:
     assert on["plan"]["rooms"][2]["waiting_for"] == ["Studio"] and on["waits"]["dwell None"] == 1801.0
     off = _step(real, "comfort den False")
     assert off["plan"]["rooms"][2]["waiting_for"] is None
-    assert off["waits"]["dwell None"] == 1801.0 - (300.5 - 60.5), "the wait goes on, not afresh"
-    assert real[-1]["waits"]["dwell None"] == 1801.0 - (1300.5 - 60.5)
-    assert all(snapshot["mode"] == "cool" for snapshot in real)
+    assert "dwell None" not in off["waits"], "room order keeps Den out: the cap has nothing to let in"
+    back = _step(real, "reading studio 72.9")
+    assert back["plan"]["rooms"][2]["waiting_for"] == ["Studio"]
+    assert back["waits"]["dwell None"] == 1801.0 - (1300.5 - 60.5), "the wait goes on, not afresh"
+    assert all(snapshot["mode"] == "cool" for snapshot in real[: real.index(back) + 1])
+    assert [1861.5, "ask"] in real[-1]["computes"] and real[-1]["mode"] == "heat"
 
 
 def _dwell_hold(real: list[dict[str, Any]]) -> None:

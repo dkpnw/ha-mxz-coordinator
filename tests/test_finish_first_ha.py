@@ -9,24 +9,43 @@ here is invented.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import (
     CONF_FINISH_DISTANCE,
     CONF_FINISH_WAIT,
+    CONF_IDLE_ACTION,
+    CONF_MODE_HYSTERESIS,
     CONF_ZONES,
+    DOMAIN,
+    IDLE_ACTION_FAN_ONLY,
     MODE_COOL,
     MODE_HEAT,
     ZONE_CLIMATE,
+    ZONE_NAME,
+    ZONE_SENSOR,
 )
 from tests.clocks import jump_wall_clock, pass_time
-from tests.ha_test import MockConfigEntry
+from tests.ha_test import MockConfigEntry, async_fire_time_changed
+from tests.peek import armed
 from tests.restart import stopped
-from tests.test_comfort_priority import _setup
-from tests.test_drive import SENSOR_A, SENSOR_B, _eid, _recompute, _set_temp
+from tests.test_comfort_priority import _set_target, _setup
+from tests.test_drive import (
+    SENSOR_A,
+    SENSOR_B,
+    _eid,
+    _recompute,
+    _set_temp,
+    _setup_mock_heads,
+)
+from tests.test_dwell_wakeup import _count_refresh_requests, _quiesce
+from tests.test_startup_continuity import _switch
 
 WAIT = 30 * 60  # the default wait cap, seconds
 WAIT_KEYS = ("waiting_for", "waiting_until")
@@ -268,3 +287,117 @@ async def test_a_pick_on_the_shared_mode_select_takes_the_mode_at_once(hass: Hom
     await _recompute(hass, entry)
     assert entry.runtime_data.current_shared_mode == MODE_HEAT
     assert _plan(hass, entry).state == MODE_HEAT
+
+
+async def test_once_the_cap_has_run_out_while_room_order_keeps_the_mode_nothing_wakes(
+    hass: HomeAssistant,
+) -> None:
+    """Secondary's call waits for Primary's run. Then Primary's own call comes back (73.5 °F,
+    first in the room order) and stays past the cap: room order keeps cool, so the cap has
+    nothing to let in and no wakeup is left armed for it. Five quiet minutes ask for no
+    compute at all. When Primary's reading drops back inside the threshold, the cap that ran
+    out lets Secondary in at once."""
+    entry = await _primary_runs_then_secondary_calls(hass)
+    coord = entry.runtime_data
+    await _quiesce(hass, coord)
+    assert armed(coord, "dwell")  # the cap's end, while the run keeps the call out
+    await _set_temp(hass, SENSOR_A, 73.5)
+    await _recompute(hass, entry)
+    pass_time(coord, WAIT + 60)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_COOL
+    assert not any(key in _plan(hass, entry).attributes["zones"][1] for key in WAIT_KEYS)
+    assert not armed(coord, "dwell")
+    now = dt_util.utcnow()
+    with _count_refresh_requests(coord) as requests:
+        for second in range(1, 301):
+            pass_time(coord, 1)
+            async_fire_time_changed(hass, now + timedelta(seconds=second))
+            await hass.async_block_till_done()
+    assert requests == []
+    assert _plan(hass, entry).state == MODE_COOL
+    await _set_temp(hass, SENSOR_A, 72.9)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_HEAT
+
+
+SENSOR_C = "sensor.room_c_temp"
+HEAD_C = "climate.room_c_head"
+
+
+async def _three_rooms(hass: HomeAssistant) -> MockConfigEntry:
+    """Primary, Secondary and Loft (the third, its head a bare state) at 70 °F, target 70."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    head_a, head_b = await _setup_mock_heads(hass)
+    hass.states.async_set(HEAD_C, "off", {
+        "hvac_modes": ["off", "heat", "cool", "fan_only"], "temperature": 70,
+        "min_temp": 60, "max_temp": 88,
+    })
+    for sensor in (SENSOR_A, SENSOR_B, SENSOR_C):
+        await _set_temp(hass, sensor, 70)
+    zones = [
+        {ZONE_NAME: "Primary", ZONE_CLIMATE: head_a, ZONE_SENSOR: SENSOR_A},
+        {ZONE_NAME: "Secondary", ZONE_CLIMATE: head_b, ZONE_SENSOR: SENSOR_B},
+        {ZONE_NAME: "Loft", ZONE_CLIMATE: HEAD_C, ZONE_SENSOR: SENSOR_C},
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, title="MXZ Coordinator", version=2, data={
+        CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY, CONF_ZONES: zones, CONF_MODE_HYSTERESIS: 0,
+    })
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    for suffix in ("_primary_enable", "_secondary_enable", "_zone_3_enable", "_coordinator_enable"):
+        await _switch(hass, _eid(hass, entry, suffix), True)
+    for suffix in ("_primary_target", "_secondary_target", "_zone_3_target"):
+        await _set_target(hass, _eid(hass, entry, suffix), 70)
+    await _recompute(hass, entry)
+    return entry
+
+
+@pytest.mark.parametrize("wait", ["after the restart", "before the restart"])
+async def test_a_late_head_whose_room_never_ran_is_not_waited_for(
+    hass: HomeAssistant, wait: str
+) -> None:
+    """Loft reads 70.5 against 70: no call and no run. Primary runs cool. Home Assistant
+    restarts and Loft's head stays unavailable. Secondary calls heat at 66 and waits for
+    Primary's run, whether its wait began before the restart (the record keeps it, and the
+    rooms it waits for) or after. Loft never ran, so nothing vouches for it: Secondary waits
+    for Primary alone, and gets heat the moment Primary reaches its target."""
+    entry = await _three_rooms(hass)
+    await _set_temp(hass, SENSOR_C, 70.5)
+    await _set_temp(hass, SENSOR_A, 76)
+    await _recompute(hass, entry)
+    head_b = entry.data[CONF_ZONES][1][ZONE_CLIMATE]
+    assert _plan(hass, entry).attributes["zones"][2]["engage"] == "satisfied"
+
+    async def secondary_calls() -> None:
+        await _set_temp(hass, SENSOR_A, 72.5)
+        await _set_temp(hass, SENSOR_B, 66)
+        await _recompute(hass, entry)
+        assert _plan(hass, entry).attributes["zones"][1]["waiting_for"] == ["Primary"]
+
+    if wait == "before the restart":
+        await secondary_calls()
+        assert _stored_mode(entry)["finish_wait_for"] == ["primary"]
+    async with stopped(hass, entry):
+        hass.states.async_set(HEAD_C, "unavailable")
+    coord = entry.runtime_data
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_COOL
+    if wait == "after the restart":
+        assert "finish_wait_since" not in _stored_mode(entry)
+        await secondary_calls()
+    pass_time(coord, 120)
+    await _recompute(hass, entry)
+    plan = _plan(hass, entry)
+    assert plan.state == MODE_COOL
+    assert plan.attributes["zones"][1]["waiting_for"] == ["Primary"]
+    assert _stored_mode(entry)["finish_wait_for"] == ["primary"]
+    await _set_temp(hass, SENSOR_A, 70)
+    await _recompute(hass, entry)
+    plan = _plan(hass, entry)
+    assert plan.state == MODE_HEAT
+    assert (plan.attributes["zones"][2]["demand"], plan.attributes["zones"][2]["engage"]) == (
+        "neutral", "satisfied",
+    )
+    assert hass.states.get(head_b).state == MODE_HEAT
