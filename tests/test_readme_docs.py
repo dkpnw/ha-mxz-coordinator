@@ -576,9 +576,9 @@ def particular_homes(texts: dict[str, str]) -> list[str]:
 
 
 def _public_docs() -> dict[str, str]:
-    """The README, the docs, the simulator's page and the instance's feature map, by path."""
-    public = [Path("README.md"), *sorted(Path("docs").glob("*.md")), Path("docs/simulator/README.md"),
-              Path("verification/instance/FEATURE-MAP.md")]
+    """The README, every page under docs (the simulator's and the formal checks' with them) and the
+    instance's feature map, by path."""
+    public = [Path("README.md"), *sorted(Path("docs").rglob("*.md")), Path("verification/instance/FEATURE-MAP.md")]
     return {str(path): path.read_text() for path in public}
 
 
