@@ -308,15 +308,16 @@ hands the fan back to MXZ ([Who drives the fan](FEATURES.md#who-drives-the-fan))
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-mode-wait-dark.gif">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-mode-wait-light.gif" width="440" alt="Test install with simulated heads and rooms, sped up 25 times. One row, MXZ Coordinator. Loft and Den were just heated to 70 °F and their heads are off; the shared mode is heat. Studio reads 76 °F with a 70 °F target. The card counts down the time until MXZ can switch modes while the shared mode stays heat and Studio's head stays off. When the count reaches zero, the shared mode changes to cool, Studio's head cools with the fan on high, and the count starts again from 10 minutes.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-mode-wait-light.gif" width="440" alt="Test install with simulated heads and rooms, sped up 25 times. One row, MXZ Coordinator. Loft and Den were just heated to 70 °F and their heads are off; the shared mode is heat. Studio reads 76 °F with a 70 °F target. The card shows the time left until MXZ can switch modes, updated in steps, while the shared mode stays heat and Studio's head stays off. When the wait ends, the shared mode changes to cool, Studio's head cools with the fan on high, and the time left starts again from 10 minutes.">
 </picture>
 
 MXZ has just heated Loft and Den, so the shared mode is heat. Then Studio reads 76 °F
 and wants cool. **Minimum time between mode switches** (10 minutes by default) keeps the
 mode on heat until 10 minutes after the turn to heat; the card shows the time left from
-Studio's thermostat. Then the mode changes to cool, Studio cools, and the count starts
-again: the next change, back to heat, waits 10 minutes from this one. The wait is the
-product's real 10 minutes; only the film is sped up. Tests: `tests/test_dwell_wakeup.py`,
+Studio's thermostat as of its last update, so it moves in steps. Then the mode changes to
+cool, Studio cools, and the count starts again: the next change, back to heat, waits 10
+minutes from this one. The wait is the product's real 10 minutes; only the film is sped
+up. Tests: `tests/test_dwell_wakeup.py`,
 `tests/test_antiflip_persist.py`, `tests/test_properties_mode.py`; formal:
 `verification/modehold/MXZModeHold.tla`.
 

@@ -777,8 +777,8 @@ it, otherwise null), and `dry_vote` (`cool`, or null). The room's thermostat sho
 `drying` while its head is held in Dry. A room without the option has none of these
 keys.
 
-Not tested on hardware yet: parking a Dry head when another room on the same outdoor unit
-wins heat is covered by tests with invented heads only.
+Not tested on hardware yet: Dry as a cool vote, and parking a Dry head when another room on
+the same outdoor unit wins heat. Both are covered by tests with invented heads only.
 
 ## Safety priority
 

@@ -51,6 +51,7 @@ from custom_components.mxz_coordinator.const import (
 from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
 
 sys.path.append(str(Path(__file__).parents[1] / "verification" / "instance"))
+import cards
 from compose import EVERY
 from journeys import comfort, fan_hold
 from scenes import SCENES
@@ -561,7 +562,7 @@ def _release_step(releasing: str, number: int) -> str:
 # A particular home, named or owned: "the house's heads", "the house this was built on", "the
 # maintainer's system". The house as the reader's own system ("while the house heats") is fine.
 PARTICULAR_HOME = re.compile(
-    r"\b(?:the house's|the house this|house hardware|(?:my|our) (?:house|home)|maintainer's (?:[\w-]+ )?system)",
+    r"\b(?:the house's|the house this|house hardware|house check|(?:my|our) (?:house|home)|maintainer's (?:[\w-]+ )?system)",
     re.IGNORECASE,
 )
 
@@ -582,11 +583,50 @@ def test_the_home_check_reports_each_phrase_and_leaves_the_reader_s_house_alone(
     mean the reader's own system."""
     texts = {"a.md": "a house hardware check on the house's\nMitsubishi heads",
              "b.md": "the house this was built on; On the\nmaintainer's two-head system; on the maintainer's system",
-             "c.md": "while the house heats, in the mode the house is in"}
+             "c.md": "while the house heats, in the mode the house is in",
+             "d.md": "is unknown, and a house\ncheck is needed before a stable release. A House check is needed"}
     assert particular_homes(texts) == [
         "a.md: house hardware", "a.md: the house's",
         "b.md: the house this", "b.md: maintainer's two-head system", "b.md: maintainer's system",
+        "d.md: house check", "d.md: House check",
     ]
+
+
+# The Allow Dry cases the 3.15.0 notes list as not tested on hardware. No later release's
+# notes report either one tested (3.16.0's hardware test covers other cases).
+DRY_UNTESTED = ("Dry as a cool vote", "parking a Dry head")
+
+
+def _missing_dry_cases(text: str) -> list[str]:
+    """Each untested Allow Dry case the text does not name, wherever a line wraps."""
+    flat = " ".join(text.split())
+    return [case for case in DRY_UNTESTED if case not in flat]
+
+
+def _release_notes(changelog: str, version: str) -> str:
+    return re.split(rf"\n## {re.escape(version)}\b", changelog, maxsplit=1)[1].split("\n## ", 1)[0]
+
+
+def test_the_allow_dry_note_names_every_case_left_untested_on_hardware() -> None:
+    changelog = Path("CHANGELOG.md").read_text()
+    record = " ".join(_release_notes(changelog, "3.15.0").split())
+    assert _missing_dry_cases(record.split("**Not tested** on hardware:", 1)[1].split(";", 1)[0]) == []
+    section = Path("docs/FEATURES.md").read_text().split("\n## Allow Dry mode\n", 1)[1].split("\n## ", 1)[0]
+    note = section.split("Not tested on hardware", 1)[1].split("\n\n", 1)[0]
+    assert _missing_dry_cases(note) == []
+    lines = [line for line in _release_notes(changelog, "Unreleased").splitlines() if "Allow Dry note" in line]
+    assert len(lines) == 1
+    assert _missing_dry_cases(lines[0]) == []
+
+
+def test_the_dry_case_check_reports_a_note_that_names_one_case() -> None:
+    """Negative: the note as this branch first had it names only the parking case; a case
+    split across a line wrap still counts."""
+    parking_only = ("Not tested on hardware yet: parking a Dry head when another room on the same outdoor unit\n"
+                    "wins heat is covered by tests with invented heads only.")
+    assert _missing_dry_cases(parking_only) == ["Dry as a cool vote"]
+    assert _missing_dry_cases("Dry as a\ncool vote, and parking a Dry\nhead") == []
+    assert _missing_dry_cases("") == list(DRY_UNTESTED)
 
 
 def test_release_cadence_policy_is_stated_and_its_steps_line_up() -> None:
@@ -764,6 +804,40 @@ def _demo_problems(text: str, images: Path) -> list[str]:
 
 def _demo_pages() -> str:
     return "\n".join(page.read_text() for page in [Path("README.md"), *sorted(Path("docs").glob("*.md"))])
+
+
+def _mode_wait_alt_problems(alt: str) -> list[str]:
+    """The mode-wait card shows `mode_change_hold_remaining`, the time left as of the
+    thermostat's last state update (FEATURES), so on screen it holds a value for minutes
+    and then jumps. The turn to cool comes before the card shows zero, with the count
+    already back at 10 minutes (FEATURE-MAP 6.4). The alt text must say the time left
+    updates in steps and must not describe a count reaching zero."""
+    problems = []
+    if "in steps" not in alt:
+        problems.append("the alt text does not say the time left updates in steps")
+    if re.search(r"\breach(?:es)? (?:zero|0:00)", alt):
+        problems.append("the alt text describes a count that reaches zero")
+    return problems
+
+
+def test_the_mode_wait_alt_text_describes_the_count_the_card_shows() -> None:
+    assert "'mode_change_hold_remaining'" in cards.mode_wait({"primary_thermostat": "climate.studio"})
+    alts = [alt for _, light, alt in _demo_pictures(_demo_pages()) if light == "demo-mode-wait-light.gif"]
+    assert len(alts) == 1
+    assert _mode_wait_alt_problems(alts[0]) == []
+
+
+def test_the_mode_wait_alt_check_reports_a_count_to_zero() -> None:
+    """Negative: the alt text this branch first had, and one that says 0:00."""
+    assert _mode_wait_alt_problems(
+        "The card counts down the time until MXZ can switch modes. When the count reaches zero, "
+        "the shared mode changes to cool.") == [
+        "the alt text does not say the time left updates in steps",
+        "the alt text describes a count that reaches zero",
+    ]
+    assert _mode_wait_alt_problems("The time left updates in steps until it reaches 0:00.") == [
+        "the alt text describes a count that reaches zero",
+    ]
 
 
 def test_every_demo_shown_is_a_simulation_in_both_themes() -> None:

@@ -1096,7 +1096,8 @@ In both, the person's last press is lost to MXZ's own write with nobody touching
 **Status: fixed for path (a), a rewrite kept once. Paths (b) and (c) are an accepted known cost
 (the owner's decision, Nov 17, 2026).** Both need a person to press, at the remote, exactly the
 value MXZ has queued at a head that shows writes late. Whether a real CN105 or cloud head queues
-commands that way is unknown, and a house check is needed before a stable release.
+commands that way is unknown, and a hardware check on Mitsubishi heads is needed before a
+stable release.
 
 *The fix.* Each value in `HeadWriteMemory` counts its copies, the writes of it the head hasn't
 been seen to show. A rewrite adds a copy, a report that moves the setting (or passes older
@@ -1387,8 +1388,8 @@ Each needs the owner's decision or a fact from a real head; none needs a patch u
   (which would change what `test_up_and_back_are_both_adopted`,
   `test_off_and_on_and_off_at_the_head_each_count` and
   `test_a_press_of_a_write_the_head_has_passed_is_adopted` pin) or a time bound. Whether a real
-  CN105 or cloud head queues commands and shows them late is unknown. A house check is needed
-  before a stable release that ships this.
+  CN105 or cloud head queues commands and shows them late is unknown. A hardware check on
+  Mitsubishi heads is needed before a stable release that ships this.
 - **SM-10, a write of the value the head shows, landing late and passing the writes queued
   after it: decided.** The owner accepted it (Nov 17, 2026) as part of path (c)'s known cost.
   `test_known_cost_a_late_write_of_the_shown_value_passes_the_writes_queued_after_it` pins it,
