@@ -123,8 +123,13 @@ stop a cooling room 3 °F short of its target.
 
 - A call waits at most **Longest wait for a running room** (Configure → Comfort →
   Advanced; 30 minutes by default). The time counts from when the run first kept the call
-  out. It is kept across a reload or a Home Assistant restart, the same way as the time of
-  the last mode change. 0 lets a call in without waiting, as before.
+  out. It keeps counting while the call and the run both go on, including any time the
+  running room's own call comes back and the room order keeps the other call out. It
+  starts again only after the call goes away, the run ends or the mode changes. 0 lets a
+  call in without waiting, as before.
+- The time is kept across a reload or a Home Assistant restart, the same way as the time
+  of the last mode change. If the running room's head has not reported yet after a
+  restart, MXZ keeps the mode for that room until the head reports, within the same limit.
 - A room at least **Cut in this far from target** from its own target doesn't wait (blank:
   twice the Mode switch threshold, 6 °F / 3 °C by default). A
   [dual-setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room

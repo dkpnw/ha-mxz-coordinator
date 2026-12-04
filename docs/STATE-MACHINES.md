@@ -311,10 +311,15 @@ delayed nor hastened. `MXZModeHold.tla` checks it (`WithLeave`, `ReversalStamped
 **Finish-first** (chart M7). A room whose run held the shared mode going into a compute and still
 holds it (`planner.runs_on`) keeps the mode against an ordinary call for the other mode until it
 reaches its target, or until `planner.cut_in` lets the call in. The wait clock
-(`planner.FinishWait`) starts at the first compute in which finish-first changes the answer and
-ends when it no longer does or the mode changes. It moves only in a compute the plan drives the
-heads by (`_track_finish_wait`), so the compute a start runs before the switches are restored
-leaves it as the record kept it. While a call waits, the mode record carries the wait's
+(`planner.FinishWait`) starts at the first compute in which finish-first changes the answer. It
+goes on while an ordinary call for the other mode stands against a run under way
+(`Decision.standing`, `logic.finish_holds`), also in a compute where room order alone keeps the
+call out, and ends when the call goes away, no run is under way or the mode changes
+(`planner.track_wait`). It moves only in a compute the plan drives the heads by
+(`_track_finish_wait`), so the compute a start runs before the switches are restored leaves it
+as the record kept it. After a start, a room whose seed still waits for its head counts as
+running while the record holds a wait in the shared mode and the room is short of its target
+(`planner.vouched_run`), so a late head does not hand the mode over before it reports. While a call waits, the mode record carries the wait's
 wall-clock start and mode (`resume.wait_keys`), written by `_record_mode` when the wait starts
 or ends; `_record_mode` drops a wait in another mode. A start reads it back onto the monotonic
 clock the way it reads the hold's stamp (`planner.restored_wait`). The dwell wakeup is armed for
@@ -658,7 +663,7 @@ for.
 | State | Where | A reload | A clean restart | A crash |
 |---|---|---|---|---|
 | Shared mode, last change, set-by-votes | store `mode`, written with its own file at once (`_record_mode`, `save_now`) | kept | kept | kept |
-| Finish-first's wait clock, while a call waits | store `mode`, beside the mode (`_record_mode`, `resume.wait_keys`) | kept | kept | kept |
+| Finish-first's wait clock, while a call stands against a run it waited for | store `mode`, beside the mode (`_record_mode`, `resume.wait_keys`) | kept | kept | kept |
 | Door/window state, override, snapshot | store `openings`, written with its own file at once (`OpeningPause._store_write`) | kept | kept | kept |
 | Room target, drift override, dual edges, enable | store `rooms` (`_rooms_record`) | kept | kept | kept |
 | Coordinator, eco, lockouts | store `switches` (`_switches_record`) | kept | kept | kept |
