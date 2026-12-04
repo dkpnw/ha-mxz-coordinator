@@ -564,7 +564,7 @@ def _release_step(releasing: str, number: int) -> str:
 # A particular home, named or owned: "the house's heads", "the house this was built on", "the
 # maintainer's system". The house as the reader's own system ("while the house heats") is fine.
 PARTICULAR_HOME = re.compile(
-    r"\b(?:the house's|the house this|house hardware|house check|(?:my|our) (?:house|home)|maintainer's (?:[\w-]+ )?system)",
+    r"\b(?:the house's|the house this|house hardware|house check|my (?:house|home)|our (?:house|home|units?|heads?|system)|maintainer's (?:[\w-]+ )?system)",
     re.IGNORECASE,
 )
 
@@ -587,16 +587,18 @@ def test_the_public_docs_point_at_no_particular_home() -> None:
 
 
 def test_the_home_check_reports_each_phrase_and_leaves_the_reader_s_house_alone() -> None:
-    """Negative: the phrases RELEASING, FEATURES, README and HOW-IT-WORKS had, and two that
-    mean the reader's own system."""
+    """Negative: the phrases RELEASING, FEATURES, README, HOW-IT-WORKS and ENTITY-MAP had, and
+    the ones that mean the reader's own system: the house, and "my head" in a reader's question."""
     texts = {"a.md": "a house hardware check on the house's\nMitsubishi heads",
              "b.md": "the house this was built on; On the\nmaintainer's two-head system; on the maintainer's system",
-             "c.md": "while the house heats, in the mode the house is in",
-             "d.md": "is unknown, and a house\ncheck is needed before a stable release. A House check is needed"}
+             "c.md": "while the house heats, in the mode the house is in; My head looks off",
+             "d.md": "is unknown, and a house\ncheck is needed before a stable release. A House check is needed",
+             "e.md": "made it throw **HTTP 500** on our\nunits; Our head showed it; on our system"}
     assert particular_homes(texts) == [
         "a.md: house hardware", "a.md: the house's",
         "b.md: the house this", "b.md: maintainer's two-head system", "b.md: maintainer's system",
         "d.md: house check", "d.md: House check",
+        "e.md: our units", "e.md: Our head", "e.md: our system",
     ]
 
 
