@@ -317,13 +317,19 @@ goes on while an ordinary call for the other mode stands against a run under way
 call out, and ends when the call goes away, no run is under way or the mode changes
 (`planner.track_wait`). It moves only in a compute the plan drives the heads by
 (`_track_finish_wait`), so the compute a start runs before the switches are restored leaves it
-as the record kept it. After a start, a room whose seed still waits for its head counts as
-running while the record holds a wait in the shared mode and the room is short of its target
-(`planner.vouched_run`), so a late head does not hand the mode over before it reports. While a call waits, the mode record carries the wait's
-wall-clock start and mode (`resume.wait_keys`), written by `_record_mode` when the wait starts
-or ends; `_record_mode` drops a wait in another mode. A start reads it back onto the monotonic
+as the record kept it. The wait also keeps the rooms running in the shared mode as the latest
+decision had them (`FinishWait.rooms`, from `Decision.running_rooms`). After a start, a room
+whose seed still waits for its head counts as running while the record holds a wait in the
+shared mode that names the room, and the room is short of its target (`planner.vouched_run`),
+so a late head does not hand the mode over before it reports. A room the wait does not name is
+not vouched for, and a wait begun after the start names a late head's room only if the
+record's did. While a call waits, the mode record carries the wait's wall-clock start, mode and
+rooms (`resume.wait_keys`), written by `_record_mode` when the wait starts, ends or its rooms
+change; `_record_mode` drops a wait in another mode. A start reads it back onto the monotonic
 clock the way it reads the hold's stamp (`planner.restored_wait`). The dwell wakeup is armed for
-the cap's end. `MXZModeHold.tla` checks it (`FinishKept`, `WaitCapped`).
+the cap's end only while a call waits on a run (`planner.finish_left`, `planner.call_waits`):
+where room order keeps the call out, the cap has nothing to let in. `MXZModeHold.tla` checks it
+(`FinishKept`, `WaitCapped`).
 
 ### 3.6 A room's run, startup resume, coast wakeup
 

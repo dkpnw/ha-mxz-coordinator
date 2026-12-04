@@ -128,8 +128,10 @@ stop a cooling room 3 °F short of its target.
   starts again only after the call goes away, the run ends or the mode changes. 0 lets a
   call in without waiting, as before.
 - The time is kept across a reload or a Home Assistant restart, the same way as the time
-  of the last mode change. If the running room's head has not reported yet after a
-  restart, MXZ keeps the mode for that room until the head reports, within the same limit.
+  of the last mode change, with the rooms the call was waiting for. If one of those rooms'
+  heads has not reported yet after a restart, MXZ keeps the mode for that room until the
+  head reports, within the same limit. A room the call was not waiting for doesn't count
+  as running while its head is missing.
 - A room at least **Cut in this far from target** from its own target doesn't wait (blank:
   twice the Mode switch threshold, 6 °F / 3 °C by default). A
   [dual-setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room
@@ -149,7 +151,9 @@ stop a cooling room 3 °F short of its target.
 While a call waits, the waiting room's row in the plan sensor and its room thermostat show
 `waiting_for` (the names of the rooms it waits for) and `waiting_until` (in UTC, the latest
 it waits). Neither key is there at other times. The wait wakes MXZ when it ends, so the
-switch happens on time even if nothing else changes.
+switch happens on time even if nothing else changes. While the room order keeps the call
+out instead, nothing is set to wake MXZ at that time: the next reading that lets the call
+in brings the switch.
 
 **Seasons.** A weather source (Configure → Seasons: a forecast or an outdoor temperature)
 drives the **Heat lockout** and **Cool lockout** switches. A daily high at or above **Lock
