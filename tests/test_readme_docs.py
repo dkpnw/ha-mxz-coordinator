@@ -54,7 +54,7 @@ from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
 
 sys.path.append(str(Path(__file__).parents[1] / "verification" / "instance"))
 import cards
-from compose import BAND, EVERY
+from compose import BAND, EVERY, MARGIN
 from journeys import comfort, fan_hold
 from scenes import SCENES
 
@@ -966,6 +966,64 @@ def test_the_mode_wait_step_check_reports_steps_the_clip_does_not_show() -> None
     band_only.putpixel((5, top - 1), (0, 0, 0))
     heading.putpixel((5, top + 1), (0, 0, 0))
     assert _heading_steps([still, band_only, band_only, heading]) == [15]
+
+
+HEIGHT = re.compile(r"the (clip|card) (is|was) (\d+) px high")
+
+
+def _height_problems(entry: str, clip_height: int, cards: int) -> list[str]:
+    """Each "the clip/card is N px high" in a FEATURE-MAP entry is the committed clip's height
+    or, on a clip of one card, that card's: the clip less compose.py's band and one margin.
+    Every height an entry compares ("was", "against") measures the same thing as that one."""
+    found = HEIGHT.findall(entry)
+    problems = []
+    if len({noun for noun, _, _ in found}) > 1:
+        problems.append("gives a card's height beside a clip's")
+    for noun, tense, said in found:
+        if tense == "was":
+            continue
+        if noun == "clip":
+            truth = clip_height
+        elif cards == 1:
+            truth = clip_height - BAND - MARGIN
+        else:
+            problems.append(f"says the card is {said} px high on a clip of {cards} cards")
+            continue
+        if int(said) != truth:
+            problems.append(f"says the {noun} is {said} px high; it is {truth}")
+    return problems
+
+
+@pytest.mark.parametrize("number", ["6.3", "6.4", "6.5"])
+def test_the_feature_map_gives_each_clip_s_height(number: str) -> None:
+    """FEATURE-MAP 6.3 to 6.5 give how high each re-filmed clip came out; the committed GIF
+    is the oracle, and a card's height is what is left once compose.py's band and margin go."""
+    entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), number)
+    scene = SCENES[re.search(r"\(`([a-z-]+)`\)", entry)[1]]
+    with Image.open(f"images/demo-{scene.name}-light.gif") as image:
+        height = image.height
+    assert HEIGHT.search(entry)
+    assert _height_problems(entry, height, len(scene.rows)) == []
+
+
+def test_the_height_check_reports_a_clip_s_height_given_as_the_card_s() -> None:
+    """Negative: the clip's height given as the card's, a card's and a clip's height side by
+    side, and a card height on a clip of two cards are caught; the right figures pass."""
+    card = 530 - BAND - MARGIN
+    old = "the card was 636 px high. Here the card is 530 px high against 494."
+    assert _height_problems(old, 530, 1) == [f"says the card is 530 px high; it is {card}"]
+    assert _height_problems(f"the card is {card} px high", 530, 1) == []
+    assert _height_problems("the clip is 530 px high against 494", 530, 1) == []
+    assert _height_problems("the card was 636 px high. Now the clip is 530 px high.", 530, 1) == [
+        "gives a card's height beside a clip's",
+    ]
+    assert _height_problems("the card is 932 px high", 1004, 2) == [
+        "says the card is 932 px high on a clip of 2 cards",
+    ]
+    assert _height_problems("the clip is 1004 px high against 932", 1004, 2) == []
+    assert _height_problems("the clip is 1000 px high", 1004, 2) == [
+        "says the clip is 1000 px high; it is 1004",
+    ]
 
 
 def test_every_demo_shown_is_a_simulation_in_both_themes() -> None:

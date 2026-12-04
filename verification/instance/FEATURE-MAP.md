@@ -639,9 +639,9 @@ which compares nothing. Window 450 seconds. After 5.1, every option at its defau
   and "fan auto: Studio off" from 0:50. The product code is 2b0e6b0's but for the version, so
   both outcomes of the race below have now been seen on one code path. At 4b0d9a2 the Fan
   auto column wrapped the head cell "Fan only · drying the coil" and the readings onto two
-  lines, and the card was 636 px high. At 54eff84 the table kept one line per row, but the
+  lines, and the clip was 636 px high. At 54eff84 the table kept one line per row, but the
   heading wrapped: "… fan auto: all" / "on". At fe18cc6 the title, the line under it and each
-  row are one line each, and the card is 530 px high.
+  row are one line each, and the clip is 530 px high.
 - **When Fan auto turns off is a race.** The rooms report every 5 s, so MXZ computes once
   per 10-second request cooldown (`REQUEST_COOLDOWN`), and a head's report waits for the
   next compute. The journey picks 30 s after a compute, three cooldowns, so the pick lands
@@ -689,7 +689,7 @@ the wait is 600 s and is not shortened. Window 600 seconds.
   to 5:15 and 0:39 from 5:20 to 5:55, where main's clip read 5:32, 4:47, 2:41 and 0:36. Three
   steps come a frame earlier than in main's clip (1:10 against 1:15, 3:15 against 3:20, and
   5:20 against 5:25). On main the heading wrapped ("… can switch in" / "5:32"); here the title
-  and the count are one line each, and the card is 530 px high against 494.
+  and the count are one line each, and the clip is 530 px high against 494.
 
 ### 6.5 Comfort priority settles a standoff (`comfort-priority`)
 
