@@ -25,6 +25,8 @@ PAGE_FIELDS: dict[str, tuple[str, ...]] = {
         "resting_mode_bias",
         "accept_head_changes",
         "mode_hysteresis",
+        "finish_wait",
+        "finish_distance",
         "drift_cooler_by",
         "drift_warmer_by",
         "lost_vote_ttl",
@@ -49,6 +51,8 @@ PAGE_FIELDS: dict[str, tuple[str, ...]] = {
 SECTION_FIELDS: dict[str, tuple[str, ...]] = {
     "advanced": (
         "mode_hysteresis",
+        "finish_wait",
+        "finish_distance",
         "drift_cooler_by",
         "drift_warmer_by",
         "lost_vote_ttl",

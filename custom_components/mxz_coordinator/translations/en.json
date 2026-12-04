@@ -125,6 +125,8 @@
             "name": "Advanced",
             "data": {
               "mode_hysteresis": "Minimum time between mode switches",
+              "finish_wait": "Longest wait for a running room",
+              "finish_distance": "Cut in this far from target",
               "drift_cooler_by": "Let it get cooler by",
               "drift_warmer_by": "Let it get warmer by",
               "lost_vote_ttl": "Keep a lost head's vote for",
@@ -132,6 +134,8 @@
             },
             "data_description": {
               "mode_hysteresis": "Protects the compressor. 600 seconds (10 minutes) is recommended.",
+              "finish_wait": "When a room is heating or cooling to its target and another room asks for the other mode, the other room waits until the first one reaches its target, for at most this many minutes. Leave blank for 30 minutes; 0 switches without waiting. A freeze floor, an overheat ceiling or a room with Safety priority on never waits.",
+              "finish_distance": "A room at least this far from its own target doesn't wait for another room to finish. Leave blank for twice the Mode switch threshold.",
               "drift_cooler_by": "How far below target a room can get before heating starts. Leave blank to use Allowed drift. A room's own drift number, once set, replaces this. So does a room's own uneven drift (Rooms, then the room).",
               "drift_warmer_by": "How far above target a room can get before cooling starts. Leave blank to use Allowed drift. A room's own drift number, once set, replaces this. So does a room's own uneven drift (Rooms, then the room).",
               "lost_vote_ttl": "How long MXZ keeps counting the heat or cool a head last showed after the head goes unavailable. After that its vote expires, and its room stops holding the shared mode, so another room can be served. Leave blank for 30 minutes. An enabled room with Safety priority on keeps its call. A room run from its own remote still lets go, Safety priority or not. A freeze floor or overheat ceiling is never dropped by this.",
@@ -370,6 +374,8 @@
             "name": "Advanced",
             "data": {
               "mode_hysteresis": "Minimum time between mode switches",
+              "finish_wait": "Longest wait for a running room",
+              "finish_distance": "Cut in this far from target",
               "drift_cooler_by": "Let it get cooler by",
               "drift_warmer_by": "Let it get warmer by",
               "lost_vote_ttl": "Keep a lost head's vote for",
@@ -377,6 +383,8 @@
             },
             "data_description": {
               "mode_hysteresis": "Protects the compressor. 600 seconds (10 minutes) is recommended.",
+              "finish_wait": "When a room is heating or cooling to its target and another room asks for the other mode, the other room waits until the first one reaches its target, for at most this many minutes. Leave blank for 30 minutes; 0 switches without waiting. A freeze floor, an overheat ceiling or a room with Safety priority on never waits.",
+              "finish_distance": "A room at least this far from its own target doesn't wait for another room to finish. Leave blank for twice the Mode switch threshold.",
               "drift_cooler_by": "How far below target a room can get before heating starts. Leave blank to use Allowed drift. A room's own drift number, once set, replaces this. So does a room's own uneven drift (Rooms, then the room).",
               "drift_warmer_by": "How far above target a room can get before cooling starts. Leave blank to use Allowed drift. A room's own drift number, once set, replaces this. So does a room's own uneven drift (Rooms, then the room).",
               "lost_vote_ttl": "How long MXZ keeps counting the heat or cool a head last showed after the head goes unavailable. After that its vote expires, and its room stops holding the shared mode, so another room can be served. Leave blank for 30 minutes. An enabled room with Safety priority on keeps its call. A room run from its own remote still lets go, Safety priority or not. A freeze floor or overheat ceiling is never dropped by this.",

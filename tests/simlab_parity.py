@@ -114,11 +114,15 @@ def plan_view(attributes: dict[str, Any] | None) -> dict[str, Any] | None:
         },
         "rooms": [
             {
-                key: zone[key]
-                for key in (
-                    "demand", "engage", "temp", "target", "enabled", "fan_hold", "sensor_health",
-                    "vote_status", "comfort_priority", "comfort_priority_status",
-                )
+                **{
+                    key: zone[key]
+                    for key in (
+                        "demand", "engage", "temp", "target", "enabled", "fan_hold", "sensor_health",
+                        "vote_status", "comfort_priority", "comfort_priority_status",
+                    )
+                },
+                # Shown only while the room's call waits for a run (finish-first).
+                "waiting_for": zone.get("waiting_for"),
             }
             for zone in attributes["zones"]
         ],

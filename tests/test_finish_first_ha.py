@@ -14,7 +14,12 @@ from typing import Any
 import pytest
 from homeassistant.core import HomeAssistant
 
-from custom_components.mxz_coordinator.const import MODE_COOL, MODE_HEAT
+from custom_components.mxz_coordinator.const import (
+    CONF_FINISH_DISTANCE,
+    CONF_FINISH_WAIT,
+    MODE_COOL,
+    MODE_HEAT,
+)
 from tests.clocks import jump_wall_clock, pass_time
 from tests.ha_test import MockConfigEntry
 from tests.restart import stopped
@@ -25,8 +30,8 @@ WAIT = 30 * 60  # the default wait cap, seconds
 WAIT_KEYS = ("waiting_for", "waiting_until")
 
 
-async def _primary_runs_then_secondary_calls(hass: HomeAssistant) -> MockConfigEntry:
-    entry, head_a, _head_b = await _setup(hass, comfort=(None, None))
+async def _primary_runs_then_secondary_calls(hass: HomeAssistant, **options: Any) -> MockConfigEntry:
+    entry, head_a, _head_b = await _setup(hass, comfort=(None, None), **options)
     await _set_temp(hass, SENSOR_A, 76)
     await _recompute(hass, entry)
     assert hass.states.get(head_a).state == MODE_COOL
@@ -82,6 +87,35 @@ async def test_the_wait_cap_lets_the_call_in(hass: HomeAssistant) -> None:
     await _recompute(hass, entry)
     assert _plan(hass, entry).state == MODE_HEAT
     assert coord.current_shared_mode == MODE_HEAT
+
+
+async def test_the_configured_wait_is_the_cap(hass: HomeAssistant) -> None:
+    entry = await _primary_runs_then_secondary_calls(hass, **{CONF_FINISH_WAIT: 5})
+    coord = entry.runtime_data
+    assert coord.finish_wait == 300.0
+    pass_time(coord, 240)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_COOL
+    pass_time(coord, 60)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_HEAT
+
+
+async def test_a_wait_of_zero_lets_the_call_in_at_once(hass: HomeAssistant) -> None:
+    entry = await _primary_runs_then_secondary_calls(hass, **{CONF_FINISH_WAIT: 0})
+    plan = _plan(hass, entry)
+    assert plan.state == MODE_HEAT
+    assert not any(key in row for row in plan.attributes["zones"] for key in WAIT_KEYS)
+
+
+@pytest.mark.parametrize(("distance", "state"), [(4.0, MODE_HEAT), (4.5, MODE_COOL)])
+async def test_the_configured_distance_lets_a_room_that_far_off_in(
+    hass: HomeAssistant, distance: float, state: str
+) -> None:
+    """Secondary calls heat 4 °F under its target: a distance of 4 lets it in, 4.5 doesn't."""
+    entry = await _primary_runs_then_secondary_calls(hass, **{CONF_FINISH_DISTANCE: distance})
+    assert entry.runtime_data.finish_distance == distance
+    assert _plan(hass, entry).state == state
 
 
 async def test_a_restart_keeps_the_wait_clock(

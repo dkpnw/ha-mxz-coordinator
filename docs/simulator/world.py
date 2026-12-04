@@ -89,8 +89,8 @@ PRESETS: dict[str, Preset] = {
     ),
     "standoff": Preset(
         title="One room wants cool, one wants heat",
-        line="Stock cools Studio and never heats Den. MXZ cools Studio to 73 °F, heats Den to "
-             "70 °F, then finishes cooling Studio.",
+        line="Stock cools Studio and never heats Den. MXZ cools Studio to 70 °F, then switches "
+             "once and heats Den to 70 °F.",
         start=Start(
             temps={"studio": 79.0, "loft": 70.0, "den": 66.0},
             settings={"studio": Setting("cool"), "loft": Setting("off"), "den": Setting("heat")},
@@ -135,11 +135,16 @@ def stock_flag(doing: str, outdoor: str | None) -> str | None:
     return f"Waiting: outdoor unit is in {outdoor} mode" if doing == "standby" else None
 
 
-def mxz_flag(engage: str | None, mode: str, hold_left: float) -> str | None:
-    """What the page says over an MXZ room whose plan wants the mode MXZ is not in, with how
-    much of the minimum time between mode switches is left; or None."""
+def mxz_flag(
+    engage: str | None, mode: str, hold_left: float, waiting_for: list[str] | None = None,
+) -> str | None:
+    """What the page says over an MXZ room whose plan wants the mode MXZ is not in: the rooms it
+    waits for while they finish their run, or how much of the minimum time between mode
+    switches is left; or None."""
     if engage not in model.DIRECTIONS or engage == mode:
         return None
+    if waiting_for:
+        return f"Waiting: {' and '.join(waiting_for)} finish{'es' if len(waiting_for) == 1 else ''} first"
     if not hold_left:
         return f"Waiting: MXZ is in {mode} mode"
     minutes, seconds = divmod(math.ceil(hold_left), 60)
@@ -293,7 +298,10 @@ class World:
                     entry["engage"] = None if decided is None else decided["engage"]
                     entry["demand"] = None if decided is None else decided["demand"]
                     entry["to"] = entry["target"] if entry["enable"] else None
-                    entry["flag"] = mxz_flag(entry["engage"], row.mode, row.hold_left())
+                    entry["flag"] = mxz_flag(
+                        entry["engage"], row.mode, row.hold_left(),
+                        None if decided is None else decided["waiting_for"],
+                    )
                 else:
                     entry["to"] = None if head.hvac_mode == "off" else head.target_temp_high
                     entry["flag"] = stock_flag(entry["doing"], devices.outdoor)

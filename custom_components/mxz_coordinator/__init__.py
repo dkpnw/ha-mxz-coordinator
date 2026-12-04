@@ -50,7 +50,7 @@ from .const import (
 from .coordinator import (
     MXZCoordinator,
     async_keep_saved_temps_in_unit,
-    async_load_mode_record,
+    async_load_mode_records,
     async_remove_last_mode_change,
 )
 from .issues import async_clear_entry_issues, async_start_repair_monitor
@@ -156,12 +156,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: MXZConfigEntry) -> bool:
     # written, each room's door/window pause, and every room's values. The mode
     # and door/window records come from their own files while those are kept.
     saved = await async_load_room_state(hass, entry.entry_id)
+    record, wait = await async_load_mode_records(hass, entry.entry_id, saved.section(SECTION_MODE))
     coordinator = MXZCoordinator(
         hass,
         entry,
-        await async_load_mode_record(hass, entry.entry_id, saved.section(SECTION_MODE)),
+        record,
         await async_load_openings(hass, entry.entry_id, saved.section(SECTION_OPENINGS)),
         saved,
+        wait,
     )
     entry.runtime_data = coordinator
 

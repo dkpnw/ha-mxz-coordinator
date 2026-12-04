@@ -152,20 +152,24 @@ def fresh_delay(deadlines: Iterable[float], now: float) -> float | None:
 
 
 def dwell_delay(
-    remaining: float, *, active: bool, allowed: bool, held_back: Callable[[], bool]
+    remaining: float, *, active: bool, allowed: bool, held_back: Callable[[], bool],
+    finish_left: float | None = None,
 ) -> float | None:
-    """The dwell wakeup: when the mode-change hold ends, while it holds a change back.
+    """The dwell wakeup: when the mode-change hold ends, while it holds a change back, and when
+    finish-first's wait cap ends, while a call waits for a run.
 
     ``remaining``: seconds the hold has left (-inf with no change on record, 0 or less once it
     ended). ``active``: the coordinator is on, not retired, and no standby hold parks every
     head. ``allowed``: the plan just decided had the hold open. ``held_back``: whether the hold
     is what keeps the plan from another mode (``planner.held_back``), read only when it matters.
-    A hold that ended while the plan was applied wakes at once.
+    A hold that ended while the plan was applied wakes at once. ``finish_left``: seconds until
+    the wait cap lets a waiting call in (``planner.finish_left``), None while none waits; only
+    read once the hold is over, as a call counts as waiting only then.
     """
     if not active:
         return None
     if remaining <= 0 and allowed:
-        return None
+        return None if finish_left is None else finish_left + 1
     if not held_back():
         return None
     return remaining + 1 if remaining > 0 else 0
@@ -269,7 +273,8 @@ class Wakeups:
     switch retires the coordinator and reloads it, with the clock still running).
     ``coordinator`` and ``standby``: the Coordinator switch is on, and a standby hold parks
     every head at one fixed mode. ``clock`` and ``wall``: MXZ's clock and the wall clock, read
-    once. ``remaining``, ``allowed`` and ``held_back``: what :func:`dwell_delay` reads.
+    once. ``remaining``, ``allowed``, ``held_back`` and ``finish_left``: what
+    :func:`dwell_delay` reads.
     ``coasted``: a room let go of a run. ``fresh``: each room's freshness deadline (wall
     clock). ``sights``: every head's record; ``rooms``: each room's, as the lost and settle
     wakeups read it; ``lost_ttl`` and ``action_hold``: how long a lost head's vote lasts and
@@ -298,6 +303,7 @@ class Wakeups:
     comfort: Sequence[tuple[str | None, str | None, float | None]]
     clouds: Sequence[CloudWaits]
     openings: Sequence[tuple[str, float | None]]
+    finish_left: float | None = None
 
 
 def arms(w: Wakeups) -> tuple[Arm | CancelAll, ...]:
@@ -307,8 +313,9 @@ def arms(w: Wakeups) -> tuple[Arm | CancelAll, ...]:
     so it moves when a reading moves it and goes when nothing is left to wait for. Nothing is
     captured: each wakeup only asks for what ``WAKEUPS`` says, which re-reads everything.
 
-    - ``dwell``: a flip the mode-change hold holds back (:func:`dwell_delay`), while the
-      coordinator is on, its clock not retired, and no fixed standby park holds.
+    - ``dwell``: a flip the mode-change hold holds back, or the end of finish-first's wait
+      cap (:func:`dwell_delay`), while the coordinator is on, its clock not retired, and no
+      fixed standby park holds.
     - ``coast``: just after a room coasts, while the coordinator is on and not parked.
     - ``fresh``: the nearest sensor freshness deadline.
     - ``lost``: the nearest lost-vote expiry, and the nearest end of a stopped head's held
@@ -327,6 +334,7 @@ def arms(w: Wakeups) -> tuple[Arm | CancelAll, ...]:
             active=not (w.clock_retired or not w.coordinator or w.standby),
             allowed=w.allowed,
             held_back=w.held_back,
+            finish_left=w.finish_left,
         )),
         Arm("coast", None, coast_delay(w.coasted, active=w.coordinator and not w.standby)),
         Arm("fresh", None, fresh_delay(w.fresh, w.wall)),

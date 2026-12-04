@@ -81,6 +81,10 @@ class RoomPlan:
     # the next start), and why for the last two (leave_alone.Ineligible, leave_alone.StopReason).
     leave_alone_status: str | None = None
     leave_alone_reason: str | None = None
+    # Finish-first: while this room's call for the other mode waits for a run, the running
+    # rooms' names and when the wait cap lets it in (ISO 8601 UTC). Shown only then.
+    waiting_for: list[str] | None = None
+    waiting_until: str | None = None
 
     @property
     def cloud_out(self) -> bool:
@@ -145,6 +149,10 @@ class RoomPlan:
                     "leave_alone_reason": self.leave_alone_reason,
                 }
                 if self.leave_alone else {}
+            ),
+            **(
+                {"waiting_for": self.waiting_for, "waiting_until": self.waiting_until}
+                if self.waiting_for is not None else {}
             ),
         }
 

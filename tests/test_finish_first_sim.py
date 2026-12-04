@@ -32,6 +32,7 @@ for until in range(0, 2401, 5):
     out.append({
         "t": view["now"], "mode": view["mxz"]["mode"],
         "studio": rooms["studio"]["temperature"], "studio_head": rooms["studio"]["mode"],
+        "studio_call": (rooms["studio"]["demand"], rooms["studio"]["engage"]),
         "den": rooms["den"]["temperature"], "den_head": rooms["den"]["mode"],
         "den_flag": rooms["den"]["flag"],
     })
@@ -75,7 +76,17 @@ def test_studio_finishes_to_70_before_den_is_served_with_one_switch(timeline: li
 
 
 def test_den_is_shown_waiting_for_studio_while_it_finishes(timeline: list[dict[str, Any]]) -> None:
-    """While Studio's run goes on inside the threshold, Den's flag says it waits for Studio."""
-    inside = [view for view in timeline if view["mode"] == "cool" and 70.0 < view["studio"] <= 73.0]
-    assert inside
-    assert all(view["den_flag"] == "Waiting: Studio finishes first" for view in inside[1:])
+    """Before the switch, the plan has Studio calling cool, then running on with no call of its
+    own (back inside the threshold), then done. While it calls, its call wins by room order and
+    Den's flag says the mode is cool; while it runs on, Den's flag says it waits for Studio."""
+    switch = next(view["t"] for view in timeline if view["mode"] == "heat")
+    first_run = [view for view in timeline if view["t"] < switch]
+    inside = [view for view in first_run if view["studio_call"] == ["neutral", "cool"]]
+    calling = [view for view in first_run if view["studio_call"] == ["cool", "cool"]]
+    assert inside and calling
+    assert [view["studio_call"] for view in first_run] == (
+        [["cool", "cool"]] * len(calling) + [["neutral", "cool"]] * len(inside)
+        + [["neutral", "satisfied"]] * (len(first_run) - len(calling) - len(inside))
+    )
+    assert all(view["den_flag"] == "Waiting: Studio finishes first" for view in inside)
+    assert all(view["den_flag"] == "Waiting: MXZ is in cool mode" for view in calling)

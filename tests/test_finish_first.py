@@ -425,8 +425,9 @@ def test_arbitrate_finish_leaves_out_only_ordinary_calls_for_the_other_mode() ->
     ):
         grant = arbitrate([ordinary, urgent], engaged=True, current=MODE_COOL, allowed=True, finish=True)
         assert grant.direction == MODE_HEAT and grant.by_safety
+    # A run under way is always an engaged room, which already shuts an ordinary vote out.
     vote = Demand(MODE_HEAT, (PRIORITY_VOTE, 3), read_only=True)
-    assert arbitrate([vote], engaged=False, current=MODE_COOL, allowed=True, finish=True).direction == MODE_COOL
+    assert arbitrate([vote], engaged=True, current=MODE_COOL, allowed=True, finish=True).direction == MODE_COOL
     held = arbitrate([ordinary], engaged=True, current=MODE_COOL, allowed=False, finish=False)
     assert held.direction == MODE_COOL
 
@@ -437,7 +438,7 @@ def test_the_dwell_wakeup_also_wakes_when_the_wait_cap_ends() -> None:
     the hold's end), whatever ``held_back`` says: the arbitration without finish-first would
     flip, so the compute it asks for is the one that lets the call in. With no wait running it
     arms nothing, as before."""
-    never = lambda: pytest.fail("not read")  # noqa: E731
+    never = lambda: pytest.fail("not read")
     assert dwell_delay(-5.0, active=True, allowed=True, held_back=never) is None
     assert dwell_delay(-5.0, active=True, allowed=True, held_back=never, finish_left=None) is None
     assert dwell_delay(-5.0, active=True, allowed=True, held_back=never, finish_left=120.0) == 121.0

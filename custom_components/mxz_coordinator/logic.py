@@ -642,6 +642,7 @@ def arbitrate(
     allowed: bool,
     resting: str | None = None,
     running: bool = False,
+    finish: bool = False,
 ) -> Grant:
     """:func:`shared_mode`, generalized over a priority-ordered Demand list.
 
@@ -685,10 +686,24 @@ def arbitrate(
     can't beat a real demand, and it is ignored at PRIORITY_SAFETY and above
     (:func:`comfort_boost`). It changes only which direction is proposed;
     ``allowed`` still holds every flip. All boosts 0 is exactly the old order.
+
+    ``finish`` is finish-first: a room's run in ``current`` is under way and
+    nothing has let a waiting call cut in (the caller decides both, see
+    ``planner.decide``). Then a commanding Demand at an ordinary tier (above
+    PRIORITY_SAFETY) for any other direction is left out, at any room order
+    or Comfort priority, so the run keeps the mode until it ends. A freeze
+    floor, an overheat ceiling and a Safety priority want are never left
+    out: finish-first sits strictly below them. An ordinary vote is already
+    shut out while a room is engaged.
     """
     if running:
         resting = None  # rest where the run is until it ends
     ranked = sorted(demands, key=_rank)
+    if finish:
+        ranked = [
+            d for d in ranked
+            if d.read_only or d.priority[0] <= PRIORITY_SAFETY or d.direction in (None, current)
+        ]
     commanding = [d for d in ranked if not d.read_only]
     safety_votes = [
         d for d in ranked if d.read_only and d.priority[0] <= PRIORITY_SAFETY

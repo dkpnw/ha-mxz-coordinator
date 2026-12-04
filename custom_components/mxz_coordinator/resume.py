@@ -63,6 +63,11 @@ MODE_CHANGE_KEY = "last_mode_change"
 MODE_KEY = "mode"
 MODE_AT_KEY = "mode_at"
 MODE_BY_VOTES_KEY = "mode_by_votes"
+# Finish-first's wait clock (planner.FinishWait), only while a call for the other mode waits
+# for a run: since when (wall clock) and in which shared mode. Absent otherwise, so a record
+# with no wait running is what earlier versions wrote.
+FINISH_WAIT_SINCE_KEY = "finish_wait_since"
+FINISH_WAIT_MODE_KEY = "finish_wait_mode"
 
 
 @dataclass(frozen=True)
@@ -108,6 +113,7 @@ class ModeRecord:
     ``mode`` is the shared mode when the record was written at ``mode_at``,
     and ``by_votes`` whether hands-off votes alone had set it; ``mode`` is
     None when the record has no readable mode (an earlier version wrote it).
+    Finish-first's wait clock, kept beside it, is :func:`finish_wait_record`'s.
     """
 
     changed_at: float | None = None
@@ -123,6 +129,22 @@ class ModeRecord:
         if self.changed_at is not None:
             data[MODE_CHANGE_KEY] = self.changed_at
         return data or None
+
+
+def wait_keys(since: float, mode: str) -> dict[str, Any]:
+    """Finish-first's wait clock as the mode record keeps it: when it started (wall clock) and
+    the shared mode it waits in."""
+    return {FINISH_WAIT_SINCE_KEY: since, FINISH_WAIT_MODE_KEY: mode}
+
+
+def finish_wait_record(stored: Any) -> tuple[float, str] | None:
+    """Finish-first's wait clock in a stored mode record, as (wall-clock start, shared mode); None
+    when the record holds none or either key is unreadable (no call waits)."""
+    data: Any = stored if isinstance(stored, dict) else {}
+    since, mode = data.get(FINISH_WAIT_SINCE_KEY), data.get(FINISH_WAIT_MODE_KEY)
+    if finite_number(since) and mode in (MODE_COOL, MODE_HEAT):
+        return float(since), mode
+    return None
 
 
 def mode_record(stored: Any, now: float) -> tuple[ModeRecord, bool]:

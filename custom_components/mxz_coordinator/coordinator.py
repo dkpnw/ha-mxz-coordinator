@@ -77,6 +77,8 @@ from .const import (
     CONF_ENGAGE_DEADBAND,
     CONF_FAN_BOOST_ENABLE,
     CONF_FAN_BOOST_MAX,
+    CONF_FINISH_DISTANCE,
+    CONF_FINISH_WAIT,
     CONF_HEAT_LOCKOUT_FLOOR,
     CONF_IDLE_ACTION,
     CONF_INHIBIT_ACTION,
@@ -93,6 +95,7 @@ from .const import (
     DEFAULT_COMFORT_STALE_HOURS,
     DEFAULT_FAN_BOOST_ENABLE,
     DEFAULT_FAN_BOOST_MAX,
+    DEFAULT_FINISH_WAIT,
     DEFAULT_IDLE_ACTION,
     DEFAULT_INHIBIT_ACTION,
     DEFAULT_INHIBIT_ACTIVE_STATE,
@@ -107,6 +110,7 @@ from .const import (
     EVENT_RECOMPUTE,
     EVIDENCE_HA_WRITE,
     FAN_LADDER,
+    FINISH_WAIT_BOUNDS,
     FLOOR_RANGE_C,
     FLOOR_RANGE_F,
     HEAD_TYPE_LOCAL,
@@ -227,10 +231,12 @@ from .planner import (
     ApplyShared,
     CallLimits,
     CoilDryMemory,
+    Decision,
     DeliverySteps,
     DryNotice,
     FanRead,
     FanShown,
+    FinishWait,
     FloorYielded,
     HandBack,
     HeadApply,
@@ -266,6 +272,7 @@ from .planner import (
     decide,
     demand_bands,
     enable_written,
+    finish_left,
     head_change,
     heal_due,
     held_back,
@@ -279,9 +286,11 @@ from .planner import (
     planned_act,
     range_target,
     report_steps,
+    restored_wait,
     setpoint_field,
     stamp_mode_change,
     target_written,
+    track_wait,
     wants_no_setpoint,
 )
 from .resume import (
@@ -300,10 +309,12 @@ from .resume import (
     ModeRecord,
     RoomSlot,
     SavedState,
+    finish_wait_record,
     mode_record,
     resume,
     resumed_enable,
     resumed_mode,
+    wait_keys,
 )
 from .room_state import RoomStateStore
 from .settings import entry_config, one_home
@@ -681,9 +692,18 @@ async def async_load_mode_record(
     ``resume.mode_record`` reads it; an unreadable change time counts as a
     change made now, and is reported.
     """
+    return (await async_load_mode_records(hass, entry_id, fallback))[0]
+
+
+async def async_load_mode_records(
+    hass: HomeAssistant, entry_id: str, fallback: dict[str, Any] | None = None
+) -> tuple[ModeRecord, tuple[float, str] | None]:
+    """:func:`async_load_mode_record`, and finish-first's wait clock kept in the same record
+    (``resume.finish_wait_record``)."""
     stored = await _mode_change_store(hass, entry_id).async_load()
     if stored is None:
         stored = fallback
+    wait = finish_wait_record(stored)
     record, unreadable = mode_record(stored, dt_util.utcnow().timestamp())
     if unreadable:
         _LOGGER.warning(
@@ -691,7 +711,7 @@ async def async_load_mode_record(
             "holding the next cool/heat change for the full window",
             stored,
         )
-    return record
+    return record, wait
 
 
 async def async_load_last_mode_change(hass: HomeAssistant, entry_id: str) -> float | None:
@@ -756,7 +776,7 @@ def _convert_saved_temps(
             return moved(value)
         if not finite_number(value):
             return value
-        if key == CONF_DEMAND_THRESHOLD:
+        if key in (CONF_DEMAND_THRESHOLD, CONF_FINISH_DISTANCE):
             return scaled(value)
         if key in _SAVED_DRIFTS:
             return min(max(scaled(value), drift_min), drift_max)
@@ -787,7 +807,7 @@ def _convert_saved_temps(
         CONF_SAVED_TEMP_UNIT not in conf
         and not any(
             finite_number(conf.get(key))
-            for key in (*_SAVED_TEMPERATURES, CONF_DEMAND_THRESHOLD, *_SAVED_DRIFTS)
+            for key in (*_SAVED_TEMPERATURES, CONF_DEMAND_THRESHOLD, CONF_FINISH_DISTANCE, *_SAVED_DRIFTS)
         )
         and not any(
             isinstance(zone, dict) and finite_number(zone.get(key))
@@ -829,6 +849,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         record: ModeRecord | None = None,
         openings: dict[str, Any] | None = None,
         saved: SavedState | None = None,
+        wait: tuple[float, str] | None = None,
     ) -> None:
         """Initialise from the config entry (data) and options (tunables).
 
@@ -837,7 +858,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         as last written. None is no record. ``openings`` is the entry's stored
         door/window record (``openings.async_load_openings``), by head.
         ``saved`` is the rest of the entry's room state store
-        (``room_state.async_load_room_state``); None is none.
+        (``room_state.async_load_room_state``); None is none. ``wait`` is
+        finish-first's wait clock kept in the mode record
+        (``async_load_mode_records``); None is none.
         """
         # Home Assistant's own request debouncer, made here so the delivery
         # queue holds it without reaching into the base class.
@@ -912,6 +935,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # plain DEFAULT_*.
         self._read_saved_tunables(conf)
         self.hysteresis: int = conf.get(CONF_MODE_HYSTERESIS, DEFAULT_MODE_HYSTERESIS)
+        # Finish-first's longest wait, in seconds (planner.cut_in).
+        self.finish_wait: float = 60.0 * _finish_wait_minutes(conf.get(CONF_FINISH_WAIT))
         # How long a lost head's last-known vote still counts, in seconds.
         # Blank (no key) is the default; a stored value is clamped into the
         # UI's bounds, and one that isn't a finite number reads as blank.
@@ -1067,8 +1092,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
         # The same change on the wall clock, written back with every record.
         self._last_mode_change_at: float | None = record.changed_at
+        # Finish-first's wait clock (planner.FinishWait): kept in the record while a call for
+        # the other mode waits for a run, and read back onto MXZ's clock as the hold is.
+        self._finish_wait: FinishWait | None = restored_wait(
+            wait, self.clock(), dt_util.utcnow().timestamp()
+        )
         # The record as last written, for the room state store.
         self._mode_data: dict[str, Any] | None = record.stored()
+        if wait is not None:
+            self._mode_data = {**(self._mode_data or {}), **wait_keys(*wait)}
         # The shared mode resumes from the record (written at each change),
         # unless the select's restore data is newer (restore_shared_mode). So
         # does whether votes alone set it: a room's run in that mode then
@@ -1385,6 +1417,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.drift_warmer_by: float | None = _drift_side(
             conf.get(CONF_DRIFT_WARMER_BY), _emin, _emax, '"Let it get warmer by"'
         )
+        # Finish-first's distance cap (planner.cut_in): None (blank, or not a finite number)
+        # is twice the Mode switch threshold.
+        _distance = _stored_number(conf.get(CONF_FINISH_DISTANCE), '"Cut in this far from target"')
+        self.finish_distance: float | None = None if _distance is None else max(0.0, _distance)
         self.eco_cool_max: float = conf.get(
             CONF_ECO_COOL_MAX, _defaults[CONF_ECO_COOL_MAX]
         )
@@ -1635,6 +1671,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 resume=self.coordinator_enable and self.restored_coordinator_on,
                 accept_head_changes=self.accept_head_changes,
                 drives=self.coordinator_enable and not self.parked_by_standby(),
+                waited=self._waited(),
+                finish_wait=self.finish_wait,
+                finish_distance=self.finish_distance,
             ),
             self._engage_latch,
             self._startup_resume,
@@ -1643,6 +1682,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
         self._engage_latch = decision.latch
         self._startup_resume = decision.startup
+        waiting_until = self._track_finish_wait(decision, effects)
         self._left_alone = decision.left_alone
         self._kept_fan_only = decision.kept_fan_only
         for zone in self.zones:
@@ -1710,6 +1750,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 **self._leave_alone_row(zone, decision.left_alone, decision.kept_fan_only),
                 left_alone_ended=zone.slug in decision.left_alone_ended,
                 alone_if_turned_on=zone.slug in decision.alone_if_turned_on,
+                **self._waiting_row(zone, decision, waiting_until),
             )
             for i, zone in enumerate(self.zones)
         ]
@@ -1734,6 +1775,52 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             ),
             left_alone_reversed=decision.left_alone_reversed,
         ), effects
+
+    # -- finish-first's wait clock ----------------------------------------------
+    def _waited(self) -> float | None:
+        """Seconds a call for the other mode has waited for a run in the shared mode; None
+        while none waits (planner.FinishWait)."""
+        wait = self._finish_wait
+        return None if wait is None else wait.waited(
+            arbitration_mode(self.current_shared_mode), self.clock()
+        )
+
+    def _track_finish_wait(self, decision: Decision, effects: list[Effect]) -> str | None:
+        """Advance the wait clock after ``decision`` (planner.track_wait), and write the mode
+        record after the compute (an effect) when it starts or ends; return when the wait cap
+        lets the waiting call in (ISO 8601 UTC), or None while no call waits.
+
+        Only a decision the plan drives the heads by moves it (the Coordinator switch on, no
+        fixed standby park, not retired). Otherwise it stays as it is: the compute a start runs
+        before the switches are restored knows no run yet, and must not end a wait the record
+        kept.
+        """
+        mode = arbitration_mode(self.current_shared_mode)
+        clock, wall = self.clock(), dt_util.utcnow().timestamp()
+        wait = self._finish_wait
+        if self.coordinator_enable and not self.parked_by_standby() and not self.retired:
+            wait = track_wait(wait, waiting=decision.waiting, mode=mode, clock=clock, wall=wall)
+        if wait != self._finish_wait:
+            self._finish_wait = wait
+            effects.append(self._record_mode)
+        left = finish_left(wait, mode, clock, self.finish_wait)
+        return None if left is None or not decision.waiting_rooms else self._iso_second(wall + left)
+
+    def _waiting_row(self, zone: Zone, decision: Decision, until: str | None) -> dict[str, Any]:
+        """A room whose call waits for a run: the running rooms' names and when the wait cap
+        lets it in (``plan.RoomPlan``); nothing for any other room."""
+        if zone.slug not in decision.waiting_rooms:
+            return {}
+        names = {known.slug: known.name for known in self.zones}
+        return {"waiting_for": [names[slug] for slug in decision.waiting_for], "waiting_until": until}
+
+    def waiting_attributes(self, zone: Zone) -> dict[str, Any]:
+        """The room thermostat's ``waiting_for`` and ``waiting_until`` from the latest plan,
+        while its call waits for a run; nothing otherwise."""
+        room = self.data.room(zone.slug) if self.data else None
+        if room is None or room.waiting_for is None:
+            return {}
+        return {"waiting_for": room.waiting_for, "waiting_until": room.waiting_until}
 
     def _leave_alone_off(self, zone: Zone) -> tuple[str, str] | None:
         """Why Leave the head on at target does not act for this room's head now, as the row's
@@ -2203,6 +2290,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 current=arbitration_mode(self.current_shared_mode),
                 resting=self._resting_bias(),
             ),
+            finish_left=finish_left(
+                self._finish_wait, arbitration_mode(self.current_shared_mode), clock,
+                self.finish_wait,
+            ),
             coasted=self._coasted,
             fresh=list(self._fresh_deadline.values()),
             sights=list(self._sight.values()),
@@ -2266,8 +2357,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._arm_hold_end(stamp.hold_end)
 
     def _record_mode(self) -> None:
-        """Write the shared mode, whether votes alone set it, and the last
-        real change's time to the record, at once.
+        """Write the shared mode, whether votes alone set it, the last real
+        change's time and finish-first's wait clock to the record, at once.
 
         The write itself is scheduled; a reload in between reads it from the
         shared store, and Home Assistant flushes it on shutdown. Called after
@@ -2284,6 +2375,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         }
         if self._last_mode_change_at is not None:
             data[MODE_CHANGE_KEY] = self._last_mode_change_at
+        # Finish-first's wait clock, while a call waits in this mode. A wait in another mode
+        # ended with the change: the room newly served starts a wait of its own.
+        if self._finish_wait is not None and self._finish_wait.mode != arbitration_mode(
+            self.current_shared_mode
+        ):
+            self._finish_wait = None
+        if (wait := self._finish_wait) is not None:
+            data.update(wait_keys(wait.wall, wait.mode))
         self._mode_data = data
         self.room_state.save_now(SECTION_MODE)
 
@@ -4370,6 +4469,14 @@ def _lost_vote_minutes(value: Any) -> float:
     if not math.isfinite(number):
         return float(DEFAULT_LOST_VOTE_TTL)
     return min(max(number, float(low)), float(high))
+
+
+def _finish_wait_minutes(value: Any) -> float:
+    """A stored finish-first wait in minutes, clamped into the UI's bounds. Blank, or anything
+    that isn't a finite number, is the default rather than a failed setup."""
+    low, high = FINISH_WAIT_BOUNDS
+    number = _stored_number(value, '"Longest wait for a running room"')
+    return float(DEFAULT_FINISH_WAIT) if number is None else min(max(number, float(low)), float(high))
 
 
 def _comfort_stale_seconds(value: Any) -> float | None:

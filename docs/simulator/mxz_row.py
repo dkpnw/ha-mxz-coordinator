@@ -52,6 +52,7 @@ from custom_components.mxz_coordinator.const import (
     DEFAULT_ENGAGE_DEADBAND,
     DEFAULT_FAN_BOOST_ENABLE,
     DEFAULT_FAN_BOOST_MAX,
+    DEFAULT_FINISH_WAIT,
     DEFAULT_IDLE_ACTION,
     DEFAULT_LOST_VOTE_TTL,
     DEFAULT_MODE_HYSTERESIS,
@@ -115,6 +116,7 @@ class Settings:
     drift: float = DEFAULT_ENGAGE_DEADBAND
     lost_vote_ttl: float = 60.0 * DEFAULT_LOST_VOTE_TTL
     comfort_stale_after: float | None = 3600.0 * DEFAULT_COMFORT_STALE_HOURS
+    finish_wait: float = 60.0 * DEFAULT_FINISH_WAIT
 
     def __post_init__(self) -> None:
         profile = unit_profile(False)
@@ -368,7 +370,11 @@ class MxzRow:
         record, _unreadable = rs.mode_record(state.section(rs.SECTION_MODE), self.wall)
         self.stamp_at = pl.mode_change_stamp(record.changed_at, self.now, self.wall)
         self.stamp_wall = record.changed_at
+        wait = rs.finish_wait_record(state.section(rs.SECTION_MODE))
+        self.finish = pl.restored_wait(wait, self.now, self.wall)
         self.mode_data = record.stored()
+        if wait is not None:
+            self.mode_data = {**(self.mode_data or {}), **rs.wait_keys(*wait)}
         self.starting = tm.startup_quiet(running=False, startup_ran=False)
         self.latch: dict[str, str] = {}
         self.startup: dict[str, str | None] = {}
@@ -776,12 +782,16 @@ class MxzRow:
                 elapsed=elapsed, hold=s.hold, resting=None, by_votes=self.by_votes,
                 resume=self.coordinator and self.restored_coordinator_on,
                 accept_head_changes=s.accept_head_changes,
+                waited=None if self.finish is None else self.finish.waited(pl.arbitration_mode(self.mode), self.now),
+                finish_wait=s.finish_wait,
             ),
             self.latch, self.startup,
         )
         self.latch, self.startup, self.coasted = decision.latch, decision.startup, decision.coasted
+        until = self._track_finish(decision)
         plan = Plan(
-            rooms=[self._row(room, inputs[i], decision.rooms[i], statuses[i], comforts[i])
+            rooms=[self._row(room, inputs[i], decision.rooms[i], statuses[i], comforts[i],
+                             self._waiting(room, decision, until))
                    for i, room in enumerate(self.rooms)],
             state=decision.state, standoff=decision.standoff,
             mode_by_hands_off=decision.by_votes, mode_by_safety=decision.by_safety,
@@ -852,15 +862,47 @@ class MxzRow:
             if stamp.hold_end is not None:
                 self._arm(stamp.hold_end)
         if part.record:
-            data: dict[str, Any] = {rs.MODE_KEY: self.mode, rs.MODE_AT_KEY: self.wall,
-                                    rs.MODE_BY_VOTES_KEY: self.by_votes}
-            if self.stamp_wall is not None:
-                data[rs.MODE_CHANGE_KEY] = self.stamp_wall
-            self.mode_data = data
+            self._record_mode()
+
+    def _record_mode(self) -> None:
+        """The mode record as ``MXZCoordinator._record_mode`` writes it: the mode, whether votes
+        set it, the last change, and finish-first's wait clock while a call waits in this mode
+        (a wait in another mode ended with the change)."""
+        data: dict[str, Any] = {rs.MODE_KEY: self.mode, rs.MODE_AT_KEY: self.wall,
+                                rs.MODE_BY_VOTES_KEY: self.by_votes}
+        if self.stamp_wall is not None:
+            data[rs.MODE_CHANGE_KEY] = self.stamp_wall
+        if self.finish is not None and self.finish.mode != pl.arbitration_mode(self.mode):
+            self.finish = None
+        if self.finish is not None:
+            data.update(rs.wait_keys(self.finish.wall, self.finish.mode))
+        self.mode_data = data
+
+    def _track_finish(self, decision: pl.Decision) -> str | None:
+        """Finish-first's wait clock after a decision (``MXZCoordinator._track_finish_wait``):
+        moved only while the Coordinator is on, the record written when it starts or ends.
+        Returns when the wait cap lets the waiting call in, or None."""
+        mode = pl.arbitration_mode(self.mode)
+        wait = self.finish
+        if self.coordinator:
+            wait = pl.track_wait(wait, waiting=decision.waiting, mode=mode, clock=self.now, wall=self.wall)
+        if wait != self.finish:
+            self.finish = wait
+            self._record_mode()
+        left = pl.finish_left(wait, mode, self.now, self.settings.finish_wait)
+        return None if left is None or not decision.waiting_rooms else _iso_second(self.wall + left)
+
+    def _waiting(self, room: Room, decision: pl.Decision, until: str | None) -> dict[str, Any]:
+        """A room whose call waits for a run: who it waits for, and until when
+        (``MXZCoordinator._waiting_row``)."""
+        if room.slug not in decision.waiting_rooms:
+            return {}
+        names = {known.slug: known.name for known in self.rooms}
+        return {"waiting_for": [names[slug] for slug in decision.waiting_for], "waiting_until": until}
 
     def _row(
         self, room: Room, given: pl.RoomInput, decided: pl.RoomDecision, status: str,
-        comfort: tuple[float, str],
+        comfort: tuple[float, str], waiting: dict[str, Any],
     ) -> RoomPlan:
         """The room's plan row from ``decide``'s result and what the compute read.
 
@@ -879,7 +921,7 @@ class MxzRow:
             comfort_priority_entity=comfort_id(room.key), comfort_priority=comfort[0],
             comfort_priority_status=comfort[1], floor_low=None, floor_high=None, floor_want=None,
             dry={}, opening={}, fan_hold=room.latch.holds, control_reasons=[], floor={},
-            delivery={}, head={},
+            delivery={}, head={}, **waiting,
         )
 
     def _wakeups(self, plan: Plan) -> tm.Wakeups:
@@ -894,6 +936,9 @@ class MxzRow:
             allowed=plan.mode_change_allowed,
             held_back=lambda: pl.held_back(
                 plan.rooms, current=pl.arbitration_mode(self.mode), resting=None,
+            ),
+            finish_left=pl.finish_left(
+                self.finish, pl.arbitration_mode(self.mode), self.now, s.finish_wait,
             ),
             coasted=self.coasted, fresh=[], sights=sights,
             rooms=[tm.Watched(sight=sight, by_action=False, released=False) for sight in sights],
@@ -1124,6 +1169,7 @@ def plan_view(plan: Plan | None) -> dict[str, Any] | None:
                 "fan_hold": room.fan_hold, "sensor_health": room.sensor_health,
                 "vote_status": room.vote_status, "comfort_priority": room.comfort_priority,
                 "comfort_priority_status": room.comfort_priority_status,
+                "waiting_for": room.waiting_for,
             }
             for room in plan.rooms
         ],

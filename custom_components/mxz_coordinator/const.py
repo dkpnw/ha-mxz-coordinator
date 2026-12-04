@@ -404,6 +404,13 @@ CONF_ENGAGE_DEADBAND = "engage_deadband"
 CONF_DRIFT_COOLER_BY = "drift_cooler_by"
 CONF_DRIFT_WARMER_BY = "drift_warmer_by"
 CONF_MODE_HYSTERESIS = "mode_hysteresis"
+# Finish-first's starvation cap (planner.cut_in): how long, in minutes, a call
+# for the other mode may wait for a running room to finish, and how far from
+# its own target a waiting room may get before it cuts in. 0 in either lets the
+# other mode in at once. The distance stores no key when blank: blank means
+# twice CONF_DEMAND_THRESHOLD, so it follows the threshold and the unit.
+CONF_FINISH_WAIT = "finish_wait"
+CONF_FINISH_DISTANCE = "finish_distance"
 # Optional: how long, in minutes, a head MXZ has lost sight of (unavailable or
 # gone) keeps its last-known vote. No key when blank: blank means
 # DEFAULT_LOST_VOTE_TTL, so an install that never sets it stores nothing.
@@ -449,6 +456,10 @@ CONF_FAN_BOOST_MAX = "fan_boost_max"
 DEFAULT_DEMAND_THRESHOLD = 3.0  # S — off-target °F before the SHARED MODE may flip
 DEFAULT_ENGAGE_DEADBAND = 1.0  # D — off-target °F before a head actively runs
 DEFAULT_MODE_HYSTERESIS = 600  # seconds minimum dwell before a heat<->cool flip
+DEFAULT_FINISH_WAIT = 30  # minutes a call for the other mode may wait for a run to finish
+FINISH_WAIT_BOUNDS = (0, 240)  # minutes, the UI's and the load clamp's range
+# Blank Finish-first distance: this many times the Mode switch threshold.
+FINISH_DISTANCE_THRESHOLDS = 2.0
 # Minutes a lost head's last-known vote still counts (stale), then it expires.
 # The default of @csingley's ha-climate-zone-sequencer (DEFAULT_LAST_KNOWN_TTL).
 DEFAULT_LOST_VOTE_TTL = 30
