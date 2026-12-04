@@ -23,7 +23,9 @@ sys.path.append(str(INSTANCE))
 
 import cards
 import compose
+from journeys import satisfied
 from journeys.drive import ENTRY_KEYS, ROOM_KEYS, SLUGS
+from PIL import ImageChops, ImageDraw, ImageFont
 from scenes import SCENES, Row, Scene
 
 HOUSE = json.loads((INSTANCE / "invented_house" / "house.json").read_text())
@@ -335,3 +337,80 @@ def test_compose_refuses_a_row_count_the_scene_does_not_have(tmp_path: Path) -> 
         compose.compose(scene, tmp_path / "out", rows)
 
 
+
+# --- the published demos' bands -----------------------------------------------
+
+IMAGES = Path(__file__).parents[1] / "images"
+DEMO = re.compile(r"demo-(?P<scene>.+?)(?P<end>-end)?-(?P<theme>light|dark)\.(?:gif|png)")
+# Each published scene's speed and window. #164 took satisfied out of scenes.py and kept its
+# journeys, card and GIFs; it is composed as a scene of its rows at the default speed.
+PUBLISHED = {name: (scene.speed, scene.window) for name, scene in SCENES.items()} | {
+    "satisfied": (Scene("satisfied", (), satisfied.WINDOW, satisfied.START_STEP).speed, satisfied.WINDOW)}
+
+
+def test_the_band_says_a_test_install_with_simulated_heads_and_rooms() -> None:
+    """The demos are MXZ in a real Home Assistant over simulated equipment; the band says so the
+    way README and SETUP do, and nothing on it reads as a real house."""
+    assert compose.label(25) == "Test install · simulated heads and rooms · sped up 25×"
+    assert compose.label(10) == "Test install · simulated heads and rooms · sped up 10×"
+
+
+def band_problems(path: Path, speed: int, window: float) -> list[str]:
+    """A published demo whose band is not what compose.py draws now, or would not fit.
+
+    The first frame (0:00) and the last (the window's end) of a GIF, the end still's one frame,
+    each against compose.band at that time; and, at the file's width, room between the label and
+    every clock the scene shows. A pixel counts as different past 64 of 255 in any channel, so a
+    GIF's palette and a FreeType build's antialiasing pass and other words do not."""
+    theme = DEMO.fullmatch(path.name)["theme"]
+    problems = []
+    with Image.open(path) as image:
+        last = getattr(image, "n_frames", 1) - 1
+        shown = [(0, 0.0), (last, window)] if last else [(0, window)]
+        for index, seconds in shown:
+            image.seek(index)
+            band = image.convert("RGB").crop((0, 0, image.width, compose.BAND))
+            difference = ImageChops.difference(band, compose.band(image.width, theme, speed, seconds)).convert("L")
+            changed = sum(difference.histogram()[65:]) / (image.width * compose.BAND)
+            if changed > 0.005:
+                problems.append(f"{path.name} frame {index}: {changed:.1%} of the band is not what compose.py draws")
+        if (room := min(compose.gap(image.width, speed, t) for t in compose.timeline(window))) < compose.MARGIN:
+            problems.append(f"{path.name}: the label and clock are {room:.0f} px apart")
+    return problems
+
+
+def test_every_published_demo_shows_the_band_compose_draws() -> None:
+    files = sorted(IMAGES.glob("demo-*"))
+    assert files
+    unknown = [path.name for path in files if (match := DEMO.fullmatch(path.name)) is None
+               or match["scene"] not in PUBLISHED or (match["end"] and path.suffix != ".png")]
+    assert unknown == []
+    assert [problem for path in files for problem in band_problems(path, *PUBLISHED[DEMO.fullmatch(path.name)["scene"]])] == []
+
+
+def _old_band(path: Path, width: int, words: str) -> None:
+    """A one-frame GIF whose band is drawn with other words, as the stale GIFs had."""
+    image = Image.new("RGB", (width, compose.BAND + 20), compose.THEMES["light"][0])
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype(compose.FONT, compose.SIZE)
+    draw.text((compose.MARGIN, compose.BAND // 2), words, fill=compose.THEMES["light"][2], font=font, anchor="lm")
+    draw.text((width - compose.MARGIN, compose.BAND // 2), compose.clock(0), fill=compose.THEMES["light"][1],
+              font=font, anchor="rm")
+    image.save(path)
+
+
+def test_the_band_check_reports_other_words_and_a_band_too_narrow(tmp_path: Path) -> None:
+    """Negative: both labels the GIFs had before (#144 and #164), and a band too narrow for the
+    label and clock."""
+    stale = tmp_path / "demo-fan-hold-light.gif"
+    for words in ("Simulation · invented heads and rooms · 25× speed", "Simulation · invented rooms · sped up 25×"):
+        _old_band(stale, 880, words)
+        [problem] = band_problems(stale, 25, 0)
+        assert re.fullmatch(r"demo-fan-hold-light\.gif frame 0: \d\.\d% of the band is not what compose\.py draws", problem)
+    narrow = tmp_path / "demo-mode-wait-light.png"
+    compose.band(600, "light", 25, 600).save(narrow)
+    [problem] = band_problems(narrow, 25, 600)
+    assert problem.startswith("demo-mode-wait-light.png: the label and clock are -")
+    fine = tmp_path / "demo-mode-wait-dark.gif"
+    compose.band(880, "dark", 25, 0).save(fine)
+    assert band_problems(fine, 25, 0) == []

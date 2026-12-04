@@ -22,7 +22,7 @@ unit may be unable to switch between COOL and HEAT and enter standby.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-end-dark.png">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-end-light.png" width="440" alt="Last frame of the README's simulation, 7 minutes 30 seconds into the run. Stock: the outdoor unit runs heat, Studio reads 76 °F with its head set to cool at 70 °F and waiting in standby, a warning under the table says so, and Loft and Den read 70.4 °F with their heads idle in heat. MXZ Coordinator: shared mode cool, Studio reads 70.1 °F with its head on fan only drying the coil, and Loft and Den read 70.4 °F with their heads off.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-end-light.png" width="440" alt="Last frame of the README's clip, from a test install with simulated heads and rooms, 7 minutes 30 seconds into the run. Stock: the outdoor unit runs heat, Studio reads 76 °F with its head set to cool at 70 °F and waiting in standby, a warning under the table says so, and Loft and Den read 70.3 °F with their heads idle in heat. MXZ Coordinator: shared mode cool, Studio reads 70.1 °F with its head on fan only drying the coil, and Loft and Den read 70.4 °F with their heads off.">
 </picture>
 
 The README's simulation applies only that rule: the room selected last, Studio, is still
@@ -293,7 +293,7 @@ MXZ runs its head on fan only to dry the coil, and turns it off 10 minutes later
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-fan-hold-dark.gif">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-fan-hold-light.gif" width="440" alt="Simulation, sped up 25 times. One row, MXZ Coordinator, shared mode cool. Studio starts at 76 °F with a 70 °F target and its head cools with the fan on high, while Loft and Den sit at 70 °F with their heads off. A person picks quiet on Studio's remote: Studio's Fan auto switch turns off and the fan stays on quiet as Studio cools to 70 °F and its head dries the coil on fan only.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-fan-hold-light.gif" width="440" alt="Test install with simulated heads and rooms, sped up 25 times. One row, MXZ Coordinator, shared mode cool. Studio starts at 76 °F with a 70 °F target and its head cools with the fan on high, while Loft and Den sit at 70 °F with their heads off. A person picks quiet on Studio's remote: Studio's Fan auto switch turns off and the fan stays on quiet as Studio cools to 70 °F and its head dries the coil on fan only.">
 </picture>
 
 Studio starts at 76 °F and MXZ cools it with the fan on high. A person then picks quiet on
@@ -308,7 +308,7 @@ hands the fan back to MXZ ([Who drives the fan](FEATURES.md#who-drives-the-fan))
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-mode-wait-dark.gif">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-mode-wait-light.gif" width="440" alt="Simulation, sped up 25 times. One row, MXZ Coordinator. Loft and Den were just heated to 70 °F and their heads are off; the shared mode is heat. Studio reads 76 °F with a 70 °F target. The card counts down the time until MXZ can switch modes while the shared mode stays heat and Studio's head stays off. When the count reaches zero, the shared mode changes to cool, Studio's head cools with the fan on high, and the count starts again from 10 minutes.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-mode-wait-light.gif" width="440" alt="Test install with simulated heads and rooms, sped up 25 times. One row, MXZ Coordinator. Loft and Den were just heated to 70 °F and their heads are off; the shared mode is heat. Studio reads 76 °F with a 70 °F target. The card counts down the time until MXZ can switch modes while the shared mode stays heat and Studio's head stays off. When the count reaches zero, the shared mode changes to cool, Studio's head cools with the fan on high, and the count starts again from 10 minutes.">
 </picture>
 
 MXZ has just heated Loft and Den, so the shared mode is heat. Then Studio reads 76 °F
@@ -324,7 +324,7 @@ product's real 10 minutes; only the film is sped up. Tests: `tests/test_dwell_wa
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-comfort-priority-dark.gif">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-comfort-priority-light.gif" width="440" alt="Simulation, sped up 10 times. Two rows, both MXZ Coordinator, start the same way: Studio reads 76 °F and wants cool, Loft reads 70 °F, and Den reads 66 °F and wants heat, all with 70 °F targets. Den's Comfort priority is its occupancy sensor. Top row, Den unoccupied: the shared mode is cool and Studio cools while Den's head stays off. Bottom row, Den occupied: the shared mode is heat and Den heats while Studio's head stays off.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-comfort-priority-light.gif" width="440" alt="Test install with simulated heads and rooms, sped up 10 times. Two rows, both MXZ Coordinator, start the same way: Studio reads 76 °F and wants cool, Loft reads 70 °F, and Den reads 66 °F and wants heat, all with 70 °F targets. Den's Comfort priority is its occupancy sensor. Top row, Den unoccupied: the shared mode is cool and Studio cools while Den's head stays off. Bottom row, Den occupied: the shared mode is heat and Den heats while Studio's head stays off.">
 </picture>
 
 Studio wants cool and Den wants heat at the same time, and one outdoor unit can do only

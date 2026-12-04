@@ -19,7 +19,8 @@
 - Each screenshot the docs show is in the theme SETUP.md's note says (the pixels are the oracle).
 - No screenshot's file name carries a version, so a page's link outlives the release it shows.
 - Every filmed demo the docs show is a <picture> with a light and a dark copy that exist and
-  are in the theme their names say, and its alt text says it is a simulation. Every demo
+  are in the theme their names say, and its alt text says it comes from a test install with
+  simulated heads and rooms, as the band on the image does. Every demo
   scene (verification/instance/scenes.py) is shown, and the README's first demo is the hook.
 - The comfort-priority clip's caption says which winner comes within the Mode switch threshold
   before the clip ends, and what then keeps the mode (the invented house's run rate, the comfort
@@ -729,6 +730,8 @@ DEMO_PICTURE = re.compile(
     r'<img src="[^"]*/images/(demo-[\w.-]+)"[^>]*?alt="([^"]*)">\s*</picture>'
 )
 DEMO_NAME = re.compile(r"images/(demo-[\w-]+\.(?:gif|png))")
+# What every demo is, in the words of the band compose.py draws on it.
+DEMO_SOURCE = "test install with simulated heads and rooms"
 
 
 def _demo_pictures(text: str) -> list[tuple[str, str, str]]:
@@ -738,7 +741,7 @@ def _demo_pictures(text: str) -> list[tuple[str, str, str]]:
 
 def _demo_problems(text: str, images: Path) -> list[str]:
     """A demo shown outside a light/dark <picture>, a missing or mis-themed copy, or alt text
-    that does not say simulation."""
+    that does not say it comes from a test install with simulated heads and rooms."""
     problems = []
     pictures = _demo_pictures(text)
     pictured = {name for dark, light, _ in pictures for name in (dark, light)}
@@ -746,8 +749,8 @@ def _demo_problems(text: str, images: Path) -> list[str]:
     for dark, light, alt in pictures:
         if dark.replace("-dark.", "-light.") != light or "-dark." not in dark:
             problems.append(f"{dark} and {light} are not one image's dark and light copies")
-        if "simulation" not in alt.lower():
-            problems.append(f"{light}: the alt text does not say simulation")
+        if DEMO_SOURCE not in alt.lower():
+            problems.append(f"{light}: the alt text does not say {DEMO_SOURCE}")
         for name, theme in ((dark, "dark"), (light, "light")):
             if not (images / name).exists():
                 problems.append(f"{name} does not exist")
@@ -769,7 +772,8 @@ def test_every_demo_shown_is_a_simulation_in_both_themes() -> None:
 
 
 def test_demo_check_reports_each_kind_of_problem(tmp_path: Path) -> None:
-    """Negative: a bare image, a mismatched pair, alt text without the word, a missing copy, a wrong theme."""
+    """Negative: a bare image, a mismatched pair, alt text without the words (also the old
+    "Simulation."), a missing copy, a wrong theme."""
     Image.new("RGB", (8, 8), (255, 255, 255)).save(tmp_path / "demo-a-light.gif")
     Image.new("RGB", (8, 8), (255, 255, 255)).save(tmp_path / "demo-a-dark.gif")
     Image.new("RGB", (8, 8), (0, 0, 0)).save(tmp_path / "demo-b-dark.gif")
@@ -778,13 +782,17 @@ def test_demo_check_reports_each_kind_of_problem(tmp_path: Path) -> None:
         return (f'<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="x/images/{dark}">\n'
                 f'  <img src="x/images/{light}" alt="{alt}">\n</picture>\n')
 
+    said = "Test install with simulated heads and rooms."
     text = (picture("demo-a-dark.gif", "demo-a-light.gif", "Rooms cooling.")
-            + picture("demo-b-dark.gif", "demo-a-light.gif", "Simulation.")
-            + picture("demo-z-dark.gif", "demo-z-light.gif", "Simulation.")
+            + picture("demo-a-dark.gif", "demo-a-light.gif", "Simulation.")
+            + picture("demo-b-dark.gif", "demo-a-light.gif", said)
+            + picture("demo-z-dark.gif", "demo-z-light.gif", said)
             + "![x](images/demo-c-light.gif)\n")
     assert _demo_problems(text, tmp_path) == [
         "demo-c-light.gif is not in a light/dark picture",
-        "demo-a-light.gif: the alt text does not say simulation",
+        f"demo-a-light.gif: the alt text does not say {DEMO_SOURCE}",
+        "demo-a-dark.gif is light",
+        f"demo-a-light.gif: the alt text does not say {DEMO_SOURCE}",
         "demo-a-dark.gif is light",
         "demo-b-dark.gif and demo-a-light.gif are not one image's dark and light copies",
         "demo-z-dark.gif does not exist",
@@ -1072,7 +1080,7 @@ def _hook_speed_problems(readme: str, images: Path, speed: int) -> list[str]:
             problems.append(f"{name} does not play at {speed}×: {played} ms a frame")
     if f"sped up {speed} times" not in alt:
         problems.append(f"the alt text does not say sped up {speed} times")
-    if f"<sub>Simulation, sped up {speed}×." not in readme:
+    if f"<sub>Test install with simulated heads and rooms, sped up {speed}×." not in readme:
         problems.append(f"the caption does not say sped up {speed}×")
     return problems
 
@@ -1084,8 +1092,8 @@ def test_the_hook_says_the_speed_its_gif_plays_at() -> None:
 
 def _hook_readme(speed: int) -> str:
     return ('<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="x/images/demo-stock-vs-mxz-dark.gif">\n'
-            f'  <img src="x/images/{HOOK}" alt="Simulation, sped up {speed} times.">\n</picture>\n'
-            f"<sub>Simulation, sped up {speed}×.</sub>")
+            f'  <img src="x/images/{HOOK}" alt="Test install with simulated heads and rooms, sped up {speed} times.">\n'
+            f"</picture>\n<sub>Test install with simulated heads and rooms, sped up {speed}×.</sub>")
 
 
 def _hook_gif(path: Path, every: int) -> None:
