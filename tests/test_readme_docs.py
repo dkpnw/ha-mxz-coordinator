@@ -28,6 +28,8 @@
 - The feature map's fan-hold entry explains why Fan auto turns off in the pick's second on one
   run and at the next compute on another, while the journey picks on a compute
   (``REQUEST_COOLDOWN``, the invented house's tick and the journey's ``LATER`` are the oracle).
+- The feature map's mode-wait entry gives the stretches the card's count holds and the steps
+  that differ from main's clip as the committed clip shows them (its pixels are the oracle).
 - The Quick start installs from the Marketplace (Home Assistant 2026.11 or newer) and links to
   SETUP.md's HACS steps for older versions, which keep search, Download, restart and Add
   integration. The README's main badge opens the Marketplace.
@@ -40,7 +42,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from PIL import Image, ImageStat
+from PIL import Image, ImageChops, ImageStat
 
 from custom_components.mxz_coordinator.const import (
     DEFAULT_DEMAND_THRESHOLD,
@@ -52,7 +54,7 @@ from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
 
 sys.path.append(str(Path(__file__).parents[1] / "verification" / "instance"))
 import cards
-from compose import EVERY
+from compose import BAND, EVERY
 from journeys import comfort, fan_hold
 from scenes import SCENES
 
@@ -838,6 +840,97 @@ def test_the_mode_wait_alt_check_reports_a_count_to_zero() -> None:
     assert _mode_wait_alt_problems("The time left updates in steps until it reaches 0:00.") == [
         "the alt text describes a count that reaches zero",
     ]
+
+
+# The mode-wait card's heading, both lines, above its table: the top of the one row compose.py
+# pastes under the band. The count is the only part of it that changes before the turn.
+MODE_WAIT_HEADING = (BAND, BAND + 134)
+MODE_WAIT_RUN = "Run on postb2media1204"
+
+
+def _heading_steps(frames: list[Image.Image], every: float = EVERY) -> list[int]:
+    """Seconds into the run of each frame whose card heading differs from the frame before."""
+    top, bottom = MODE_WAIT_HEADING
+    headings = [frame.convert("RGB").crop((0, top, frame.width, bottom)) for frame in frames]
+    return [int(index * every) for index in range(1, len(headings))
+            if ImageChops.difference(headings[index], headings[index - 1]).getbbox()]
+
+
+def _gif_frames(gif: Path) -> list[Image.Image]:
+    with Image.open(gif) as image:
+        frames = []
+        for index in range(image.n_frames):
+            image.seek(index)
+            frames.append(image.convert("RGB"))
+    return frames
+
+
+def _seconds(moment: str) -> int:
+    minutes, seconds = moment.split(":")
+    return int(minutes) * 60 + int(seconds)
+
+
+def _mode_wait_step_problems(text: str, steps: list[int], end: int, every: float = EVERY) -> list[str]:
+    """Each "from A to B" the text gives for the count is a whole stretch between two steps
+    the clip shows, and each "(A against B)" names a step this clip shows at A where the
+    other clip showed it at B."""
+    problems = []
+    spans = re.findall(r"from (\d+:\d\d) to (\d+:\d\d)", text)
+    if not spans:
+        problems.append("gives no stretch the count holds")
+    for start, stop in spans:
+        if _seconds(start) > 0 and _seconds(start) not in steps:
+            problems.append(f"the count does not change at {start}")
+        if _seconds(stop) < end and _seconds(stop) + every not in steps:
+            problems.append(f"the count does not change after {stop}")
+        problems += [f"the count changes at {step // 60}:{step % 60:02d}, inside {start} to {stop}"
+                     for step in steps if _seconds(start) < step <= _seconds(stop)]
+    for here, there in re.findall(r"(\d+:\d\d) against (\d+:\d\d)", text):
+        if _seconds(here) not in steps:
+            problems.append(f"the count does not change at {here}")
+        if _seconds(there) in steps:
+            problems.append(f"the count changes at {there} in this clip too")
+    return problems
+
+
+def test_the_mode_wait_entry_gives_the_steps_the_clip_shows() -> None:
+    """FEATURE-MAP 6.4 says when the committed clip's count changes and how its steps line up
+    with main's; the pixels of both theme copies are the oracle for this clip's steps."""
+    light, dark = (_gif_frames(Path(f"images/demo-mode-wait-{theme}.gif")) for theme in ("light", "dark"))
+    steps = _heading_steps(light)
+    assert steps == _heading_steps(dark)
+    assert steps[:6] == [10, 30, 70, 195, 325, 360]
+    entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), "6.4")
+    run = entry[entry.index(MODE_WAIT_RUN):]
+    assert _mode_wait_step_problems(run, steps, end=int((len(light) - 1) * EVERY)) == []
+
+
+def test_the_mode_wait_step_check_reports_steps_the_clip_does_not_show() -> None:
+    """Negative: the sentence this branch had, a stretch that runs over a step, and a text
+    with no stretch are caught; the band alone changing is not a step."""
+    steps = [10, 30, 70, 195, 325, 360]
+    old = ("it reads 4:48 from 1:15 to 3:00 into the run, as the committed GIF reads 4:47. Below "
+           "the band the two differ only in those values, in one step that the committed GIF shows "
+           "a frame later (3:30 against 3:15).")
+    assert _mode_wait_step_problems(old, steps, end=600) == [
+        "the count does not change at 1:15",
+        "the count does not change after 3:00",
+        "the count does not change at 3:30",
+        "the count changes at 3:15 in this clip too",
+    ]
+    assert _mode_wait_step_problems("It reads 4:48 from 1:10 to 3:20.", steps, end=600) == [
+        "the count does not change after 3:20",
+        "the count changes at 3:15, inside 1:10 to 3:20",
+    ]
+    assert _mode_wait_step_problems("It steps.", steps, end=600) == ["gives no stretch the count holds"]
+    good = "It reads 4:48 from 1:10 to 3:10 and 2:43 from 3:15 to 5:20 (1:10 against 1:15)."
+    assert _mode_wait_step_problems(good, steps, end=600) == []
+    top, bottom = MODE_WAIT_HEADING
+    still = Image.new("RGB", (40, bottom + 20), "white")
+    band_only, heading = still.copy(), still.copy()
+    band_only.putpixel((5, top - 1), (0, 0, 0))
+    heading.putpixel((5, top + 1), (0, 0, 0))
+    assert _heading_steps([still, band_only, band_only, heading]) == [15]
 
 
 def test_every_demo_shown_is_a_simulation_in_both_themes() -> None:

@@ -677,10 +677,11 @@ the wait is 600 s and is not shortened. Window 600 seconds.
   and Den read 66 250 s before the start and their heads went off at the start. The shared
   mode turned to cool 360.5 s after the start, Studio's head on high in the same second;
   middle at 521 s, medium at 581 s. The card's count steps rather than ticks, because
-  `mode_change_hold_remaining` is the value as of the thermostat's last state update: it
-  reads 4:48 from 1:15 to 3:00 into the run, as the committed GIF reads 4:47. Below the band
-  the two differ only in those values (up to 2 s apart), in one step that the committed GIF
-  shows a frame later (3:30 against 3:15), and by 0.1 °F in a reading.
+  `mode_change_hold_remaining` is the value as of the thermostat's last state update: the
+  clip reads 5:32 from 0:30 to 1:05, 4:48 from 1:10 to 3:10, 2:43 from 3:15 to 5:20 and 0:38
+  from 5:25 to 5:55, where main's clip read 5:32, 4:47, 2:41 and 0:36. Below the band the two
+  differ only in those values (up to 2 s apart), in two steps that this clip shows a frame
+  earlier (1:10 against 1:15, and 3:15 against 3:20), and by 0.1 °F in a reading.
 
 ### 6.5 Comfort priority settles a standoff (`comfort-priority`)
 
