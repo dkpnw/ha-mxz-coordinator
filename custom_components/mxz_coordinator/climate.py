@@ -162,6 +162,8 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         ``paused_since`` and ``resumes_at`` (while the close delay runs). A
         room without one adds nothing. A head MXZ parks off with a setpoint adds
         ``parked_setpoint`` (``HeadDrivers.parked_attributes``); any other adds nothing.
+        A room whose call for the other mode waits for a running room to finish adds
+        ``waiting_for`` and ``waiting_until`` (``MXZCoordinator.waiting_attributes``).
         """
         return {
             **self.coordinator.deliveries.attributes(self._head_id),
@@ -170,6 +172,7 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
             **self.coordinator.start_points(self._zone),
             **self.coordinator.mode_hold_attributes(),
             **self.coordinator.openings.attributes(self._zone),
+            **self.coordinator.waiting_attributes(self._zone),
         }
 
     @property

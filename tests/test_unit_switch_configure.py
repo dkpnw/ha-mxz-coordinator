@@ -32,6 +32,8 @@ from custom_components.mxz_coordinator.const import (
     CONF_ECO_COOL_MAX,
     CONF_ECO_HEAT_MIN,
     CONF_ENGAGE_DEADBAND,
+    CONF_FINISH_DISTANCE,
+    CONF_FINISH_WAIT,
     CONF_HEAT_LOCKOUT_FLOOR,
     CONF_LOST_VOTE_TTL,
     CONF_MODE_HYSTERESIS,
@@ -73,6 +75,7 @@ ATTRIBUTES = {
     CONF_DEMAND_THRESHOLD: "demand_threshold",
     CONF_DRIFT_COOLER_BY: "drift_cooler_by",
     CONF_DRIFT_WARMER_BY: "drift_warmer_by",
+    CONF_FINISH_DISTANCE: "finish_distance",
 }
 SAVED_F = {
     CONF_CHANGEOVER_HEAT_ABOVE: 68.0,
@@ -85,6 +88,7 @@ SAVED_F = {
     CONF_DEMAND_THRESHOLD: 3.0,
     CONF_DRIFT_COOLER_BY: 2.0,
     CONF_DRIFT_WARMER_BY: 1.5,
+    CONF_FINISH_DISTANCE: 6.0,
 }
 AS_C = {
     CONF_CHANGEOVER_HEAT_ABOVE: 20.0,
@@ -97,6 +101,7 @@ AS_C = {
     CONF_DEMAND_THRESHOLD: 1.625,  # 1.67
     CONF_DRIFT_COOLER_BY: 1.125,  # 1.11
     CONF_DRIFT_WARMER_BY: 0.875,  # 0.83
+    CONF_FINISH_DISTANCE: 3.375,  # 3.33
 }
 # Saved in °C, and that value in °F. A temperature lands on 1 °F, a difference on 0.25 °F.
 SAVED_C = {
@@ -110,6 +115,7 @@ SAVED_C = {
     CONF_DEMAND_THRESHOLD: 1.5,
     CONF_DRIFT_COOLER_BY: 1.0,
     CONF_DRIFT_WARMER_BY: 2.5,
+    CONF_FINISH_DISTANCE: 3.0,
 }
 AS_F = {
     CONF_CHANGEOVER_HEAT_ABOVE: 68.0,
@@ -122,6 +128,7 @@ AS_F = {
     CONF_DEMAND_THRESHOLD: 2.75,  # 2.7
     CONF_DRIFT_COOLER_BY: 1.75,  # 1.8
     CONF_DRIFT_WARMER_BY: 4.5,
+    CONF_FINISH_DISTANCE: 5.5,  # 5.4
 }
 # Settings with no temperature in them: a switch must leave these alone.
 UNIT_FREE = {
@@ -129,6 +136,7 @@ UNIT_FREE = {
     CONF_LOST_VOTE_TTL: 30,
     CONF_COMFORT_STALE_HOURS: 12,
     CONF_COIL_DRY_MINUTES: 10,
+    CONF_FINISH_WAIT: 30,
 }
 
 
@@ -515,6 +523,9 @@ async def test_the_pages_show_them_converted_and_a_new_value_reads_in_the_new_un
         (CONF_DEMAND_THRESHOLD, C, F, 5.5, 10.0),  # 9.9
         (CONF_DEMAND_THRESHOLD, F, C, 0.0, 0.0),
         (CONF_DEMAND_THRESHOLD, C, F, 0.0, 0.0),
+        # Cut in this far from target scales like the threshold, with no range either.
+        (CONF_FINISH_DISTANCE, F, C, 20.0, 11.125),  # 11.11
+        (CONF_FINISH_DISTANCE, C, F, 0.0, 0.0),
         # A difference has no 32° shift; a temperature does, and has no range.
         (CONF_DEMAND_THRESHOLD, F, C, 32.0, 17.75),  # 17.78
         (CONF_CHANGEOVER_COOL_BELOW, F, C, 32.0, 0.0),

@@ -35,6 +35,8 @@ from .const import (
     CONF_ENGAGE_DEADBAND,
     CONF_FAN_BOOST_ENABLE,
     CONF_FAN_BOOST_MAX,
+    CONF_FINISH_DISTANCE,
+    CONF_FINISH_WAIT,
     CONF_HEAT_LOCKOUT_FLOOR,
     CONF_IDLE_ACTION,
     CONF_INHIBIT_ACTION,
@@ -83,6 +85,7 @@ from .const import (
     EVIDENCE_BASES,
     EVIDENCE_UNKNOWN,
     FAN_LADDER,
+    FINISH_WAIT_BOUNDS,
     HEAD_TYPE_LOCAL,
     HEAD_TYPES,
     IDLE_ACTION_OPTIONS,
@@ -219,6 +222,15 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         CONF_MODE_HYSTERESIS, "comfort", "advanced", default=DEFAULT_MODE_HYSTERESIS,
         unit=SECONDS, nonnegative=True, label="Minimum time between mode switches",
+    ),
+    # Finish-first's caps (planner.cut_in). A blank distance is twice the Mode switch threshold.
+    Setting(
+        CONF_FINISH_WAIT, "comfort", "advanced", unit=MINUTES, bounds=FINISH_WAIT_BOUNDS,
+        nonnegative=True, blank_clears=True, label="Longest wait for a running room",
+    ),
+    Setting(
+        CONF_FINISH_DISTANCE, "comfort", "advanced", unit=TEMPERATURE, nonnegative=True,
+        blank_clears=True, label="Cut in this far from target",
     ),
     Setting(
         CONF_DRIFT_COOLER_BY, "comfort", "advanced", unit=TEMPERATURE, bounds=ENGAGE,

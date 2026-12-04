@@ -38,18 +38,21 @@ stateDiagram-v2
     HeatHeld --> HeatHeld : M4 a call for cool waits
     CoolOpen --> HeatOpen : M5 only votes moved it
     HeatOpen --> CoolOpen : M5 only votes moved it
+    CoolOpen --> CoolOpen : M7 a call for heat waits for a cool run
+    HeatOpen --> HeatOpen : M7 a call for cool waits for a heat run
     CoolOpen --> CoolHeld : M6 a room runs in a mode votes chose
     HeatOpen --> HeatHeld : M6 a room runs in a mode votes chose
 ```
 
 | Id | What happens | Code |
 | --- | --- | --- |
-| M1 | With the gate open, the first calling room in rank order decides. With nothing calling, Resting mode decides, once no room still runs in the shared mode. The new mode is stamped and stored before any head is sent it. | `_compute`, `decide`, `arbitrate`, `shared_mode`, `_apply`, `apply_plan`, `_write_back_mode`, `_stamp_mode_change`, `stamp_mode_change`, `_record_mode` |
+| M1 | With the gate open, the first calling room in rank order decides, unless a run is under way in the shared mode (M7). With nothing calling, Resting mode decides, once no room still runs in the shared mode. The new mode is stamped and stored before any head is sent it. | `_compute`, `decide`, `arbitrate`, `shared_mode`, `_apply`, `apply_plan`, `_write_back_mode`, `_stamp_mode_change`, `stamp_mode_change`, `_record_mode` |
 | M2 | The gate reads `elapsed >= hysteresis` on the monotonic clock. A timer re-renders the entities at the hold's end and decides nothing; another wakes the plan for a flip the hold deferred. | `_mode_change_elapsed`, `_arm_hold_end_timer`, `_arm_hold_end`, `stamp_mode_change`, `hold_end_arm`, `hold_end_delay`, `arms`, `dwell_delay`, `held_back` |
 | M3 | A person's pick is never gated. A changed direction stamps the hold at once. An apply already running recorded its direction before it sent any head, so the pick is the newer record. | `async_select_option`, `async_select_shared_mode` |
 | M4 | With the gate shut, the mode stays, whatever is asked, at any rank. A head wanting the other mode parks at its idle action. | `shared_mode`, `head_action`, `head_command` |
 | M5 | A change only hands-off votes made starts no hold. Not in this spec: `verification/modehold/MXZModeHold.tla` covers it. | `arbitrate`, `_write_back_mode`, `mode_write_back` |
 | M6 | Once a coordinated room runs in a mode votes chose, the mode is MXZ's and the hold starts. Also in `MXZModeHold.tla`. | `_write_back_mode`, `mode_write_back` |
+| M7 | A room whose run held the shared mode going into a decision and still holds it keeps the mode against an ordinary call the other way until it reaches its target. The call cuts in once it has waited Longest wait for a running room, when its room is at least Cut in this far from target from its own target, or when it is a heat-anyway or cool-anyway call. A freeze floor, an overheat ceiling, Safety priority and a person's pick never wait. The spec cuts in at any decision; `MXZModeHold.tla` times the wait. | `decide`, `runs_on`, `vouched_run`, `cut_in`, `arbitrate`, `finish_holds`, `track_wait`, `restored_wait` |
 
 ## Changes made at a head
 

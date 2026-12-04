@@ -1,5 +1,19 @@
 # Upgrading and migrating MXZ Coordinator
 
+## A running room finishes first (unreleased)
+
+**Nothing to do, but the default behavior changes.** No config-entry version change, and no
+migration writes anything. A room that is running to its target now keeps the shared mode
+until it gets there, and another room's call for the other mode waits for it, for at most
+30 minutes (**Longest wait for a running room**, Configure → Comfort → Advanced). A room at
+least twice the Mode switch threshold from its own target doesn't wait (**Cut in this far
+from target**). Safety priority, freeze floors, overheat ceilings and your pick on the
+shared-mode select are unchanged. To switch as before, set **Longest wait for a running
+room** to 0. While a call waits, the mode record in the room-state store also keeps when the
+wait began, the mode it waits in and the rooms it waits for (`finish_wait_since`,
+`finish_wait_mode`, `finish_wait_for`); a rollback to an earlier release ignores all three
+keys. See [Finish the run first](FEATURES.md#finish-the-run-first).
+
 ## Leave the head on at target (beta, unreleased)
 
 **Nothing to do, and nothing changes until you turn it on.** No config-entry version change,

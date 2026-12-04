@@ -93,7 +93,7 @@ restore data and the two older `Store` files are kept current beside it (3.21).
 | 3.2 | Refresh serialization | `DeliveryQueue` | memory | Inputs landing during one apply: `MXZCoordinator.tla` (`ci-apply`). The lock, the debouncer and the follow-up: nowhere |
 | 3.3 | Per-head delivery slot | `DeliveryQueue` | `hass.data` | `MXZCoordinator.tla` `Deliver`, `Refuse` (`ci-apply`); the queue's locks and supersession in tests only |
 | 3.4 | Command status | `DeliveryQueue` | `hass.data` | Nowhere |
-| 3.5 | Shared mode and its hold | `MXZCoordinator`, `logic.arbitrate`, `select.py` | room state store (and its own `Store` file), with the select's restore data second | Chart M1–M6; both specs. The writeback's place in the apply: `MXZCoordinator.tla` `WithSplit` (`ci-apply`, `RecordLeadsHeads`) |
+| 3.5 | Shared mode and its hold | `MXZCoordinator`, `logic.arbitrate`, `select.py` | room state store (and its own `Store` file), with the select's restore data second | Chart M1–M7; both specs. The writeback's place in the apply: `MXZCoordinator.tla` `WithSplit` (`ci-apply`, `RecordLeadsHeads`) |
 | 3.6 | A room's run, startup resume, coast wakeup | `MXZCoordinator`, `logic.engage_with_latch` | memory, re-read from the head | Chart R1–R4; both specs |
 | 3.7 | Room sensor freshness | `MXZCoordinator`, `logic.sensor_health` | memory | Tests only |
 | 3.8 | Head sight, lost vote, action vote | `logic.HeadSight` | memory | The vote as a mode in `MXZModeHold.tla`; the rest tests only |
@@ -274,8 +274,8 @@ retired vane kick's cleanup sends.
 
 ### 3.5 Shared mode and its hold
 
-Chart M1–M6, `MXZCoordinator.tla` (`Decide`, `Select`, `Start`) and `MXZModeHold.tla` (votes,
-wall-clock steps). Not repeated here. What the chart leaves out is where the mode is written
+Chart M1–M7, `MXZCoordinator.tla` (`Decide`, `Select`, `Start`) and `MXZModeHold.tla` (votes,
+wall-clock steps, finish-first's wait clock). Not repeated here. What the chart leaves out is where the mode is written
 inside the apply; `MXZCoordinator.tla` checks that with each head's command as a step of its own
 (`WithSplit`, section 6.1).
 
@@ -307,6 +307,29 @@ alone at its target sits in the old mode and may be running on its own thermosta
 that takes such a head out of its mode is stamped like any other (`Decision.left_alone_reversed`,
 `Plan.left_alone_reversed`, `mode_write_back`'s `reversed_left_alone`). The flip itself is neither
 delayed nor hastened. `MXZModeHold.tla` checks it (`WithLeave`, `ReversalStamped`).
+
+**Finish-first** (chart M7). A room whose run held the shared mode going into a compute and still
+holds it (`planner.runs_on`) keeps the mode against an ordinary call for the other mode until it
+reaches its target, or until `planner.cut_in` lets the call in. The wait clock
+(`planner.FinishWait`) starts at the first compute in which finish-first changes the answer. It
+goes on while an ordinary call for the other mode stands against a run under way
+(`Decision.standing`, `logic.finish_holds`), also in a compute where room order alone keeps the
+call out, and ends when the call goes away, no run is under way or the mode changes
+(`planner.track_wait`). It moves only in a compute the plan drives the heads by
+(`_track_finish_wait`), so the compute a start runs before the switches are restored leaves it
+as the record kept it. The wait also keeps the rooms running in the shared mode as the latest
+decision had them (`FinishWait.rooms`, from `Decision.running_rooms`). After a start, a room
+whose seed still waits for its head counts as running while the record holds a wait in the
+shared mode that names the room, and the room is short of its target (`planner.vouched_run`),
+so a late head does not hand the mode over before it reports. A room the wait does not name is
+not vouched for, and a wait begun after the start names a late head's room only if the
+record's did. While a call waits, the mode record carries the wait's wall-clock start, mode and
+rooms (`resume.wait_keys`), written by `_record_mode` when the wait starts, ends or its rooms
+change; `_record_mode` drops a wait in another mode. A start reads it back onto the monotonic
+clock the way it reads the hold's stamp (`planner.restored_wait`). The dwell wakeup is armed for
+the cap's end only while a call waits on a run (`planner.finish_left`, `planner.call_waits`):
+where room order keeps the call out, the cap has nothing to let in. `MXZModeHold.tla` checks it
+(`FinishKept`, `WaitCapped`).
 
 ### 3.6 A room's run, startup resume, coast wakeup
 
@@ -646,6 +669,7 @@ for.
 | State | Where | A reload | A clean restart | A crash |
 |---|---|---|---|---|
 | Shared mode, last change, set-by-votes | store `mode`, written with its own file at once (`_record_mode`, `save_now`) | kept | kept | kept |
+| Finish-first's wait clock, while a call stands against a run it waited for | store `mode`, beside the mode (`_record_mode`, `resume.wait_keys`) | kept | kept | kept |
 | Door/window state, override, snapshot | store `openings`, written with its own file at once (`OpeningPause._store_write`) | kept | kept | kept |
 | Room target, drift override, dual edges, enable | store `rooms` (`_rooms_record`) | kept | kept | kept |
 | Coordinator, eco, lockouts | store `switches` (`_switches_record`) | kept | kept | kept |
@@ -720,6 +744,7 @@ clock minus Home Assistant's own `last_changed` for it, so a clock stepped back 
 - Stale applies to on/off entities only, never to a number (`logic.py:554-566`).
 - The stale limit is Configure → Comfort → Advanced, in hours: blank is 12, 0 is no limit, and a stored value is clamped to 0–168 (1013–1018, 7811–7826; `const.py:442-443`).
 - `mode_by_comfort_priority` is true only when a boost changed the answer: the same arbitration with every boost at 0 decides otherwise (1993–2002, 2074). The dwell wakeup replays the boost from the plan row (2637).
+- A boosted ordinary call waits for a running room like any ordinary call (finish-first, 3.5), so a boost decides a fresh standoff and never ends a run before the wait's caps let the call in. `mode_by_comfort_priority` compares the whole decision, finish-first included, with every boost at 0 (`planner.decide`, `by_comfort`).
 
 | Event | From → to | Action | Code |
 |---|---|---|---|

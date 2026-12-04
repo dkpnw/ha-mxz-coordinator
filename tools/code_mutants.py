@@ -791,6 +791,88 @@ MUTANTS: dict[str, Mutant] = {
         'left_alone_reversed=state != current and bool(was),',
         'tests/test_leave_alone_plan.py::test_a_flip_back_to_the_mode_a_room_is_left_alone_in_reverses_nothing',
     ),
+    # Finish-first: twins of FinishKept and WaitCapped in verification/modehold/MXZModeHold.tla.
+    'H41': Mutant(
+        'an ordinary call takes the mode from a running room (finish-first off)', 'settle',
+        'return finished, True, False',
+        'return plain, True, False',
+        'tests/test_finish_first.py::test_a_running_room_finishes_before_an_opposite_call_takes_the_mode',
+    ),
+    'H42': Mutant(
+        'a safety want waits for a run like an ordinary call', 'finish_holds',
+        'not d.read_only and d.priority[0] > PRIORITY_SAFETY and d.direction not in (None, current)',
+        'not d.read_only and d.direction not in (None, current)',
+        'tests/test_finish_first.py::test_a_safety_priority_room_takes_the_mode_from_a_running_room_at_once',
+    ),
+    'H43': Mutant(
+        'the wait cap never lets a call in', 'cut_in',
+        'if (shared.waited or 0.0) >= shared.finish_wait:',
+        'if False:',
+        'tests/test_finish_first.py::test_the_time_cap_lets_the_waiting_call_in',
+    ),
+    'H44': Mutant(
+        'a start forgets the wait', 'restored_wait',
+        'return None if since is None else FinishWait(mode=mode, since=since, wall=started, rooms=rooms)',
+        'return None',
+        'tests/test_finish_first_ha.py::test_a_restart_keeps_the_wait_clock',
+    ),
+    'H45': Mutant(
+        'the wait is not stored', 'wait_keys',
+        'return {FINISH_WAIT_SINCE_KEY: since, FINISH_WAIT_MODE_KEY: mode, FINISH_WAIT_FOR_KEY: list(rooms)}',
+        'return {}',
+        'tests/test_finish_first_ha.py::test_a_restart_keeps_the_wait_clock',
+    ),
+    'H46': Mutant(
+        "a dual-setpoint caller's distance is measured from its midpoint", 'off_target',
+        'return room.heat_target - room.temp',
+        'return room.target - room.temp',
+        'tests/test_finish_first.py::test_a_dual_setpoint_caller_measures_its_distance_from_heat_to',
+    ),
+    'H47': Mutant(
+        'the wait clock starts afresh after room order keeps the call out for a compute', 'decide',
+        'standing = bool(running_rooms) and any(finish_holds(d, current) for d in entries)',
+        'standing = waiting',
+        'tests/test_finish_first_ha.py::test_the_running_rooms_own_call_coming_back_does_not_restart_the_wait',
+    ),
+    'H48': Mutant(
+        'a start with the running head late hands the mode over before the head reports', 'vouched_run',
+        'room.slug in startup and startup[room.slug] is None and room.slug in shared.waited_for',
+        'False',
+        'tests/test_finish_first_ha.py::test_a_restart_with_the_running_head_late_keeps_the_mode_and_the_wait',
+    ),
+    'H49': Mutant(
+        "a dual-setpoint cool caller's distance is measured from Heat to", 'off_target',
+        'return room.temp - room.cool_target',
+        'return room.temp - room.heat_target',
+        'tests/test_finish_first.py::test_a_dual_setpoint_caller_measures_its_distance_from_cool_to',
+    ),
+    'H50': Mutant(
+        'the cap wakeup stays armed where room order keeps the call out, also once the cap ran out',
+        'finish_left',
+        'waited = None if wait is None or not waiting else wait.waited(mode, clock)',
+        'waited = None if wait is None else wait.waited(mode, clock)',
+        'tests/test_finish_first_ha.py::test_once_the_cap_has_run_out_while_room_order_keeps_the_mode_nothing_wakes',
+    ),
+    'H51': Mutant(
+        'a start vouches for every late head while a wait runs, not only the rooms it was for',
+        'vouched_run',
+        'room.slug in startup and startup[room.slug] is None and room.slug in shared.waited_for',
+        'room.slug in startup and startup[room.slug] is None and bool(shared.waited_for)',
+        'tests/test_finish_first_ha.py::test_a_late_head_whose_room_never_ran_is_not_waited_for',
+    ),
+    'H52': Mutant(
+        'the wait keeps the rooms it began with as runs end or begin', 'track_wait',
+        'return wait if wait.rooms == rooms else replace(wait, rooms=rooms)',
+        'return wait',
+        'tests/test_finish_first.py::test_the_wait_clock_keeps_the_rooms_it_waits_for',
+    ),
+    'H53': Mutant(
+        'an Eco call with its season locked out cuts in as a heat-anyway or cool-anyway call',
+        'cut_in',
+        'if not shared.limits.eco and locked_out(demand, shared.limits):',
+        'if locked_out(demand, shared.limits):',
+        'tests/test_finish_first.py::test_an_eco_call_waits_like_any_call_whatever_the_lockouts',
+    ),
 
 }
 

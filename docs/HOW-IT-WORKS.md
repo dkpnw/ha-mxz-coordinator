@@ -76,7 +76,7 @@ Every core feature exists for a reason someone ran into:
 | MXZ does this | So that |
 | --- | --- |
 | **Picks one heat or cool mode for the whole system**, from every room's temperature and target. It never asks a head for hardware AUTO. | Coordinated rooms stop fighting over heat versus cool, and the shared direction follows the rooms that need it, not whichever head was set first. |
-| **Settles a standoff by your room order**, and by default waits 10 minutes between heat/cool switches (Minimum time between mode switches). | The room you rank first wins, and the mode won't flip back and forth. |
+| **Settles a standoff by your room order**, lets a room that is already running reach its target before the mode switches (for up to 30 minutes by default), and by default waits 10 minutes between heat/cool switches (Minimum time between mode switches). | The room you rank first wins, a run isn't stopped short of its target, and the mode won't flip back and forth. |
 | **Has a room that's done step aside.** On a new setup its head runs the fan to dry the coil after cooling, then turns off (**Dry the coil (fan only), then off**); Fan only and Off are also available. This isn't the heads' Dry (dehumidify) mode; see [Allow Dry mode](FEATURES.md#allow-dry-mode). | The rooms that still need conditioning get served, and the coil dries before the head closes up. |
 | **Lets a room coast** inside its drift (1 °F / 0.5 °C by default) before it runs again, then runs it all the way back to target. | A room that's close enough rests, and every run finishes where you asked. |
 | **Decides on the temperature sensor you pick** for each room. | Heat, cool, and when a room is done follow the room you sit in, not a thermistor up near the ceiling. The head's own loop still reads its thermistor unless you [give the firmware your room sensor too](#best-practice-give-the-firmware-your-room-sensor-too). |
@@ -117,10 +117,17 @@ MXZ works out one plan for the outdoor unit:
    band (**Allowed drift**, default 1 °F / 0.5 °C, or its own
    [drift](FEATURES.md#drift-when-a-room-starts-a-run)) and keeps running until it reaches
    its target, even once it is back inside the Mode switch threshold: Resting mode waits
-   for it. Only a want ranked in step 3 (another room's call for the other mode, a Safety
-   priority room's or a tripped floor's), or your pick on the shared-mode select, takes the
-   mode from a running room. A satisfied room, and a room waiting for the other mode, parks
-   by [the idle action](FEATURES.md#how-a-satisfied-head-idles).
+   for it. Another room's call for the other mode waits for that run to finish too, whatever
+   the room order or [Comfort priority](FEATURES.md#comfort-priority), for at most **Longest
+   wait for a running room** (default 30 minutes). A room at least **Cut in this far from
+   target** from its own target (blank: twice the Mode switch threshold, so 6 °F / 3 °C by
+   default) doesn't wait, and neither does a heat-anyway or cool-anyway call. Once a call
+   stops waiting, step 3 decides as above, the minimum time between mode switches included.
+   A Safety priority room's want, a tripped freeze floor or overheat ceiling, and your pick
+   on the shared-mode select never wait for a run. While a call waits, its room's plan row
+   and thermostat show `waiting_for` (the rooms it waits for) and `waiting_until` (the
+   latest it waits). A satisfied room, and a room waiting for the other mode, parks by
+   [the idle action](FEATURES.md#how-a-satisfied-head-idles).
 5. **Your gates bound all of it.** Coordinator enable, room enables, seasonal lockouts,
    eco/away limits, and a standby hold limit what is commanded.
 6. **Commands go out.** Mode, a bounded setpoint, and, under fan boost, a fan speed for
@@ -324,8 +331,10 @@ Studio wants cool and Den wants heat at the same time, and one outdoor unit can 
 one. Den's **Comfort priority** is wired to an occupancy sensor. In the top row
 Den is empty, so Studio goes first because it is first in the room order. In the bottom
 row Den is occupied, so Den goes first. The other room is never sent its mode in the
-clip. The clip ends before either room is within 3 °F of its target; what happens after
-that depends on the mode-switch wait, as described in [How MXZ decides](#how-mxz-decides).
+clip. The clip ends before either room is within 3 °F of its target. After that, the room
+that went first keeps running to its target while the other room waits, as described in
+[How MXZ decides](#how-mxz-decides). Comfort priority decides who goes first; it doesn't
+stop a run that is already under way.
 Tests: `tests/test_comfort_priority_logic.py`, `tests/test_comfort_priority.py`. The TLA+
 model leaves Comfort priority out.
 

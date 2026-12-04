@@ -77,8 +77,9 @@ Last used (the default), Cool, or Heat. It only sets the neutral resting mode; a
 call for the other mode still flips it, subject to the same dwell. A room still running
 to its target in the shared mode is not left short: Resting mode waits until that room
 reaches its target, even though it stopped calling once it came back inside the Mode
-switch threshold. Another room's call for the other mode, or your pick on the
-shared-mode select, still takes the mode from it.
+switch threshold. Another room's call for the other mode waits for it too (see
+[Finish the run first](#finish-the-run-first)); your pick on the shared-mode select still
+takes the mode from it.
 
 **Mode-change wait.** After the shared mode changes between cool and heat, the next
 change waits **Minimum time between mode switches** (default 600 seconds). The wait
@@ -112,6 +113,51 @@ update, not a live countdown; `mode_change_hold_until` is the exact end time. Th
 the same check that decides the change, are the same on every room, and go to `0`/`null`
 on time when the wait ends, even if nothing else updates the thermostat. The recorder
 doesn't keep them. There is no button to skip the wait.
+
+<a id="finish-the-run-first"></a>
+**Finish the run first.** A room that is running to its target keeps the shared mode until
+it gets there, even once it is back inside the Mode switch threshold. A call from another
+room for the other mode waits for it, whatever the room order or Comfort priority. Before
+this change, that call took the mode as soon as the mode-change wait allowed, which could
+stop a cooling room 3 °F short of its target.
+
+- A call waits at most **Longest wait for a running room** (Configure → Comfort →
+  Advanced; 30 minutes by default). The time counts from when the run first kept the call
+  out. It keeps counting while the call and the run both go on, including any time the
+  running room's own call comes back and the room order keeps the other call out. It
+  starts again only after the call goes away, the run ends or the mode changes. 0 lets a
+  call in without waiting, as before.
+- The time is kept across a reload or a Home Assistant restart, the same way as the time
+  of the last mode change, with the rooms the call was waiting for. If one of those rooms'
+  heads has not reported yet after a restart, MXZ keeps the mode for that room until the
+  head reports, within the same limit. A room the call was not waiting for doesn't count
+  as running while its head is missing. A room sensor that has not reported is different:
+  a room with no usable reading at the start doesn't count as running, even one the call
+  was waiting for. The wait is dropped, and the call takes the mode as soon as the
+  mode-change wait allows.
+- A room at least **Cut in this far from target** from its own target doesn't wait (blank:
+  twice the Mode switch threshold, 6 °F / 3 °C by default). A
+  [dual-setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room
+  measures from Heat to for a heat call and from Cool to for a cool call.
+- A heat-anyway or cool-anyway call (a season lockout on, and the room past its safety
+  limit) doesn't wait.
+- A call that stops waiting is then decided as before, the mode-change wait included.
+- A room with [Safety priority](#safety-priority) on, a tripped
+  [freeze floor or overheat ceiling](#freeze-floor-and-overheat-ceiling), and your pick on
+  the shared-mode select never wait for a run.
+- A room that isn't running doesn't keep the mode: a satisfied, coasting, paused or
+  disabled room, a room with no usable reading from its room sensor (at any time, not only
+  after a restart), a room run from its own remote, and a room whose head is left on at
+  target.
+- When two rooms call for opposite modes and neither is running yet, the room order and
+  Comfort priority decide, as before.
+
+While a call waits, the waiting room's row in the plan sensor and its room thermostat show
+`waiting_for` (the names of the rooms it waits for) and `waiting_until` (in UTC, the latest
+it waits). Neither key is there at other times. The wait wakes MXZ when it ends, so the
+switch happens on time even if nothing else changes. While the room order keeps the call
+out instead, nothing is set to wake MXZ at that time: the next reading that lets the call
+in brings the switch.
 
 **Seasons.** A weather source (Configure → Seasons: a forecast or an outdoor temperature)
 drives the **Heat lockout** and **Cool lockout** switches. A daily high at or above **Lock
@@ -811,15 +857,18 @@ anything above:
    effect on them.
 3. The mode-switch wait (**Minimum time between mode switches**), including a wait
    carried over a restart. A room that wins by comfort priority still waits for it.
-4. An enabled room's real demand, ordered by comfort priority, then room order.
+4. An enabled room's real demand, ordered by comfort priority, then room order. A call
+   for the other mode still waits for a room that is running to its target, as any call
+   does ([Finish the run first](#finish-the-run-first)).
 5. A room [run from its own remote](#run-one-room-from-its-own-remote), and a head in
    [Dry](#allow-dry-mode), ordered the same way. These votes count only when no enabled
    room is calling or still running to its target, so a boosted vote never beats a real
    demand.
 
-When the entity changes, MXZ recomputes at once. If that changes the winner in the middle
-of a standoff, the mode may flip once the normal mode-switch wait has run out; there is
-no extra delay.
+When the entity changes, MXZ recomputes at once. If that puts a room ahead that wants the
+other mode while another room is running to its target, the room waits for the run like
+any call ([Finish the run first](#finish-the-run-first)). Otherwise the mode may flip
+once the normal mode-switch wait has run out; there is no extra delay.
 
 **A stuck "on" stops counting.** An on/off entity that has been `on` for longer than
 **Comfort priority stale limit** (Configure → Comfort → Advanced; 12 hours when blank)

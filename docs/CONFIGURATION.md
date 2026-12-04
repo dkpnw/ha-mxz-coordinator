@@ -22,6 +22,8 @@ nothing and leave today's behavior unchanged.
 | | Resting mode | Last used | Last used, Cool, or Heat: the shared mode when no room is calling. |
 | | Accept changes made at the head | on | A setpoint or off set at a head, with its remote or its own app, is adopted by its room once it has held for about 5 seconds, and turning a head on to heat or cool turns its room on. MXZ still picks heat or cool. Turn it off here to make MXZ the only writer. An entry with no stored value has it on. See [Accept changes made at the head](FEATURES.md#accept-changes-made-at-the-head). |
 | | *Advanced:* Minimum time between mode switches | 600 seconds | Minimum dwell between shared heat/cool changes. |
+| | *Advanced:* Longest wait for a running room | blank = 30 minutes (range 0–240; 0 = no wait) | How long a call for the other mode waits for a room that is running to its target. See [Finish the run first](FEATURES.md#finish-the-run-first). |
+| | *Advanced:* Cut in this far from target | blank = twice the Mode switch threshold (6 / 3) | A room at least this far from its own target doesn't wait for a running room. With a Mode switch threshold of 0, blank means 0 and no call waits. |
 | | *Advanced:* Let it get cooler by / Let it get warmer by | blank (range 0.5–5 / 0.25–2.5) | [Uneven drift](FEATURES.md#uneven-drift): how far below target before heating, and above before cooling. |
 | | *Advanced:* Keep a lost head's vote for | blank = 30 minutes (range 1–240) | [When a head goes unavailable](FEATURES.md#when-a-head-goes-unavailable). |
 | | *Advanced:* Comfort priority stale limit | blank = 12 hours (range 0–168; 0 = no limit) | How long an on/off Comfort priority entity may stay `on` before it stops counting. Never applies to number entities. See [Comfort priority](FEATURES.md#comfort-priority). |
@@ -88,12 +90,13 @@ The outdoor-unit name and **Notify on drift** service are set in setup and Recon
     whole °F, such as 22.5 °C (72.5 °F), comes back one step off, at 23 °C, and then stays
     there. Two lockout temperatures half a degree °C apart can land on the same whole °F
     (12.5 and 13 °C are both 55 °F); **Needs attention** on the menu then names them.
-  - **Differences only scale:** Allowed drift, Mode switch threshold, Let it get cooler by
-    and Let it get warmer by on Comfort and in each room's Uneven drift section, a room's
-    own drift (2 °F becomes 1.125 °C) and a set Setpoint drive offset. The Comfort and
-    Uneven drift values are rounded to 0.25 °F or 0.125 °C (a threshold of 3 °F becomes
-    1.625 °C). All but the threshold are held to their range: an Allowed drift of 5 °F
-    becomes 2.5 °C, and switching back gives 4.5 °F.
+  - **Differences only scale:** Allowed drift, Mode switch threshold, Cut in this far from
+    target, Let it get cooler by and Let it get warmer by on Comfort and in each room's
+    Uneven drift section, a room's own drift (2 °F becomes 1.125 °C) and a set Setpoint
+    drive offset. The Comfort and Uneven drift values are rounded to 0.25 °F or 0.125 °C (a
+    threshold of 3 °F becomes 1.625 °C). All but the threshold and Cut in this far from
+    target are held to their range: an Allowed drift of 5 °F becomes 2.5 °C, and switching
+    back gives 4.5 °F.
   - **A converted value is the same temperature, not the new unit's default.** A saved Heat
     anyway below of 58 °F becomes 14.5 °C, where a new °C entry would start at 14. A setting
     that was never saved has no number to convert, and uses the new unit's default.
@@ -161,9 +164,12 @@ The outdoor-unit name and **Notify on drift** service are set in setup and Recon
 **Numbers.** All numeric comfort temperatures, thresholds, and durations must be finite
 numbers: `nan` and `±inf` are rejected.
 
-- Mode switch threshold, Allowed drift, Minimum time between mode switches, and Coil
-  drying time cannot be negative.
-- Zero is allowed for the threshold and the two durations.
+- Mode switch threshold, Allowed drift, Minimum time between mode switches, Coil drying
+  time, Longest wait for a running room, and Cut in this far from target cannot be
+  negative.
+- Zero is allowed for the threshold, the three durations and Cut in this far from target.
+  Longest wait for a running room and Cut in this far from target may be left blank;
+  emptying one removes its saved value.
 - Allowed drift also has its selector's 0.5–5 °F / 0.25–2.5 °C bounds, and so do Let it
   get cooler by and Let it get warmer by. Those two may be left blank; emptying one
   removes its saved value.
