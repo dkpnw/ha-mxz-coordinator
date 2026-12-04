@@ -7,8 +7,8 @@
   not one release per merge.
 - **Betas are GitHub pre-releases.** A beta build is published with `--prerelease` (step 8),
   so it isn't marked as the latest release. See [Cutting a beta](#cutting-a-beta).
-- **Every release has two gates, beta or not:** a house hardware check on the Mitsubishi
-  heads, then the owner's one-tap OK (step 6). Passing CI replaces neither.
+- **Every release has two gates, beta or not:** a hardware check on Mitsubishi heads, then
+  the owner's one-tap OK (step 6). Passing CI replaces neither.
 
 ## Cutting a release
 
@@ -63,8 +63,8 @@ A release is cut by hand, in this order. Don't tag until every step above the ta
 5. **Release notes.** Write them for users: what changed, what it means for their heads,
    how it was tested, anything still pending, and upgrade notes with links into
    MIGRATION.md.
-6. **House hardware check and owner's OK.** Run the release commit on the house's Mitsubishi
-   heads and check them. Then get the owner's one-tap OK for this release.
+6. **Hardware check and owner's OK.** Run the release commit on Mitsubishi heads and check
+   them. Then get the owner's one-tap OK for this release.
 7. **Tag.** Create an annotated tag on the green commit and push it:
 
    ```bash

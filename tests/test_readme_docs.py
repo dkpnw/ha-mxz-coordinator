@@ -557,17 +557,49 @@ def _release_step(releasing: str, number: int) -> str:
     return match.group(1)
 
 
+# A particular home, named or owned: "the house's heads", "the house this was built on", "the
+# maintainer's system". The house as the reader's own system ("while the house heats") is fine.
+PARTICULAR_HOME = re.compile(
+    r"\b(?:the house's|the house this|house hardware|(?:my|our) (?:house|home)|maintainer's (?:[\w-]+ )?system)",
+    re.IGNORECASE,
+)
+
+
+def particular_homes(texts: dict[str, str]) -> list[str]:
+    """Each phrase in the public docs that points at one particular home, wherever a line wraps."""
+    return [f"{name}: {match.group(0)}" for name, text in texts.items()
+            for match in PARTICULAR_HOME.finditer(" ".join(text.split()))]
+
+
+def test_the_public_docs_point_at_no_particular_home() -> None:
+    public = [Path("README.md"), *sorted(Path("docs").glob("*.md")), Path("docs/simulator/README.md")]
+    assert particular_homes({str(path): path.read_text() for path in public}) == []
+
+
+def test_the_home_check_reports_each_phrase_and_leaves_the_reader_s_house_alone() -> None:
+    """Negative: the phrases RELEASING, FEATURES, README and HOW-IT-WORKS had, and two that
+    mean the reader's own system."""
+    texts = {"a.md": "a house hardware check on the house's\nMitsubishi heads",
+             "b.md": "the house this was built on; On the\nmaintainer's two-head system; on the maintainer's system",
+             "c.md": "while the house heats, in the mode the house is in"}
+    assert particular_homes(texts) == [
+        "a.md: house hardware", "a.md: the house's",
+        "b.md: the house this", "b.md: maintainer's two-head system", "b.md: maintainer's system",
+    ]
+
+
 def test_release_cadence_policy_is_stated_and_its_steps_line_up() -> None:
     releasing = Path("docs/RELEASING.md").read_text()
     cadence = releasing.split("## Release cadence", 1)[1].split("\n## ", 1)[0]
     assert "Batch releases" in cadence
     assert "not one release per merge" in cadence
     assert "GitHub pre-releases" in cadence
-    assert "house hardware check on the Mitsubishi" in " ".join(cadence.split())
+    assert "a hardware check on Mitsubishi heads" in " ".join(cadence.split())
     assert "one-tap OK" in cadence
     assert "--prerelease` (step 8)" in cadence
     assert "(step 6)" in cadence
-    assert "House hardware check and owner's OK" in _release_step(releasing, 6)
+    assert "Hardware check and owner's OK" in _release_step(releasing, 6)
+    assert "on Mitsubishi heads" in " ".join(_release_step(releasing, 6).split())
     assert "**Tag.**" in _release_step(releasing, 7)
     publish = _release_step(releasing, 8)
     assert "**Publish.**" in publish
