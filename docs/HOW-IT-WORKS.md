@@ -331,10 +331,14 @@ Studio wants cool and Den wants heat at the same time, and one outdoor unit can 
 one. Den's **Comfort priority** is wired to an occupancy sensor. In the top row
 Den is empty, so Studio goes first because it is first in the room order. In the bottom
 row Den is occupied, so Den goes first. The other room is never sent its mode in the
-clip. The clip ends before either room is within 3 °F of its target. After that, the room
-that went first keeps running to its target while the other room waits, as described in
-[How MXZ decides](#how-mxz-decides). Comfort priority decides who goes first; it doesn't
-stop a run that is already under way.
+clip. A room calls for a mode only while it is more than 3 °F from its target. In the top
+row the clip ends while Studio is still more than 3 °F from its target. In the bottom row
+Den comes within 3 °F of its target about 70 seconds in and stops calling, but its head keeps
+heating toward 70 °F. Studio still calls for cool, and the mode stays heat because
+**Minimum time between mode switches** holds it for 10 minutes after the turn to heat. In
+both rows the room that went first keeps running to its target while the other room waits,
+as described in [How MXZ decides](#how-mxz-decides). Comfort priority decides who goes
+first; it doesn't stop a run that is already under way.
 Tests: `tests/test_comfort_priority_logic.py`, `tests/test_comfort_priority.py`. The TLA+
 model leaves Comfort priority out.
 
