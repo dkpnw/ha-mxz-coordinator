@@ -7,6 +7,8 @@
   overridable by a theme through ``--mush-input-number-debounce``
   (``src/utils/theme.ts``). The tests can't fetch Mushroom, so the value is pinned
   here with its source.
+- The upgrade notes for finish-first name every key the mode record keeps for its wait
+  (``resume.wait_keys`` is the oracle).
 - The README has one What's new section, for the newest release.
 - Until its version is released, every README mention of a setting a beta added says so.
 - CHANGELOG 3.10.0 says CONTRIBUTING.md replaced "3.9.0's stance"; the 3.9.0 notes
@@ -117,6 +119,28 @@ def test_mushroom_wait_matches_mushroom_source() -> None:
     assert "each tap starts the wait again" in bullet
     assert "about" not in bullet
     assert "not MXZ's" in bullet
+
+
+def _finish_wait_keys_missing(migration: str) -> list[str]:
+    """Keys the mode record keeps for finish-first's wait (``resume.wait_keys`` is the oracle)
+    that MIGRATION's finish-first section doesn't name in backticks."""
+    from custom_components.mxz_coordinator.resume import wait_keys
+
+    section = migration.split("## A running room finishes first", 1)[1].split("\n## ", 1)[0]
+    return [key for key in wait_keys(0.0, "cool", ("room",)) if f"`{key}`" not in section]
+
+
+def test_migration_names_every_key_the_finish_first_wait_stores() -> None:
+    assert _finish_wait_keys_missing(Path("docs/MIGRATION.md").read_text()) == []
+
+
+def test_finish_wait_key_check_reports_a_dropped_key() -> None:
+    """Negative: a section without `finish_wait_for` is caught, and the oracle has all three."""
+    migration = Path("docs/MIGRATION.md").read_text()
+    assert _finish_wait_keys_missing(migration.replace("`finish_wait_for`", "the rooms")) == [
+        "finish_wait_for"
+    ]
+    assert len(_finish_wait_keys_missing("## A running room finishes first\n")) == 3
 
 
 def _changelog_section(changelog: str, version: str) -> str:

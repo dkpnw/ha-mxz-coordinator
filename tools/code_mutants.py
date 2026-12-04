@@ -866,6 +866,13 @@ MUTANTS: dict[str, Mutant] = {
         'return wait',
         'tests/test_finish_first.py::test_the_wait_clock_keeps_the_rooms_it_waits_for',
     ),
+    'H53': Mutant(
+        'an Eco call with its season locked out cuts in as a heat-anyway or cool-anyway call',
+        'cut_in',
+        'if not shared.limits.eco and locked_out(demand, shared.limits):',
+        'if locked_out(demand, shared.limits):',
+        'tests/test_finish_first.py::test_an_eco_call_waits_like_any_call_whatever_the_lockouts',
+    ),
 
 }
 

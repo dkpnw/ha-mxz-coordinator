@@ -276,6 +276,61 @@ async def test_a_late_head_that_reports_its_run_over_lets_the_call_in(
     assert hass.states.get(head_b).state == MODE_HEAT
 
 
+def _without_a_reading_primary_has_no_run(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Primary has no usable reading: its run is over, as for a sensor dropout before
+    finish-first, so nothing keeps Secondary's call out. Secondary has heat, and the record
+    holds no wait."""
+    head_b = entry.data[CONF_ZONES][1][ZONE_CLIMATE]
+    primary, secondary = _plan(hass, entry).attributes["zones"]
+    assert primary["temp"] is None and primary["engage"] == "satisfied"
+    assert not any(key in secondary for key in WAIT_KEYS)
+    assert entry.runtime_data.current_shared_mode == MODE_HEAT
+    assert hass.states.get(head_b).state == MODE_HEAT
+    assert not any(key.startswith("finish_wait") for key in _stored_mode(entry))
+
+
+async def _primary_reports_again(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Half a minute later Primary reads 72 °F again, 2 °F short of its target and inside the
+    threshold. It has no call, so the mode stays heat and Primary does not cool."""
+    head_a = entry.data[CONF_ZONES][0][ZONE_CLIMATE]
+    pass_time(entry.runtime_data, 30)
+    await _set_temp(hass, SENSOR_A, 72)
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).state == MODE_HEAT
+    assert _plan(hass, entry).attributes["zones"][0]["demand"] == "neutral"
+    assert hass.states.get(head_a).state != MODE_COOL
+
+
+async def test_the_running_rooms_sensor_lost_mid_wait_ends_its_run(hass: HomeAssistant) -> None:
+    """A minute into the wait, Primary's room sensor goes unavailable. A room with no usable
+    reading has no run, so Secondary gets heat at once, well inside the cap."""
+    entry = await _primary_runs_then_secondary_calls(hass)
+    assert _plan(hass, entry).attributes["zones"][1]["waiting_for"] == ["Primary"]
+    pass_time(entry.runtime_data, 60)
+    hass.states.async_set(SENSOR_A, "unavailable")
+    await hass.async_block_till_done()
+    await _recompute(hass, entry)
+    _without_a_reading_primary_has_no_run(hass, entry)
+    await _primary_reports_again(hass, entry)
+
+
+async def test_a_restart_with_the_running_rooms_sensor_late_does_not_keep_the_wait(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5 minutes into the wait Home Assistant restarts. Primary's head reports cool, but its
+    room sensor is unavailable at the start. The stored wait names Primary, yet only a late
+    head is vouched for, never a missing reading: the start finds no run, gives Secondary heat
+    and drops the wait. This is the documented limit of keeping the wait across a restart."""
+    entry = await _primary_runs_then_secondary_calls(hass)
+    assert _stored_mode(entry)["finish_wait_for"] == ["primary"]
+    assert hass.states.get(entry.data[CONF_ZONES][0][ZONE_CLIMATE]).state == MODE_COOL
+    jump_wall_clock(monkeypatch, 5 * 60)
+    async with stopped(hass, entry):
+        hass.states.async_set(SENSOR_A, "unavailable")
+    _without_a_reading_primary_has_no_run(hass, entry)
+    await _primary_reports_again(hass, entry)
+
+
 async def test_a_pick_on_the_shared_mode_select_takes_the_mode_at_once(hass: HomeAssistant) -> None:
     entry = await _primary_runs_then_secondary_calls(hass)
     assert _plan(hass, entry).state == MODE_COOL

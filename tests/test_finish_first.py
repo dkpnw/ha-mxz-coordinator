@@ -300,6 +300,24 @@ def test_a_cool_anyway_call_cuts_in_at_once() -> None:
     assert decision.state == MODE_COOL and decision.cut_in
 
 
+@pytest.mark.parametrize("lockout", [False, True])
+def test_an_eco_call_waits_like_any_call_whatever_the_lockouts(lockout: bool) -> None:
+    """With Eco idle on, the Eco limits decide a call and the season lockouts don't, so an Eco
+    heat call is not a heat-anyway call even with heat locked out. Studio runs cool over the
+    Eco cool limit (85 °F). Den, first in the room order, drops under the Eco heat limit
+    (55 °F), 4 °F under its own target of 58: inside the distance cap, so it waits for
+    Studio's run, lockout or not."""
+    limits = replace(LIMITS, eco=True, heat_lockout=lockout)
+    house = House(replace(SHARED, limits=limits), slugs=("den", "studio"))
+    den = dict(target=58.0, heat_target=58.0, cool_target=58.0)
+    started = house.decide([room("den", 58.0, **den), room("studio", 86.0)])
+    assert started.state == MODE_COOL and started.rooms[1].engage == MODE_COOL
+    decision = house.decide([room("den", 54.0, **den), room("studio", 86.0)])
+    assert decision.rooms[0].demand == MODE_HEAT
+    assert decision.state == MODE_COOL and not decision.cut_in
+    assert decision.waiting and decision.waiting_for == ("studio",)
+
+
 # --- the wait clock -----------------------------------------------------------------------
 
 def test_the_wait_clock_starts_runs_and_clears() -> None:
