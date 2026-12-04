@@ -368,8 +368,8 @@ Decide ==
     /\ storedWaitMode' = IF newWait = NoTime THEN None ELSE mode
     /\ waitBegan' = IF ~waiting \/ state # mode THEN NoTime
                     ELSE IF waitBegan = NoTime THEN real ELSE waitBegan
-    /\ waitStepped' = IF waitBegan = NoTime THEN FALSE ELSE waitStepped
-    /\ waitRestarted' = IF waitBegan = NoTime THEN FALSE ELSE waitRestarted
+    /\ waitStepped' = IF waitBegan = NoTime \/ ~waiting \/ state # mode THEN FALSE ELSE waitStepped
+    /\ waitRestarted' = IF waitBegan = NoTime \/ ~waiting \/ state # mode THEN FALSE ELSE waitRestarted
     /\ finishBroken' = (finishBroken \/ (finishing /\ state # mode /\ ~capDue))
     /\ overWait' = (overWait \/ (held /\ capDue))
     /\ UNCHANGED <<real, boot, skew, pos, vote, restoreMode, restoreAt,
@@ -402,7 +402,7 @@ ClockStep == \E s \in Skews :
                    stored, storedMode, storedAt, storedByV, modeAt, restoreMode, restoreAt, applied, lastChange,
                    restartedSince, voteOwned, picked, lastStamp, holdBroken,
                    runBroken>> /\ UNCHANGED openings /\ UNCHANGED leave
-    /\ waitStepped' = TRUE
+    /\ waitStepped' = (waitBegan # NoTime)
     /\ UNCHANGED <<wait, waitMode, storedWait, storedWaitMode, waitBegan,
                    waitRestarted, finishBroken, overWait>>
 
@@ -425,8 +425,8 @@ Select == WithSelect /\ \E m \in Modes :
     \* _record_mode drops a wait in the old mode: nothing waits for a run any more.
     /\ wait' = NoTime /\ waitMode' = None
     /\ storedWait' = NoTime /\ storedWaitMode' = None
-    /\ waitBegan' = NoTime
-    /\ UNCHANGED <<waitStepped, waitRestarted, finishBroken, overWait>>
+    /\ waitBegan' = NoTime /\ waitStepped' = FALSE /\ waitRestarted' = FALSE
+    /\ UNCHANGED <<finishBroken, overWait>>
 
 \* A new coordinator: __init__ (stamp from the record's time; mode and
 \* _mode_by_votes from the record; latch ""), then the select's restore
@@ -468,7 +468,7 @@ NewCoordinator(newBoot, selMode, selAt, newRestore, newRestoreAt) ==
     \* (resume.finish_wait_record, planner.restored_wait).
     /\ wait' = StartStamp(storedWait, Wall, real - newBoot)
     /\ waitMode' = storedWaitMode
-    /\ waitRestarted' = TRUE
+    /\ waitRestarted' = (waitBegan # NoTime)
     /\ UNCHANGED <<storedWait, storedWaitMode, waitBegan, waitStepped, finishBroken, overWait>>
 
 \* __init__.async_reload: same process. The Store instance is shared
