@@ -59,11 +59,15 @@
 (* run held the shared mode going into a decision and still holds it       *)
 (* (planner.runs_on) keeps the mode against an ordinary call for the other *)
 (* mode, for at most W ticks of waiting (Longest wait for a running room,  *)
-(* planner.cut_in). The wait clock counts while finish-first changes the   *)
-(* answer, and is in the mode record, read back at a start like the hold   *)
-(* stamp (planner.restored_wait). The distance cap and heat-anyway or      *)
-(* cool-anyway calls are not modelled: the positions stop at the Mode      *)
-(* switch threshold, and a lockout is not modelled.                        *)
+(* planner.cut_in). The wait clock starts when finish-first first changes  *)
+(* the answer and goes on while the call stands against a run, also while  *)
+(* room order alone keeps it out (planner.track_wait). It is in the mode   *)
+(* record, read back at a start like the hold stamp                        *)
+(* (planner.restored_wait). A start's seeds read every head at once: a     *)
+(* head late after a start (planner.vouched_run) is not modelled, and      *)
+(* tests/test_finish_first_ha.py checks it. The distance cap and          *)
+(* heat-anyway or cool-anyway calls are not modelled: the positions stop   *)
+(* at the Mode switch threshold, and a lockout is not modelled.            *)
 (* tests/test_finish_first.py checks both on the real planner.             *)
 (* Safety priority, floors, Dry, Comfort priority, lost heads and eco are  *)
 (* not in this model; tests/test_modehold_properties.py checks them on the *)
@@ -142,7 +146,7 @@ VARIABLES
     waitMode,           \* the shared mode it waits in, or None
     storedWait,         \* the Store record FINISH_WAIT_SINCE_KEY (wall clock), or NoTime
     storedWaitMode,     \* the Store record FINISH_WAIT_MODE_KEY, or None
-    waitBegan,          \* ghost: true time a call began to wait for a run, or NoTime
+    waitBegan,          \* ghost: true time a run first kept a call out, while it stands, or NoTime
     waitStepped,        \* ghost: the wall clock was stepped since waitBegan
     waitRestarted,      \* ghost: a reload/restart/crash happened since waitBegan
     finishBroken,       \* ghost: a running room lost the mode to a call before the cap
@@ -252,6 +256,8 @@ Init ==
 (*   finishing   = planner.runs_on for some room: its latch going in and   *)
 (*                 its engage now are the current mode                     *)
 (*   waiting     = finish-first changes the answer (Decision.waiting)      *)
+(*   standing    = a call for the other mode stands against a run          *)
+(*                 (Decision.standing)                                     *)
 (*   held        = waiting and the cap has not let the call in (cut_in)    *)
 (*   the wait    = planner.track_wait, then _record_mode drops a wait in   *)
 (*                 another mode; the record has it whenever it changes     *)
@@ -273,6 +279,7 @@ Decide ==
         running  == \E i \in RoomIds : nl[i] = mode
         finishing == \E i \in RoomIds : latch[i] = mode /\ nl[i] = mode
         cmdF     == SelectSeq(cmd, LAMBDA d : d = mode)
+        standing == finishing /\ Len(cmdF) < Len(cmd)
         waiting  == finishing /\ SharedMode(cmdF \o votes, mode, allowed, running)
                                     # SharedMode(cmd \o votes, mode, allowed, running)
         waited   == IF wait # NoTime /\ waitMode = mode THEN Mono - wait ELSE 0
@@ -315,11 +322,15 @@ Decide ==
                     /\ ~(steppedSince /\ restartedSince)
         runner   == \E i \in RoomIds : head[i] = mode /\ nl[i] = mode
         against  == \E i \in RoomIds : dem[i] = state
-        kept     == waiting /\ wait # NoTime /\ waitMode = mode
-        newWait  == IF ~waiting \/ state # mode THEN NoTime
-                    ELSE IF kept THEN wait ELSE Mono
-        newWall  == IF ~waiting \/ state # mode THEN NoTime
-                    ELSE IF kept THEN storedWait ELSE Wall
+        kept     == standing /\ state = mode /\ wait # NoTime /\ waitMode = mode
+        begins   == standing /\ state = mode /\ ~kept /\ waiting
+        newWait  == IF kept THEN wait ELSE IF begins THEN Mono ELSE NoTime
+        newWall  == IF kept THEN storedWait ELSE IF begins THEN Wall ELSE NoTime
+        \* The ghost's own reading of "the call still stands against a run":
+        \* a room's run in the mode goes on, and a room calls the other mode.
+        stands   == (\E i \in RoomIds : latch[i] = mode /\ nl[i] = mode)
+                    /\ (\E j \in RoomIds : dem[j] \in Modes /\ dem[j] # mode)
+        over     == ~stands \/ state # mode
         capDue   == waitBegan # NoTime
                     /\ (real - waitBegan >= W \/ (waitStepped /\ waitRestarted))
     IN
@@ -366,10 +377,11 @@ Decide ==
     /\ waitMode' = IF newWait = NoTime THEN None ELSE mode
     /\ storedWait' = newWall
     /\ storedWaitMode' = IF newWait = NoTime THEN None ELSE mode
-    /\ waitBegan' = IF ~waiting \/ state # mode THEN NoTime
-                    ELSE IF waitBegan = NoTime THEN real ELSE waitBegan
-    /\ waitStepped' = IF waitBegan = NoTime \/ ~waiting \/ state # mode THEN FALSE ELSE waitStepped
-    /\ waitRestarted' = IF waitBegan = NoTime \/ ~waiting \/ state # mode THEN FALSE ELSE waitRestarted
+    /\ waitBegan' = IF over THEN NoTime
+                    ELSE IF waitBegan # NoTime THEN waitBegan
+                    ELSE IF waiting THEN real ELSE NoTime
+    /\ waitStepped' = IF waitBegan = NoTime \/ over THEN FALSE ELSE waitStepped
+    /\ waitRestarted' = IF waitBegan = NoTime \/ over THEN FALSE ELSE waitRestarted
     /\ finishBroken' = (finishBroken \/ (finishing /\ state # mode /\ ~capDue))
     /\ overWait' = (overWait \/ (held /\ capDue))
     /\ UNCHANGED <<real, boot, skew, pos, vote, restoreMode, restoreAt,

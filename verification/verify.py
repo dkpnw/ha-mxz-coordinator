@@ -57,7 +57,8 @@ CONFIGS = {
     "ci-leave-openings": None,
     # Finish-first (every ci-* config): a running room keeps the mode against an
     # ordinary call until the call has waited W ticks, and no call waits longer,
-    # across reloads, restarts and crashes (FinishKept, WaitCapped).
+    # across reloads, restarts and crashes, and while room order keeps the call
+    # out for a decision (FinishKept, WaitCapped).
 }
 PROPS = "tests/test_modehold_properties.py"
 FINDINGS = "tests/test_modehold_findings.py"
@@ -184,6 +185,10 @@ MODEL_MUTANTS = [
     ("M23", "model: the wait is not stored",
      "    /\\ storedWait' = newWall",
      "    /\\ storedWait' = NoTime",
+     "ci-crash", "WaitCapped"),
+    ("M24", "model: the wait clock starts afresh after room order keeps the call out",
+     "        kept     == standing /\\ state = mode /\\ wait # NoTime /\\ waitMode = mode",
+     "        kept     == waiting /\\ state = mode /\\ wait # NoTime /\\ waitMode = mode",
      "ci-crash", "WaitCapped"),
 ]
 
