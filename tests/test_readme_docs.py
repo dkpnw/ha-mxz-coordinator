@@ -876,9 +876,10 @@ def test_the_mode_wait_alt_check_reports_a_count_to_zero() -> None:
     ]
 
 
-# The mode-wait card's heading, both lines, above its table: the top of the one row compose.py
-# pastes under the band. The count is the only part of it that changes before the turn.
-MODE_WAIT_HEADING = (BAND, BAND + 134)
+# The mode-wait card's heading and the count on the line under it, above its table: the top of
+# the one row compose.py pastes under the band. The count is the only part of it that changes
+# before the turn.
+MODE_WAIT_HEADING = (BAND, BAND + 170)
 MODE_WAIT_RUN = "Run on postb2media1204"
 
 
@@ -933,7 +934,7 @@ def test_the_mode_wait_entry_gives_the_steps_the_clip_shows() -> None:
     light, dark = (_gif_frames(Path(f"images/demo-mode-wait-{theme}.gif")) for theme in ("light", "dark"))
     steps = _heading_steps(light)
     assert steps == _heading_steps(dark)
-    assert steps[:6] == [10, 30, 70, 195, 325, 360]
+    assert steps[:6] == [30, 70, 195, 320, 360, 370]
     entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), "6.4")
     run = entry[entry.index(MODE_WAIT_RUN):]
     assert _mode_wait_step_problems(run, steps, end=int((len(light) - 1) * EVERY)) == []

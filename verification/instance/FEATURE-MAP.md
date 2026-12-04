@@ -627,15 +627,21 @@ which compares nothing. Window 450 seconds. After 5.1, every option at its defau
   after the pick; fan only at 370 s, still on quiet; no fan speed from MXZ after the pick.
   The committed GIF, filmed on scenarios1111, shows Fan auto already off at 0:40 and 0:45;
   in this run it was still on in both.
-- **Run on postb2media1204 (HA 2026.9.4, 3.24.0b2's product code at 54eff84, whose card shows
-  Fan auto on its heading line), and once at 4b0d9a2 to film the card as it was.** Both passed.
-  Cool on high at 10 s; the pick at 40.05 s; the head showed `quiet` at 40.048 s and Fan auto
-  turned off at 40.054 s, in the pick's second (at 4b0d9a2, 40.035 s and 40.046 s); fan only
-  at 370.5 s, still on quiet; no fan speed from MXZ after the pick; at 450 s Studio 70.1, Loft
-  and Den 70.4. The product code is 2b0e6b0's but for the version, so both outcomes of the race
-  below have now been seen on one code path. On the old card the Fan auto column wrapped the
-  head cell "Fan only · drying the coil" and the readings onto two lines, and the card was
-  636 px high against 494 now.
+- **Run on postb2media1204 (HA 2026.9.4, 3.24.0b2's product code), three times: at 54eff84,
+  whose card showed Fan auto on its heading line; at 4b0d9a2, to film the card as it was; and
+  at fe18cc6, whose card shows it on its own line under the title (the committed clip).** All
+  three passed. Cool on high at 10 s; fan only at 370.5 s, still on quiet; no fan speed from
+  MXZ after the pick; at 450 s Studio 70.1, Loft and Den 70.4. At 54eff84 the pick was at
+  40.05 s, the head showed `quiet` at 40.048 s and Fan auto turned off at 40.054 s, in the
+  pick's second (at 4b0d9a2, 40.035 s and 40.046 s). At fe18cc6 the pick was at 40.056 s, MXZ
+  published that compute's plan at 40.057 s and the head showed `quiet` at 40.060 s, so Fan
+  auto turned off at the next compute, at 50.070 s: the clip shows "fan auto: all on" to 0:45
+  and "fan auto: Studio off" from 0:50. The product code is 2b0e6b0's but for the version, so
+  both outcomes of the race below have now been seen on one code path. At 4b0d9a2 the Fan
+  auto column wrapped the head cell "Fan only · drying the coil" and the readings onto two
+  lines, and the card was 636 px high. At 54eff84 the table kept one line per row, but the
+  heading wrapped: "… fan auto: all" / "on". At fe18cc6 the title, the line under it and each
+  row are one line each, and the card is 530 px high.
 - **When Fan auto turns off is a race.** The rooms report every 5 s, so MXZ computes once
   per 10-second request cooldown (`REQUEST_COOLDOWN`), and a head's report waits for the
   next compute. The journey picks 30 s after a compute, three cooldowns, so the pick lands
@@ -673,15 +679,17 @@ the wait is 600 s and is not shortened. Window 600 seconds.
   Den read 66 250 s before the start and their heads went off at the start, so no run was
   under way when Studio called. The shared mode turned to cool 360.6 s after the start,
   Studio's head on high in the same second; middle at 516 s, medium at 576 s.
-- **Run on postb2media1204 (HA 2026.9.4, 3.24.0b2's product code at 54eff84).** Passed. Loft
-  and Den read 66 250 s before the start and their heads went off at the start. The shared
-  mode turned to cool 360.5 s after the start, Studio's head on high in the same second;
-  middle at 521 s, medium at 581 s. The card's count steps rather than ticks, because
-  `mode_change_hold_remaining` is the value as of the thermostat's last state update: the
-  clip reads 5:32 from 0:30 to 1:05, 4:48 from 1:10 to 3:10, 2:43 from 3:15 to 5:20 and 0:38
-  from 5:25 to 5:55, where main's clip read 5:32, 4:47, 2:41 and 0:36. Below the band the two
-  differ only in those values (up to 2 s apart), in two steps that this clip shows a frame
-  earlier (1:10 against 1:15, and 3:15 against 3:20), and by 0.1 °F in a reading.
+- **Run on postb2media1204 (HA 2026.9.4, 3.24.0b2's product code at fe18cc6, whose card shows
+  the count on its own line under the title; a run at 54eff84 had the same beats).** Passed.
+  Loft and Den read 66 250 s before the start and their heads went off at the start. The
+  shared mode turned to cool 360.5 s after the start, Studio's head on high in the same
+  second; middle at 521 s, medium at 581 s. The card's count steps rather than ticks, because
+  `mode_change_hold_remaining` is the value as of the thermostat's last state update: the clip
+  reads 5:59 from 0:00 to 0:25, 5:32 from 0:30 to 1:05, 4:49 from 1:10 to 3:10, 2:44 from 3:15
+  to 5:15 and 0:39 from 5:20 to 5:55, where main's clip read 5:32, 4:47, 2:41 and 0:36. Three
+  steps come a frame earlier than in main's clip (1:10 against 1:15, 3:15 against 3:20, and
+  5:20 against 5:25). On main the heading wrapped ("… can switch in" / "5:32"); here the title
+  and the count are one line each, and the card is 530 px high against 494.
 
 ### 6.5 Comfort priority settles a standoff (`comfort-priority`)
 
@@ -718,10 +726,14 @@ default. Window 150 seconds, filmed at 10 times.
   `neutral` and the plan's `standoff` false while its head kept heating. Studio still called
   cool, and the mode stayed heat because the turn to heat at 10 s started the 600-second
   wait (`mode_change_allowed` false from 20 s). No row shows `waiting_for` in either run.
-- **Run on postb2media1204 (HA 2026.9.4, 3.24.0b2's product code at 54eff84).** Both passed,
-  with the same beats: off, cool at 10 s and Studio 73.7 at 150 s; on, heat at 10 s, Den's fan
-  middle at 50 s and medium at 110 s, Den 68.3 at 150 s, `standoff` false from 70 s. Below the
-  band the cards differ from the committed GIF only by 0.1 °F in a reading.
+- **Run on postb2media1204 (HA 2026.9.4, 3.24.0b2's product code), at 54eff84 and again at
+  fe18cc6, whose card shows the Comfort priority status on its own line under the title (the
+  committed clip).** Both runs passed, with the same beats: off, cool at 10 s and Studio 73.7
+  at 150 s; on, heat at 10 s, Den's fan middle at 50 s and medium at 110 s, Den 68.3 at 150 s,
+  `standoff` false from 70 s. At 54eff84, as on main, each card's heading wrapped ("… comfort"
+  / "priority: Den off"). At fe18cc6 the title and the status are one line each, and the clip
+  is 1004 px high against 932. Its last frame, labelled 2:30, shows Studio 73.8 and Den 68.2:
+  both rows' last shots were at 146 s, and the rooms read 73.7 and 68.3 at 150 s.
 
 ### 6.6 Capture and honesty limits
 
