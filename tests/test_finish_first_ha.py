@@ -277,9 +277,9 @@ async def test_a_late_head_that_reports_its_run_over_lets_the_call_in(
 
 
 def _without_a_reading_primary_has_no_run(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    """Primary has no usable reading: its run is over, as for a sensor dropout before
-    finish-first, so nothing keeps Secondary's call out. Secondary has heat, and the record
-    holds no wait."""
+    """Primary has no usable reading, so it is not running (its engage reads satisfied, as for
+    any sensor dropout) and nothing keeps Secondary's call out. Secondary has heat, and the
+    record holds no wait."""
     head_b = entry.data[CONF_ZONES][1][ZONE_CLIMATE]
     primary, secondary = _plan(hass, entry).attributes["zones"]
     assert primary["temp"] is None and primary["engage"] == "satisfied"
@@ -301,7 +301,7 @@ async def _primary_reports_again(hass: HomeAssistant, entry: MockConfigEntry) ->
     assert hass.states.get(head_a).state != MODE_COOL
 
 
-async def test_the_running_rooms_sensor_lost_mid_wait_ends_its_run(hass: HomeAssistant) -> None:
+async def test_the_running_rooms_sensor_lost_mid_wait_lets_the_call_in(hass: HomeAssistant) -> None:
     """A minute into the wait, Primary's room sensor goes unavailable. A room with no usable
     reading has no run, so Secondary gets heat at once, well inside the cap."""
     entry = await _primary_runs_then_secondary_calls(hass)

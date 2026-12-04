@@ -131,7 +131,10 @@ stop a cooling room 3 °F short of its target.
   of the last mode change, with the rooms the call was waiting for. If one of those rooms'
   heads has not reported yet after a restart, MXZ keeps the mode for that room until the
   head reports, within the same limit. A room the call was not waiting for doesn't count
-  as running while its head is missing.
+  as running while its head is missing. A room sensor that has not reported is different:
+  a room with no usable reading at the start doesn't count as running, even one the call
+  was waiting for. The wait is dropped, and the call takes the mode as soon as the
+  mode-change wait allows.
 - A room at least **Cut in this far from target** from its own target doesn't wait (blank:
   twice the Mode switch threshold, 6 °F / 3 °C by default). A
   [dual-setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room
@@ -143,7 +146,8 @@ stop a cooling room 3 °F short of its target.
   [freeze floor or overheat ceiling](#freeze-floor-and-overheat-ceiling), and your pick on
   the shared-mode select never wait for a run.
 - A room that isn't running doesn't keep the mode: a satisfied, coasting, paused or
-  disabled room, a room run from its own remote, and a room whose head is left on at
+  disabled room, a room with no usable reading from its room sensor (at any time, not only
+  after a restart), a room run from its own remote, and a room whose head is left on at
   target.
 - When two rooms call for opposite modes and neither is running yet, the room order and
   Comfort priority decide, as before.

@@ -309,7 +309,7 @@ def test_an_eco_call_waits_like_any_call_whatever_the_lockouts(lockout: bool) ->
     Studio's run, lockout or not."""
     limits = replace(LIMITS, eco=True, heat_lockout=lockout)
     house = House(replace(SHARED, limits=limits), slugs=("den", "studio"))
-    den = dict(target=58.0, heat_target=58.0, cool_target=58.0)
+    den = {"target": 58.0, "heat_target": 58.0, "cool_target": 58.0}
     started = house.decide([room("den", 58.0, **den), room("studio", 86.0)])
     assert started.state == MODE_COOL and started.rooms[1].engage == MODE_COOL
     decision = house.decide([room("den", 54.0, **den), room("studio", 86.0)])
