@@ -153,6 +153,13 @@ ZONE_FLOOR_HIGH = "floor_high"
 # field stores no key. Clamped on load into the profile's engage_bounds.
 ZONE_DRIFT_COOLER_BY = "drift_cooler_by"
 ZONE_DRIFT_WARMER_BY = "drift_warmer_by"
+# Optional per-room fan boost limits (#184): the slowest and fastest of the head's own
+# speeds boost may write in this room, as the head writes them (fan_ladder.py). Absent =
+# none: the head's slowest speed, and the entry's maximum fan speed. A blank field stores no
+# key, so every entry stored before these keys existed is unchanged. Boost only: a person
+# can still pick any speed the head lists, and a pick outside the limits holds.
+ZONE_FAN_BOOST_MIN = "fan_boost_min"
+ZONE_FAN_BOOST_MAX = "fan_boost_max"
 # Opt-in per room: separate Heat to and Cool to instead of one target. Stored
 # only while on (True); turning it off removes the key, so a room that never
 # opted in, or opted out again, stores exactly what it stored before.

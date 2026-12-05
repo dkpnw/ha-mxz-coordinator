@@ -26,6 +26,8 @@ from custom_components.mxz_coordinator.const import (
     FAN_AUTO,
     FAN_LADDER,
     HEAD_TYPE_CLOUD,
+    ZONE_FAN_BOOST_MAX,
+    ZONE_FAN_BOOST_MIN,
     ZONE_HEAD_TYPE,
 )
 from tests.cloud_heads import (
@@ -47,11 +49,13 @@ TEMPS = (*COOLING, *HEATING, TARGET)
 TOKENS = (FAN_AUTO, *FAN_LADDER)
 
 
-def _steps(*, lag: bool, window: bool) -> st.SearchStrategy[list[tuple[Any, ...]]]:
+def _steps(
+    *, lag: bool, window: bool, tokens: tuple[str, ...] = TOKENS,
+) -> st.SearchStrategy[list[tuple[Any, ...]]]:
     choices: list[st.SearchStrategy[tuple[Any, ...]]] = [
         st.tuples(st.just("temp"), st.sampled_from(TEMPS)),
         st.tuples(st.just("later"), st.sampled_from((1, 60, 600, 3600))),
-        st.tuples(st.just("pick"), st.sampled_from(TOKENS)),
+        st.tuples(st.just("pick"), st.sampled_from(tokens)),
         st.tuples(st.just("fan_auto"), st.booleans()),
         st.tuples(st.just("reload")),
         st.tuples(st.just("restart")),
@@ -158,6 +162,56 @@ async def test_a_pick_is_never_written_over_until_it_is_handed_back(
     rig = await open_rig(hass, freezer, temps=(first, TARGET), window="off", fan_max=fan_max)
     try:
         oracle = PickOracle(rig)
+        for step in steps:
+            await _drive(rig, oracle, step)
+            oracle.check()
+    finally:
+        await rig.close()
+
+
+# Heads that list their own speeds (#184): fewer than the standard five, or numbered.
+OWN_SPEEDS = (
+    ("auto", "low", "medium", "high"),
+    ("auto", "quiet", "low", "medium", "high"),
+    ("auto", "quiet", "low", "medium", "middle"),
+    ("auto", "1", "2", "3", "4", "5"),
+    ("auto", "1", "2", "3"),
+)
+
+
+@st.composite
+def _own_speeds_case(draw: st.DrawFn) -> tuple[tuple[str, ...], dict[str, str], list[tuple[Any, ...]]]:
+    """A head's own list, the room's limits drawn from it (or none), and steps that pick only
+    speeds that head lists."""
+    modes = draw(st.sampled_from(OWN_SPEEDS))
+    speeds = modes[1:]
+    low = draw(st.integers(0, len(speeds) - 1))
+    high = draw(st.integers(low, len(speeds) - 1))
+    room = {}
+    if draw(st.booleans()):
+        room[ZONE_FAN_BOOST_MIN] = speeds[low]
+    if draw(st.booleans()):
+        room[ZONE_FAN_BOOST_MAX] = speeds[high]
+    return modes, room, draw(_steps(lag=False, window=False, tokens=modes))
+
+
+@SEQUENCES
+@given(first=st.sampled_from(TEMPS), case=_own_speeds_case())
+async def test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over(
+    hass: HomeAssistant,
+    freezer: Any,
+    first: float,
+    case: tuple[tuple[str, ...], dict[str, str], list[tuple[Any, ...]]],
+) -> None:
+    """The same rule on a head that lists fewer or numbered speeds, with or without the room's
+    own boost limits: boost runs that head's ladder, and neither a speed it skips nor a limit
+    makes a hold nobody asked for or moves one somebody did. The room starts at ``first``, so
+    boost has usually set one of the head's speeds before the first step."""
+    modes, room, steps = case
+    rig = await open_rig(hass, freezer, temps=(first, TARGET), fan_modes=list(modes), first_room=room)
+    try:
+        oracle = PickOracle(rig)
+        oracle.check()
         for step in steps:
             await _drive(rig, oracle, step)
             oracle.check()

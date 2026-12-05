@@ -74,6 +74,8 @@ ROOM_SECTION_FIELDS: dict[str, tuple[str, ...]] = {
     "drift": ("room_cooler_by", "room_warmer_by"),
     "floor": ("floor_low", "floor_high"),
     "dual": ("dual_setpoint",),
+    # Shown for a head that lists a speed fan boost can write.
+    "fan": ("room_fan_boost_min", "room_fan_boost_max"),
     "cloud": ("drive_offset", "write_interval", "confirm_wait"),
     "opening": (
         "opening_entity", "opening_pause_enable", "opening_open_delay",
@@ -93,6 +95,7 @@ ROOM_FIELDS: tuple[str, ...] = (
     *SECTION_FIELDS["freshness"],
     *ROOM_SECTION_FIELDS["floor"],
     *ROOM_SECTION_FIELDS["dual"],
+    *ROOM_SECTION_FIELDS["fan"],
     *ROOM_SECTION_FIELDS["cloud"],
     *ROOM_SECTION_FIELDS["opening"],
 )

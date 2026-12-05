@@ -110,7 +110,7 @@ async def test_a_head_without_high_runs_its_fastest_speed_far_off_target(
 
 
 async def test_numbered_speeds_are_boosted(hass: HomeAssistant, freezer: Any) -> None:
-    """A head listing auto and 1 to 5 (as Home Assistant's MELCloud integration does) runs 5
+    """A head listing auto and 1 to 5 (as the MELCloud head in tests/cloud_heads.py does) runs 5
     far off target, 3 at 2.2 °F (five numbered speeds have the five standard bands) and is
     handed back auto at target. Base never wrote it a speed."""
     rig = await open_rig(hass, freezer)
@@ -128,7 +128,7 @@ async def test_numbered_speeds_are_boosted(hass: HomeAssistant, freezer: Any) ->
 
 
 async def test_three_numbered_speeds_spread_over_the_bands(hass: HomeAssistant, freezer: Any) -> None:
-    """Three numbered speeds sit where low, medium and high would on a five-speed head spread
+    """Three numbered speeds sit where quiet, medium and high would on a five-speed head spread
     evenly: 3 from 4 °F, 2 from 2 °F (back down below 3.5 and 1.5)."""
     rig = await open_rig(hass, freezer)
     try:
@@ -241,8 +241,9 @@ async def test_a_cloud_head_spends_no_step_on_a_speed_it_doesnt_list(hass: HomeA
 
 
 async def test_a_melcloud_head_is_boosted(hass: HomeAssistant) -> None:
-    """A MELCloud head (auto, 1 to 5) 5 °C under target climbs one numbered speed per step.
-    Base never sent it a fan speed."""
+    """A MELCloud head (auto, 1 to 5) 5 °C under target climbs one numbered speed per step,
+    from one above its slowest, as a Kumo head's climb starts at low. Base never sent it a
+    fan speed."""
     hass.config.units = METRIC_SYSTEM
     heads = [MelcloudHead("a", mode="fan_only"), MelcloudHead("b", mode="fan_only")]
     await register(hass, {MELCLOUD: heads})
@@ -256,5 +257,5 @@ async def test_a_melcloud_head_is_boosted(hass: HomeAssistant) -> None:
         await recompute(hass, entry)
         a.poll()
         await hass.async_block_till_done()
-    assert _fans(calls, a) == ["1", "2", "3"]
-    assert a.device["fan"] == "3"
+    assert _fans(calls, a) == ["2", "3", "4"]
+    assert a.device["fan"] == "4"

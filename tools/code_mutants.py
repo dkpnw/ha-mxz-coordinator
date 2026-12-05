@@ -143,9 +143,9 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_properties_fan.py::test_the_exception_can_lose_the_pick',
     ),
     'C13': Mutant(
-        "a cloud head's hold doesn't stop the write", 'cloud_token',
-        'if held:\n            return None\n        if fan_act in',
-        'if False:\n            return None\n        if fan_act in',
+        "a cloud head's hold doesn't stop the write", 'cloud_fan_step',
+        'latch, token = fan_step(latch, observed, act, delta, limits=limits, one_rung=True)',
+        'latch, token = fan_step(replace(latch, held=False), observed, act, delta, limits=limits, one_rung=True)',
         'tests/test_properties_fan.py::test_a_cloud_heads_pick_is_never_written_over',
     ),
     'C14': Mutant(
@@ -542,6 +542,13 @@ MUTANTS: dict[str, Mutant] = {
         'mode_owed=bool(writes_outstanding(memories, HEAD_WRITE_MODE)),',
         'mode_owed=False,',
         'tests/test_leave_alone_plan.py::test_a_head_change_knows_whether_a_mode_write_of_mxz_is_still_on_its_way',
+    ),
+    'C74': Mutant(
+        "a start reads its saved fan writes against the five standard speed names, not the head's "
+        "own speeds (#184)", '_memory',
+        'return token if ladder is None or token in ladder.rungs else FAN_AUTO',
+        'return token if ladder is None or token in ("quiet", "low", "medium", "middle", "high") else FAN_AUTO',
+        'tests/test_properties_fan.py::test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',

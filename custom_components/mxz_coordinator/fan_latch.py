@@ -8,8 +8,10 @@ head can show late, never latch it (``FanEcho``).
 
 One head's state is a ``FanLatch``. Each head report is first passed to
 ``FanLatch.echo.caught_up``, then ``observe_fan`` reads the speed for the next fan write, and
-``fan_step`` reads it and says what a delivery writes.
-A start's record comes back through ``restored`` and a Fan auto gesture through ``fan_auto``.
+``fan_step`` reads it and says what a delivery writes (``cloud_fan_step`` for a cloud head).
+Which speeds boost may write, and where it steps between them, is the head's own
+``fan_ladder.FanLadder``. A start's record comes back through ``restored`` and a Fan auto
+gesture through ``fan_auto``.
 What the room state store and the Fan auto switch keep of a head's hold is a ``FanRecord``,
 which ``fan_record`` builds.
 """
@@ -17,14 +19,14 @@ which ``fan_record`` builds.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any, Self
+from typing import Any, Self, cast
 
 from .const import (
+    CLOUD_FAN_STEP_SECONDS,
     FAN_AUTO,
-    FAN_LADDER,
     FAN_OLDER_WRITES,
     IDLE_ACTION_FAN_ONLY,
     IDLE_SEED_MIN_ENTRY_AGE,
@@ -32,6 +34,7 @@ from .const import (
     MODE_FAN_ONLY,
     MODE_HEAT,
 )
+from .fan_ladder import FanLadder
 from .logic import fan_for_delta
 
 # Echo baselines, including adopted observations and held user tokens; these
@@ -236,8 +239,11 @@ class FanLatch:
     ``held`` is None until something decides it, which reads as not held.
     ``restored`` is a start's held-or-not truth, not yet read against a speed
     the head shows. ``on_pending`` is a Fan auto on given while the head showed
-    no speed, waiting for its first one. ``rung`` is the boost ladder's index,
-    None when none is kept.
+    no speed, waiting for its first one. ``rung`` is the index into the head's
+    ladder, None when none is kept. ``saved`` is a start's echo memory as its
+    record kept it, until it is read against the head's ladder (``read_saved``):
+    a start restores before a slow head has listed its speeds. ``echo`` shows the
+    same memory meanwhile.
     """
 
     echo: FanEcho
@@ -245,6 +251,7 @@ class FanLatch:
     restored: bool | None = None
     on_pending: bool = False
     rung: int | None = None
+    saved: FanRecord | None = None
 
     @property
     def holds(self) -> bool:
@@ -257,18 +264,17 @@ class FanLatch:
 
 @dataclass(frozen=True, slots=True)
 class FanLimits:
-    """What the decision reads of the settings and the clock.
+    """What the decision reads of the head, the settings and the clock.
 
-    ``boost`` is whether fan boost is on. ``ceiling`` is the highest ladder
-    index boost may write. ``resumed`` is whether this entry's coordinator
-    switch came back on at the start, and ``age`` how long the entry has
-    existed (None when it doesn't know).
+    ``boost`` is whether fan boost is on. ``ladder`` is what boost may write to
+    this head: its own speeds within the room's and the entry's limits, its own
+    auto, and the thresholds between the speeds (``fan_ladder.fan_ladder``).
+    ``resumed`` is whether this entry's coordinator switch came back on at the
+    start, and ``age`` how long the entry has existed (None when it doesn't know).
     """
 
     boost: bool
-    ceiling: int
-    up_at: tuple[float, ...]
-    down_at: tuple[float, ...]
+    ladder: FanLadder
     eco_idle: bool
     idle_action: str
     resumed: bool
@@ -319,8 +325,11 @@ def observe_fan(
     a re-gesture to the SAME token the head already reports is invisible; that
     limitation is accepted.
     """
+    if latch.saved is not None:
+        latch = read_saved(latch, limits.ladder)
+        latch.echo.caught_up(observed)
     if latch.on_pending:
-        return adopt(replace(latch, on_pending=False, restored=None), observed, limits.ceiling)
+        return adopt(replace(latch, on_pending=False, restored=None), observed, limits.ladder.top)
     if latch.restored is not None:
         return reconcile_restored_hold(
             replace(latch, restored=None), observed, latch.restored, act, limits
@@ -398,18 +407,17 @@ def fan_read(
     observed: str | None,
     act: str,
     *,
-    modes: Sequence[str] | None,
     limits: FanLimits,
 ) -> FanLatch:
     """The manual fan hold read on a head MXZ sends no fan, and nothing written.
 
     A head paused for an open door or window (``act`` off), or one a person runs in dry
-    under Allow Dry (``act`` dry). ``observed`` is the speed it shows and ``modes`` the
-    speeds it lists; the report was passed to ``latch.echo.caught_up`` first. MXZ set no
-    speed there, so the read has no delta. With boost off, no fan list, no ``auto`` in it,
-    or no speed showing, nothing is read.
+    under Allow Dry (``act`` dry). ``observed`` is the speed it shows, its auto read as
+    ``FAN_AUTO`` (``FanLadder.reading``); the report was passed to ``latch.echo.caught_up``
+    first. MXZ set no speed there, so the read has no delta. With boost off, no auto on the
+    head, or no speed showing, nothing is read.
     """
-    if not limits.boost or not modes or FAN_AUTO not in modes or observed is None:
+    if not limits.boost or limits.ladder.auto is None or observed is None:
         return latch
     return observe_fan(latch, observed, act, 0.0, limits)
 
@@ -420,49 +428,85 @@ def fan_step(
     act: str,
     delta: float,
     *,
-    modes: Sequence[str] | None,
     limits: FanLimits,
+    one_rung: bool = False,
 ) -> tuple[FanLatch, str | None]:
     """One delivery's fan boost step at a head: the latch it leaves, and the token to write.
 
-    ``observed`` is the speed the head shows and ``modes`` the speeds it lists;
-    the report was passed to ``latch.echo.caught_up`` first. ``act`` is the mode
-    the delivery runs and ``delta`` how far the room is off target. None is no
-    write. The caller rolls the echo memory as it writes the token
-    (``FanEcho.wrote``).
+    ``observed`` is the speed the head shows, its auto read as ``FAN_AUTO``
+    (``FanLadder.reading``); the report was passed to ``latch.echo.caught_up``
+    first. ``act`` is the mode the delivery runs and ``delta`` how far the room
+    is off target. None is no write; a token is the hold's own (``FAN_AUTO``
+    for the head's auto, ``FanLadder.command``). The caller rolls the echo
+    memory as it writes the token (``FanEcho.wrote``).
 
-    With boost off, no fan list, no ``auto`` in it, or no speed showing, nothing
-    is read or written. Otherwise ``observe_fan`` reads the hold first, because
-    a hold also stops the hand-back to ``auto``. A head held gets no write. A
-    head in cool or heat outside eco idle gets the ladder rung for ``delta``,
-    from the rung it keeps; fan_only or eco idle gets ``auto`` and drops the
-    rung; off drops the rung and gets no write. No write goes out for a token
-    the head doesn't list (the ladder could otherwise only ratchet up on a head
-    with no way back down) or one it already shows.
+    With boost off, no auto on the head (no way to release a hold or hand a
+    satisfied head back), or no speed showing, nothing is read or written.
+    Otherwise ``observe_fan`` reads the hold first, because a hold also stops
+    the hand-back to auto. A head held gets no write. A head in cool or heat
+    outside eco idle gets the speed of its ladder for ``delta``, stepping from
+    the rung it keeps (``one_rung``: one speed at most, as a cloud head steps);
+    a head whose ladder has no speed keeps the fan it has. Fan_only or eco idle
+    gets auto and drops the rung; off drops the rung and gets no write. Every
+    rung is a speed the head lists, so the only other no-write is a token it
+    already shows.
     """
-    if not limits.boost or not modes or FAN_AUTO not in modes or observed is None:
+    ladder = limits.ladder
+    if not limits.boost or ladder.auto is None or observed is None:
         return latch, None
     latch = observe_fan(latch, observed, act, delta, limits)
     if latch.held is True:
         return latch, None
     if act in (MODE_COOL, MODE_HEAT) and not limits.eco_idle:
+        if ladder.top is None:
+            return replace(latch, rung=None), None
+        cur = 0 if latch.rung is None else min(latch.rung, ladder.top)
         rung = fan_for_delta(
-            delta=delta,
-            cur_idx=0 if latch.rung is None else latch.rung,
-            up_at=limits.up_at,
-            down_at=limits.down_at,
-            max_idx=limits.ceiling,
+            delta=delta, cur_idx=cur, up_at=ladder.up_at, down_at=ladder.down_at,
+            max_idx=ladder.top,
         )
+        if one_rung and rung != cur:
+            rung = cur + (1 if rung > cur else -1)
         latch = replace(latch, rung=rung)
-        token = FAN_LADDER[rung]
+        token = ladder.rungs[rung]
     elif act == MODE_FAN_ONLY or limits.eco_idle:
         latch = replace(latch, rung=None)
         token = FAN_AUTO
     else:
         return replace(latch, rung=None), None
-    if token not in modes or observed == token:
+    if observed == token:
         return latch, None
     return latch, token
+
+
+def cloud_fan_step(
+    latch: FanLatch,
+    observed: str,
+    act: str,
+    delta: float,
+    *,
+    limits: FanLimits,
+    since: float,
+) -> tuple[FanLatch, str | None, float | None]:
+    """A cloud batch's fan step: the latch it leaves, the token it carries, and the wait.
+
+    ``fan_step`` one speed at a time. A boost speed goes out at most once per
+    ``CLOUD_FAN_STEP_SECONDS``; ``since`` is the time since the last one (a start
+    counts as one). A speed held back carries nothing and returns the seconds
+    until it is due, so the plan wakes then. A boost speed's rung is not kept
+    here: it counts once the batch goes out (``FanHold.sent``), so a batch the
+    write interval holds doesn't climb on while it waits. Everything else
+    (the hold, a hand-back to auto, a speed the head already shows, off) is
+    kept as ``fan_step`` leaves it.
+    """
+    kept = latch.rung
+    latch, token = fan_step(latch, observed, act, delta, limits=limits, one_rung=True)
+    if token is None or token == FAN_AUTO:
+        return latch, token, None
+    latch = replace(latch, rung=kept)
+    if since < CLOUD_FAN_STEP_SECONDS:
+        return latch, None, CLOUD_FAN_STEP_SECONDS - since
+    return latch, token, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,15 +547,16 @@ def fan_boost(
     delta: float,
     *,
     boost: bool,
-    modes: Sequence[str] | None,
+    auto: str | None,
     limits: Callable[[], FanLimits],
 ) -> tuple[BoostStep, ...]:
     """A local delivery's fan boost step at a head (``"boost"``, or the hand-back), in order.
 
-    ``observed`` is the speed the head shows (None with no state) and ``modes`` the speeds it
-    lists. Nothing at all with fan boost off (``boost``); with no fan list or no ``auto`` in it
-    (no way to release a hold or return a satisfied head to auto: the head's fan is left
-    entirely alone, as a ladder could only ratchet it up); or with no speed showing (a head
+    ``observed`` is the speed the head shows (None with no state), its auto read as
+    ``FAN_AUTO``, and ``auto`` the head's own auto token (``FanLadder.auto``). Nothing at all
+    with fan boost off (``boost``); with no auto on the head (no way to release a hold or
+    return a satisfied head to auto: the head's fan is left entirely alone); or with no speed
+    showing (a head
     still loading: nothing to reconcile a restored hold or the latch against, and a write would
     override a speed nobody can see; restored truth stays pending and a standing hold stands).
 
@@ -519,11 +564,11 @@ def fan_boost(
     (``FanEcho.caught_up``), then :func:`fan_step` decides, with ``limits`` read after that. Its
     hold is kept, and a token to send is remembered before it is sent.
     """
-    if not boost or not modes or FAN_AUTO not in modes or observed is None:
+    if not boost or auto is None or observed is None:
         return ()
     held = latch()
     caught = held.echo.caught_up(observed)
-    held, token = fan_step(held, observed, act, delta, modes=modes, limits=limits())
+    held, token = fan_step(held, observed, act, delta, limits=limits())
     return (
         *((EchoCaughtUp(),) if caught else ()),
         KeepLatch(held),
@@ -548,8 +593,8 @@ def reconcile_restored_hold(
       survived; different non-auto token: the user moved the hold during the
       outage — theirs either way).
     * not held: boost was driving. A token boost could never have written —
-      outside the ladder, above the ceiling — holds, even if remembered:
-      memory can contain user picks. An in-ceiling ladder token is ours
+      not on the head's ladder (``limits.ladder.rungs``) — holds, even if
+      remembered: memory can contain user picks. A token on the ladder is ours
       when there is no memory, when it is remembered, or when the
       room is idling in fan_only under idle_action fan_only (#25): such a
       head can report a speed of its own while idling, and a hold there never
@@ -570,9 +615,9 @@ def reconcile_restored_hold(
     if held:
         return hold_at(latch, observed)
     remembered = echo.own(observed)
+    rungs = limits.ladder.rungs
     ours = (
-        observed in FAN_LADDER
-        and FAN_LADDER.index(observed) <= limits.ceiling
+        observed in rungs
         and (
             echo.last is None
             or remembered
@@ -585,8 +630,8 @@ def reconcile_restored_hold(
         # Baseline stamped so a slow echo of this token isn't a departure.
         echo = FanEcho(observed, observed)
     rung = latch.rung
-    if act in (MODE_COOL, MODE_HEAT) and observed in FAN_LADDER:
-        rung = min(FAN_LADDER.index(observed), limits.ceiling)
+    if act in (MODE_COOL, MODE_HEAT):
+        rung = rungs.index(observed)
     return replace(latch, held=False, echo=echo, rung=rung)
 
 
@@ -604,7 +649,7 @@ def hold_at(latch: FanLatch, observed: str) -> FanLatch:
     return replace(latch, held=True, echo=FanEcho(observed, observed))
 
 
-def adopt(latch: FanLatch, observed: str, rung: int) -> FanLatch:
+def adopt(latch: FanLatch, observed: str, rung: int | None) -> FanLatch:
     """Release the latch and adopt the observed token into the boost's memory.
 
     Rolls prior, records the observed token as the last command, and pins
@@ -612,8 +657,8 @@ def adopt(latch: FanLatch, observed: str, rung: int) -> FanLatch:
     natural ramp proceeds idempotently under DOWN_AT hysteresis, and the head
     doesn't read as a fresh departure and re-latch once the ladder steps off
     that token. ``rung`` is the ladder index to resume from — the seed adopt
-    passes the index it matched; the Fan-auto switch passes the ceiling, which
-    only ever ramps down from there.
+    passes the index it matched; the Fan-auto switch passes the ladder's top,
+    which only ever ramps down from there (None on a head with no speed).
     """
     last = latch.echo.last
     return replace(
@@ -642,24 +687,24 @@ def seed_matches_boost(observed: str, act: str, delta: float, limits: FanLimits)
     the head as "held".
 
     A real manual hold that predates the restart reads as a token OUTSIDE
-    the band — above the boost ceiling, or past a hysteresis edge — so it
-    still latches. The accepted tradeoff: a hold deliberately placed inside
+    the band — off the head's ladder (outside the limits, or a speed boost
+    never writes), or past a hysteresis edge — so it still latches. The band
+    is the head's own: a speed covering for one the head lacks is in it. The accepted tradeoff: a hold deliberately placed inside
     the band is indistinguishable from the boost's own speed and is lost to
     adoption. Only reachable on a seed — a departure is always a hold.
     """
+    ladder = limits.ladder
     if act not in (MODE_COOL, MODE_HEAT) or limits.eco_idle:
         return None
-    if observed not in FAN_LADDER:
-        return None
-    obs_idx = FAN_LADDER.index(observed)
-    if obs_idx > limits.ceiling:
-        return None  # above the boost ceiling: never ours
+    if observed not in ladder.rungs:
+        return None  # off the head's ladder: never ours
+    obs_idx = ladder.rungs.index(observed)
     idx = fan_for_delta(
         delta=delta,
         cur_idx=obs_idx,
-        up_at=limits.up_at,
-        down_at=limits.down_at,
-        max_idx=limits.ceiling,
+        up_at=ladder.up_at,
+        down_at=ladder.down_at,
+        max_idx=len(ladder.rungs) - 1,
     )
     return obs_idx if idx == obs_idx else None
 
@@ -673,7 +718,7 @@ def seed_is_own_idle(observed: str, act: str, limits: FanLimits) -> bool:
     zone never leaves fan_only for a clean "auto" reading. So on a restart
     of an ESTABLISHED coordinator — this entry's own coordinator switch
     restored ON (it was running before), and the entry at least
-    ``IDLE_SEED_MIN_ENTRY_AGE`` old — an in-ceiling ladder token boost
+    ``IDLE_SEED_MIN_ENTRY_AGE`` old — a speed on the head's ladder boost
     could have written is read as ours. A first-ever compute (fresh
     install or re-added entry: nothing restored ON; or a first live
     enable, however long after install) keeps honoring a pre-install
@@ -685,8 +730,7 @@ def seed_is_own_idle(observed: str, act: str, limits: FanLimits) -> bool:
         act != MODE_FAN_ONLY
         or limits.idle_action != IDLE_ACTION_FAN_ONLY
         or not limits.resumed
-        or observed not in FAN_LADDER
-        or FAN_LADDER.index(observed) > limits.ceiling
+        or observed not in limits.ladder.rungs
     ):
         return False
     return limits.age is not None and limits.age >= timedelta(seconds=IDLE_SEED_MIN_ENTRY_AGE)
@@ -700,7 +744,6 @@ def restored(
     prior: str | None,
     older: Iterable[str],
     on_pending: bool,
-    ceiling: int,
 ) -> FanLatch:
     """A start's record of the head's hold, waiting for the first speed it reports.
 
@@ -718,36 +761,57 @@ def restored(
     either way).
 
     ``older`` is the same for a head that was further behind at the stop
-    (``FanHold.older_record``). Only speeds boost could write are taken back:
-    anything else is no echo.
+    (``FanHold.older_record``). Only speeds boost could write are taken back,
+    and which those are is the head's ladder, which a start may not know yet:
+    the memory is kept as saved (``saved``) and read against the ladder when the
+    restored truth is first read (``read_saved``). Until then the echo memory
+    shows it as saved.
 
     Only a strictly parsed fresh not-held record can carry an explicit waiting
     Fan auto on (``on_pending``). It adopts ONE first usable report, including
-    a user token above the ceiling, just like a live Fan auto on; it proves no
+    a user token off the ladder, just like a live Fan auto on; it proves no
     own echo.
     """
     echo = FanEcho()
+    saved = None
     if not held and last is not None:
-        # Memory includes adopted user tokens, not just our commands.
-        # S11b wins even when an impossible token is reported AFTER a
-        # provisional auto. Such a token cannot arm restored echo tolerance.
-        def eligible(token: str) -> str:
-            if token in FAN_LADDER and FAN_LADDER.index(token) <= ceiling:
-                return token
-            return FAN_AUTO
-
-        command = eligible(last)
-        before = eligible(last if prior is None else prior)
-        kept = [token for token in older if eligible(token) == token]
-        last_two = dict.fromkeys((before, command))
-        echo = FanEcho(command, before, (*kept, *last_two) if kept else ())
+        saved = FanRecord(held, last, prior, older=tuple(older))
+        echo = _memory(saved, None)
     return replace(
-        latch, echo=echo, restored=held, on_pending=on_pending is True and held is False,
+        latch, echo=echo, saved=saved, restored=held,
+        on_pending=on_pending is True and held is False,
     )
 
 
+def read_saved(latch: FanLatch, ladder: FanLadder) -> FanLatch:
+    """A start's saved echo memory read against the head's ladder (see ``restored``).
+
+    Memory includes adopted user tokens, not just MXZ's commands. S11b wins
+    even when an impossible token is reported AFTER a provisional auto: a
+    token off the ladder cannot arm restored echo tolerance. It reads as
+    ``auto`` in the last two and is dropped from the older writes.
+    """
+    if latch.saved is None:
+        return latch
+    return replace(latch, echo=_memory(latch.saved, ladder), saved=None)
+
+
+def _memory(saved: FanRecord, ladder: FanLadder | None) -> FanEcho:
+    """The echo memory a saved record re-arms; ``ladder`` None keeps every token."""
+
+    def eligible(token: str) -> str:
+        return token if ladder is None or token in ladder.rungs else FAN_AUTO
+
+    last = cast("str", saved.last)
+    command = eligible(last)
+    before = eligible(last if saved.prior is None else saved.prior)
+    kept = [token for token in saved.older if eligible(token) == token]
+    last_two = dict.fromkeys((before, command))
+    return FanEcho(command, before, (*kept, *last_two) if kept else ())
+
+
 def fan_auto(
-    latch: FanLatch, observed: str | None, on: bool, ceiling: int
+    latch: FanLatch, observed: str | None, on: bool, ladder: FanLadder
 ) -> tuple[FanLatch, bool]:
     """A Fan auto gesture against the speed the head shows: the new latch, and whether it acted.
 
@@ -769,12 +833,15 @@ def fan_auto(
     A gesture replaces a restored truth still waiting for a speed. With fan
     boost disabled the fan machinery is inert: OFF still records the latch (it
     simply has no effect until boost is re-enabled), and ON still clears it —
-    the switch stays honest either way. Ignored, nothing is published.
+    the switch stays honest either way. Ignored, nothing is published. A
+    start's saved memory is read against the head's ``ladder`` first
+    (``read_saved``); ON resumes from the ladder's top.
     """
+    latch = read_saved(latch, ladder)
     if on:
         latch = replace(latch, restored=None, on_pending=False)
         if observed is not None:
-            return adopt(latch, observed, ceiling), True
+            return adopt(latch, observed, ladder.top), True
         return replace(latch, held=False, on_pending=True), True
     if observed is None or observed == FAN_AUTO:
         if observed is None and latch.on_pending:

@@ -107,6 +107,8 @@ from .const import (
     ZONE_DRIVE_OFFSET,
     ZONE_DUAL_SETPOINT,
     ZONE_EVIDENCE_BASIS,
+    ZONE_FAN_BOOST_MAX,
+    ZONE_FAN_BOOST_MIN,
     ZONE_FLOOR_HIGH,
     ZONE_FLOOR_LOW,
     ZONE_HANDS_OFF,
@@ -141,6 +143,8 @@ FLAG = "flag"
 CHOICE = "choice"
 ENTITY = "entity"
 TEXT = "text"
+# A dropdown of the room head's own fan boost speeds (fan_ladder.boost_speeds), slowest first.
+SPEED = "speed"
 
 # What a number box shows as its unit. TEMPERATURE is the system unit.
 TEMPERATURE = "temperature"
@@ -439,12 +443,14 @@ STORE_HOOK = "hook"  # stored by the room page itself (head type and cloud setti
 DRIVE_OFFSET = "drive_offset"
 
 # The room page's collapsed sections, in display order.
-ROOM_SECTIONS = ("drift", "freshness", "floor", "dual", "cloud", "opening")
+ROOM_SECTIONS = ("drift", "freshness", "floor", "dual", "fan", "cloud", "opening")
 
 # What a room-page field can need of its head to be shown (RoomField.needs): the head lists
-# dry (Allow Dry mode), or it may be left on at target (leave_alone.ineligible says None).
+# dry (Allow Dry mode), it may be left on at target (leave_alone.ineligible says None), or it
+# lists a fan speed boost can write (the room's fan boost limits).
 NEEDS_DRY = "dry"
 NEEDS_LEAVE_ALONE = "leave_alone"
+NEEDS_FAN = "fan"
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,8 +459,8 @@ class RoomField:
 
     ``default`` is what the page shows while the record stores nothing.
     ``custom_value``: a choice the page keeps as typed, even outside its
-    choices. ``needs``: a requirement of the head (NEEDS_DRY, NEEDS_LEAVE_ALONE) without
-    which the field is neither shown nor stored, so a page that doesn't show it leaves what
+    choices. ``needs``: a requirement of the head (NEEDS_DRY, NEEDS_LEAVE_ALONE, NEEDS_FAN)
+    without which the field is neither shown nor stored, so a page that doesn't show it leaves what
     is stored alone (:func:`shows`).
     """
 
@@ -535,6 +541,17 @@ ROOM_FIELDS: tuple[RoomField, ...] = (
     RoomField("floor_low", ZONE_FLOOR_LOW, "floor", kind=NUMBER, store=STORE_FLOAT, unit=TEMPERATURE),
     RoomField("floor_high", ZONE_FLOOR_HIGH, "floor", kind=NUMBER, store=STORE_FLOAT, unit=TEMPERATURE),
     RoomField("dual_setpoint", ZONE_DUAL_SETPOINT, "dual", kind=FLAG, store=STORE_TRUE),
+    # The room's own fan boost limits: two of its head's own speeds, blank for none. The page
+    # keys aren't the zone keys: page keys are scrubbed from flat storage, and fan_boost_max is
+    # also the entry's own flat key (CONF_FAN_BOOST_MAX).
+    RoomField(
+        "room_fan_boost_min", ZONE_FAN_BOOST_MIN, "fan", kind=SPEED, translation_key="fan_speed",
+        needs=NEEDS_FAN,
+    ),
+    RoomField(
+        "room_fan_boost_max", ZONE_FAN_BOOST_MAX, "fan", kind=SPEED, translation_key="fan_speed",
+        needs=NEEDS_FAN,
+    ),
     # A cloud or generic head's settings (beta). Their defaults follow the head
     # type and the unit, so the room page shows and stores them itself.
     RoomField(
@@ -570,10 +587,11 @@ ROOM_FIELDS: tuple[RoomField, ...] = (
 ROOM_FIELD: dict[str, RoomField] = {field.key: field for field in ROOM_FIELDS}
 
 
-def shows(field: RoomField, *, dry: bool, leave_alone: bool) -> bool:
-    """Whether a room page shows ``field`` for its head: one that lists dry (``dry``) and
-    may be left on at target (``leave_alone``) shows every field."""
-    met = {NEEDS_DRY: dry, NEEDS_LEAVE_ALONE: leave_alone}
+def shows(field: RoomField, *, dry: bool, leave_alone: bool, fan: bool) -> bool:
+    """Whether a room page shows ``field`` for its head: one that lists dry (``dry``), may be
+    left on at target (``leave_alone``) and lists a speed fan boost can write (``fan``) shows
+    every field."""
+    met = {NEEDS_DRY: dry, NEEDS_LEAVE_ALONE: leave_alone, NEEDS_FAN: fan}
     return field.needs is None or met[field.needs]
 
 
@@ -624,15 +642,21 @@ def room_view(zone: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def store_room(
-    zone: dict[str, Any], values: Mapping[str, Any], *, dry: bool, leave_alone: bool = True,
+    zone: dict[str, Any],
+    values: Mapping[str, Any],
+    *,
+    dry: bool,
+    leave_alone: bool = True,
+    fan: bool = True,
 ) -> None:
     """Fold one room page's submitted ``values`` into the room's record ``zone``.
 
     Every field is rendered and an untouched field is submitted with its
     value, so an absent or empty field is the user clearing it. A field the
     page didn't show (:func:`shows`: Allow Dry for a head that lists no dry,
-    ``dry``, and Leave the head on at target for a head that may not be left on,
-    ``leave_alone``) leaves what is stored alone, and the hook fields are the
+    ``dry``, Leave the head on at target for a head that may not be left on,
+    ``leave_alone``, and the fan boost limits for a head that lists no speed boost can write,
+    ``fan``) leaves what is stored alone, and the hook fields are the
     page's own to store. A wholly empty freshness profile is an explicit return
     to the unknown cadence.
     """
@@ -642,7 +666,7 @@ def store_room(
         for field in room_fields("freshness")
     )
     for field in ROOM_FIELDS:
-        if field.store == STORE_HOOK or not shows(field, dry=dry, leave_alone=leave_alone):
+        if field.store == STORE_HOOK or not shows(field, dry=dry, leave_alone=leave_alone, fan=fan):
             continue
         value: Any = values.get(field.key)
         if field.store == STORE_TRUE:

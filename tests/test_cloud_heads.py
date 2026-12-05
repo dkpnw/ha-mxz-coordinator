@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import (
+    CONF_FAN_BOOST_ENABLE,
     CONF_IDLE_ACTION,
     HEAD_TYPE_CLOUD,
     HEAD_TYPE_GENERIC,
@@ -435,12 +436,17 @@ async def test_settings_out_of_range_are_clamped(hass: HomeAssistant) -> None:
 async def test_a_dropped_write_is_sent_again_after_the_wait_then_confirmed(
     hass: HomeAssistant,
 ) -> None:
-    """MELCloud drops writes while rate limited: MXZ re-sends once the wait ends."""
+    """MELCloud drops writes while rate limited: MXZ re-sends once the wait ends.
+
+    Fan boost is off: this is the mode and setpoint write, as it was written when MXZ sent a
+    MELCloud head no fan at all (before #184). A fan step coming due would be a new batch."""
     hass.config.units = METRIC_SYSTEM
     heads = [MelcloudHead("a", mode="fan_only"), MelcloudHead("b", mode="fan_only")]
     await register(hass, {MELCLOUD: heads})
     head = heads[0]
-    entry = await setup_rooms(hass, [(head, CLOUD), (heads[1], CLOUD)])
+    entry = await setup_rooms(
+        hass, [(head, CLOUD), (heads[1], CLOUD)], options={CONF_FAN_BOOST_ENABLE: False},
+    )
     await past_startup(hass, entry)
     head.rate_limited = True
     calls = record(hass)
@@ -513,14 +519,15 @@ async def test_fan_boost_moves_one_rung_per_five_minutes(hass: HomeAssistant) ->
     past_window(entry, a.entity_id, 1)
     await recompute(hass, entry)
     assert fans() == ["low", "medium"]
-    # The next rung, "middle", is not one comfort_HA lists: skipped, not sent.
-    past_window(entry, a.entity_id, 300)
-    await recompute(hass, entry)
-    assert fans() == ["low", "medium"]
+    # The next speed comfort_HA lists is high ("middle" isn't one): the next step sends it.
+    # Before #184 this step passed over "middle" and sent nothing.
     past_window(entry, a.entity_id, 300)
     await recompute(hass, entry)
     assert fans() == ["low", "medium", "high"]
     assert a.device["fan"] == "high"
+    past_window(entry, a.entity_id, 300)
+    await recompute(hass, entry)
+    assert fans() == ["low", "medium", "high"]
 
 
 async def test_a_fan_step_held_by_the_write_interval_does_not_climb_on(

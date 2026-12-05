@@ -4,7 +4,10 @@ Each expectation is worked out from the rule it states (a speed MXZ never wrote 
 pick and holds; one it wrote is its own echo; only "auto" or Fan auto hands a hold back; a
 start's truth is read against the first speed the head shows), not read back from the code.
 The ladder is quiet, low, medium, middle, high; boost steps up a rung at 1, 2, 3 and 4 °F off
-target and down below 0.5, 1.5, 2.5 and 3.5. Every value is invented.
+target and down below 0.5, 1.5, 2.5 and 3.5. A ladder cut at a ceiling (``cut``) keeps the speeds
+up to it and the thresholds between them, written out here rather than built by
+``fan_ladder.fan_ladder`` (tests/test_fan_ladder.py holds that one to its rule). Every value is
+invented.
 """
 
 from __future__ import annotations
@@ -23,16 +26,19 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
     MODE_OFF,
 )
+from custom_components.mxz_coordinator.fan_ladder import NO_LADDER, FanLadder
 from custom_components.mxz_coordinator.fan_latch import (
     FanEcho,
     FanLatch,
     FanLimits,
     adopt,
+    cloud_fan_step,
     fan_auto,
     fan_record,
     fan_step,
     hold_at,
     observe_fan,
+    read_saved,
     reconcile_restored_hold,
     restored,
     seed_is_own_idle,
@@ -40,11 +46,19 @@ from custom_components.mxz_coordinator.fan_latch import (
 )
 
 QUIET, LOW, MEDIUM, MIDDLE, HIGH = 0, 1, 2, 3, 4
+LADDER = FanLadder(
+    FAN_AUTO, ("quiet", "low", "medium", "middle", "high"), (1.0, 2.0, 3.0, 4.0), (0.5, 1.5, 2.5, 3.5),
+)
+
+
+def cut(top: int) -> FanLadder:
+    """The full ladder up to and including rung ``top`` (an entry's maximum fan speed)."""
+    return FanLadder(FAN_AUTO, LADDER.rungs[:top + 1], LADDER.up_at[:top], LADDER.down_at[:top])
+
+
 LIMITS = FanLimits(
     boost=True,
-    ceiling=HIGH,
-    up_at=(1.0, 2.0, 3.0, 4.0),
-    down_at=(0.5, 1.5, 2.5, 3.5),
+    ladder=LADDER,
     eco_idle=False,
     idle_action=IDLE_ACTION_FAN_ONLY,
     resumed=True,
@@ -85,7 +99,7 @@ def test_a_seed_at_a_rung_boost_would_stay_on_is_its_own_speed(observed, rung, d
     ("high", MODE_COOL, 2.7, LIMITS),  # boost would step down off high
     ("quiet", MODE_HEAT, 2.7, LIMITS),  # boost would step up off quiet
     ("medium", MODE_COOL, 2.7, replace(LIMITS, eco_idle=True)),
-    ("medium", MODE_COOL, 2.7, replace(LIMITS, ceiling=LOW)),  # above the ceiling
+    ("medium", MODE_COOL, 2.7, replace(LIMITS, ladder=cut(LOW))),  # above the ceiling
     ("medium", MODE_OFF, 2.7, LIMITS),
     ("turbo", MODE_COOL, 9.0, LIMITS),  # not a ladder speed
 ])
@@ -108,7 +122,7 @@ def test_a_fan_only_idle_on_an_established_entry_is_its_own() -> None:
     replace(LIMITS, age=None),
     replace(LIMITS, resumed=False),
     replace(LIMITS, idle_action=IDLE_ACTION_OFF),
-    replace(LIMITS, ceiling=QUIET),
+    replace(LIMITS, ladder=cut(QUIET)),
 ], ids=["young", "no_age", "not_resumed", "other_idle", "above_ceiling"])
 def test_a_fan_only_idle_seed_holds_unless_the_entry_is_established(limits) -> None:
     assert seed_is_own_idle("low", MODE_FAN_ONLY, limits) is False
@@ -168,7 +182,7 @@ def test_auto_releases_a_hold_and_keeps_the_memory() -> None:
 
 def test_a_waiting_fan_auto_on_adopts_the_first_speed_even_above_the_ceiling() -> None:
     waiting = FanLatch(echo=FanEcho("low", "quiet"), held=False, restored=True, on_pending=True)
-    latch = observe_fan(waiting, "high", MODE_COOL, 0.0, replace(LIMITS, ceiling=MEDIUM))
+    latch = observe_fan(waiting, "high", MODE_COOL, 0.0, replace(LIMITS, ladder=cut(MEDIUM)))
     assert latch.held is False
     assert latch.on_pending is False
     assert latch.restored is None
@@ -181,7 +195,7 @@ def test_a_decision_never_changes_the_latch_it_was_given() -> None:
     before = memory(latch)
     observe_fan(latch, "quiet", MODE_COOL, 2.2, LIMITS)
     observe_fan(latch, FAN_AUTO, MODE_COOL, 2.2, LIMITS)
-    fan_auto(latch, "quiet", True, HIGH)
+    fan_auto(latch, "quiet", True, LADDER)
     assert memory(latch) == before
     assert latch.held is False
 
@@ -212,7 +226,7 @@ def test_a_restored_truth_is_released_by_auto_and_keeps_its_memory(held) -> None
 
 
 def test_not_held_a_speed_boost_could_never_write_holds_even_if_remembered() -> None:
-    limits = replace(LIMITS, ceiling=MEDIUM)
+    limits = replace(LIMITS, ladder=cut(MEDIUM))
     latch = observe_fan(pending(False, FanEcho("high", "medium")), "high", MODE_COOL, 9.0, limits)
     assert latch.held is True
 
@@ -250,30 +264,60 @@ def test_reconcile_is_what_observe_fan_does_with_a_restored_truth() -> None:
     assert (direct.held, memory(direct), direct.rung) == (via.held, memory(via), via.rung)
 
 
-def test_restored_keeps_only_speeds_boost_could_write() -> None:
+def test_restored_keeps_only_speeds_boost_could_write_once_read_against_the_ladder() -> None:
     latch = restored(
         fresh(), False, last="high", prior="middle", older=("quiet", "turbo", "medium"),
-        on_pending=False, ceiling=MIDDLE,
+        on_pending=False,
     )
     assert latch.restored is False
-    assert memory(latch) == (FAN_AUTO, "middle", ["quiet", "medium", "middle", FAN_AUTO])
+    # Shown as saved until the head's ladder reads it: a start can come before the head
+    # has listed its speeds.
+    assert memory(latch) == ("high", "middle", ["quiet", "turbo", "medium", "middle", "high"])
+    read = read_saved(latch, cut(MIDDLE))
+    assert memory(read) == (FAN_AUTO, "middle", ["quiet", "medium", "middle", FAN_AUTO])
+    assert read.saved is None
+    assert read_saved(read, LADDER) is read  # read once
+
+
+def test_a_saved_memory_is_read_on_the_ladder_the_head_lists_at_its_first_report() -> None:
+    """A start restores before the head lists its speeds. A not-held record of MXZ's own
+    medium is read when the head first reports it, on that head's ladder: medium is on it, so
+    the report is MXZ's echo. Filtered against no ladder at the restore, it would have read as
+    a speed boost never wrote, and held."""
+    latch = restored(fresh(), False, last="medium", prior="low", older=(), on_pending=False)
+    reduced = replace(LIMITS, ladder=FanLadder(FAN_AUTO, ("low", "medium", "high"), (2.0, 4.0), (1.5, 3.5)))
+    latch = observe_fan(latch, "medium", MODE_COOL, 2.2, reduced)
+    assert latch.held is False
+    assert latch.rung == 1
+    assert memory(latch) == ("medium", "low", [])
+
+
+def test_a_saved_token_off_the_ladder_arms_no_echo_after_a_provisional_auto() -> None:
+    """S11b on a head's own ladder: a remembered speed the head's ladder doesn't hold (a pick
+    adopted by Fan auto) reads as auto, so its later report is a pick."""
+    latch = restored(fresh(), False, last="powerful", prior="high", older=(), on_pending=False)
+    limits = replace(LIMITS, ladder=FanLadder(FAN_AUTO, ("low", "medium", "high"), (2.0, 4.0), (1.5, 3.5)))
+    latch = observe_fan(latch, FAN_AUTO, MODE_COOL, 9.0, limits)
+    assert memory(latch) == (FAN_AUTO, "high", [])
+    assert observe_fan(latch, "powerful", MODE_COOL, 9.0, limits).held is True
 
 
 def test_restored_with_no_prior_uses_the_last_for_both() -> None:
-    latch = restored(fresh(), False, last="low", prior=None, older=(), on_pending=False, ceiling=HIGH)
-    assert memory(latch) == ("low", "low", [])
+    latch = restored(fresh(), False, last="low", prior=None, older=(), on_pending=False)
+    assert memory(read_saved(latch, LADDER)) == ("low", "low", [])
 
 
 def test_a_restored_hold_carries_no_memory_and_no_waiting_fan_auto_on() -> None:
     before = FanLatch(echo=FanEcho("low", "quiet"), held=True, rung=LOW)
-    latch = restored(before, True, last="low", prior="quiet", older=(), on_pending=True, ceiling=HIGH)
+    latch = restored(before, True, last="low", prior="quiet", older=(), on_pending=True)
     assert memory(latch) == (None, None, [])
+    assert latch.saved is None
     assert (latch.restored, latch.on_pending) == (True, False)
     assert (latch.held, latch.rung) == (True, LOW)  # a restore leaves the live latch alone
 
 
 def test_a_not_held_record_can_carry_a_waiting_fan_auto_on() -> None:
-    latch = restored(fresh(), False, last=None, prior=None, older=(), on_pending=True, ceiling=HIGH)
+    latch = restored(fresh(), False, last=None, prior=None, older=(), on_pending=True)
     assert latch.on_pending is True
     assert memory(latch) == (None, None, [])
 
@@ -284,7 +328,7 @@ def test_a_pick_survives_two_restarts_through_the_same_functions() -> None:
     for _ in range(2):
         latch = restored(
             FanLatch(echo=FanEcho()), latch.held is True, last=latch.echo.last,
-            prior=latch.echo.prior, older=(), on_pending=False, ceiling=HIGH,
+            prior=latch.echo.prior, older=(), on_pending=False,
         )
         latch = observe_fan(latch, "quiet", MODE_COOL, 2.2, LIMITS)
         assert latch.held is True
@@ -297,7 +341,7 @@ def test_a_pick_survives_two_restarts_through_the_same_functions() -> None:
 
 def test_fan_auto_on_adopts_the_speed_showing_and_resumes_from_the_ceiling() -> None:
     held = replace(hold_at(driving(), "quiet"), restored=True)
-    latch, acted = fan_auto(held, "quiet", True, MIDDLE)
+    latch, acted = fan_auto(held, "quiet", True, cut(MIDDLE))
     assert acted is True
     assert (latch.held, latch.restored, latch.rung) == (False, None, MIDDLE)
     assert memory(latch) == ("quiet", "quiet", [])
@@ -305,7 +349,7 @@ def test_fan_auto_on_adopts_the_speed_showing_and_resumes_from_the_ceiling() -> 
 
 
 def test_fan_auto_on_with_no_speed_waits_for_one() -> None:
-    latch, acted = fan_auto(hold_at(driving(), "quiet"), None, True, HIGH)
+    latch, acted = fan_auto(hold_at(driving(), "quiet"), None, True, LADDER)
     assert acted is True
     assert (latch.held, latch.on_pending) == (False, True)
 
@@ -313,23 +357,23 @@ def test_fan_auto_on_with_no_speed_waits_for_one() -> None:
 def test_fan_auto_off_at_a_speed_ends_a_waiting_on_and_a_restored_truth() -> None:
     """The hold a person asks for replaces both: neither is left to act on a later report."""
     waiting = replace(driving(), on_pending=True, restored=False)
-    latch, acted = fan_auto(waiting, "quiet", False, HIGH)
+    latch, acted = fan_auto(waiting, "quiet", False, LADDER)
     assert acted is True
     assert (latch.held, latch.on_pending, latch.restored) == (True, False, None)
 
 
 def test_fan_auto_off_holds_the_speed_showing() -> None:
-    latch, acted = fan_auto(driving(), "medium", False, HIGH)
+    latch, acted = fan_auto(driving(), "medium", False, LADDER)
     assert acted is True
     assert latch.held is True
     assert memory(latch) == ("medium", "medium", [])
-    latch, _ = fan_auto(driving(), "middle", False, HIGH)
+    latch, _ = fan_auto(driving(), "middle", False, LADDER)
     assert memory(latch) == ("middle", "medium", [])
     assert observe_fan(latch, "middle", MODE_COOL, 9.0, LIMITS).held is True
 
 
 def test_fan_auto_off_at_auto_is_ignored_and_drops_a_restored_truth() -> None:
-    latch, acted = fan_auto(pending(True), FAN_AUTO, False, HIGH)
+    latch, acted = fan_auto(pending(True), FAN_AUTO, False, LADDER)
     assert acted is False
     assert latch.restored is None
     assert latch.held is None
@@ -337,10 +381,10 @@ def test_fan_auto_off_at_auto_is_ignored_and_drops_a_restored_truth() -> None:
 
 def test_fan_auto_off_with_no_speed_cancels_a_waiting_on_or_does_nothing() -> None:
     waiting = replace(driving(), on_pending=True)
-    latch, acted = fan_auto(waiting, None, False, HIGH)
+    latch, acted = fan_auto(waiting, None, False, LADDER)
     assert acted is True
     assert (latch.held, latch.restored, latch.on_pending) == (True, True, False)
-    latch, acted = fan_auto(driving(), None, False, HIGH)
+    latch, acted = fan_auto(driving(), None, False, LADDER)
     assert acted is False
     assert memory(latch) == memory(driving())
     assert (latch.held, latch.restored, latch.on_pending) == (False, None, False)
@@ -372,32 +416,27 @@ def test_a_report_drops_the_writes_before_it_and_a_rewrite_rolls_nothing() -> No
 
 # -- a delivery's boost step -------------------------------------------------
 
-LISTED = (FAN_AUTO, "quiet", "low", "medium", "middle", "high")
-
-
 def step(
-    latch: FanLatch, observed: str | None, act: str, delta: float,
-    modes: tuple[str, ...] | None = LISTED, limits: FanLimits = LIMITS,
+    latch: FanLatch, observed: str | None, act: str, delta: float, limits: FanLimits = LIMITS,
 ) -> tuple[FanLatch, str | None]:
-    return fan_step(latch, observed, act, delta, modes=modes, limits=limits)
+    return fan_step(latch, observed, act, delta, limits=limits)
 
 
 @pytest.mark.parametrize(
-    ("observed", "modes", "limits"),
+    ("observed", "limits"),
     [
-        ("quiet", LISTED, replace(LIMITS, boost=False)),
-        ("quiet", None, LIMITS),
-        ("quiet", (), LIMITS),
-        ("quiet", ("quiet", "low", "high"), LIMITS),
-        (None, LISTED, LIMITS),
+        ("quiet", replace(LIMITS, boost=False)),
+        ("quiet", replace(LIMITS, ladder=NO_LADDER)),
+        ("quiet", replace(LIMITS, ladder=replace(LADDER, auto=None))),
+        (None, LIMITS),
     ],
-    ids=["boost_off", "no_fan_list", "empty_fan_list", "no_auto", "no_speed"],
+    ids=["boost_off", "no_fan_list", "no_auto", "no_speed"],
 )
 def test_nothing_is_read_or_written_without_boost_a_fan_list_with_auto_or_a_speed(
-    observed, modes, limits,
+    observed, limits,
 ) -> None:
     latch = driving()
-    assert step(latch, observed, MODE_COOL, 6.0, modes, limits) == (latch, None)
+    assert step(latch, observed, MODE_COOL, 6.0, limits) == (latch, None)
 
 
 def test_a_held_head_gets_no_write_at_any_delta() -> None:
@@ -429,9 +468,77 @@ def test_a_rung_the_head_already_shows_is_not_written_and_is_kept() -> None:
     assert (token, latch.rung) == (None, MEDIUM)
 
 
-def test_a_rung_the_head_doesnt_list_is_not_written_but_is_kept() -> None:
-    latch, token = step(driving(), "medium", MODE_COOL, 6.0, (FAN_AUTO, "quiet", "medium"))
-    assert (token, latch.rung) == (None, HIGH)
+# Replaces base's test_a_rung_the_head_doesnt_list_is_not_written_but_is_kept (#184): there a
+# head without high, 6 °F off, kept rung 4 and was written nothing, so it stayed on its own auto
+# or on whatever slower speed it had. Boost's rule is a speed for the room's distance; every
+# rung of a head's ladder is a speed it lists, so it gets its fastest one.
+QUIET_MEDIUM = FanLadder(FAN_AUTO, ("quiet", "medium"), (2.0,), (1.5,))
+
+
+def test_a_head_without_high_gets_its_fastest_speed_far_off_target() -> None:
+    limits = replace(LIMITS, ladder=QUIET_MEDIUM)
+    latch, token = step(FanLatch(echo=FanEcho(FAN_AUTO, FAN_AUTO), held=False), FAN_AUTO, MODE_COOL, 6.0, limits)
+    assert (token, latch.rung) == ("medium", 1)
+    latch, token = step(FanLatch(echo=FanEcho("quiet", FAN_AUTO), held=False, rung=0), "quiet", MODE_COOL, 6.0, limits)
+    assert (token, latch.rung) == ("medium", 1)
+
+
+def test_a_rung_kept_past_a_shorter_ladder_steps_from_its_top() -> None:
+    """A rung kept from a longer ladder (the head's list changed) is read as the top, never past it."""
+    latch, token = step(driving(), "medium", MODE_COOL, 1.6, replace(LIMITS, ladder=QUIET_MEDIUM))
+    assert (token, latch.rung) == (None, 1)  # 1.6 is above medium's 1.5 down edge
+    latch, token = step(driving(), "medium", MODE_COOL, 1.2, replace(LIMITS, ladder=QUIET_MEDIUM))
+    assert (token, latch.rung) == ("quiet", 0)
+
+
+def test_a_head_with_auto_and_no_speed_keeps_its_fan_but_is_handed_back() -> None:
+    limits = replace(LIMITS, ladder=FanLadder(FAN_AUTO, (), (), ()))
+    latch = FanLatch(echo=FanEcho(FAN_AUTO, FAN_AUTO), held=False)
+    assert step(latch, FAN_AUTO, MODE_COOL, 6.0, limits) == (replace(latch, rung=None), None)
+    assert step(latch, "turbo", MODE_COOL, 6.0, limits)[0].held is True  # a pick still holds
+    assert step(replace(latch, echo=FanEcho("x", "x")), "x", MODE_FAN_ONLY, 0.0, limits)[1] == FAN_AUTO
+
+
+@pytest.mark.parametrize(("delta", "rung"), [(6.0, MIDDLE), (0.2, LOW)])
+def test_one_rung_moves_at_most_one_speed(delta, rung) -> None:
+    """From medium, 6 °F off is high and 0.2 °F is quiet; one speed at a time stops a step short."""
+    latch, token = fan_step(driving(), "medium", MODE_COOL, delta, limits=LIMITS, one_rung=True)
+    assert (token, latch.rung) == (LADDER.rungs[rung], rung)
+
+
+# -- a cloud batch's step ------------------------------------------------------
+
+
+def test_a_cloud_step_due_carries_one_speed_and_keeps_the_rung_for_sent() -> None:
+    latch, token, wait = cloud_fan_step(driving(), "medium", MODE_COOL, 6.0, limits=LIMITS, since=300.0)
+    assert (token, wait) == ("middle", None)
+    assert latch.rung == MEDIUM  # counted once the batch goes out
+
+
+def test_a_cloud_step_not_yet_due_carries_nothing_and_says_when() -> None:
+    latch, token, wait = cloud_fan_step(driving(), "medium", MODE_COOL, 6.0, limits=LIMITS, since=120.0)
+    assert (token, wait) == (None, 180.0)
+    assert latch.rung == MEDIUM
+
+
+def test_a_cloud_step_passes_no_speed_the_head_lacks() -> None:
+    """From medium on a head without middle, the next speed is high, at once."""
+    ladder = FanLadder(FAN_AUTO, ("quiet", "low", "medium", "high"), (1.0, 2.0, 4.0), (0.5, 1.5, 3.5))
+    _, token, wait = cloud_fan_step(driving(), "medium", MODE_COOL, 6.0, limits=replace(LIMITS, ladder=ladder), since=300.0)
+    assert (token, wait) == ("high", None)
+
+
+@pytest.mark.parametrize(("observed", "act", "token"), [
+    ("medium", MODE_FAN_ONLY, FAN_AUTO), (FAN_AUTO, MODE_FAN_ONLY, None), ("medium", MODE_OFF, None),
+])
+def test_a_cloud_hand_back_or_off_is_not_rate_limited(observed, act, token) -> None:
+    latch, sent, wait = cloud_fan_step(driving(), observed, act, 0.0, limits=LIMITS, since=0.0)
+    assert (sent, wait, latch.rung) == (token, None, None)
+
+
+def test_a_cloud_head_held_carries_nothing() -> None:
+    latch, token, wait = cloud_fan_step(driving(), "quiet", MODE_COOL, 6.0, limits=LIMITS, since=300.0)
+    assert (token, wait, latch.held) == (None, None, True)
 
 
 @pytest.mark.parametrize(

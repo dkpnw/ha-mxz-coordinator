@@ -15,7 +15,11 @@ from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.core import State
 
 from custom_components.mxz_coordinator import _async_prune_stale_entities
-from custom_components.mxz_coordinator.const import FAN_LADDER
+from custom_components.mxz_coordinator.const import (
+    FAN_BOOST_DOWN_AT,
+    FAN_BOOST_UP_AT,
+    FAN_LADDER,
+)
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator, Zone
 from custom_components.mxz_coordinator.fan_hold import FanHold
 from custom_components.mxz_coordinator.room_state import RoomStateStore
@@ -40,6 +44,9 @@ def _pending_restore(held: bool) -> tuple[MXZCoordinator, MXZZoneFanAutoSwitch]:
     coordinator.last_update_success = True
     coordinator.fan_boost_enable = False
     coordinator.fan_boost_max = FAN_LADDER[-1]
+    coordinator.fan_up_at = FAN_BOOST_UP_AT  # the head's ladder is read for a gesture
+    coordinator.fan_down_at = FAN_BOOST_DOWN_AT
+    coordinator.zones = []  # no room limits: fan_hold.FanHost.fan_boost_range
     coordinator.room_state = Mock(spec=RoomStateStore)  # saves the fan record it publishes
     coordinator.fan = FanHold(coordinator)
     coordinator.fan.restore_failed(HEAD, "Previous fan hold is missing or malformed.")

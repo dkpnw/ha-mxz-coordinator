@@ -1220,24 +1220,22 @@ async def test_sliding_to_max_above_the_boost_ceiling_latches(
     assert plan.attributes["zones"][0]["fan_hold"] is True
 
 
-async def test_seed_adopt_never_false_positives_on_a_partial_ladder(
-    hass: HomeAssistant,
+# This test used to pin a false hold: boost skipped "middle" on a head without it, so a start
+# with no fan memory compared the head's "medium" with the full ladder's "middle" and held it.
+# That is the bug #184 reports. Boost now runs the head's own speeds (fan_ladder.py), so the
+# head's "medium" at 3 degrees off is boost's own; the invariant the test guarded, that a start
+# never adopts a speed boost would not have written, keeps its negative case below.
+@pytest.mark.parametrize(("shown", "held"), [("medium", False), ("low", True)], ids=["boosts_own", "picked"])
+async def test_seed_adopt_reads_a_partial_ladder_with_the_heads_own_speeds(
+    hass: HomeAssistant, shown: str, held: bool,
 ) -> None:
-    """A head missing a ladder token: a restart seed adopts only on an EXACT match.
-
-    ``seed_matches_boost`` compares the observation against ``FAN_LADDER``
-    directly, not against the head's own list. When the ladder's pick for this
-    delta is a token the head lacks, the boost skips that write and the head sits
-    on an older, slower token — which no longer matches, so the seed LATCHES.
-    Conservative by construction: the comparison can only ever fail to adopt, it
-    can never adopt a token the boost would not have written. The cost is that a
-    head with a gappy ladder can come back from a restart held; the safe
-    direction, since the alternative is silently stealing a real hold.
-    """
+    """A head without "middle", 3 degrees off target: boost runs it at "medium" (middle's band
+    is covered by the speed below). A start with no fan memory adopts that "medium" as boost's
+    own and keeps boosting. A "low" a person picked there is no speed boost would have left
+    on at 3 degrees off, so it seeds held."""
     hass.config.units = US_CUSTOMARY_SYSTEM
 
     class GappyHead(MockHead):
-        # No "middle": the ladder's pick at a 3° delta is a token this head lacks.
         _attr_fan_modes: ClassVar[list[str]] = ["auto", "quiet", "low", "medium", "high"]
 
     head_a, head_b = await _setup_mock_heads(hass, cls=GappyHead)
@@ -1245,22 +1243,21 @@ async def test_seed_adopt_never_false_positives_on_a_partial_ladder(
     await _set_temp(hass, SENSOR_B, 70)
     entry = await _setup_fan_boost(hass, head_a, head_b)
 
-    # Delta 2 -> "medium", which this head has.
-    await _set_temp(hass, SENSOR_A, 64)
+    await _set_temp(hass, SENSOR_A, 64)  # 2 off: medium
+    await _recompute(hass, entry)
+    await _set_temp(hass, SENSOR_A, 65)  # 3 off: still medium on this head
     await _recompute(hass, entry)
     assert hass.states.get(head_a).attributes["fan_mode"] == "medium"
+    if shown != "medium":
+        await _user_set_fan(hass, head_a, shown)
 
-    # Delta 3 -> the ladder wants "middle"; the head lacks it, so the write is
-    # skipped and the head stays on "medium".
-    await _set_temp(hass, SENSOR_A, 65)
-    await _recompute(hass, entry)
-    assert hass.states.get(head_a).attributes["fan_mode"] == "medium"
-
-    # Restart here: the ladder says "middle", the head says "medium" -> no match.
     await _restart_without_fan_memory(hass, entry)
     await _recompute(hass, entry)
     plan = hass.states.get(_eid(hass, entry, "_plan"))
-    assert plan.attributes["zones"][0]["fan_hold"] is True  # latched, not falsely adopted
+    assert plan.attributes["zones"][0]["fan_hold"] is held
+    await _set_temp(hass, SENSOR_A, 66)  # 4 off: high, unless held
+    await _recompute(hass, entry)
+    assert hass.states.get(head_a).attributes["fan_mode"] == (shown if held else "high")
 
 
 async def test_max_hold_survives_a_target_move(hass: HomeAssistant) -> None:

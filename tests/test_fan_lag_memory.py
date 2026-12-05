@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import FAN_LADDER, FAN_OLDER_WRITES
 from custom_components.mxz_coordinator.fan_hold import FanEcho
+from custom_components.mxz_coordinator.fan_latch import observe_fan, read_saved
 from custom_components.mxz_coordinator.switch import FanHoldRestoreData
 from tests.property_rig import TARGET, Rig, open_rig
 
@@ -197,8 +198,13 @@ async def test_a_restored_speed_boost_could_never_write_is_no_echo(hass: HomeAss
     await rig.report_fan()
     head.person_fan("high")
     await hass.async_block_till_done()
-    rig.coord.fan.restore(head.entity_id, False, last="low", prior="quiet", older=("high", "diffuse", "medium"))
-    assert rig.coord.fan.older_commands(head.entity_id) == ["medium"]
+    fan = rig.coord.fan
+    fan.restore(head.entity_id, False, last="low", prior="quiet", older=("high", "diffuse", "medium"))
+    # Kept as saved until the first read, which reads it on the head's ladder (the head lists
+    # its speeds by then): only medium is a speed boost could write here.
+    assert fan.older_commands(head.entity_id) == ["high", "diffuse", "medium"]
+    read = read_saved(fan._latch(head.entity_id), fan.ladder(head.entity_id))
+    assert read.echo.older_commands() == ["medium"]
     await rig.settle()
     assert rig.fan_held() is True
     await rig.close()
@@ -234,8 +240,17 @@ async def test_the_memory_is_bounded_and_per_head(hass: HomeAssistant, freezer: 
     assert older == tokens[-(FAN_OLDER_WRITES + 2):-2]
     assert coord.fan.older_commands(other) == []
 
-    assert coord.fan._observe_latch(head, older[0], "cool", 1.0) is False
-    assert coord.fan._observe_latch(head, tokens[0], "cool", 1.0) is True
+    def held_after(token: str) -> bool:
+        """The head reports ``token`` and the hold reads it, as a delivery does."""
+        coord.fan.head_reported(head, token)
+        latch = observe_fan(
+            coord.fan._latch(head), token, "cool", 1.0, coord.fan._limits(coord.fan.ladder(head)),
+        )
+        coord.fan._keep(head, latch)
+        return latch.held is True
+
+    assert held_after(older[0]) is False
+    assert held_after(tokens[0]) is True
     await rig.close()
 
 

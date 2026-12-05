@@ -21,7 +21,12 @@ from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .capabilities import head_lists_dry, head_mode_problem, supported_idle_actions
+from .capabilities import (
+    head_fan_modes,
+    head_lists_dry,
+    head_mode_problem,
+    supported_idle_actions,
+)
 from .const import (
     CLOUD_PLATFORMS,
     CONF_DRIFT_COOLER_BY,
@@ -83,6 +88,7 @@ from .const import (
     zone_slug,
 )
 from .coordinator import read_room_temp
+from .fan_ladder import boost_speeds
 from .leave_alone import ineligible
 from .logic import evidence_contract, freshness_window, snapped_midpoint
 from .settings import (
@@ -99,6 +105,7 @@ from .settings import (
     ROOM_SECTIONS,
     SETTINGS,
     SETUP_HEAD_TYPE,
+    SPEED,
     TEMPERATURE,
     TEXT,
     RoomField,
@@ -791,8 +798,16 @@ def _room_drift_error(values: dict[str, Any]) -> bool:
     )
 
 
-def _room_selector(field: RoomField, temperature_unit: str) -> selector.Selector[Any]:
-    """The field one room-page row is shown as."""
+def _room_selector(
+    field: RoomField, temperature_unit: str, speeds: tuple[str, ...] = ()
+) -> selector.Selector[Any]:
+    """The field one room-page row is shown as. ``speeds``: a SPEED row's choices."""
+    if field.kind == SPEED:
+        return selector.SelectSelector(selector.SelectSelectorConfig(
+            options=list(speeds),
+            translation_key=field.translation_key,
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        ))
     if field.kind == FLAG:
         return selector.BooleanSelector()
     if field.kind == TEXT:
@@ -831,6 +846,7 @@ def _room_schema(
     temperature_unit: str = UnitOfTemperature.FAHRENHEIT,
     dry: bool = False,
     leave_alone: bool = False,
+    speeds: tuple[str, ...] = (),
     expanded: frozenset[str] = frozenset(),
 ) -> vol.Schema:
     """The room page: head type and wiring at the top, then the room's
@@ -840,7 +856,9 @@ def _room_schema(
     section is open for a cloud or generic head). With ``dry`` (the head
     lists dry), Allow Dry mode follows the vote basis; with ``leave_alone``
     (the head may be left on at target, :func:`_leave_alone_offered`), Leave
-    the head on at target follows that.
+    the head on at target follows that. With ``speeds`` (the speeds of its head fan boost
+    can write, :func:`_boost_speeds`), the fan boost section offers them; a stored limit the
+    head no longer lists is offered too, so saving the page for anything else keeps it.
 
     Suggested values show what is wired now, and an untouched field is
     submitted back with its value, so only an explicit clear removes wiring.
@@ -857,9 +875,11 @@ def _room_schema(
     def fields(section: str | None) -> dict[vol.Marker, Any]:
         out: dict[vol.Marker, Any] = {}
         for field in room_fields(section):
-            if not shows(field, dry=dry, leave_alone=leave_alone):
+            if not shows(field, dry=dry, leave_alone=leave_alone, fan=bool(speeds)):
                 continue
             value = view.get(field.key)
+            kept = isinstance(value, str) and value and value not in speeds
+            choices = (*speeds, cast("str", value)) if kept else speeds
             marker: vol.Marker
             if field.kind == FLAG:
                 marker = vol.Optional(field.key, default=value is True)
@@ -871,7 +891,7 @@ def _room_schema(
                     field.key,
                     description={"suggested_value": default if value is None else value},
                 )
-            out[marker] = _room_selector(field, temperature_unit)
+            out[marker] = _room_selector(field, temperature_unit, choices)
         return out
 
     schema = fields(None)
@@ -931,6 +951,17 @@ def _leave_alone_offered(hass: HomeAssistant, climate_id: str) -> bool:
     ) is None
 
 
+def _boost_speeds(hass: HomeAssistant, climate_id: str) -> tuple[str, ...]:
+    """The speeds of this head fan boost can write, slowest first (none: no fan section)."""
+    return boost_speeds(head_fan_modes(hass, climate_id))
+
+
+def _fan_boost_inverted(values: dict[str, Any], speeds: tuple[str, ...]) -> bool:
+    """Whether the room's lowest fan boost speed is faster than its highest."""
+    low, high = values.get("room_fan_boost_min"), values.get("room_fan_boost_max")
+    return low in speeds and high in speeds and speeds.index(low) > speeds.index(high)
+
+
 def _room_problem(
     hass: HomeAssistant,
     climate_id: str,
@@ -954,6 +985,8 @@ def _room_problem(
         return cloud[0], cloud[1], frozenset()
     if error := _opening_error(hass, values):
         return error, "opening", frozenset({"opening"})
+    if _fan_boost_inverted(values, _boost_speeds(hass, climate_id)):
+        return "fan_boost_inverted", "fan", frozenset({"fan"})
     if rooms < MIN_ZONES and values.get("head_type") != HEAD_TYPE_GENERIC:
         # A 1-head entry exists only for a generic head (beta).
         return "single_head_needs_generic", "base", frozenset()
@@ -2504,12 +2537,13 @@ class MXZOptionsFlow(OptionsFlow):
         title = {"room": _room_name(zone, index)}
         dry = head_lists_dry(self.hass, zone[ZONE_CLIMATE])
         leave_alone = _leave_alone_offered(self.hass, zone[ZONE_CLIMATE])
+        speeds = _boost_speeds(self.hass, zone[ZONE_CLIMATE])
         if user_input is None:
             return self.async_show_form(
                 step_id="room",
                 data_schema=_room_schema(
                     _room_view(zone, unit), temperature_unit=unit, dry=dry,
-                    leave_alone=leave_alone,
+                    leave_alone=leave_alone, speeds=speeds,
                 ),
                 description_placeholders=title,
             )
@@ -2520,13 +2554,13 @@ class MXZOptionsFlow(OptionsFlow):
                 step_id="room",
                 data_schema=_room_schema(
                     values, temperature_unit=unit, dry=dry, leave_alone=leave_alone,
-                    expanded=expand,
+                    speeds=speeds, expanded=expand,
                 ),
                 errors={where: error},
                 description_placeholders=title,
             )
         was_dual = zone.get(ZONE_DUAL_SETPOINT) is True
-        store_room(zone, values, dry=dry, leave_alone=leave_alone)
+        store_room(zone, values, dry=dry, leave_alone=leave_alone, fan=bool(speeds))
         if (zone.get(ZONE_DUAL_SETPOINT) is True) != was_dual:
             self._hand_off_dual(zone, now_dual=not was_dual)
         _store_head_type(self.hass, zone, values, unit)

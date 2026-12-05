@@ -29,9 +29,9 @@ model doesn't repeat them.
 
 | Rule | TLC invariant | Hypothesis properties on the real code |
 | --- | --- | --- |
-| A manual fan choice is never written over, apart from the exceptions below. | `ManualFanKept` | `test_a_pick_is_never_written_over_until_it_is_handed_back`, `test_a_cloud_heads_pick_is_never_written_over`, `test_a_lagging_heads_pick_of_a_speed_mxz_never_wrote_is_held` |
+| A manual fan choice is never written over, apart from the exceptions below. | `ManualFanKept` | `test_a_pick_is_never_written_over_until_it_is_handed_back`, `test_a_cloud_heads_pick_is_never_written_over`, `test_a_lagging_heads_pick_of_a_speed_mxz_never_wrote_is_held`, `test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over` |
 | A manual fan choice shows as a hold, across every start. | `ManualFanShown` | `test_a_pick_is_never_written_over_until_it_is_handed_back`, `test_a_start_changes_nothing_anyone_can_see` |
-| MXZ doesn't hold a speed nobody touched, with a head up to one write behind. | `NoFalseHold` | `test_a_slow_heads_own_echo_is_not_a_hold_one_write_behind` |
+| MXZ doesn't hold a speed nobody touched, with a head up to one write behind. | `NoFalseHold` | `test_a_slow_heads_own_echo_is_not_a_hold_one_write_behind`, `test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over` (a head that lists fewer or numbered speeds, across starts) |
 | Nor with a head further behind, including at a start's first read, whether it jumps to the latest write or shows each in order (F1). [The limits](PARKED-FINDINGS.md#f1-limits) are out of order, past the memory's bound, and one moment for a start. | `NoFalseHoldTwoBehind`, in `ci-fan-lag`, for a head that jumps only | `test_no_person_no_hold_however_far_a_head_lags`, `test_no_person_no_hold_when_a_head_jumps_to_its_latest_write`, `test_no_person_no_hold_when_a_head_reports_every_write_in_order` |
 | No mode flip inside the hold, across any start. | `NoFlipInDwell` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_arbitrate_never_changes_the_mode_while_the_hold_holds` |
 | With the hold over and only the other mode calling, the mode changes, unless a room's run in the mode is under way (finish-first). | `NoExtraWait` | `test_no_flip_inside_the_hold_and_no_wait_after_it` |
@@ -223,7 +223,16 @@ unless the decision's `cut` lets the call in.
 - Cloud heads' batching (SM-3 is held by `tests/test_cloud_heads.py`), the refresh debouncer
   and its follow-up, floors, Dry, seasons, standby and vanes: see
   [STATE-MACHINES.md](../STATE-MACHINES.md) section 6.3.
-- The fan ladder is cut to three rungs with the ceiling at the second. Delays and the hold are whole ticks.
+- The fan ladder is cut to three rungs with the ceiling at the second. The rungs stand for one head's
+  own ladder (`fan_ladder.FanLadder`, #184): the speeds of that head boost may write, slowest first,
+  within the room's and the entry's limits. A speed the head lists outside that run (below a room's
+  lowest boost speed, above the ceiling, or one with no known place such as `powerful`) is what the
+  rung above the ceiling stands for: a person can pick it and it holds, and boost never writes it.
+  The latch rules don't depend on which speeds a head lists, so the model is unchanged.
+  `tests/test_fan_ladder.py` holds the ladder itself, and
+  `test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over` runs the hold's rule on a head
+  that lists fewer or numbered speeds, with and without a room's limits. Delays and the hold are
+  whole ticks.
 - Fan rules for a second room. Those dicts are per head, and `test_manual_fan_latch_isolated_per_zone` covers it.
 
 **Not in the properties.** Crash: the spec covers it, and `tests/test_modehold_findings.py`

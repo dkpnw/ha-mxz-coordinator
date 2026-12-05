@@ -50,7 +50,7 @@ def test_each_page_shows_exactly_its_rows_in_order(flow: str, page: str) -> None
 # The fields the shipped copy gives a label and no help text. A new row needs
 # help text, or a deliberate place here.
 NO_DESCRIPTION = {
-    "fan_boost_max", "changeover_heat_above", "clamp_min", "clamp_max", "inhibit_action",
+    "changeover_heat_above", "clamp_min", "clamp_max", "inhibit_action",
 }
 
 
@@ -115,7 +115,8 @@ def test_a_room_left_as_shown_stores_what_it_stored() -> None:
         {"hands_off": True, "hands_off_vote_basis": "action", "floor_low": 45.0,
          "drift_cooler_by": 1.5, "report_interval": 5, "evidence_basis": "ha_state_write",
          "dual_setpoint": True, "allow_dry": True, "opening_entity": "binary_sensor.w",
-         "opening_pause_enable": True, "opening_open_delay": 30.0, "stage_sensor": "sensor.s"},
+         "opening_pause_enable": True, "opening_open_delay": 30.0, "stage_sensor": "sensor.s",
+         "fan_boost_min": "low", "fan_boost_max": "Middle"},
     ]
     for record in records:
         zone = dict(record)
@@ -171,3 +172,31 @@ def test_each_requirement_gates_only_its_own_field() -> None:
 def test_leave_alone_sits_beside_the_other_room_flags() -> None:
     keys = [field.key for field in room_fields(None)]
     assert keys.index("leave_alone") == keys.index("allow_dry") + 1
+
+
+# -- The room's own fan boost limits (#184): shown only for a head with a speed boost can write --
+
+def test_fan_boost_limits_store_the_speed_picked_and_blank_stores_no_key() -> None:
+    zone: dict = {}
+    store_room(zone, {"room_fan_boost_min": "low", "room_fan_boost_max": "3"}, dry=False, fan=True)
+    assert zone == {"fan_boost_min": "low", "fan_boost_max": "3"}
+    store_room(zone, {"room_fan_boost_min": "", "room_fan_boost_max": None}, dry=False, fan=True)
+    assert zone == {}
+
+
+def test_fan_boost_limits_are_left_alone_when_the_page_did_not_show_them() -> None:
+    """A page saved while the head lists no speed (away, or none boost knows) keeps them."""
+    zone = {"fan_boost_min": "medium", "fan_boost_max": "high"}
+    store_room(zone, {}, dry=False, fan=False)
+    assert zone == {"fan_boost_min": "medium", "fan_boost_max": "high"}
+    store_room(zone, {}, dry=False, fan=True)
+    assert zone == {}
+
+
+def test_the_fan_requirement_gates_only_the_fan_section() -> None:
+    zone = {"allow_dry": True, "leave_alone": True, "fan_boost_min": "low"}
+    store_room(zone, {}, dry=True, leave_alone=True, fan=False)
+    assert zone == {"fan_boost_min": "low"}
+    assert [field.key for field in room_fields("fan")] == ["room_fan_boost_min", "room_fan_boost_max"]
+    assert all(field.needs == "fan" for field in room_fields("fan"))
+    assert not any(field.needs == "fan" for field in ROOM_FIELDS if field.section != "fan")
