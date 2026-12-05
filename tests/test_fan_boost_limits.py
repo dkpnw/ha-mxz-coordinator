@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.mxz_coordinator.const import (
+    CONF_FAN_BOOST_MAX,
     CONF_ZONES,
     ZONE_DRIFT_WARMER_BY,
     ZONE_FAN_BOOST_MAX,
@@ -28,6 +29,7 @@ from tests.flow_pages import (
     marker_of,
     open_options_page,
     prefilled,
+    save_options,
     sections,
     submit,
     suggested,
@@ -259,5 +261,92 @@ async def test_a_limit_the_head_doesnt_list_is_named_and_not_applied(
         reasons = json.dumps(rig.row(0)["control_reasons"])
         assert "fan boost limit middle is not a speed the head lists" in reasons
         assert "fan boost limit" not in json.dumps(rig.row(1)["control_reasons"])
+    finally:
+        await rig.close()
+
+
+# -- saving limits while boost runs (#184 follow-up) -----------------------------------------------
+#
+# Any Configure save reloads the entry, and the reload restores each head's fan hold and MXZ's
+# memory of its own fan writes. A save that leaves the speed boost is running at outside the new
+# range must not turn that speed, MXZ's own write, into a person's pick.
+
+
+async def _save_room_limits(rig: Rig, limits: dict[str, str]) -> None:
+    result = await open_options_page(rig.hass, rig.entry, "room_1")
+    result = await submit(rig.hass.config_entries.options, result, {**prefilled(result), **limits})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await rig.hass.async_block_till_done()
+    await rig.settle()
+
+
+@pytest.mark.parametrize(("off", "running", "limits", "after"), [
+    (6, "high", {"room_fan_boost_max": "medium"}, "medium"),  # the fastest drops below it
+    (1.2, "low", {"room_fan_boost_min": "medium"}, "medium"),  # the slowest rises above it
+    (2.2, "medium", {"room_fan_boost_min": "middle", "room_fan_boost_max": "high"}, "middle"),
+], ids=["fastest_below", "slowest_above", "range_moved_past"])
+async def test_saving_limits_that_leave_out_boosts_own_speed_is_no_hold(
+    hass: HomeAssistant, freezer: Any, off: float, running: str, limits: dict[str, str], after: str,
+) -> None:
+    rig = await open_rig(hass, freezer)
+    try:
+        await rig.temp(0, TARGET + off)
+        assert rig.heads[0].fan == running
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (False, "on")
+        await _save_room_limits(rig, limits)
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (False, "on")
+        assert rig.heads[0].fan == after
+        assert rig.heads[0].fan_writes[-1] == after
+    finally:
+        await rig.close()
+
+
+async def test_lowering_the_entrys_top_speed_below_boosts_own_speed_is_no_hold(
+    hass: HomeAssistant, freezer: Any
+) -> None:
+    rig = await open_rig(hass, freezer)
+    try:
+        await rig.temp(0, TARGET + 6)
+        assert rig.heads[0].fan == "high"
+        result = await save_options(hass, rig.entry, {CONF_FAN_BOOST_MAX: "medium"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        await rig.settle()
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (False, "on")
+        assert rig.heads[0].fan == "medium"
+    finally:
+        await rig.close()
+
+
+async def test_a_pick_outside_the_new_limits_is_still_held(hass: HomeAssistant, freezer: Any) -> None:
+    """After the save boost runs medium; a person's middle is above the new fastest, and holds."""
+    rig = await open_rig(hass, freezer)
+    try:
+        await rig.temp(0, TARGET + 6)
+        await _save_room_limits(rig, {"room_fan_boost_max": "medium"})
+        assert rig.heads[0].fan == "medium"
+        await rig.person_fan("middle")
+        await rig.temp(0, TARGET + 6.5)
+        assert rig.heads[0].fan == "middle"
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (True, "off")
+    finally:
+        await rig.close()
+
+
+async def test_a_hold_outside_the_new_limits_stays_held_through_the_save(
+    hass: HomeAssistant, freezer: Any
+) -> None:
+    """A person's high, held before the save, is theirs after it too: nothing is written over it."""
+    rig = await open_rig(hass, freezer)
+    try:
+        await rig.temp(0, TARGET + 2.2)
+        assert rig.heads[0].fan == "medium"
+        await rig.person_fan("high")
+        assert rig.fan_held() is True
+        writes = list(rig.heads[0].fan_writes)
+        await _save_room_limits(rig, {"room_fan_boost_max": "medium"})
+        assert rig.heads[0].fan == "high"
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (True, "off")
+        assert rig.heads[0].fan_writes == writes
     finally:
         await rig.close()
