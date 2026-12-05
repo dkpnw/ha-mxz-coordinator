@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any, Self, cast
+from typing import Any, Self
 
 from .const import (
     CLOUD_FAN_STEP_SECONDS,
@@ -791,9 +791,10 @@ def restored(
     a user token off the ladder, just like a live Fan auto on; it proves no
     own echo.
     """
-    unread = not held and last is not None
+    unread = False
     echo = FanEcho()
-    if unread:
+    if not held and last is not None:
+        unread = True
         before = last if prior is None else prior
         kept = tuple(older)
         echo = FanEcho(last, before, (*kept, *dict.fromkeys((before, last))) if kept else ())
@@ -822,7 +823,7 @@ def read_saved(latch: FanLatch, ladder: FanLadder) -> FanLatch:
         return latch
 
     def eligible(token: str | None) -> str:
-        return cast("str", token) if token in ladder.rungs else FAN_AUTO
+        return token if token in ladder.rungs else FAN_AUTO
 
     echo = latch.echo
     older, last_two = _older_writes(echo)
