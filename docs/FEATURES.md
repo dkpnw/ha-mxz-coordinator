@@ -1506,7 +1506,7 @@ runs it in `fan_only` so the louvre can move (a "vane kick"), then parks it agai
 
 ## How a satisfied head idles
 
-`fan_only` idle keeps the indoor fan moving. On the heads MXZ was developed on, idle air
+`fan_only` idle keeps the indoor fan moving. On a real install, idle air
 smelled off and the smell stopped while the coil was actively cooling. That pattern does
 not diagnose its cause; it is why **When a room reaches target** (Configure → Fan and
 idle) offers three parks:

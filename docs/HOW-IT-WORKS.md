@@ -346,9 +346,8 @@ model leaves Comfort priority out.
 ## Best practice: give the firmware your room sensor too
 
 The coordinator reads your room sensors, but each head's own control loop still runs on
-its internal thermistor. On the system MXZ was developed on, that reading was several
-degrees warmer than the occupied room while idle; other models and placements can
-differ.
+its internal thermistor. On a real install, that reading was several degrees warmer than
+the occupied room while idle; other models and placements can differ.
 
 Feed the SAME room sensor to the firmware so both layers use one reading. On CN105/ESPHome
 that is a `homeassistant` sensor bound via `remote_temperature_source`:
@@ -401,8 +400,8 @@ power; `off` is not a refrigerant-seal setting.
 
 **If Home Assistant goes down**, heads use their own loops. A head last commanded cooling
 can continue cooling; one last parked stays parked. A head left on at target keeps holding its last setpoint on its own reading. Their thermistors and firmware
-safeguards still matter. On the system MXZ was developed on, compressor pauses and
-reversal lag outlast the HA mode report.
+safeguards still matter. On a real install, compressor pauses and reversal lag outlast
+the HA mode report.
 
 **Failures and what they reach**
 

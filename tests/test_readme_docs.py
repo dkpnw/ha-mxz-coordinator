@@ -562,9 +562,11 @@ def _release_step(releasing: str, number: int) -> str:
 
 
 # A particular home, named or owned: "the house's heads", "the house this was built on", "the
-# maintainer's system". The house as the reader's own system ("while the house heats") is fine.
+# maintainer's system", "the system MXZ was developed on". The house as the reader's own system
+# ("while the house heats") is fine.
 PARTICULAR_HOME = re.compile(
-    r"\b(?:the house's|the house this|house hardware|house check|my (?:house|home)|our (?:house|home|units?|heads?|system)|maintainer's (?:[\w-]+ )?system)",
+    r"\b(?:the house's|the house this|house hardware|house check|my (?:house|home)|our (?:house|home|units?|heads?|system)|maintainer's (?:[\w-]+ )?system"
+    r"|(?:system|install|setup|heads?|units?) (?:MXZ|this|it) was (?:developed|built) on)",
     re.IGNORECASE,
 )
 
@@ -593,12 +595,18 @@ def test_the_home_check_reports_each_phrase_and_leaves_the_reader_s_house_alone(
              "b.md": "the house this was built on; On the\nmaintainer's two-head system; on the maintainer's system",
              "c.md": "while the house heats, in the mode the house is in; My head looks off",
              "d.md": "is unknown, and a house\ncheck is needed before a stable release. A House check is needed",
-             "e.md": "made it throw **HTTP 500** on our\nunits; Our head showed it; on our system"}
+             "e.md": "made it throw **HTTP 500** on our\nunits; Our head showed it; on our system",
+             "f.md": "On the system MXZ was developed on, it read warmer; On the system MXZ was\ndeveloped on,"
+                     " compressor pauses; On the heads MXZ was developed on, idle air; the unit this was built on",
+             "g.md": "On a real install, it read warmer; changes made at the head; built first on a fork;"
+                     " On the system MXZ coordinates, the heads"}
     assert particular_homes(texts) == [
         "a.md: house hardware", "a.md: the house's",
         "b.md: the house this", "b.md: maintainer's two-head system", "b.md: maintainer's system",
         "d.md: house check", "d.md: House check",
         "e.md: our units", "e.md: Our head", "e.md: our system",
+        "f.md: system MXZ was developed on", "f.md: system MXZ was developed on",
+        "f.md: heads MXZ was developed on", "f.md: unit this was built on",
     ]
 
 

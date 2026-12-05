@@ -32,8 +32,8 @@ theme, and the [Configure](CONFIGURATION.md) page shows the dark menu.
 | Fan control | The advertised fan-mode feature. **Fan auto** requires the exact `auto` token. |
 | Room sensors | A separate temperature `sensor` entity for each room. The picker uses device class **temperature**. |
 
-A head's own temperature sensor can be selected. On the system MXZ was developed on, it
-read warmer than the occupied room while idle; placement and firmware can differ.
+A head's own temperature sensor can be selected. On a real install, it read warmer than
+the occupied room while idle; placement and firmware can differ.
 
 **What it's built for and tried on.** MXZ is built against
 [echavet/MitsubishiCN105ESPHome](https://github.com/echavet/MitsubishiCN105ESPHome).
