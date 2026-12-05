@@ -384,12 +384,7 @@ def fan_record(latch: FanLatch, observed: str | None) -> FanRecord:
     docs/formal/PARKED-FINDINGS.md).
     """
     echo = latch.echo
-    older = list(echo.older)
-    if not echo.older_commands() and observed == echo.last:
-        older = []
-    for written in (echo.last, echo.prior):
-        if older and older[-1] == written:
-            older.pop()
+    older = [] if not echo.older_commands() and observed == echo.last else _older_writes(echo)[0]
     while older and older[0] == FAN_AUTO:
         del older[0]
     return FanRecord(
@@ -399,6 +394,21 @@ def fan_record(latch: FanLatch, observed: str | None) -> FanRecord:
         on_pending=latch.on_pending,
         older=tuple(older),
     )
+
+
+def _older_writes(echo: FanEcho) -> tuple[list[str], list[str]]:
+    """``echo.older`` split into the older writes and the last two at its end.
+
+    The memory ends with the last write when it has one, the prior before it
+    unless a report has dropped it (``FanEcho.caught_up``), so the second list
+    is those two, the last alone, or nothing.
+    """
+    older = list(echo.older)
+    last_two: list[str] = []
+    for written in (echo.last, echo.prior):
+        if older and older[-1] == written:
+            last_two.insert(0, older.pop())
+    return older, last_two
 
 
 def fan_read(
@@ -782,7 +792,11 @@ def restored(
     own echo.
     """
     unread = not held and last is not None
-    echo = _memory(FanRecord(held, last, prior, older=tuple(older)), None) if unread else FanEcho()
+    echo = FanEcho()
+    if unread:
+        before = last if prior is None else prior
+        kept = tuple(older)
+        echo = FanEcho(last, before, (*kept, *dict.fromkeys((before, last))) if kept else ())
     return replace(
         latch, echo=echo, unread=unread, restored=held,
         on_pending=on_pending is True and held is False,
@@ -798,27 +812,26 @@ def read_saved(latch: FanLatch, ladder: FanLadder) -> FanLatch:
     ``auto`` in the last two and is dropped from the older writes.
 
     The memory read is the one the head's reports have left since the start
-    (``FanEcho.caught_up``), in the shape a stop saves it (``fan_record``): a
-    write a report put behind the head stays behind it. A head that lists no
-    speed yet (``NO_LADDER``) has no ladder to read it on, and leaves it unread.
+    (``FanEcho.caught_up``), read where it stands: a write a report put behind
+    the head stays behind it, and a memory a report left as the last write alone
+    stays that one write, so the next write adds to it and doesn't bring back the
+    prior. A head that lists no speed yet (``NO_LADDER``) has no ladder to read it
+    on, and leaves it unread.
     """
     if not latch.unread or ladder == NO_LADDER:
         return latch
-    return replace(latch, echo=_memory(fan_record(latch, None), ladder), unread=False)
 
+    def eligible(token: str | None) -> str:
+        return cast("str", token) if token in ladder.rungs else FAN_AUTO
 
-def _memory(saved: FanRecord, ladder: FanLadder | None) -> FanEcho:
-    """The echo memory a saved record re-arms; ``ladder`` None keeps every token."""
-
-    def eligible(token: str) -> str:
-        return token if ladder is None or token in ladder.rungs else FAN_AUTO
-
-    last = cast("str", saved.last)
-    command = eligible(last)
-    before = eligible(last if saved.prior is None else saved.prior)
-    kept = [token for token in saved.older if eligible(token) == token]
-    last_two = dict.fromkeys((before, command))
-    return FanEcho(command, before, (*kept, *last_two) if kept else ())
+    echo = latch.echo
+    older, last_two = _older_writes(echo)
+    kept = [token for token in older if eligible(token) == token]
+    read = FanEcho(
+        eligible(echo.last), eligible(echo.prior),
+        (*kept, *dict.fromkeys(eligible(token) for token in last_two)),
+    )
+    return replace(latch, echo=read, unread=False)
 
 
 def fan_auto(

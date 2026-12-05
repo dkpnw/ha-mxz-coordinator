@@ -545,10 +545,17 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C74': Mutant(
         "a start reads its saved fan writes against the five standard speed names, not the head's "
-        "own speeds (#184)", '_memory',
-        'return token if ladder is None or token in ladder.rungs else FAN_AUTO',
-        'return token if ladder is None or token in ("quiet", "low", "medium", "middle", "high") else FAN_AUTO',
+        "own speeds (#184)", 'read_saved',
+        'return cast("str", token) if token in ladder.rungs else FAN_AUTO',
+        'return cast("str", token) if token in ("quiet", "low", "medium", "middle", "high") else FAN_AUTO',
         'tests/test_properties_fan.py::test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over',
+    ),
+    'C75': Mutant(
+        "a start's memory, read on the head's ladder, loses the last write a report left it as, so "
+        "the next write brings back a speed the head passed over the start (#184)", 'read_saved',
+        '(*kept, *dict.fromkeys(eligible(token) for token in last_two)),',
+        '(*kept, *dict.fromkeys(eligible(token) for token in last_two)) if kept else (),',
+        'tests/test_fan_lag_memory.py::test_a_head_caught_up_over_a_start_doesnt_bring_back_the_speed_it_passed',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
