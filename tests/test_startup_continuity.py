@@ -64,6 +64,7 @@ from custom_components.mxz_coordinator.const import (
 from custom_components.mxz_coordinator.switch import (
     ATTR_FAN_ON_PENDING,
     ATTR_LAST_FAN_COMMAND,
+    ATTR_OWN_FAN_SPEEDS,
     ATTR_PRIOR_FAN_COMMAND,
     FanHoldRestoreData,
 )
@@ -708,6 +709,7 @@ async def test_memory_rides_the_unavailable_record(
     assert record["state"]["state"] == "unavailable"
     assert record["extra_data"] == {
         "held": False, ATTR_LAST_FAN_COMMAND: "auto", ATTR_PRIOR_FAN_COMMAND: "high",
+        ATTR_OWN_FAN_SPEEDS: ["high"],
     }
     driver_b._async_apply = real_apply_b
     reinstate()

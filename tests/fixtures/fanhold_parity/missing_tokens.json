@@ -316,8 +316,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ]
     },
     {
@@ -325,8 +325,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ]
     }
    ]
@@ -346,8 +346,8 @@
       "prior_fan_command": "quiet",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "high",
-       "quiet"
+       "quiet",
+       "high"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -375,8 +375,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ]
     }
    },
@@ -433,6 +433,15 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
       "high",
       "quiet"
      ]
@@ -451,17 +460,8 @@
      "last_fan_command": "quiet",
      "prior_fan_command": "high",
      "own_fan_speeds": [
-      "quiet",
-      "high"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "quiet",
-     "prior_fan_command": "high",
-     "own_fan_speeds": [
-      "quiet",
-      "high"
+      "high",
+      "quiet"
      ]
     }
    ]
@@ -481,8 +481,8 @@
       "prior_fan_command": "high",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "quiet",
-       "high"
+       "high",
+       "quiet"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -510,8 +510,8 @@
      "last_fan_command": "quiet",
      "prior_fan_command": "high",
      "own_fan_speeds": [
-      "quiet",
-      "high"
+      "high",
+      "quiet"
      ]
     }
    },
@@ -575,8 +575,8 @@
      "last_fan_command": "quiet",
      "prior_fan_command": "high",
      "own_fan_speeds": [
-      "quiet",
-      "high"
+      "high",
+      "quiet"
      ]
     },
     {

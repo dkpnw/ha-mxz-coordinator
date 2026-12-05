@@ -222,8 +222,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "low",
      "own_fan_speeds": [
-      "high",
-      "low"
+      "low",
+      "high"
      ]
     },
     {
@@ -231,8 +231,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "low",
      "own_fan_speeds": [
-      "high",
-      "low"
+      "low",
+      "high"
      ]
     },
     {
@@ -240,8 +240,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "low",
      "own_fan_speeds": [
-      "high",
-      "low"
+      "low",
+      "high"
      ]
     },
     {

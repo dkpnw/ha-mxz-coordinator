@@ -499,8 +499,8 @@
      "last_fan_command": "middle",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "middle",
-      "medium"
+      "medium",
+      "middle"
      ]
     },
     {
@@ -508,8 +508,8 @@
      "last_fan_command": "middle",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "middle",
-      "medium"
+      "medium",
+      "middle"
      ]
     }
    ]
@@ -573,8 +573,8 @@
       "prior_fan_command": "medium",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "middle",
-       "medium"
+       "medium",
+       "middle"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
@@ -602,8 +602,8 @@
      "last_fan_command": "middle",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "middle",
-      "medium"
+      "medium",
+      "middle"
      ]
     }
    }
@@ -766,8 +766,8 @@
      "last_fan_command": "middle",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "middle",
-      "medium"
+      "medium",
+      "middle"
      ]
     },
     {
@@ -775,32 +775,14 @@
      "last_fan_command": "middle",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "middle",
-      "medium"
+      "medium",
+      "middle"
      ]
     },
     {
      "held": false,
      "last_fan_command": "middle",
      "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "middle",
-      "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "middle",
-     "own_fan_speeds": [
-      "middle",
-      "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "middle",
      "own_fan_speeds": [
       "medium",
       "middle"
@@ -811,8 +793,26 @@
      "last_fan_command": "medium",
      "prior_fan_command": "middle",
      "own_fan_speeds": [
-      "medium",
-      "middle"
+      "middle",
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "middle",
+     "own_fan_speeds": [
+      "middle",
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "middle",
+     "own_fan_speeds": [
+      "middle",
+      "medium"
      ]
     }
    ],
@@ -855,8 +855,8 @@
       "prior_fan_command": "middle",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "medium",
-       "middle"
+       "middle",
+       "medium"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -884,8 +884,8 @@
      "last_fan_command": "medium",
      "prior_fan_command": "middle",
      "own_fan_speeds": [
-      "medium",
-      "middle"
+      "middle",
+      "medium"
      ]
     }
    },

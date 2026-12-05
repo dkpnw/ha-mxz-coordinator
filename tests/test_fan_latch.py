@@ -845,7 +845,7 @@ def test_a_starts_record_carries_on_what_it_said_until_the_memory_leaves_it() ->
     for token in ("low", "medium"):
         latch.echo.wrote(token)
         latch.echo.caught_up(token)
-    assert fan_record(latch, "medium", narrow.ladder).own_speeds == ("medium", "low")  # high is gone
+    assert fan_record(latch, "medium", narrow.ladder).own_speeds == ("low", "medium")  # high is gone
 
 
 def test_an_earlier_releases_record_still_unread_says_nothing() -> None:

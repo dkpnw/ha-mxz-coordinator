@@ -616,8 +616,8 @@
      "last_fan_command": "low",
      "prior_fan_command": "high",
      "own_fan_speeds": [
-      "low",
-      "high"
+      "high",
+      "low"
      ]
     },
     {
@@ -625,8 +625,8 @@
      "last_fan_command": "low",
      "prior_fan_command": "high",
      "own_fan_speeds": [
-      "low",
-      "high"
+      "high",
+      "low"
      ]
     }
    ],
@@ -660,8 +660,8 @@
       "prior_fan_command": "high",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "low",
-       "high"
+       "high",
+       "low"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -689,8 +689,8 @@
      "last_fan_command": "low",
      "prior_fan_command": "high",
      "own_fan_speeds": [
-      "low",
-      "high"
+      "high",
+      "low"
      ]
     }
    },
@@ -875,8 +875,8 @@
      "last_fan_command": "low",
      "prior_fan_command": "middle",
      "own_fan_speeds": [
-      "low",
-      "middle"
+      "middle",
+      "low"
      ]
     },
     {
@@ -884,8 +884,8 @@
      "last_fan_command": "low",
      "prior_fan_command": "middle",
      "own_fan_speeds": [
-      "low",
-      "middle"
+      "middle",
+      "low"
      ]
     }
    ],
@@ -919,8 +919,8 @@
       "prior_fan_command": "middle",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "low",
-       "middle"
+       "middle",
+       "low"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -948,8 +948,8 @@
      "last_fan_command": "low",
      "prior_fan_command": "middle",
      "own_fan_speeds": [
-      "low",
-      "middle"
+      "middle",
+      "low"
      ]
     }
    },
@@ -1017,8 +1017,8 @@
      "last_fan_command": "low",
      "prior_fan_command": "middle",
      "own_fan_speeds": [
-      "low",
-      "middle"
+      "middle",
+      "low"
      ]
     },
     {

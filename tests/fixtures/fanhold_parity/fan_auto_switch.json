@@ -302,8 +302,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     },
     {
@@ -311,8 +311,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     }
    ],
@@ -346,8 +346,8 @@
       "prior_fan_command": "medium",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "high",
-       "medium"
+       "medium",
+       "high"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -375,8 +375,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     }
    },
@@ -429,8 +429,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     }
    ],
@@ -456,8 +456,8 @@
       "prior_fan_command": "medium",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "high",
-       "medium"
+       "medium",
+       "high"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -485,8 +485,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     }
    },
@@ -561,8 +561,8 @@
       "prior_fan_command": "medium",
       "fan_control_reason": "Current fan speed unavailable; waiting for a head report. Fan auto intent is retained; no fan command is sent until speed returns.",
       "own_fan_speeds": [
-       "high",
-       "medium"
+       "medium",
+       "high"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -590,8 +590,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     }
    },
@@ -645,8 +645,8 @@
      "prior_fan_command": "medium",
      "fan_on_pending": true,
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     }
    ],
@@ -685,8 +685,8 @@
       "fan_control_reason": "Current fan speed unavailable; waiting for a head report. Fan auto intent is retained; no fan command is sent until speed returns.",
       "fan_on_pending": true,
       "own_fan_speeds": [
-       "high",
-       "medium"
+       "medium",
+       "high"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -716,8 +716,8 @@
      "prior_fan_command": "medium",
      "fan_on_pending": true,
      "own_fan_speeds": [
-      "high",
-      "medium"
+      "medium",
+      "high"
      ]
     }
    },

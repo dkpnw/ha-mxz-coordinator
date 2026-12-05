@@ -433,8 +433,8 @@ def _own_speeds(latch: FanLatch, ladder: FanLadder) -> tuple[str, ...] | None:
     that boost could not write, is in neither, so it stays a pick across a start
     (S11b, ``read_saved``).
 
-    The list follows the memory, oldest first, each speed once, and never has
-    auto: a start reads auto as auto whatever the record says. The record says
+    The list is oldest write first (the older writes, the prior, the last), each
+    speed once, and never has auto: a start reads auto as auto whatever the record says. The record says
     nothing (None) when it carries no memory (a hold, or nothing remembered), when
     a start's memory is still unread and its record said nothing either, or when
     the head lists no speed now. Those are read on the head's ladder at the next
@@ -451,7 +451,7 @@ def _own_speeds(latch: FanLatch, ladder: FanLadder) -> tuple[str, ...] | None:
         vouched = (*(echo.own_speeds or ()), *ladder.rungs)
     if vouched is None:
         return None
-    remembered = dict.fromkeys((*echo.older, echo.prior, echo.last))
+    remembered = dict.fromkeys((*_older_writes(echo)[0], echo.prior, echo.last))
     return tuple(token for token in remembered if token in vouched and token != FAN_AUTO)
 
 

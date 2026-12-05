@@ -546,7 +546,7 @@ MUTANTS: dict[str, Mutant] = {
     'C74': Mutant(
         "a start reads its saved fan writes against the five standard speed names, not the head's "
         "own speeds (#184)", 'read_saved',
-        'return token if token in ladder.rungs else FAN_AUTO',
+        'return token if token in speeds else FAN_AUTO',
         'return token if token in ("quiet", "low", "medium", "middle", "high") else FAN_AUTO',
         'tests/test_properties_fan.py::test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over',
     ),
