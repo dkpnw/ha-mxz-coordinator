@@ -910,7 +910,7 @@ BREAKS = {
         (
             "                room.latch = fl.restored(\n"
             "                    room.latch, fan.held, last=fan.last, prior=fan.prior, older=fan.older,\n"
-            "                    on_pending=fan.on_pending,\n"
+            "                    on_pending=fan.on_pending, own_speeds=fan.own_speeds,\n"
             "                )\n"
         ),
         "                pass\n",
