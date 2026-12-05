@@ -35,8 +35,10 @@ from .fan_latch import (
     ATTR_FAN_ON_PENDING,
     ATTR_LAST_FAN_COMMAND,
     ATTR_OLDER_FAN_COMMANDS,
+    ATTR_OWN_FAN_SPEEDS,
     ATTR_PRIOR_FAN_COMMAND,
     older_tokens,
+    own_tokens,
     pending_handback,
     stored_token,
 )
@@ -305,6 +307,7 @@ class MXZZoneFanAutoSwitch(
                     stored_token(last.attributes.get(ATTR_PRIOR_FAN_COMMAND)),
                     pending_handback(last.attributes, last.state == "off"),
                     older_tokens(last.attributes.get(ATTR_OLDER_FAN_COMMANDS)),
+                    own_tokens(last.attributes.get(ATTR_OWN_FAN_SPEEDS)),
                 )
             elif (extra := await self.async_get_last_extra_data()) is not None:
                 stored = FanHoldRestoreData.from_dict(extra.as_dict())
@@ -333,7 +336,8 @@ class MXZZoneFanAutoSwitch(
         """Echo baselines and a reason when advertised control awaits a speed.
 
         Published on each ownership/memory change, before any service await.
-        Restore filters impossible tokens to auto;
+        Restore filters impossible tokens to auto, judged on the speeds listed as
+        MXZ's own (``FanRecord.own_speeds``, the limits they were written under);
         these attributes are not a command log. An unavailable state has no
         attributes; extra restore data covers its ownership snapshot.
         """
@@ -353,6 +357,8 @@ class MXZZoneFanAutoSwitch(
             attributes[ATTR_FAN_ON_PENDING] = True
         if older := self.coordinator.fan.older_record(self._zone.climate_id):
             attributes[ATTR_OLDER_FAN_COMMANDS] = older
+        if (own := self.coordinator.fan.record(self._zone.climate_id).own_speeds) is not None:
+            attributes[ATTR_OWN_FAN_SPEEDS] = list(own)
         return attributes
 
     @property

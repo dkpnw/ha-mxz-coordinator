@@ -218,3 +218,31 @@ def test_every_ladder_is_the_heads_own_speeds_in_true_order_with_rising_bands(
     assert all(edge > 0 for edge in got.down_at)
     assert all(a < b for a, b in zip(got.down_at, got.down_at[1:], strict=False))
     assert bool(got.rungs) is bool(boost_speeds(modes))  # a limit never leaves a head no speed
+
+
+# -- where a speed outside the limits sits (a start after the limits changed) -------------------
+
+
+def test_the_ladder_keeps_every_speed_of_the_head_in_order_and_compares_without_them() -> None:
+    cut = ladder(["auto", "high", "Low", "quiet", "medium", "turbo"], floor="Low", top="medium")
+    assert cut.rungs == ("Low", "medium")
+    assert cut.speeds == ("quiet", "Low", "medium", "high")  # turbo has no place; auto isn't a speed
+    assert cut == FanLadder("auto", ("Low", "medium"), (2.0,), (1.5,))
+
+
+@pytest.mark.parametrize(("token", "rung"), [
+    ("quiet", 0),  # below the slowest: the slowest
+    ("low", 0),
+    ("medium", 1),
+    ("middle", 1),  # above the fastest: the fastest
+    ("high", 1),
+    ("turbo", None),  # a speed boost doesn't know the order of
+    (FAN_AUTO, None),
+])
+def test_a_speed_outside_the_limits_goes_on_from_the_nearer_end(token: str, rung: int | None) -> None:
+    assert ladder(["auto", *NAMED, "turbo"], floor="low", top="medium").rung_for(token) == rung
+
+
+def test_no_rungs_no_rung() -> None:
+    assert NO_LADDER.rung_for("low") is None
+    assert FanLadder("auto", (), (), (), ("low",)).rung_for("low") is None

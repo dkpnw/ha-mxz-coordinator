@@ -35,6 +35,7 @@ from custom_components.mxz_coordinator.fan_latch import (
     FanEcho,
     FanLatch,
     FanLimits,
+    FanRecord,
     adopt,
     cloud_fan_step,
     fan_auto,
@@ -689,12 +690,12 @@ def test_a_step_never_changes_the_latch_it_was_given() -> None:
 def test_a_start_truth_not_yet_read_wins_over_the_latch(held, restored, holds) -> None:
     latch = FanLatch(echo=FanEcho(), held=held, restored=restored)
     assert latch.holds is holds
-    assert fan_record(latch, None).held is holds
+    assert fan_record(latch, None, LADDER).held is holds
 
 
 def test_the_record_carries_the_last_two_and_a_waiting_fan_auto_on() -> None:
     latch = replace(driving(), on_pending=True)
-    record = fan_record(latch, "medium")
+    record = fan_record(latch, "medium", LADDER)
     assert (record.held, record.last, record.prior, record.on_pending, record.older) == (
         False, "medium", "low", True, ()
     )
@@ -702,26 +703,184 @@ def test_the_record_carries_the_last_two_and_a_waiting_fan_auto_on() -> None:
 
 def test_the_older_writes_are_kept_in_order_without_the_last_two_or_a_leading_auto() -> None:
     latch = driving("low", "medium", (FAN_AUTO, "high", "medium", "low"))
-    assert fan_record(latch, "high").older == ("high",)
-    assert fan_record(latch, None).older == ("high",)
+    assert fan_record(latch, "high", LADDER).older == ("high",)
+    assert fan_record(latch, None, LADDER).older == ("high",)
 
 
 def test_a_later_auto_is_kept_only_the_leading_one_goes() -> None:
     latch = driving("low", "medium", (FAN_AUTO, "high", FAN_AUTO, "medium", "low"))
-    assert fan_record(latch, "high").older == ("high", FAN_AUTO)
+    assert fan_record(latch, "high", LADDER).older == ("high", FAN_AUTO)
 
 
 def test_a_head_showing_the_last_write_with_nothing_older_saves_no_older_writes() -> None:
     latch = driving("medium", "low", ("low", "medium"))
-    assert fan_record(latch, "medium").older == ()
+    assert fan_record(latch, "medium", LADDER).older == ()
     # Showing something else, the same memory keeps its order (here nothing is left after
     # the last two are taken off).
-    assert fan_record(latch, "low").older == ()
+    assert fan_record(latch, "low", LADDER).older == ()
     latch = driving("medium", "low", ("medium", "low", "medium"))
-    assert fan_record(latch, "medium").older == ()
-    assert fan_record(latch, "low").older == ("medium",)
+    assert fan_record(latch, "medium", LADDER).older == ()
+    assert fan_record(latch, "low", LADDER).older == ("medium",)
 
 
 def test_a_start_with_no_memory_saves_no_older_writes() -> None:
-    assert fan_record(fresh(), None).older == ()
-    assert fan_record(fresh(), "high").older == ()
+    assert fan_record(fresh(), None, LADDER).older == ()
+    assert fan_record(fresh(), "high", LADDER).older == ()
+
+
+# -- a start after the limits changed: the record says which speeds were MXZ's own --------------
+#
+# A Configure save reloads the entry, so a start can read a memory written on wider limits than
+# the head's ladder has now. The record carries which remembered speeds MXZ could have written
+# when they were remembered (``own_speeds``), and the start reads the memory on those.
+
+FULL = fan_ladder(
+    ["auto", "quiet", "low", "medium", "middle", "high"],
+    up_at=LADDER.up_at, down_at=LADDER.down_at, ceiling="high",
+)
+
+
+def limited(floor: str | None = None, top: str | None = None) -> FanLimits:
+    """The full head with a room's own limits."""
+    return replace(LIMITS, ladder=fan_ladder(
+        ["auto", "quiet", "low", "medium", "middle", "high"],
+        up_at=LADDER.up_at, down_at=LADDER.down_at, ceiling="high", floor=floor, top=top,
+    ))
+
+
+@pytest.mark.parametrize(("observed", "limits", "rung", "sent"), [
+    ("high", limited(top="medium"), MEDIUM, "medium"),  # the fastest dropped below it
+    ("low", limited(floor="medium"), 0, "medium"),  # the slowest rose above it
+])
+def test_mxzs_own_speed_outside_new_limits_is_its_own_and_boost_moves_inside(
+    observed: str, limits: FanLimits, rung: int, sent: str
+) -> None:
+    latch = restored(
+        fresh(), False, last=observed, prior=FAN_AUTO, older=(), on_pending=False,
+        own_speeds=(observed,),
+    )
+    latch, token = fan_step(latch, observed, MODE_COOL, 6.0 if observed == "high" else 1.2, limits=limits)
+    assert latch.held is False
+    assert latch.rung == rung
+    assert token == sent
+
+
+def test_the_same_record_without_own_speeds_is_read_on_todays_ladder_and_holds() -> None:
+    """A record from before the field: the read is today's, so MXZ's high reads as a pick (the
+    reason the field exists)."""
+    latch = restored(fresh(), False, last="high", prior=FAN_AUTO, older=(), on_pending=False)
+    latch, token = fan_step(latch, "high", MODE_COOL, 6.0, limits=limited(top="medium"))
+    assert latch.held is True
+    assert token is None
+
+
+def test_a_speed_the_record_doesnt_list_as_own_holds_even_on_wider_limits_now() -> None:
+    """S11b on the record's own speeds: a pick a Fan auto on adopted above the old fastest stays
+    a pick after a start, even if the limits now include it."""
+    latch = restored(
+        fresh(), False, last="medium", prior="high", older=(), on_pending=False, own_speeds=("medium",),
+    )
+    latch = observe_fan(latch, "high", MODE_COOL, 9.0, LIMITS)
+    assert latch.held is True
+    assert memory(latch) == ("high", "high", [])
+
+
+def test_a_speed_boost_never_writes_holds_whatever_the_record_says() -> None:
+    latch = restored(
+        fresh(), False, last="powerful", prior="high", older=(), on_pending=False, own_speeds=("high",),
+    )
+    latch = observe_fan(latch, FAN_AUTO, MODE_COOL, 9.0, LIMITS)
+    assert memory(latch) == (FAN_AUTO, "high", [])
+    assert observe_fan(latch, "powerful", MODE_COOL, 9.0, LIMITS).held is True
+
+
+def test_reading_on_own_speeds_keeps_them_and_needs_no_ladder() -> None:
+    latch = restored(
+        fresh(), False, last="high", prior="middle", older=("quiet", "turbo"), on_pending=False,
+        own_speeds=("quiet", "high"),
+    )
+    read = read_saved(latch, NO_LADDER)
+    assert memory(read) == ("high", FAN_AUTO, ["quiet", FAN_AUTO, "high"])
+    assert read.unread is False
+    assert read.echo.own_speeds == ("quiet", "high")
+
+
+def test_a_reconcile_without_a_read_still_judges_a_remembered_speed_on_the_records_speeds() -> None:
+    echo = FanEcho("high", "medium", own_speeds=("medium",))
+    assert observe_fan(pending(False, echo), "high", MODE_COOL, 9.0, LIMITS).held is True
+    echo = FanEcho("high", "medium", own_speeds=("medium", "high"))
+    assert observe_fan(pending(False, echo), "high", MODE_COOL, 9.0, limited(top="medium")).held is False
+
+
+# -- what the record says of its own speeds -------------------------------------------------------
+
+
+def test_the_record_lists_the_remembered_speeds_boost_may_write_now() -> None:
+    latch = driving("medium", "low", ("high", "low", "medium"))
+    assert fan_record(latch, "medium", FULL).own_speeds == ("high", "low", "medium")
+    assert fan_record(latch, "medium", limited(top="medium").ladder).own_speeds == ("low", "medium")
+    latch = driving("medium", FAN_AUTO)
+    assert fan_record(latch, "medium", FULL).own_speeds == ("medium",)  # auto is never listed
+
+
+def test_a_record_with_no_memory_to_carry_says_nothing() -> None:
+    assert fan_record(fresh(), "high", FULL).own_speeds is None
+    held = FanLatch(echo=FanEcho("high", "high"), held=True)
+    assert fan_record(held, "high", FULL).own_speeds is None
+    assert fan_record(driving(), "medium", NO_LADDER).own_speeds is None  # a head listing no speed
+
+
+def test_a_starts_record_carries_on_what_it_said_until_the_memory_leaves_it() -> None:
+    """Read at a start on wider limits than now: high stays MXZ's own while the memory holds it,
+    so a second start before the head moves reads it the same way."""
+    latch = restored(
+        fresh(), False, last="high", prior=FAN_AUTO, older=(), on_pending=False, own_speeds=("high",),
+    )
+    narrow = limited(top="medium")
+    assert fan_record(latch, "high", narrow.ladder).own_speeds == ("high",)  # unread: as it said
+    latch, token = fan_step(latch, "high", MODE_COOL, 6.0, limits=narrow)
+    assert token == "medium"
+    latch.echo.wrote(token)
+    assert fan_record(latch, "high", narrow.ladder).own_speeds == ("high", "medium")
+    for token in ("low", "medium"):
+        latch.echo.wrote(token)
+        latch.echo.caught_up(token)
+    assert fan_record(latch, "medium", narrow.ladder).own_speeds == ("medium", "low")  # high is gone
+
+
+def test_an_earlier_releases_record_still_unread_says_nothing() -> None:
+    latch = restored(fresh(), False, last="high", prior="medium", older=(), on_pending=False)
+    assert fan_record(latch, "high", FULL).own_speeds is None
+
+
+def test_a_new_baseline_drops_what_the_start_said() -> None:
+    """A person's high, handed back with Fan auto on after the start, is judged on today's limits."""
+    latch = restored(
+        fresh(), False, last="high", prior=FAN_AUTO, older=(), on_pending=False, own_speeds=("high",),
+    )
+    narrow = limited(top="medium").ladder
+    latch, acted = fan_auto(latch, "high", True, narrow)
+    assert acted is True
+    assert latch.echo.own_speeds is None
+    assert fan_record(latch, "high", narrow).own_speeds == ()
+
+
+def test_own_speeds_ride_the_stored_record() -> None:
+    record = FanRecord(False, "high", "medium", own_speeds=("medium", "high"))
+    assert record.as_dict()["own_fan_speeds"] == ["medium", "high"]
+    assert FanRecord.from_dict(record.as_dict()) == record
+    assert "own_fan_speeds" not in FanRecord(False, "high", "medium").as_dict()
+    for stored in (None, "high", ["high", 3], {"high": True}):
+        data = {**record.as_dict(), "own_fan_speeds": stored}
+        assert FanRecord.from_dict(data).own_speeds is None  # nothing said, not a different answer
+
+
+def test_a_cloud_head_above_the_new_fastest_steps_to_it_not_up_from_the_bottom() -> None:
+    """One speed at a time: from MXZ's high, above a new fastest of medium, the next is medium."""
+    latch = restored(
+        fresh(), False, last="high", prior=FAN_AUTO, older=(), on_pending=False, own_speeds=("high",),
+    )
+    latch, token, wait = cloud_fan_step(
+        latch, "high", MODE_COOL, 6.0, limits=limited(top="medium"), since=10_000.0,
+    )
+    assert (latch.held, latch.rung, token, wait) == (False, MEDIUM, "medium", None)

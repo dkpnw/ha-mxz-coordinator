@@ -350,3 +350,41 @@ async def test_a_hold_outside_the_new_limits_stays_held_through_the_save(
         assert rig.heads[0].fan_writes == writes
     finally:
         await rig.close()
+
+
+async def test_a_slow_head_still_on_the_old_speed_after_another_start_is_no_hold(
+    hass: HomeAssistant, freezer: Any
+) -> None:
+    """After the save boost sends medium, but the head is slow and still shows high when Home
+    Assistant restarts. High is still MXZ's own write at that start, not a pick."""
+    rig = await open_rig(hass, freezer, lags=True)
+    head = rig.heads[0]
+    try:
+        await rig.temp(0, TARGET + 6)
+        await rig.report_fan()
+        assert head.fan == "high"
+        await _save_room_limits(rig, {"room_fan_boost_max": "medium"})
+        assert (head.fan, head.fan_writes[-1]) == ("high", "medium")
+        assert rig.fan_held() is False
+        await rig.restart()
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (False, "on")
+        await rig.report_fan()
+        assert head.fan == "medium"
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (False, "on")
+    finally:
+        await rig.close()
+
+
+async def test_after_a_save_a_speed_picked_outside_the_limits_holds_across_a_restart(
+    hass: HomeAssistant, freezer: Any
+) -> None:
+    rig = await open_rig(hass, freezer)
+    try:
+        await rig.temp(0, TARGET + 6)
+        await _save_room_limits(rig, {"room_fan_boost_max": "medium"})
+        await rig.person_fan("middle")
+        await rig.restart()
+        assert rig.heads[0].fan == "middle"
+        assert (rig.fan_held(), rig.fan_auto_switch()) == (True, "off")
+    finally:
+        await rig.close()

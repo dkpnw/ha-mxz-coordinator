@@ -47,6 +47,7 @@ ATTR_LAST_FAN_COMMAND = "last_fan_command"
 ATTR_PRIOR_FAN_COMMAND = "prior_fan_command"
 ATTR_OLDER_FAN_COMMANDS = "older_fan_commands"
 ATTR_FAN_ON_PENDING = "fan_on_pending"
+ATTR_OWN_FAN_SPEEDS = "own_fan_speeds"
 
 
 def stored_token(value: Any) -> str | None:
@@ -58,6 +59,13 @@ def older_tokens(value: Any) -> tuple[str, ...]:
     """Restored older echo baselines; anything but a list of tokens is none."""
     if not isinstance(value, list) or not all(isinstance(token, str) for token in value):
         return ()
+    return tuple(value)
+
+
+def own_tokens(value: Any) -> tuple[str, ...] | None:
+    """Restored own speeds; anything but a list of tokens is none said (None)."""
+    if not isinstance(value, list) or not all(isinstance(token, str) for token in value):
+        return None
     return tuple(value)
 
 
@@ -94,6 +102,13 @@ class FanRecord:
     ``older`` is that memory's older end, only while the head was behind at the
     stop, oldest first. Absent otherwise, so most records keep their old shape.
 
+    ``own_speeds`` is which of those remembered speeds can be MXZ's own writes,
+    judged on the limits in force when they were remembered (``fan_record``): a
+    start reads the memory on it (``read_saved``), not on limits a person changed
+    since, as a Configure save does just before the reload that reads it. None
+    is nothing said (a record from before this field among them): the start
+    reads the memory on the head's ladder as it finds it.
+
     ``on_pending`` is earned only by explicit ON with no usable speed. It
     survives a saved restart and is consumed once by the first usable report,
     or cancelled by later OFF. It is not own-command or delivery provenance.
@@ -105,6 +120,7 @@ class FanRecord:
     prior: str | None = None
     on_pending: bool = False
     older: tuple[str, ...] = ()
+    own_speeds: tuple[str, ...] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize for the restore store."""
@@ -119,6 +135,8 @@ class FanRecord:
             data[ATTR_FAN_ON_PENDING] = True
         if self.older:
             data[ATTR_OLDER_FAN_COMMANDS] = list(self.older)
+        if self.own_speeds is not None:
+            data[ATTR_OWN_FAN_SPEEDS] = list(self.own_speeds)
         return data
 
     @classmethod
@@ -136,6 +154,7 @@ class FanRecord:
             stored_token(data.get(ATTR_PRIOR_FAN_COMMAND)),
             pending_handback(data, held),
             older_tokens(data.get(ATTR_OLDER_FAN_COMMANDS)),
+            own_tokens(data.get(ATTR_OWN_FAN_SPEEDS)),
         )
 
 
@@ -153,14 +172,20 @@ class FanEcho:
 
     The latch sets its own baseline by starting a new one: a hold, an adopted
     speed, a stamp of ``auto``, a restore.
+
+    ``own_speeds`` is what a start's record said of the memory it restored: which
+    of its speeds can be MXZ's own (``FanRecord.own_speeds``), None for nothing
+    said. It goes with that memory as it rolls, and a new baseline starts without it.
     """
 
     def __init__(
         self, last: str | None = None, prior: str | None = None, older: Iterable[str] = (),
+        own_speeds: Iterable[str] | None = None,
     ) -> None:
         self.last = last
         self.prior = prior
         self.older: deque[str] = deque(older, maxlen=FAN_OLDER_WRITES + 2)
+        self.own_speeds = None if own_speeds is None else tuple(own_speeds)
 
     def wrote(self, token: str) -> None:
         """Roll the memory for a fan speed MXZ is sending.
@@ -241,9 +266,9 @@ class FanLatch:
     the head shows. ``on_pending`` is a Fan auto on given while the head showed
     no speed, waiting for its first one. ``rung`` is the index into the head's
     ladder, None when none is kept. ``unread`` is whether ``echo`` is still a
-    start's memory with every token its record kept, not yet read against the
-    head's ladder (``read_saved``): a start restores before a slow head has
-    listed its speeds. The head's reports move that memory as they move any
+    start's memory with every token its record kept, not yet read on the speeds
+    MXZ could have written (``read_saved``): a start restores before a slow head
+    has listed its speeds. The head's reports move that memory as they move any
     (``FanEcho.caught_up``); the read keeps what they left.
     """
 
@@ -367,11 +392,12 @@ def observe_fan(
     return hold_at(latch, observed)
 
 
-def fan_record(latch: FanLatch, observed: str | None) -> FanRecord:
+def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanRecord:
     """What a start needs back of a head's hold and echo memory (``FanHold.record``).
 
-    ``observed`` is the speed the head shows (None for none, or no head). ``held``
-    is ``FanLatch.holds``. ``older`` is the older writes in the order written, so
+    ``observed`` is the speed the head shows (None for none, or no head), and
+    ``ladder`` what boost may write to it now (for ``own_speeds``). ``held`` is
+    ``FanLatch.holds``. ``older`` is the older writes in the order written, so
     a last-two speed written earlier too keeps that place and a late report of it
     isn't read as the last write. The trailing last two are left out: the restore
     puts them back. So is a leading auto, which the head is showing or has
@@ -393,7 +419,40 @@ def fan_record(latch: FanLatch, observed: str | None) -> FanRecord:
         prior=echo.prior,
         on_pending=latch.on_pending,
         older=tuple(older),
+        own_speeds=_own_speeds(latch, ladder),
     )
+
+
+def _own_speeds(latch: FanLatch, ladder: FanLadder) -> tuple[str, ...] | None:
+    """Which remembered speeds a start may read as MXZ's own (``FanRecord.own_speeds``).
+
+    A remembered speed is listed when boost may write it to the head now, or when
+    the start's record listed it. MXZ wrote each of its own speeds on the limits
+    in force at the time, and limits change only at a start, so this covers every
+    speed MXZ can have written. A speed a Fan auto on adopted from a person, and
+    that boost could not write, is in neither, so it stays a pick across a start
+    (S11b, ``read_saved``).
+
+    The list follows the memory, oldest first, each speed once, and never has
+    auto: a start reads auto as auto whatever the record says. The record says
+    nothing (None) when it carries no memory (a hold, or nothing remembered), when
+    a start's memory is still unread and its record said nothing either, or when
+    the head lists no speed now. Those are read on the head's ladder at the next
+    start, as before this field.
+    """
+    echo = latch.echo
+    if latch.holds or echo.last is None:
+        return None
+    if latch.unread:
+        vouched = echo.own_speeds
+    elif ladder == NO_LADDER:
+        return None
+    else:
+        vouched = (*(echo.own_speeds or ()), *ladder.rungs)
+    if vouched is None:
+        return None
+    remembered = dict.fromkeys((*echo.older, echo.prior, echo.last))
+    return tuple(token for token in remembered if token in vouched and token != FAN_AUTO)
 
 
 def _older_writes(echo: FanEcho) -> tuple[list[str], list[str]]:
@@ -612,10 +671,14 @@ def reconcile_restored_hold(
     * held: still held, at the observed token (same token: the hold simply
       survived; different non-auto token: the user moved the hold during the
       outage — theirs either way).
-    * not held: boost was driving. A token boost could never have written —
-      not on the head's ladder (``limits.ladder.rungs``) — holds, even if
-      remembered: memory can contain user picks. A token on the ladder is ours
-      when there is no memory, when it is remembered, or when the
+    * not held: boost was driving. A token boost could never have written
+      holds, even if remembered: memory can contain user picks (S11b). Which
+      tokens boost could have written is what the record said
+      (``FanEcho.own_speeds``: on the limits they were written under, so a
+      Configure save that narrowed them doesn't turn MXZ's own speed into a
+      pick), else the head's ladder (``limits.ladder.rungs``). A token boost
+      could have written is ours when it is remembered. A token on the ladder is
+      also ours when there is no memory, or when the
       room is idling in fan_only under idle_action fan_only (#25): such a
       head can report a speed of its own while idling, and a hold there never
       self-corrects because the room never reads a clean "auto". Otherwise
@@ -625,7 +688,8 @@ def reconcile_restored_hold(
       HA itself was down is indistinguishable from residue wherever the
       token is read as ours. Never a fixed-point guess: a mere change of
       delta is not a manual gesture. An active room resumes the ladder from
-      the observed rung.
+      the observed rung, or for MXZ's own speed outside limits changed since,
+      from the nearer end of the ladder (``FanLadder.rung_for``).
     """
     echo = latch.echo
     if observed == FAN_AUTO:
@@ -636,11 +700,11 @@ def reconcile_restored_hold(
         return hold_at(latch, observed)
     remembered = echo.own(observed)
     rungs = limits.ladder.rungs
-    ours = (
+    writable = rungs if echo.own_speeds is None else echo.own_speeds
+    ours = (remembered and observed in writable) or (
         observed in rungs
         and (
             echo.last is None
-            or remembered
             or (act == MODE_FAN_ONLY and limits.idle_action == IDLE_ACTION_FAN_ONLY)
         )
     )
@@ -651,7 +715,7 @@ def reconcile_restored_hold(
         echo = FanEcho(observed, observed)
     rung = latch.rung
     if act in (MODE_COOL, MODE_HEAT):
-        rung = rungs.index(observed)
+        rung = limits.ladder.rung_for(observed)
     return replace(latch, held=False, echo=echo, rung=rung)
 
 
@@ -764,6 +828,7 @@ def restored(
     prior: str | None,
     older: Iterable[str],
     on_pending: bool,
+    own_speeds: Iterable[str] | None = None,
 ) -> FanLatch:
     """A start's record of the head's hold, waiting for the first speed it reports.
 
@@ -781,10 +846,11 @@ def restored(
     either way).
 
     ``older`` is the same for a head that was further behind at the stop
-    (``FanHold.older_record``). Only speeds boost could write are taken back,
-    and which those are is the head's ladder, which a start may not know yet:
-    the echo memory keeps every saved token (``unread``) and is read against the
-    ladder when the restored truth is first read (``read_saved``).
+    (``FanHold.older_record``). Only speeds boost could write are taken back.
+    Which those are is ``own_speeds`` when the record says (``FanRecord.own_speeds``),
+    else the head's ladder, which a start may not know yet: the echo memory keeps
+    every saved token (``unread``) and is read when the restored truth is first
+    read (``read_saved``).
 
     Only a strictly parsed fresh not-held record can carry an explicit waiting
     Fan auto on (``on_pending``). It adopts ONE first usable report, including
@@ -797,7 +863,9 @@ def restored(
         unread = True
         before = last if prior is None else prior
         kept = tuple(older)
-        echo = FanEcho(last, before, (*kept, *dict.fromkeys((before, last))) if kept else ())
+        echo = FanEcho(
+            last, before, (*kept, *dict.fromkeys((before, last))) if kept else (), own_speeds,
+        )
     return replace(
         latch, echo=echo, unread=unread, restored=held,
         on_pending=on_pending is True and held is False,
@@ -805,32 +873,38 @@ def restored(
 
 
 def read_saved(latch: FanLatch, ladder: FanLadder) -> FanLatch:
-    """A start's echo memory read against the head's ladder, once (see ``restored``).
+    """A start's echo memory read on the speeds MXZ could have written, once (see ``restored``).
 
     Memory includes adopted user tokens, not just MXZ's commands. S11b wins
     even when an impossible token is reported AFTER a provisional auto: a
-    token off the ladder cannot arm restored echo tolerance. It reads as
-    ``auto`` in the last two and is dropped from the older writes.
+    token boost could not have written cannot arm restored echo tolerance. It
+    reads as ``auto`` in the last two and is dropped from the older writes.
+
+    Which speeds those are is what the record said (``FanEcho.own_speeds``),
+    judged on the limits the memory was written under. A record that said
+    nothing is read on the head's ``ladder`` as it is now.
 
     The memory read is the one the head's reports have left since the start
     (``FanEcho.caught_up``), read where it stands: a write a report put behind
     the head stays behind it, and a memory a report left as the last write alone
     stays that one write, so the next write adds to it and doesn't bring back the
-    prior. A head that lists no speed yet (``NO_LADDER``) has no ladder to read it
-    on, and leaves it unread.
+    prior. A record that said nothing, on a head that lists no speed yet
+    (``NO_LADDER``), has no ladder to read it on, and leaves it unread.
     """
-    if not latch.unread or ladder == NO_LADDER:
+    echo = latch.echo
+    own = echo.own_speeds
+    if not latch.unread or (own is None and ladder == NO_LADDER):
         return latch
+    speeds = ladder.rungs if own is None else own
 
     def eligible(token: str | None) -> str:
-        return token if token in ladder.rungs else FAN_AUTO
+        return token if token in speeds else FAN_AUTO
 
-    echo = latch.echo
     older, last_two = _older_writes(echo)
     kept = [token for token in older if eligible(token) == token]
     read = FanEcho(
         eligible(echo.last), eligible(echo.prior),
-        (*kept, *dict.fromkeys(eligible(token) for token in last_two)),
+        (*kept, *dict.fromkeys(eligible(token) for token in last_two)), own,
     )
     return replace(latch, echo=read, unread=False)
 
