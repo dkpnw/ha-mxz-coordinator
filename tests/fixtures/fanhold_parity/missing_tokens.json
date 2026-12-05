@@ -114,7 +114,7 @@
   ]
  },
  {
-  "step": "medium_unlisted_no_write",
+  "step": "medium_band_on_its_slowest_speed",
   "calls": [
    {
     "call": "climate.set_temperature",
@@ -123,6 +123,13 @@
      "hvac_mode": "cool",
      "target_temp_low": 68.0,
      "target_temp_high": 70.0
+    }
+   },
+   {
+    "call": "climate.set_fan_mode",
+    "data": {
+     "entity_id": "climate.property_head_a",
+     "fan_mode": "quiet"
     }
    },
    {
@@ -144,17 +151,27 @@
     },
     {
      "held": false,
-     "last_fan_command": "auto",
+     "last_fan_command": "quiet",
      "prior_fan_command": "auto"
     },
     {
      "held": false,
-     "last_fan_command": "auto",
+     "last_fan_command": "quiet",
      "prior_fan_command": "auto"
     },
     {
      "held": false,
-     "last_fan_command": "auto",
+     "last_fan_command": "quiet",
+     "prior_fan_command": "auto"
+    },
+    {
+     "held": false,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "auto"
+    },
+    {
+     "held": false,
+     "last_fan_command": "quiet",
      "prior_fan_command": "auto"
     }
    ]
@@ -162,13 +179,15 @@
   "heads": [
    {
     "mode": "cool",
-    "fan": "auto",
-    "fan_writes": [],
+    "fan": "quiet",
+    "fan_writes": [
+     "quiet"
+    ],
     "fan_hold": false,
     "switch": [
      "on",
      {
-      "last_fan_command": "auto",
+      "last_fan_command": "quiet",
       "prior_fan_command": "auto",
       "fan_control_reason": null,
       "icon": "mdi:fan-auto",
@@ -177,22 +196,24 @@
     ],
     "hold": {
      "latched": false,
-     "commanded": "auto",
+     "commanded": "quiet",
      "previous": "auto",
      "older": [],
-     "ladder_index": 2,
+     "ladder_index": 0,
      "turn_on_pending": false,
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "older": [
+     "quiet"
+    ],
     "keys": [
      "latched",
      "rung"
     ],
     "record": {
      "held": false,
-     "last_fan_command": "auto",
+     "last_fan_command": "quiet",
      "prior_fan_command": "auto"
     }
    },
@@ -245,23 +266,23 @@
    "climate.property_head_a": [
     {
      "held": false,
-     "last_fan_command": "auto",
+     "last_fan_command": "quiet",
      "prior_fan_command": "auto"
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "quiet"
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "quiet"
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "quiet"
     }
    ]
   },
@@ -277,7 +298,7 @@
      "on",
      {
       "last_fan_command": "high",
-      "prior_fan_command": "auto",
+      "prior_fan_command": "quiet",
       "fan_control_reason": null,
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -286,9 +307,9 @@
     "hold": {
      "latched": false,
      "commanded": "high",
-     "previous": "auto",
+     "previous": "quiet",
      "older": [],
-     "ladder_index": 4,
+     "ladder_index": 1,
      "turn_on_pending": false,
      "restored_latch": null,
      "restore_problem": null
@@ -303,7 +324,7 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "quiet"
     }
    },
    {
@@ -341,33 +362,53 @@
   ]
  },
  {
-  "step": "ramps_down_to_an_unlisted_rung",
-  "calls": [],
+  "step": "ramps_down_to_its_slowest_speed",
+  "calls": [
+   {
+    "call": "climate.set_fan_mode",
+    "data": {
+     "entity_id": "climate.property_head_a",
+     "fan_mode": "quiet"
+    }
+   }
+  ],
   "published": {
    "climate.property_head_a": [
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "quiet"
     },
     {
      "held": false,
-     "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "last_fan_command": "quiet",
+     "prior_fan_command": "high"
+    },
+    {
+     "held": false,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "high"
+    },
+    {
+     "held": false,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "high"
     }
    ]
   },
   "heads": [
    {
     "mode": "cool",
-    "fan": "high",
-    "fan_writes": [],
+    "fan": "quiet",
+    "fan_writes": [
+     "quiet"
+    ],
     "fan_hold": false,
     "switch": [
      "on",
      {
-      "last_fan_command": "high",
-      "prior_fan_command": "auto",
+      "last_fan_command": "quiet",
+      "prior_fan_command": "high",
       "fan_control_reason": null,
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -375,16 +416,16 @@
     ],
     "hold": {
      "latched": false,
-     "commanded": "high",
-     "previous": "auto",
+     "commanded": "quiet",
+     "previous": "high",
      "older": [],
-     "ladder_index": 1,
+     "ladder_index": 0,
      "turn_on_pending": false,
      "restored_latch": null,
      "restore_problem": null
     },
     "older": [
-     "high"
+     "quiet"
     ],
     "keys": [
      "latched",
@@ -392,8 +433,8 @@
     ],
     "record": {
      "held": false,
-     "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "last_fan_command": "quiet",
+     "prior_fan_command": "high"
     }
    },
    {
@@ -452,23 +493,23 @@
    "climate.property_head_a": [
     {
      "held": false,
-     "last_fan_command": "high",
-     "prior_fan_command": "auto"
-    },
-    {
-     "held": false,
-     "last_fan_command": "auto",
+     "last_fan_command": "quiet",
      "prior_fan_command": "high"
     },
     {
      "held": false,
      "last_fan_command": "auto",
-     "prior_fan_command": "high"
+     "prior_fan_command": "quiet"
     },
     {
      "held": false,
      "last_fan_command": "auto",
-     "prior_fan_command": "high"
+     "prior_fan_command": "quiet"
+    },
+    {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "quiet"
     }
    ]
   },
@@ -484,7 +525,7 @@
      "on",
      {
       "last_fan_command": "auto",
-      "prior_fan_command": "high",
+      "prior_fan_command": "quiet",
       "fan_control_reason": null,
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -493,7 +534,7 @@
     "hold": {
      "latched": false,
      "commanded": "auto",
-     "previous": "high",
+     "previous": "quiet",
      "older": [],
      "ladder_index": null,
      "turn_on_pending": false,
@@ -509,7 +550,7 @@
     "record": {
      "held": false,
      "last_fan_command": "auto",
-     "prior_fan_command": "high"
+     "prior_fan_command": "quiet"
     }
    },
    {

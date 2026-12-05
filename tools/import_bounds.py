@@ -25,6 +25,8 @@ LAYERS = (
     ("units", {"units"}),
     # Monotonic seconds and every wait; the one caller of async_call_later (tools/raw_timers.py).
     ("clock", {"clock"}),
+    # Which of a head's own fan speeds boost may write, in order, and where it steps.
+    ("fan ladder", {"fan_ladder"}),
     ("helpers", {"logic", "cloud", "capabilities", "host", "settings"}),
     # What a head accepts, and what a local head is sent for a command.
     ("grid", {"grid"}),
@@ -68,7 +70,7 @@ LAYERS = (
 
 # Kept free of Home Assistant so their math is tested directly (docs/DEVELOPMENT.md).
 STDLIB_ONLY = {
-    "const", "units", "logic", "cloud", "grid", "parked_setpoint", "leave_alone", "head_writes", "plan", "planner", "fan_latch", "resume",
+    "const", "units", "logic", "cloud", "grid", "parked_setpoint", "leave_alone", "head_writes", "plan", "planner", "fan_ladder", "fan_latch", "resume",
     "settings", "timing", "sim_timing",
 }
 

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 
@@ -95,6 +96,9 @@ class Host:
     def eco_active(self) -> bool:
         return False
 
+    def fan_boost_range(self, climate_id: str) -> tuple[str | None, str | None]:
+        return None, None  # no room limits
+
     def note_head_act(self, *args: Any) -> None:
         pass
 
@@ -103,13 +107,20 @@ class Host:
 
 
 async def _deliver(
-    hass: HomeAssistant, act: str, engage: str, *, delta: float, drive_offset: float = 0.0,
+    hass: HomeAssistant,
+    act: str,
+    engage: str,
+    *,
+    delta: float,
+    drive_offset: float = 0.0,
+    features: int = ClimateEntityFeature.FAN_MODE,
 ) -> tuple[list[tuple[str, dict[str, Any]]], CloudHead]:
     """One delivery to a cloud head that shows ``act`` at the room's target, on the fan speed
     "low" that MXZ boosted it to; its confirm wait is over. The room's drive offset is
-    ``drive_offset``."""
+    ``drive_offset``. The head advertises fan control (``features``), as one that lists fan
+    speeds does in Home Assistant."""
     hass.states.async_set(HEAD, act, {
-        "supported_features": 0, "temperature": TARGET,
+        "supported_features": int(features), "temperature": TARGET,
         "fan_mode": "low", "fan_modes": FAN_MODES,
     })
     host = Host(hass)
@@ -141,6 +152,18 @@ async def test_its_rooms_own_run_is_stepped_one_rung_and_stamps_the_step(
     log, record = await _deliver(hass, act, act, delta=0.2)
     assert log == [("set_fan_mode", {"fan_mode": "quiet"})]
     assert record.fan_at == CLOCK
+
+
+@pytest.mark.parametrize("engage", [ENGAGE_SATISFIED, MODE_COOL])
+async def test_a_head_that_doesnt_advertise_fan_control_is_sent_no_fan(
+    hass: HomeAssistant, engage: str,
+) -> None:
+    """Negative for the two above: the same head listing speeds without the fan feature gets
+    no fan command, neither the hand-back nor a step: Home Assistant (2024.12, read in its
+    source) registers set_fan_mode only for an entity with the fan feature."""
+    log, record = await _deliver(hass, MODE_COOL, engage, delta=0.2, features=0)
+    assert [service for service, _ in log if service == "set_fan_mode"] == []
+    assert record.fan_at is None
 
 
 def _setpoints(log: list[tuple[str, dict[str, Any]]]) -> list[float]:

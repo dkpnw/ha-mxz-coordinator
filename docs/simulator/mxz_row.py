@@ -35,6 +35,7 @@ from typing import Any
 from invented_house import devices as dv
 from invented_house import model
 
+from custom_components.mxz_coordinator import fan_ladder as fla
 from custom_components.mxz_coordinator import fan_latch as fl
 from custom_components.mxz_coordinator import grid as gr
 from custom_components.mxz_coordinator import head_writes as hw
@@ -56,7 +57,6 @@ from custom_components.mxz_coordinator.const import (
     DEFAULT_IDLE_ACTION,
     DEFAULT_LOST_VOTE_TTL,
     DEFAULT_MODE_HYSTERESIS,
-    FAN_LADDER,
     HEAD_WRITES_REMEMBERED,
     KEY_COOL_LOCKOUT,
     KEY_COORDINATOR_ENABLE,
@@ -153,10 +153,6 @@ class Settings:
             eco_cool=profile["eco_cool"],
             eco_heat=profile["eco_heat"],
         )
-
-    @property
-    def ceiling(self) -> int:
-        return FAN_LADDER.index(DEFAULT_FAN_BOOST_MAX)
 
 
 class InventedHeads:
@@ -417,7 +413,7 @@ class MxzRow:
                 fan = saved_room.fan
                 room.latch = fl.restored(
                     room.latch, fan.held, last=fan.last, prior=fan.prior, older=fan.older,
-                    on_pending=fan.on_pending, ceiling=s.ceiling,
+                    on_pending=fan.on_pending,
                 )
             room.memories.update(saved_room.head_writes)
             room.shown = self.heads.shown(room.key)
@@ -525,11 +521,18 @@ class MxzRow:
             setpoint_stale=lambda _s: False, planned=lambda: self._planned(room),
         ))
 
-    def _fan_limits(self) -> fl.FanLimits:
+    def _ladder(self, room: Room) -> fla.FanLadder:
+        """What boost may write to the room's head (``FanHold.ladder``): no room limits here."""
+        s = self.settings
+        return fla.fan_ladder(
+            self._attributes(room).get("fan_modes"), up_at=s.profile["fan_up_at"],
+            down_at=s.profile["fan_down_at"], ceiling=DEFAULT_FAN_BOOST_MAX,
+        )
+
+    def _fan_limits(self, room: Room) -> fl.FanLimits:
         s = self.settings
         return fl.FanLimits(
-            boost=s.fan_boost, ceiling=s.ceiling, up_at=s.profile["fan_up_at"],
-            down_at=s.profile["fan_down_at"], eco_idle=False, idle_action=s.idle_action,
+            boost=s.fan_boost, ladder=self._ladder(room), eco_idle=False, idle_action=s.idle_action,
             resumed=self.restored_coordinator_on, age=timedelta(seconds=self.wall - self.created),
         )
 
@@ -566,7 +569,7 @@ class MxzRow:
             case pl.Queue(command, _taken):
                 room.queued = command
             case pl.FanShown(fan):
-                room.latch.echo.caught_up(fan)
+                room.latch.echo.caught_up(self._ladder(room).reading(fan))
             case pl.WritesShown():
                 assert old is not None
                 mode, attributes = self._mode(room), self._attributes(room)
@@ -589,7 +592,7 @@ class MxzRow:
             case fl.WroteFan(token):
                 room.latch.echo.wrote(token)
             case fl.SendFan(token):
-                self._send(room, "set_fan_mode", {"fan_mode": token})
+                self._send(room, "set_fan_mode", {"fan_mode": self._ladder(room).command(token)})
             case fl.EchoCaughtUp():
                 pass  # the product publishes the Fan auto switch here
             case pl.Pressed(fields):
@@ -710,10 +713,10 @@ class MxzRow:
         )
 
         def boost(act: str) -> None:
+            ladder = self._ladder(room)
             for step in fl.fan_boost(
-                lambda: room.latch, self._attributes(room).get("fan_mode"), act, c.delta,
-                boost=s.fan_boost, modes=self._attributes(room).get("fan_modes"),
-                limits=self._fan_limits,
+                lambda: room.latch, ladder.reading(self._attributes(room).get("fan_mode")), act,
+                c.delta, boost=s.fan_boost, auto=ladder.auto, limits=lambda: self._fan_limits(room),
             ):
                 self._perform(room, step)
 
@@ -1104,8 +1107,9 @@ class MxzRow:
     def set_fan_auto(self, key: str, on: bool) -> None:
         """A person turns the room's Fan auto switch on or off (``FanHold.async_set_auto``)."""
         room = self._room(key)
+        ladder = self._ladder(room)
         latch, acted = fl.fan_auto(
-            room.latch, self._attributes(room).get("fan_mode"), on, self.settings.ceiling,
+            room.latch, ladder.reading(self._attributes(room).get("fan_mode")), on, ladder,
         )
         room.latch = latch
         if acted:

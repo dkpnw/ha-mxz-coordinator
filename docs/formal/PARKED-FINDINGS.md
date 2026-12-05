@@ -336,7 +336,12 @@ reads only the last two speeds as echoes, with the next write in flight too, as 
 The first write after a start is the exception. A start can't tell a head that has passed the speed
 before the last write from one still showing it, so that write reads the speed as an echo until the
 head reports it. A pick of the speed in that window is written over, and the next one holds.
-`test_known_cost_the_first_write_after_a_start_can_read_one_speed_more` pins this.
+`test_known_cost_the_first_write_after_a_start_can_read_one_speed_more` pins this. A head that
+reports the last write after the start, before MXZ writes again, has shown it has passed the speed
+before, and that speed stays passed: a pick of it holds. An independent review found the first
+version of the per-head ladder (#184) lost this, because the start's memory was read on the head's
+ladder by rebuilding it from the stop's record, which has no place for the last write alone.
+`test_a_head_caught_up_over_a_start_doesnt_bring_back_the_speed_it_passed` pins it.
 
 It can outlast the lag once. If a head jumps straight to the last write, and MXZ wrote that speed
 earlier in the same lag too, MXZ can't tell that from the head showing the earlier write. The

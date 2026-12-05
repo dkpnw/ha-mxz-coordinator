@@ -21,9 +21,11 @@ from custom_components.mxz_coordinator.const import (
     MODE_FAN_ONLY,
     MODE_OFF,
 )
+from custom_components.mxz_coordinator.fan_ladder import fan_ladder
 from custom_components.mxz_coordinator.fan_latch import (
     FanEcho,
     FanLatch,
+    FanLimits,
     fan_read,
     observe_fan,
 )
@@ -31,6 +33,12 @@ from custom_components.mxz_coordinator.planner import DeliverySteps, delivery_st
 from tests.test_fan_latch import LIMITS
 
 MODES = ["auto", "low", "medium", "high"]
+
+
+def _limits(modes: list[str] | None = MODES, **change: object) -> FanLimits:
+    """LIMITS on a head that lists ``modes``."""
+    ladder = fan_ladder(modes, up_at=LIMITS.ladder.up_at, down_at=LIMITS.ladder.down_at, ceiling="high")
+    return replace(LIMITS, ladder=ladder, **change)  # type: ignore[arg-type]
 
 
 def _steps(act: str, engage: str | None, **change: object) -> DeliverySteps:
@@ -77,17 +85,17 @@ def _latch(**change: object) -> FanLatch:
 
 @pytest.mark.parametrize("act", [MODE_OFF, MODE_DRY])
 def test_a_speed_picked_on_a_head_mxz_sends_no_fan_is_held(act) -> None:
-    read = fan_read(_latch(), "high", act, modes=MODES, limits=LIMITS)
+    read = fan_read(_latch(), "high", act, limits=_limits())
     assert read.held is True
     # The same read as observe_fan with no delta, which is all it is.
-    direct = observe_fan(_latch(), "high", act, 0.0, LIMITS)
+    direct = observe_fan(_latch(), "high", act, 0.0, _limits())
     assert (read.held, read.rung, read.echo.last, read.echo.prior) == (
         direct.held, direct.rung, direct.echo.last, direct.echo.prior,
     )
 
 
 def test_mxzs_own_last_write_shown_is_not_a_pick() -> None:
-    assert fan_read(_latch(), "low", MODE_OFF, modes=MODES, limits=LIMITS).held is not True
+    assert fan_read(_latch(), "low", MODE_OFF, limits=_limits()).held is not True
 
 
 @pytest.mark.parametrize(
@@ -97,8 +105,8 @@ def test_mxzs_own_last_write_shown_is_not_a_pick() -> None:
 )
 def test_nothing_is_read_where_nothing_can_be(observed, modes, boost) -> None:
     latch = _latch()
-    assert fan_read(latch, observed, MODE_OFF, modes=modes, limits=replace(LIMITS, boost=boost)) is latch
+    assert fan_read(latch, observed, MODE_OFF, limits=_limits(modes, boost=boost)) is latch
 
 
 def test_a_read_keeps_the_rung() -> None:
-    assert fan_read(_latch(rung=2), "low", MODE_FAN_ONLY, modes=MODES, limits=LIMITS).rung == 2
+    assert fan_read(_latch(rung=2), "low", MODE_FAN_ONLY, limits=_limits()).rung == 2

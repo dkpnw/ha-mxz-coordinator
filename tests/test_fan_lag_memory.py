@@ -16,8 +16,10 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import FAN_LADDER, FAN_OLDER_WRITES
 from custom_components.mxz_coordinator.fan_hold import FanEcho
+from custom_components.mxz_coordinator.fan_latch import observe_fan, read_saved
 from custom_components.mxz_coordinator.switch import FanHoldRestoreData
 from tests.property_rig import TARGET, Rig, open_rig
+from tests.restart import stopped
 
 HIGH_RUNG = TARGET + 6
 MEDIUM_RUNG = TARGET + 2.2
@@ -180,6 +182,57 @@ async def test_the_memory_rides_a_start_with_the_head_still_behind(hass: HomeAss
     await rig.close()
 
 
+async def test_a_report_before_the_first_compute_after_a_start_keeps_passed_writes_passed(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The head stops showing high with medium and low written after it, and starts showing no
+    speed. It then reports low, so high is behind it, and a person picks high before MXZ
+    computes. High is the person's: it holds and nothing is written over it."""
+    rig = await _lagging_walk(hass, freezer)
+    head = rig.heads[0]
+    async with stopped(hass, rig.entry):
+        head._attr_fan_mode = None
+        head.async_write_ha_state()
+    assert rig.coord.fan.older_commands(head.entity_id) == ["high"]
+    # Both land before MXZ computes: the report's listener and the pick's run in order, and the
+    # first compute after them reads high.
+    written = len(head.fan_writes)
+    head.report_fan()
+    head.person_fan("high")
+    await hass.async_block_till_done()
+    await rig.settle()
+    assert rig.fan_held() is True
+    assert rig.fan_auto_switch() == "off"
+    assert head.fan == "high"
+    assert head.fan_writes[written:] == []
+    await rig.close()
+
+
+async def test_a_head_caught_up_over_a_start_doesnt_bring_back_the_speed_it_passed(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The head stops showing high with medium and low written after it, and reports both
+    while MXZ is stopped. The room is then 6 °F off, so boost writes high to a head showing
+    low. Medium is behind the head for good: a person who picks it before high lands has
+    picked it. It holds, and nothing is written over it."""
+    rig = await _lagging_walk(hass, freezer)
+    head = rig.heads[0]
+    async with stopped(hass, rig.entry):
+        head.report_fan()
+        head.report_fan()
+        assert head.fan == "low"
+    await rig.temp(0, HIGH_RUNG)
+    assert rig.coord.fan.command_memory(head.entity_id) == ("high", "low")
+    assert rig.coord.fan.older_commands(head.entity_id) == []
+    written = len(head.fan_writes)
+    await rig.person_fan("medium")
+    assert rig.fan_held() is True
+    assert rig.fan_auto_switch() == "off"
+    assert head.fan == "medium"
+    assert head.fan_writes[written:] == []
+    await rig.close()
+
+
 async def test_a_record_without_the_memory_still_holds_conservatively(hass: HomeAssistant, freezer: Any) -> None:
     """A record from before this field: ``fan_latch.reconcile_restored_hold``'s documented false hold,
     unchanged. It is what the memory above is for, so a start with it lost must show it."""
@@ -197,8 +250,13 @@ async def test_a_restored_speed_boost_could_never_write_is_no_echo(hass: HomeAss
     await rig.report_fan()
     head.person_fan("high")
     await hass.async_block_till_done()
-    rig.coord.fan.restore(head.entity_id, False, last="low", prior="quiet", older=("high", "diffuse", "medium"))
-    assert rig.coord.fan.older_commands(head.entity_id) == ["medium"]
+    fan = rig.coord.fan
+    fan.restore(head.entity_id, False, last="low", prior="quiet", older=("high", "diffuse", "medium"))
+    # Kept as saved until the first read, which reads it on the head's ladder (the head lists
+    # its speeds by then): only medium is a speed boost could write here.
+    assert fan.older_commands(head.entity_id) == ["high", "diffuse", "medium"]
+    read = read_saved(fan._latch(head.entity_id), fan.ladder(head.entity_id))
+    assert read.echo.older_commands() == ["medium"]
     await rig.settle()
     assert rig.fan_held() is True
     await rig.close()
@@ -234,8 +292,17 @@ async def test_the_memory_is_bounded_and_per_head(hass: HomeAssistant, freezer: 
     assert older == tokens[-(FAN_OLDER_WRITES + 2):-2]
     assert coord.fan.older_commands(other) == []
 
-    assert coord.fan._observe_latch(head, older[0], "cool", 1.0) is False
-    assert coord.fan._observe_latch(head, tokens[0], "cool", 1.0) is True
+    def held_after(token: str) -> bool:
+        """The head reports ``token`` and the hold reads it, as a delivery does."""
+        coord.fan.head_reported(head, token)
+        latch = observe_fan(
+            coord.fan._latch(head), token, "cool", 1.0, coord.fan._limits(coord.fan.ladder(head)),
+        )
+        coord.fan._keep(head, latch)
+        return latch.held is True
+
+    assert held_after(older[0]) is False
+    assert held_after(tokens[0]) is True
     await rig.close()
 
 

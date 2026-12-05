@@ -170,14 +170,14 @@ stateDiagram-v2
 
 | Id | What happens | Code |
 | --- | --- | --- |
-| F1, F2 | With no memory, `auto` sets the baseline. A speed the ladder would stay on is adopted (a hold placed there is lost: documented), a fan_only idle on an established entry reads as ours (#25), and anything else seeds a hold. | `FanHold._observe_latch`, `observe_fan`, `seed_matches_boost`, `seed_is_own_idle` |
+| F1, F2 | With no memory, `auto` sets the baseline. A speed the ladder would stay on is adopted (a hold placed there is lost: documented), a fan_only idle on an established entry reads as ours (#25), and anything else seeds a hold. | `fan_step`, `cloud_fan_step`, `observe_fan`, `seed_matches_boost`, `seed_is_own_idle` |
 | F3 | Boost picks a rung and writes it once. A rewrite of the commanded token doesn't roll the memory (#14). | `FanHold.async_apply`, `fan_boost`, `fan_step`, `fan_for_delta`, `FanHold._wrote` |
-| F4 | A speed that is neither of the last two writes (`FanEcho.last`, `FanEcho.prior`), and not in `FanEcho.older` either, is a person's. MXZ makes no fan write while held. | `FanHold._observe_latch`, `observe_fan`, `FanEcho.own`, `hold_at` |
-| F5 | One of the two remembered speeds reads as MXZ's echo: not held, and boost writes over it. So does an older write, until the head's reports pass it (F1). A pick of the speed showing can't be read at all. | `FanHold._observe_latch`, `observe_fan`, `FanEcho.own`, `FanEcho.wrote`, `FanEcho.caught_up` |
+| F4 | A speed that is neither of the last two writes (`FanEcho.last`, `FanEcho.prior`), and not in `FanEcho.older` either, is a person's. MXZ makes no fan write while held. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanEcho.own`, `hold_at` |
+| F5 | One of the two remembered speeds reads as MXZ's echo: not held, and boost writes over it. So does an older write, until the head's reports pass it (F1). A pick of the speed showing can't be read at all. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanEcho.own`, `FanEcho.wrote`, `FanEcho.caught_up` |
 | F6 | A hold's memory is the held speed, so any other speed moves it. | `hold_at` |
 | F7, F8 | Fan auto on adopts the showing speed and hands it back. Fan auto off holds it. At `auto`, off does nothing. | `FanHold.async_set_auto`, `fan_auto`, `adopt` |
-| F9 | The switch restores the held or not-held truth and, if not held, the remembered speeds with any older writes, limited to what boost could write. | `MXZZoneFanAutoSwitch.async_added_to_hass`, `FanHold.restore`, `restored` |
-| F10, F11 | The first speed read settles it. Held stays held at that speed. Not held: a speed boost could never write holds; one in memory, or any in-ceiling rung with no memory or in a fan_only idle, is ours; otherwise it conservatively holds. | `reconcile_restored_hold` |
+| F9 | The switch restores the held or not-held truth and, if not held, the remembered speeds with any older writes. They are limited to what boost could write to the head when the first speed is read, since the head may not list its speeds yet at the restore. The memory read is the one the head's reports have left by then: a write a report put behind the head stays behind it. | `MXZZoneFanAutoSwitch.async_added_to_hass`, `FanHold.restore`, `restored`, `read_saved` |
+| F10, F11 | The first speed read settles it. Held stays held at that speed. Not held: a speed boost could never write holds; one in memory, or any speed of the head's ladder with no memory or in a fan_only idle, is ours; otherwise it conservatively holds. | `reconcile_restored_hold` |
 
 ## An apply's commands
 

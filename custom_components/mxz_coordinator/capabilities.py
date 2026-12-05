@@ -11,12 +11,12 @@ from homeassistant.const import ATTR_FRIENDLY_NAME, ATTR_SUPPORTED_FEATURES
 from homeassistant.core import HomeAssistant, State
 
 from .const import (
-    FAN_AUTO,
     IDLE_ACTION_FAN_ONLY,
     IDLE_ACTION_OFF,
     IDLE_ACTION_OFF_AFTER_DRY,
     MODE_DRY,
 )
+from .fan_ladder import auto_token
 
 _REQUIRED_MODES = frozenset((HVACMode.HEAT.value, HVACMode.COOL.value))
 _IDLE_MODES = {
@@ -162,9 +162,8 @@ def head_fan_modes(hass: HomeAssistant, entity_id: str) -> list[str] | None:
 
 
 def head_has_fan_auto(hass: HomeAssistant, entity_id: str) -> bool:
-    """Whether the head exposes fan control with the token used for handback."""
-    modes = head_capabilities(hass, entity_id).fan_modes
-    return modes is not None and FAN_AUTO in modes
+    """Whether the head exposes fan control with an auto to hand back to, in any case."""
+    return auto_token(head_capabilities(hass, entity_id).fan_modes) is not None
 
 
 def head_lists_dry(hass: HomeAssistant, entity_id: str) -> bool:

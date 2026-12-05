@@ -23,7 +23,9 @@ Time is frozen at ``START`` and moves only when a scenario says so, so a recordi
 every run and every supported Home Assistant. ``tests/test_fanhold_parity.py`` compares each
 scenario with ``tests/fixtures/fanhold_parity/<scenario>.json``. Those were captured on 991ca10,
 before the decision moved out of ``FanHold``, and ``eco_idle``, ``idle_off`` and
-``missing_tokens`` on 7ebcf84, before the boost step moved to ``fan_latch.fan_step``; run with
+``missing_tokens`` on 7ebcf84, before the boost step moved to ``fan_latch.fan_step``, and again
+for #184, where each head's own speeds replaced the fixed ladder and the head that lacks some
+gets its own speed where the old one wrote nothing; run with
 ``MXZ_PARITY_CAPTURE=1`` to rewrite them, only on a commit whose behavior is known right.
 
 ``random_walk`` draws its steps from ``random.Random(SEED)``.
@@ -544,7 +546,8 @@ async def idle_off(fans: Fans) -> None:
 
 
 async def missing_tokens(fans: Fans) -> None:
-    """A head that lists only some ladder speeds gets only those; one with no auto gets none."""
+    """A head that lists only some ladder speeds gets only those, its slowest covering the bands
+    of the speeds it lacks below its next (#184); one with no auto gets none."""
     rig = await fans.open(temps=(TARGET, TARGET))
     first, second = rig.heads
     first._attr_fan_modes = ["auto", "quiet", "high"]
@@ -556,11 +559,11 @@ async def missing_tokens(fans: Fans) -> None:
     fans.snap("listed")
     await rig.temp(0, MEDIUM_RUNG)
     await rig.temp(1, HIGH_RUNG)
-    fans.snap("medium_unlisted_no_write")
+    fans.snap("medium_band_on_its_slowest_speed")
     await rig.temp(0, HIGH_RUNG)
     fans.snap("high_listed_written")
     await rig.temp(0, LOW_RUNG)
-    fans.snap("ramps_down_to_an_unlisted_rung")
+    fans.snap("ramps_down_to_its_slowest_speed")
     await rig.temp(0, TARGET)
     fans.snap("satisfied_back_to_auto")
 

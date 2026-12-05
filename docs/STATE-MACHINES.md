@@ -452,10 +452,10 @@ switch of temperature unit the ledger starts empty
 
 Chart F1–F11 and `MXZCoordinator.tla` (`Observe`, `Reconcile`, `Rolled`, `Start`). Not charted:
 
-- **Fan auto on with no speed showing** is an instruction kept until the first usable report, which is then adopted (1092–1094, 4287–4291, 4646–4653; now `FanHold._observe_latch` and `FanHold.async_set_auto`). Turning it off again before that report makes the first speed a hold (4659–4669). It rides a restart (`switch.py:67-73`, `436-445`).
+- **Fan auto on with no speed showing** is an instruction kept until the first usable report, which is then adopted (1092–1094, 4287–4291, 4646–4653; now `fan_latch.observe_fan` and `FanHold.async_set_auto`). Turning it off again before that report makes the first speed a hold (4659–4669). It rides a restart (`switch.py:67-73`, `436-445`).
 - **A standby release** moves each head's hold into the restore slot and clears the memory, so the fan the hold left behind is reconciled as after a start (7568–7589; now `FanHold.reseed_after_standby`).
 - **A paused head and a dry head** are read for a pick and never written (6174–6194, 6526–6549; now one method, `FanHold.read`).
-- **A cloud head** moves one rung per 300 seconds (4085–4108; now `FanHold.cloud_token`).
+- **A cloud head** moves one rung per 300 seconds (4085–4108; now `fan_latch.cloud_fan_step`, one speed of the head's own ladder at a time, #184).
 - **A head left alone at its target** (3.6) is sent heat or cool with a satisfied engage, so its fan step is the hand-back to auto (`fan_act`), never a ladder rung, and nothing while a person's pick is held.
 
 The fan memory and `HeadWriteMemory` are two implementations of one rule (audit M6).

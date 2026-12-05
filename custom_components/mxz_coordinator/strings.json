@@ -154,6 +154,7 @@
         },
         "data_description": {
           "fan_boost_enable": "Runs the fan faster the further a room is from target, then eases off. Recommended.",
+          "fan_boost_max": "The fastest speed fan boost runs a head. A room can set its own slowest and fastest on its page (Configure → Rooms). On a head with numbered speeds it is the speed at the same place: on 1 to 5, Medium is 3.",
           "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. To keep one room's head on at its target instead, turn on Leave the head on at target on that room's page (Configure → Rooms).",
           "coil_dry_minutes": "Used only by Dry the coil (fan only), then off. Heating skips it."
         }
@@ -329,7 +330,8 @@
       "opening_entity_invalid": "Pick an existing binary sensor (or a group of them) for the door/window.",
       "opening_entity_required": "Pick a door/window sensor to pause this room.",
       "opening_delay_invalid": "Enter each delay in seconds, inside the range shown.",
-      "opening_notify_service_invalid": "Enter a notify service Home Assistant has, such as notify.mobile_app_phone, or leave it empty."
+      "opening_notify_service_invalid": "Enter a notify service Home Assistant has, such as notify.mobile_app_phone, or leave it empty.",
+      "fan_boost_inverted": "The slowest boost speed is faster than the fastest. Pick a slowest speed at or below the fastest, or leave one blank."
     },
     "abort": {
       "empty_options": "Nothing changed."
@@ -403,6 +405,7 @@
         },
         "data_description": {
           "fan_boost_enable": "Runs the fan faster the further a room is from target, then eases off. Recommended.",
+          "fan_boost_max": "The fastest speed fan boost runs a head. A room can set its own slowest and fastest on its page (Configure → Rooms). On a head with numbered speeds it is the speed at the same place: on 1 to 5, Medium is 3.",
           "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. To keep one room's head on at its target instead, turn on Leave the head on at target on that room's page (Configure → Rooms).",
           "coil_dry_minutes": "Used only by Dry the coil (fan only), then off. Heating skips it."
         }
@@ -566,6 +569,18 @@
             },
             "data_description": {
               "dual_setpoint": "Adds this room's heat to and cool to numbers, and its thermostat shows a range. Its target number stays and shows the middle of the range; writing it moves the whole range. Voice assistants that set one number, such as Assist, can't set a range; use the target number instead. Save this change on its own and the HomeKit bridge picks it up at once; saved with other changes on this page, it reloads the integration, so reload the HomeKit bridge afterwards."
+            }
+          },
+          "fan": {
+            "name": "Fan boost limits",
+            "description": "The slowest and fastest of this head's own fan speeds that fan boost may run in this room. Blank keeps the head's whole range, up to Fan boost top speed (Configure → Fan and idle). A speed someone picks at the head or on the room's thermostat is kept as always, even outside these limits. This section shows only while the head lists a fan speed MXZ can order.",
+            "data": {
+              "room_fan_boost_min": "Slowest boost speed",
+              "room_fan_boost_max": "Fastest boost speed"
+            },
+            "data_description": {
+              "room_fan_boost_min": "Fan boost never runs this head slower than this. Blank: its slowest speed. Set above Fan boost top speed, it wins.",
+              "room_fan_boost_max": "Fan boost never runs this head faster than this. It replaces Fan boost top speed for this room. Blank: Fan boost top speed."
             }
           },
           "cloud": {

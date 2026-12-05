@@ -53,7 +53,7 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .capabilities import head_has_fan_auto
+from .capabilities import head_fan_modes, head_has_fan_auto
 from .clock import Clock
 from .const import (
     ACTION_VOTE_HOLD,
@@ -155,6 +155,8 @@ from .const import (
     ZONE_DRIVE_OFFSET_UNIT,
     ZONE_DUAL_SETPOINT,
     ZONE_EVIDENCE_BASIS,
+    ZONE_FAN_BOOST_MAX,
+    ZONE_FAN_BOOST_MIN,
     ZONE_FLOOR_HIGH,
     ZONE_FLOOR_LOW,
     ZONE_HANDS_OFF,
@@ -185,6 +187,7 @@ from .const import (
 from .delivery import DeliveryQueue
 from .dry import DryMode
 from .fan_hold import FanHold
+from .fan_ladder import auto_token, boost_speeds, unlisted
 from .floor import FloorGuard
 from .head_writes import (
     HEAD_WRITE_FIELDS,
@@ -491,6 +494,11 @@ class Zone:
     # not set (or not a finite number): that side falls through.
     drift_cooler_by: float | None = None
     drift_warmer_by: float | None = None
+    # This room's own fan boost limits (ZONE_FAN_BOOST_MIN/MAX), from config: speeds
+    # as the head writes them, or None. Read into the head's ladder (fan_ladder.py),
+    # where a speed the head doesn't list is not applied.
+    fan_boost_min: str | None = None
+    fan_boost_max: str | None = None
     # Dual setpoint (ZONE_DUAL_SETPOINT), from config; only a stored True opts
     # in. Then target_low / target_high are its Heat to and Cool to, set
     # through the room's heat-to and cool-to numbers (None until the pair
@@ -616,6 +624,8 @@ def _parse_zones(
                 *engage_bounds,
                 f'"Let it get warmer by" for {_zone_name(z, i)}',
             ),
+            fan_boost_min=_stored_speed(z.get(ZONE_FAN_BOOST_MIN)),
+            fan_boost_max=_stored_speed(z.get(ZONE_FAN_BOOST_MAX)),
             dual=z.get(ZONE_DUAL_SETPOINT) is True,
             head_type=(
                 z[ZONE_HEAD_TYPE] if z.get(ZONE_HEAD_TYPE) in OFFSET_HEAD_TYPES
@@ -1903,6 +1913,20 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             elif head.attributes.get("fan_mode") is None:
                 add("Current fan speed unavailable; fan intent is retained.",
                     "Wait for a usable head report; no blind fan command is sent.")
+            modes = head_fan_modes(self.hass, zone.climate_id)
+            if not self.fan_boost_enable or modes is None:
+                pass
+            elif auto_token(modes) is not None and not boost_speeds(modes):
+                add("Fan boost has no speed to set on this head: it lists none whose order MXZ "
+                    "knows (quiet, low, medium, middle, high, or numbered).",
+                    "Pick a speed at the head or on the room thermostat; Fan auto hands it back "
+                    "to the head's auto.")
+            elif missing := unlisted(modes, zone.fan_boost_min, zone.fan_boost_max):
+                add(f"This room's fan boost limit {missing[0]} is not a speed the head lists, "
+                    "so boost doesn't apply it." if len(missing) == 1 else
+                    f"This room's fan boost limits {missing[0]} and {missing[1]} are not speeds "
+                    "the head lists, so boost doesn't apply them.",
+                    "Choose the room's boost speeds again in Configure → Rooms.")
         sensor = self.hass.states.get(zone.sensor_id)
         if read_room_temp(sensor, self.temp_unit) is None:
             add(f"Room sensor {zone.sensor_id} unavailable or invalid.",
@@ -2762,6 +2786,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     def _zone_of(self, climate_id: str) -> Zone | None:
         return next((zone for zone in self.zones if zone.climate_id == climate_id), None)
+
+    def fan_boost_range(self, climate_id: str) -> tuple[str | None, str | None]:
+        """The head's room's own lowest and highest boost speeds (``fan_hold.FanHost``)."""
+        zone = self._zone_of(climate_id)
+        return (None, None) if zone is None else (zone.fan_boost_min, zone.fan_boost_max)
 
     # -- vane apply / kick ----------------------------------------------------
     async def async_apply_vane(self, climate_id: str, vane_id: str, option: str) -> None:
@@ -4513,3 +4542,8 @@ def _finite(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if math.isfinite(value) else None
+
+
+def _stored_speed(value: Any) -> str | None:
+    """A stored room fan boost limit: a non-empty token, else None (no limit)."""
+    return value if isinstance(value, str) and value else None

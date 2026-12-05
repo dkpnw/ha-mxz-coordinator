@@ -33,6 +33,7 @@ from custom_components.mxz_coordinator.const import (
     MODE_OFF,
 )
 from custom_components.mxz_coordinator.delivery import DeliveryQueue
+from custom_components.mxz_coordinator.fan_ladder import FanLadder
 from custom_components.mxz_coordinator.fan_latch import (
     FanEcho,
     FanLatch,
@@ -63,11 +64,13 @@ SETTINGS = SetpointSettings(
 )
 # A tripped floor's want and its clear line, or none.
 FLOORS = (None, (MODE_HEAT, 52.0), (MODE_COOL, 84.0))
-LADDER = ["auto", "quiet", "low", "medium", "middle", "high"]
 LOW = 1
 # Boost steps up a rung at 1, 2, 3 and 4 °F off target and down below 0.5, 1.5, 2.5 and 3.5.
 LIMITS = FanLimits(
-    boost=True, ceiling=4, up_at=(1.0, 2.0, 3.0, 4.0), down_at=(0.5, 1.5, 2.5, 3.5),
+    boost=True,
+    ladder=FanLadder(
+        "auto", ("quiet", "low", "medium", "middle", "high"), (1.0, 2.0, 3.0, 4.0), (0.5, 1.5, 2.5, 3.5),
+    ),
     eco_idle=False, idle_action=IDLE_ACTION_FAN_ONLY, resumed=True, age=timedelta(days=30),
 )
 
@@ -239,10 +242,10 @@ def test_a_satisfied_head_left_in_heat_gets_auto_not_a_ladder_rung() -> None:
     old test read it, the same head would be stepped down to quiet."""
     boosted = FanLatch(echo=FanEcho("low"), held=False, rung=LOW)
     latch, token = fan_step(
-        boosted, "low", fan_act(MODE_HEAT, ENGAGE_SATISFIED), 0.2, modes=LADDER, limits=LIMITS,
+        boosted, "low", fan_act(MODE_HEAT, ENGAGE_SATISFIED), 0.2, limits=LIMITS,
     )
     assert (token, latch.rung) == (FAN_AUTO, None)
-    _, as_a_run = fan_step(boosted, "low", MODE_HEAT, 0.2, modes=LADDER, limits=LIMITS)
+    _, as_a_run = fan_step(boosted, "low", MODE_HEAT, 0.2, limits=LIMITS)
     assert as_a_run == "quiet"
 
 
@@ -250,7 +253,7 @@ def test_a_held_fan_is_not_written_by_the_hand_back() -> None:
     """A speed a person holds is kept through the hand-back as through a run."""
     held = replace(FanLatch(echo=FanEcho("low")), held=True)
     latch, token = fan_step(
-        held, "high", fan_act(MODE_COOL, ENGAGE_SATISFIED), 0.2, modes=LADDER, limits=LIMITS,
+        held, "high", fan_act(MODE_COOL, ENGAGE_SATISFIED), 0.2, limits=LIMITS,
     )
     assert token is None
     assert latch.held is True

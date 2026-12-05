@@ -66,6 +66,7 @@ SEQUENCES = settings(max_examples=EXAMPLES or 25, **_COMMON)
 PURE = settings(max_examples=EXAMPLES or 300, **_COMMON)
 
 SENSORS = ("sensor.property_a_temp", "sensor.property_b_temp")
+STANDARD_FAN_MODES = ("auto", "quiet", "low", "medium", "middle", "high")
 WINDOW = "binary_sensor.property_window"
 TARGET = 70.0
 HOLD = 600
@@ -83,7 +84,7 @@ class RigHead(HeadEntity):
     _attr_hvac_modes: ClassVar[list[HVACMode]] = [
         HVACMode.OFF, HVACMode.COOL, HVACMode.HEAT, HVACMode.FAN_ONLY,
     ]
-    _attr_fan_modes: ClassVar[list[str]] = ["auto", "quiet", "low", "medium", "middle", "high"]
+    _attr_fan_modes: ClassVar[list[str]] = list(STANDARD_FAN_MODES)
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
         | ClimateEntityFeature.FAN_MODE
@@ -322,11 +323,14 @@ async def open_rig(
     lags: bool = False,
     data: dict[str, Any] | None = None,
     first_room: dict[str, Any] | None = None,
+    fan_modes: list[str] | None = None,
 ) -> Rig:
     """A fresh entry with both rooms and the coordinator on, computed once.
 
     ``window`` is the first room's door/window reading, and turns its pause on.
     ``data`` and ``first_room`` add to the entry's settings and to its first room's.
+    ``fan_modes`` is the speeds the first room's head lists from the start (None: the
+    standard six).
     """
     # A restored state counts only if newer than the entry (#7): this example's
     # entities must not inherit the last example's states under the same ids.
@@ -340,6 +344,8 @@ async def open_rig(
         hass.data[_HEADS] = heads
     for head in heads:
         head.reset()
+    heads[0]._attr_fan_modes = list(STANDARD_FAN_MODES if fan_modes is None else fan_modes)
+    heads[0].async_write_ha_state()
     heads[0].lags = lags
     for sensor, value in zip(SENSORS, temps, strict=True):
         await _set_temp(hass, sensor, value)

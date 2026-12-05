@@ -60,7 +60,7 @@ AllReadings == {-3, -2, -1, 1, 2, 3}
 CoolingReadings == {1, 2, 3}
 FarReadings == {-3, -1, 1, 3}
 FarCooling == {3}
-Rungs == <<"r0", "r1", "r2">>    \* FAN_LADDER, cut to three rungs
+Rungs == <<"r0", "r1", "r2">>    \* one head's fan ladder (fan_ladder.FanLadder), cut to three rungs
 RungSet == {"r0", "r1", "r2"}
 Tokens == {"auto"} \cup RungSet
 RungIdx(t) == CASE t = "r0" -> 0 [] t = "r1" -> 1 [] t = "r2" -> 2
