@@ -858,7 +858,8 @@ def _room_schema(
     (the head may be left on at target, :func:`_leave_alone_offered`), Leave
     the head on at target follows that. With ``speeds`` (the speeds of its head fan boost
     can write, :func:`_boost_speeds`), the fan boost section offers them; a stored limit the
-    head no longer lists is offered too, so saving the page for anything else keeps it.
+    head no longer lists is offered too, so saving the page for anything else keeps it. A
+    section with no field to show (the fan boost section without ``speeds``) is left out.
 
     Suggested values show what is wired now, and an untouched field is
     submitted back with its value, so only an explicit clear removes wiring.
@@ -896,12 +897,12 @@ def _room_schema(
 
     schema = fields(None)
     for name in ROOM_SECTIONS:
+        if not (group := fields(name)):
+            continue  # the frontend would draw an empty section as a heading with nothing in it
         collapsed = (
             head_type not in OFFSET_HEAD_TYPES if name == "cloud" else name not in expanded
         )
-        schema[vol.Required(name)] = section(
-            vol.Schema(fields(name)), {"collapsed": collapsed}
-        )
+        schema[vol.Required(name)] = section(vol.Schema(group), {"collapsed": collapsed})
     return vol.Schema(schema)
 
 
