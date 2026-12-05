@@ -1476,7 +1476,9 @@ below 0.5, 1.5, 2.5 and 3.5 °F (0.25, 0.75, 1.25 and 1.75 °C). A head that lac
 the one below it through that band: a ceiling cassette that lists `low`, `medium` and `high`
 runs `low` until the room is 2 °F off and `medium` until 4 °F. Numbered speeds spread evenly
 over the same scale, so `1` to `5` get the five standard bands and `1` to `3` sit where
-`quiet`, `medium` and `high` do. **Fan boost top speed** is a place on that scale: on `1` to
+`quiet`, `medium` and `high` do. With more than five, a speed that sits between `1` and `low`'s
+place gets a share of `low`'s band edges by how far along it is (on `1` to `9`, `2` steps up
+at 0.5 °F and back down below 0.25 °F), so boost always comes back down to `1`. **Fan boost top speed** is a place on that scale: on `1` to
 `5`, `medium` is `3`.
 
 A head with an `auto` but no speed boost knows the order of gets no boost, and its room's

@@ -139,9 +139,10 @@ class FanHold:
         # malformed), set by the Fan auto switch. No record at all — a fresh
         # install or newly added room — is not a problem and adds no reason.
         self._restore_problem: dict[str, str] = {}
-        # A start's echo memory as saved, until read against the head's ladder
-        # (fan_latch.read_saved): a start restores before a head lists its speeds.
-        self._saved: dict[str, FanRecord] = {}
+        # Heads whose echo memory is still a start's, not yet read against the
+        # head's ladder (fan_latch.read_saved): a start restores before a head
+        # lists its speeds.
+        self._unread: set[str] = set()
 
     # -- boost: what a delivery sends -----------------------------------------
     async def async_apply(self, climate_id: str, act: str, delta: float) -> None:
@@ -324,7 +325,7 @@ class FanHold:
             restored=self._restore.get(climate_id),
             on_pending=climate_id in self._on_pending,
             rung=self._idx.get(climate_id),
-            saved=self._saved.get(climate_id),
+            unread=climate_id in self._unread,
         )
 
     def _keep(self, climate_id: str, latch: FanLatch) -> None:
@@ -333,11 +334,11 @@ class FanHold:
         _keep_or_drop(self._latched, climate_id, latch.held)
         _keep_or_drop(self._restore, climate_id, latch.restored)
         _keep_or_drop(self._idx, climate_id, latch.rung)
-        _keep_or_drop(self._saved, climate_id, latch.saved)
-        if latch.on_pending:
-            self._on_pending.add(climate_id)
-        else:
-            self._on_pending.discard(climate_id)
+        for flag, ids in ((latch.on_pending, self._on_pending), (latch.unread, self._unread)):
+            if flag:
+                ids.add(climate_id)
+            else:
+                ids.discard(climate_id)
 
     def _limits(self, ladder: FanLadder) -> FanLimits:
         """The head's ladder, the settings and the clock reading the fan hold's decision reads."""
@@ -456,7 +457,7 @@ class FanHold:
             if cid not in self._restore:
                 self._restore[cid] = self._latched.get(cid, False)
             self._echo.pop(cid, None)
-            self._saved.pop(cid, None)
+            self._unread.discard(cid)
             self._latched.pop(cid, None)
             self._idx.pop(cid, None)
             self.publish(cid)

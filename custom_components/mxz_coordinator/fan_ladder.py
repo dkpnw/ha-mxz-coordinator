@@ -14,7 +14,8 @@ in any case.
 Each speed boost can write sits at a position on the standard five-step scale: a named speed at
 its index (quiet 0 … high 4), numbered speeds spread evenly from 0 to 4. Boost steps up into a
 speed once the room is as far off target as the unit profile's ``fan_up_at`` says for that
-position, and back down below ``fan_down_at`` (interpolated between the standard positions). A
+position, and back down below ``fan_down_at`` (interpolated between the standard positions,
+and below low's position between 0 at the slowest speed and low's own threshold). A
 head that lacks a named speed covers its band with the speed below it, so every other speed
 keeps the band it has on a full head. Five numbered speeds get exactly the standard bands.
 
@@ -153,10 +154,14 @@ def _threshold(thresholds: Sequence[float], position: float) -> float:
     """The threshold into a speed at ``position`` (above 0) on the standard scale.
 
     ``thresholds[i]`` is the standard one into position ``i + 1``. Between two standard
-    positions it is linear; below position 1 it follows the first step's slope.
+    positions it is linear. Below position 1 it runs from 0 at position 0, the slowest speed,
+    which a room at target sits on, so every speed above the slowest has a band edge above 0
+    and boost can always come back down to the slowest.
     """
+    if position < 1:
+        return position * thresholds[0]
     index = position - 1
-    if index == math.floor(index) and 0 <= index < len(thresholds):
+    if index == math.floor(index) and index < len(thresholds):
         return thresholds[int(index)]
-    base = min(max(math.floor(index), 0), len(thresholds) - 2)
+    base = min(math.floor(index), len(thresholds) - 2)
     return thresholds[base] + (index - base) * (thresholds[base + 1] - thresholds[base])

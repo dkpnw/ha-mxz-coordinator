@@ -119,7 +119,7 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_properties_fan.py::test_a_pick_is_never_written_over_until_it_is_handed_back',
     ),
     'C9': Mutant(
-        "a hold doesn't stop the write", 'fan_step',
+        "a hold doesn't stop the write", '_step',
         'if latch.held is True:\n        return latch, None',
         'if False:\n        return latch, None',
         'tests/test_properties_fan.py::test_a_pick_is_never_written_over_until_it_is_handed_back',
@@ -144,8 +144,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C13': Mutant(
         "a cloud head's hold doesn't stop the write", 'cloud_fan_step',
-        'latch, token = fan_step(latch, observed, act, delta, limits=limits, one_rung=True)',
-        'latch, token = fan_step(replace(latch, held=False), observed, act, delta, limits=limits, one_rung=True)',
+        'stepped, token = _step(latch, observed, act, delta, limits, one_rung=True)',
+        'stepped, token = _step(replace(latch, held=False), observed, act, delta, limits, one_rung=True)',
         'tests/test_properties_fan.py::test_a_cloud_heads_pick_is_never_written_over',
     ),
     'C14': Mutant(

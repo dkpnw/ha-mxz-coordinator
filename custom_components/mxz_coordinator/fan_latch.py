@@ -34,7 +34,7 @@ from .const import (
     MODE_FAN_ONLY,
     MODE_HEAT,
 )
-from .fan_ladder import FanLadder
+from .fan_ladder import NO_LADDER, FanLadder
 from .logic import fan_for_delta
 
 # Echo baselines, including adopted observations and held user tokens; these
@@ -240,10 +240,11 @@ class FanLatch:
     ``restored`` is a start's held-or-not truth, not yet read against a speed
     the head shows. ``on_pending`` is a Fan auto on given while the head showed
     no speed, waiting for its first one. ``rung`` is the index into the head's
-    ladder, None when none is kept. ``saved`` is a start's echo memory as its
-    record kept it, until it is read against the head's ladder (``read_saved``):
-    a start restores before a slow head has listed its speeds. ``echo`` shows the
-    same memory meanwhile.
+    ladder, None when none is kept. ``unread`` is whether ``echo`` is still a
+    start's memory with every token its record kept, not yet read against the
+    head's ladder (``read_saved``): a start restores before a slow head has
+    listed its speeds. The head's reports move that memory as they move any
+    (``FanEcho.caught_up``); the read keeps what they left.
     """
 
     echo: FanEcho
@@ -251,7 +252,7 @@ class FanLatch:
     restored: bool | None = None
     on_pending: bool = False
     rung: int | None = None
-    saved: FanRecord | None = None
+    unread: bool = False
 
     @property
     def holds(self) -> bool:
@@ -325,9 +326,7 @@ def observe_fan(
     a re-gesture to the SAME token the head already reports is invisible; that
     limitation is accepted.
     """
-    if latch.saved is not None:
-        latch = read_saved(latch, limits.ladder)
-        latch.echo.caught_up(observed)
+    latch = read_saved(latch, limits.ladder)
     if latch.on_pending:
         return adopt(replace(latch, on_pending=False, restored=None), observed, limits.ladder.top)
     if latch.restored is not None:
@@ -451,10 +450,18 @@ def fan_step(
     rung is a speed the head lists, so the only other no-write is a token it
     already shows.
     """
-    ladder = limits.ladder
-    if not limits.boost or ladder.auto is None or observed is None:
+    if not limits.boost or limits.ladder.auto is None or observed is None:
         return latch, None
     latch = observe_fan(latch, observed, act, delta, limits)
+    return _step(latch, observed, act, delta, limits, one_rung=one_rung)
+
+
+def _step(
+    latch: FanLatch, observed: str, act: str, delta: float, limits: FanLimits,
+    *, one_rung: bool,
+) -> tuple[FanLatch, str | None]:
+    """``fan_step``'s decision on a latch ``observe_fan`` has read."""
+    ladder = limits.ladder
     if latch.held is True:
         return latch, None
     if act in (MODE_COOL, MODE_HEAT) and not limits.eco_idle:
@@ -495,15 +502,18 @@ def cloud_fan_step(
     counts as one). A speed held back carries nothing and returns the seconds
     until it is due, so the plan wakes then. A boost speed's rung is not kept
     here: it counts once the batch goes out (``FanHold.sent``), so a batch the
-    write interval holds doesn't climb on while it waits. Everything else
-    (the hold, a hand-back to auto, a speed the head already shows, off) is
-    kept as ``fan_step`` leaves it.
+    write interval holds doesn't climb on while it waits. The latch is left as
+    ``observe_fan`` read it, with the rung that read found (a start's or a
+    waiting Fan auto on's, read from the speed the head shows), and the next
+    step goes on from there. Everything else (the hold, a hand-back to auto, a
+    speed the head already shows, off) is kept as ``fan_step`` leaves it.
     """
-    kept = latch.rung
-    latch, token = fan_step(latch, observed, act, delta, limits=limits, one_rung=True)
+    if not limits.boost or limits.ladder.auto is None:
+        return latch, None, None
+    latch = observe_fan(latch, observed, act, delta, limits)
+    stepped, token = _step(latch, observed, act, delta, limits, one_rung=True)
     if token is None or token == FAN_AUTO:
-        return latch, token, None
-    latch = replace(latch, rung=kept)
+        return stepped, token, None
     if since < CLOUD_FAN_STEP_SECONDS:
         return latch, None, CLOUD_FAN_STEP_SECONDS - since
     return latch, token, None
@@ -763,37 +773,38 @@ def restored(
     ``older`` is the same for a head that was further behind at the stop
     (``FanHold.older_record``). Only speeds boost could write are taken back,
     and which those are is the head's ladder, which a start may not know yet:
-    the memory is kept as saved (``saved``) and read against the ladder when the
-    restored truth is first read (``read_saved``). Until then the echo memory
-    shows it as saved.
+    the echo memory keeps every saved token (``unread``) and is read against the
+    ladder when the restored truth is first read (``read_saved``).
 
     Only a strictly parsed fresh not-held record can carry an explicit waiting
     Fan auto on (``on_pending``). It adopts ONE first usable report, including
     a user token off the ladder, just like a live Fan auto on; it proves no
     own echo.
     """
-    echo = FanEcho()
-    saved = None
-    if not held and last is not None:
-        saved = FanRecord(held, last, prior, older=tuple(older))
-        echo = _memory(saved, None)
+    unread = not held and last is not None
+    echo = _memory(FanRecord(held, last, prior, older=tuple(older)), None) if unread else FanEcho()
     return replace(
-        latch, echo=echo, saved=saved, restored=held,
+        latch, echo=echo, unread=unread, restored=held,
         on_pending=on_pending is True and held is False,
     )
 
 
 def read_saved(latch: FanLatch, ladder: FanLadder) -> FanLatch:
-    """A start's saved echo memory read against the head's ladder (see ``restored``).
+    """A start's echo memory read against the head's ladder, once (see ``restored``).
 
     Memory includes adopted user tokens, not just MXZ's commands. S11b wins
     even when an impossible token is reported AFTER a provisional auto: a
     token off the ladder cannot arm restored echo tolerance. It reads as
     ``auto`` in the last two and is dropped from the older writes.
+
+    The memory read is the one the head's reports have left since the start
+    (``FanEcho.caught_up``), in the shape a stop saves it (``fan_record``): a
+    write a report put behind the head stays behind it. A head that lists no
+    speed yet (``NO_LADDER``) has no ladder to read it on, and leaves it unread.
     """
-    if latch.saved is None:
+    if not latch.unread or ladder == NO_LADDER:
         return latch
-    return replace(latch, echo=_memory(latch.saved, ladder), saved=None)
+    return replace(latch, echo=_memory(fan_record(latch, None), ladder), unread=False)
 
 
 def _memory(saved: FanRecord, ladder: FanLadder | None) -> FanEcho:
@@ -833,27 +844,32 @@ def fan_auto(
     A gesture replaces a restored truth still waiting for a speed. With fan
     boost disabled the fan machinery is inert: OFF still records the latch (it
     simply has no effect until boost is re-enabled), and ON still clears it —
-    the switch stays honest either way. Ignored, nothing is published. A
-    start's saved memory is read against the head's ``ladder`` first
-    (``read_saved``); ON resumes from the ladder's top.
+    the switch stays honest either way. Ignored, nothing is published, and the
+    echo memory is left as it is. ON resumes from the ladder's top.
+
+    A gesture at a speed builds its memory from the last speed remembered, so
+    a start's memory is read against the head's ``ladder`` first
+    (``read_saved``), and what the gesture leaves is its own: nothing of the
+    start's is read again (``unread`` ends). On a head that lists no speed yet
+    the last speed is kept as saved.
     """
-    latch = read_saved(latch, ladder)
     if on:
         latch = replace(latch, restored=None, on_pending=False)
-        if observed is not None:
-            return adopt(latch, observed, ladder.top), True
-        return replace(latch, held=False, on_pending=True), True
+        if observed is None:
+            return replace(latch, held=False, on_pending=True), True
+        return replace(adopt(read_saved(latch, ladder), observed, ladder.top), unread=False), True
     if observed is None or observed == FAN_AUTO:
         if observed is None and latch.on_pending:
             return replace(latch, on_pending=False, restored=True, held=True), True
         if observed == FAN_AUTO:
             latch = replace(latch, restored=None)
         return latch, False
-    last = latch.echo.last
+    last = read_saved(latch, ladder).echo.last
     return replace(
         latch,
         restored=None,
         echo=FanEcho(observed, observed if last is None else last),
         held=True,
         on_pending=False,
+        unread=False,
     ), True
