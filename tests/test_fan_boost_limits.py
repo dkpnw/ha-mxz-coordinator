@@ -28,6 +28,7 @@ from tests.flow_pages import (
     marker_of,
     open_options_page,
     prefilled,
+    sections,
     submit,
     suggested,
 )
@@ -60,6 +61,7 @@ async def test_the_room_page_offers_the_heads_own_speeds_blank_by_default(
         await _head_lists(rig, ["auto", "High", "low", "Medium", "turbo"])
         before = dict(_room(rig))
         result = await open_options_page(hass, rig.entry, "room_1")
+        assert set(sections(result)["fan"].schema.schema) == {"room_fan_boost_min", "room_fan_boost_max"}
         for key in ("room_fan_boost_min", "room_fan_boost_max"):
             assert marker_of(result, key)[1].config["options"] == ["low", "Medium", "High"]
             assert suggested(result, key) is None
@@ -132,6 +134,8 @@ async def test_a_head_without_a_boost_speed_shows_no_limits_and_keeps_the_stored
         await _head_lists(rig, modes)  # type: ignore[arg-type]
         result = await open_options_page(hass, rig.entry, "room_1")
         assert not {"room_fan_boost_min", "room_fan_boost_max"} & set(fields(result))
+        # No section either: the frontend draws an empty section as a heading with nothing in it.
+        assert "fan" not in sections(result)
         await submit(hass.config_entries.options, result, prefilled(result))
         await hass.async_block_till_done()
         assert _room(rig)[ZONE_FAN_BOOST_MIN] == "low"
