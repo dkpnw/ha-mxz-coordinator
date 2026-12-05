@@ -358,6 +358,7 @@ Heads keep their last commanded state; use their own controls if they stay parke
 
 MXZ Coordinator got this good because people ran it on their own systems, found the edges, and took the time to write them up. Some sent the fix too. Thank you all. [Credits](docs/CREDITS.md) has what each person did, with every issue and pull request.
 
+- [@mark-berard](https://github.com/mark-berard): fan boost that follows each head's own fan speeds, and slowest and fastest boost speeds per room (3.24.0 beta).
 - [@danolson1](https://github.com/danolson1) (Daniel Olson): one temperature sensor for several heads (3.23.0), the record of where each room's target came from, and Leave the head on at target.
 - [@BHSPitMonkey](https://github.com/BHSPitMonkey) (Stephen Eisenhauer): Accept changes made at the head, built first on a fork (3.22.0).
 - [@calvindomenico](https://github.com/calvindomenico): restart fixes, the °C setpoint rounding fix, a ducted unit's vane fix, and the standby hold.
