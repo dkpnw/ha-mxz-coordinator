@@ -472,7 +472,7 @@ the single target again) without a bridge reload. A save that also changes somet
 else, such as the room's uneven drift on the same page, reloads the integration as
 before, with the same result for the room; the thermostat is briefly unavailable, so
 reload the HomeKit bridge (Settings → Devices & services → HomeKit Bridge → Reload) or
-restart Home Assistant afterwards. On the maintainer's system, the HomeKit bridge's
+restart Home Assistant afterwards. On a real install, the HomeKit bridge's
 store was rewritten with the heating and cooling thresholds after a toggle saved on its
 own; it hasn't been checked in the Apple Home app yet.
 

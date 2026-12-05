@@ -27,6 +27,7 @@ MARGIN = 16
 BAND = 56
 THEMES = {"light": ("#fafafa", "#212121", "#616161"), "dark": ("#111111", "#e1e1e1", "#9e9e9e")}
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+SIZE = 22  # the band's font size
 
 
 class WrongRun(ValueError):
@@ -81,17 +82,38 @@ def slots(rows: list[list[Path]]) -> tuple[int, list[int]]:
     return width + 2 * MARGIN, heights
 
 
-def frame(rows: list[Path], seconds: float, theme: str, speed: int, size: tuple[int, list[int]]) -> Image.Image:
+def label(speed: int) -> str:
+    """What every demo is, on the left of its band."""
+    return f"Test install · simulated heads and rooms · sped up {speed}×"
+
+
+def clock(seconds: float) -> str:
+    """The time into the run, on the right of the band."""
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d} into the run"
+
+
+def gap(width: int, speed: int, seconds: float) -> float:
+    """Pixels between the end of the label and the start of the clock in a band ``width`` wide."""
+    font = ImageFont.truetype(FONT, SIZE)
+    return (width - MARGIN - font.getlength(clock(seconds))) - (MARGIN + font.getlength(label(speed)))
+
+
+def band(width: int, theme: str, speed: int, seconds: float) -> Image.Image:
+    """The strip above the rows: the label on the left, the clock on the right."""
     back, text, quiet = THEMES[theme]
+    strip = Image.new("RGB", (width, BAND), back)
+    draw = ImageDraw.Draw(strip)
+    font = ImageFont.truetype(FONT, SIZE)
+    draw.text((MARGIN, BAND // 2), label(speed), fill=quiet, font=font, anchor="lm")
+    draw.text((width - MARGIN, BAND // 2), clock(seconds), fill=text, font=font, anchor="rm")
+    return strip
+
+
+def frame(rows: list[Path], seconds: float, theme: str, speed: int, size: tuple[int, list[int]]) -> Image.Image:
     shots = [Image.open(row).convert("RGB") for row in rows]
     width, heights = size
-    canvas = Image.new("RGB", (width, BAND + sum(height + MARGIN for height in heights)), back)
-    draw = ImageDraw.Draw(canvas)
-    font = ImageFont.truetype(FONT, 22)
-    draw.text((MARGIN, BAND // 2), f"Simulation · invented rooms · sped up {speed}×",
-              fill=quiet, font=font, anchor="lm")
-    clock = f"{int(seconds) // 60}:{int(seconds) % 60:02d} into the run"
-    draw.text((width - MARGIN, BAND // 2), clock, fill=text, font=font, anchor="rm")
+    canvas = Image.new("RGB", (width, BAND + sum(height + MARGIN for height in heights)), THEMES[theme][0])
+    canvas.paste(band(width, theme, speed, seconds), (0, 0))
     top = BAND
     for shot, height in zip(shots, heights, strict=True):
         canvas.paste(shot, (MARGIN, top))

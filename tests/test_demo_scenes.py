@@ -23,7 +23,9 @@ sys.path.append(str(INSTANCE))
 
 import cards
 import compose
+from journeys import satisfied
 from journeys.drive import ENTRY_KEYS, ROOM_KEYS, SLUGS
+from PIL import ImageChops, ImageDraw, ImageFont
 from scenes import SCENES, Row, Scene
 
 HOUSE = json.loads((INSTANCE / "invented_house" / "house.json").read_text())
@@ -177,6 +179,115 @@ def test_the_mxz_card_says_drying_only_under_the_idle_action_that_dries(idle_act
     assert [row[3] for row in cells(render(cards.CARDS["mxz"](ids), states))] == [studio, "Off", "Off"]
 
 
+HOOK_COLUMNS = ["Room", "Reads", "Target", "Head"]
+
+
+def column_problems(card: str) -> list[str]:
+    """A card whose table has other columns than the README hook's MXZ card.
+
+    The hook's four columns fit its widest head cell, "Fan only · drying the coil", on one line
+    in film.py's 440 px card; a fifth column wraps it (fan-hold, filmed after #158 at 4b0d9a2).
+    A card says anything more on its own line under the heading instead."""
+    header = next(line for line in card.splitlines() if line.startswith("| Room"))
+    columns = [cell.strip() for cell in header.split("|")[1:-1]]
+    return [] if columns == HOOK_COLUMNS else [f"columns {columns}"]
+
+
+@pytest.mark.parametrize("name", sorted(set(cards.CARDS) - {"stock"}))
+def test_every_mxz_card_has_the_hook_s_four_columns(name: str) -> None:
+    assert column_problems(cards.CARDS[name](_mxz_ids())) == []
+
+
+def test_the_column_check_reports_a_fifth_column() -> None:
+    """Negative: the hook's card with a Fan auto column added, as the fan-hold card had it."""
+    card = cards.CARDS["mxz"](_mxz_ids()).replace("| Room | Reads | Target | Head |",
+                                                   "| Room | Reads | Target | Head | Fan auto |")
+    assert column_problems(card) == ["columns ['Room', 'Reads', 'Target', 'Head', 'Fan auto']"]
+
+
+@pytest.mark.parametrize(("studio", "shown"), [
+    ("off", "fan auto: Studio off"),
+    ("on", "fan auto: all on"),  # negative: nothing named while every room's Fan auto is on
+])
+def test_the_fan_card_says_whose_fan_auto_is_off(studio: str, shown: str) -> None:
+    ids = _mxz_ids()
+    states = {ids["shared_mode"]: ("cool", {}), ids["primary_fan_auto"]: (studio, {}),
+              ids["secondary_fan_auto"]: ("on", {}), ids["zone_3_fan_auto"]: ("on", {})}
+    assert heading_problems(render(cards.CARDS["mxz-fan"](ids), states), shown) == []
+
+
+MXZ_TITLE = "### MXZ Coordinator · shared mode: cool"
+
+
+def heading_problems(shown: str, fact: str) -> list[str]:
+    """A rendered MXZ card whose heading is more than the title, or whose next line is not the
+    scene's fact ("" for none).
+
+    Film.py's 440 px card fits the title on one line, but not the title and a fact: joined on
+    the heading line they wrapped it on fan-hold, mode-wait, comfort-priority and satisfied."""
+    lines = shown.splitlines()
+    at = next(index for index, line in enumerate(lines) if line.startswith("###"))
+    problems = [] if lines[at] == MXZ_TITLE else [f"the heading is {lines[at]!r}, not the title alone"]
+    under = lines[at + 1] if at + 1 < len(lines) else None
+    return problems + ([] if under == fact else [f"the line under the heading is {under!r}, not {fact!r}"])
+
+
+def _scene_states(ids: dict[str, str]) -> dict[str, tuple[str, dict]]:
+    """Invented states every MXZ card reads: cool, Studio's Fan auto off, a wait of 5:32 and
+    Den's Comfort priority off."""
+    zones = [{"name": "Studio", "comfort_priority_status": "not_set"}, {"name": "Den", "comfort_priority_status": "off"}]
+    return {ids["shared_mode"]: ("cool", {}), "sensor.outdoor_unit": ("heat", {}),
+            ids["plan"]: ("cool", {"idle_action": "off_after_dry", "zones": zones}),
+            ids["primary_thermostat"]: ("cool", {"mode_change_hold_remaining": 332}),
+            ids["primary_fan_auto"]: ("off", {}), ids["secondary_fan_auto"]: ("on", {}),
+            ids["zone_3_fan_auto"]: ("on", {}),
+            **{ids[f"{slug}_target"]: ("70", {}) for slug in SLUGS},
+            **{f"sensor.{key}_temperature": ("72.0", {}) for key in ("studio", "loft", "den")},
+            **{f"climate.{key}_head": ("cool", {"hvac_action": "cooling", "fan_mode": "high"})
+               for key in ("studio", "loft", "den")}}
+
+
+FACTS = {"mxz": "", "mxz-outdoor": "outdoor unit: heat", "mxz-fan": "fan auto: Studio off",
+         "mxz-wait": "can switch in 5:32", "mxz-comfort": "comfort priority: Den off"}
+
+
+def test_every_mxz_card_has_a_known_fact() -> None:
+    assert set(FACTS) == set(cards.CARDS) - {"stock"}
+
+
+@pytest.mark.parametrize("name", sorted(FACTS))
+def test_every_mxz_card_puts_its_fact_on_its_own_line_under_the_title(name: str) -> None:
+    ids = _mxz_ids()
+    assert heading_problems(render(cards.CARDS[name](ids), _scene_states(ids)), FACTS[name]) == []
+
+
+def test_the_heading_check_reports_a_fact_on_the_heading_line() -> None:
+    """Negative: the fan card as 54eff84 filmed it, the fact joined to the title."""
+    shown = f"{MXZ_TITLE} · fan auto: Studio off\n\n| Room | Reads | Target | Head |"
+    assert heading_problems(shown, "fan auto: Studio off") == [
+        "the heading is '### MXZ Coordinator · shared mode: cool · fan auto: Studio off', not the title alone",
+        "the line under the heading is '', not 'fan auto: Studio off'",
+    ]
+    assert heading_problems(f"{MXZ_TITLE}\nfan auto: all on\n", "") == [
+        "the line under the heading is 'fan auto: all on', not ''",
+    ]
+
+
+def test_the_hook_card_is_the_one_the_readme_clip_was_filmed_with() -> None:
+    """The README hook (`images/demo-stock-vs-mxz-*`) shows the "mxz" card. Any change to what
+    it renders means filming the hook again."""
+    ids = _mxz_ids()
+    assert render(cards.CARDS["mxz"](ids), _scene_states(ids)).splitlines() == [
+        MXZ_TITLE,
+        "",
+        "| Room | Reads | Target | Head |",
+        "|:--|--:|--:|:--|",
+        "| **Studio** | 72.0 °F | 70 °F | Cooling · fan high |",
+        "| **Loft** | 72.0 °F | 70 °F | Cooling · fan high |",
+        "| **Den** | 72.0 °F | 70 °F | Cooling · fan high |",
+    ]
+
+
 def test_a_card_built_without_an_entity_it_needs_fails() -> None:
     """Negative: the comfort card reads the plan, so ids without it cannot build one."""
     ids = {key: value for key, value in _mxz_ids().items() if key != "plan"}
@@ -296,3 +407,99 @@ def test_compose_refuses_a_row_count_the_scene_does_not_have(tmp_path: Path) -> 
     with pytest.raises(compose.WrongRun, match="has 2 rows; got 1"):
         compose.compose(scene, tmp_path / "out", rows)
 
+
+
+# --- the published demos' bands -----------------------------------------------
+
+IMAGES = Path(__file__).parents[1] / "images"
+DEMO = re.compile(r"demo-(?P<scene>.+?)(?P<end>-end)?-(?P<theme>light|dark)\.(?:gif|png)")
+# Each published scene's speed and window. #164 took satisfied out of scenes.py and kept its
+# journeys, card and GIFs; it is composed as a scene of its rows at the default speed.
+PUBLISHED = {name: (scene.speed, scene.window) for name, scene in SCENES.items()} | {
+    "satisfied": (Scene("satisfied", (), satisfied.WINDOW, satisfied.START_STEP).speed, satisfied.WINDOW)}
+# Band pixels a published demo may differ by. A count, not a share of the band: one wrong
+# character changes the same pixels however wide the band is.
+STRAY_PIXELS = 10
+
+
+def test_the_band_says_a_test_install_with_simulated_heads_and_rooms() -> None:
+    """The demos are MXZ in a real Home Assistant over simulated equipment; the band says so the
+    way README and SETUP do, and nothing on it reads as a real house."""
+    assert compose.label(25) == "Test install · simulated heads and rooms · sped up 25×"
+    assert compose.label(10) == "Test install · simulated heads and rooms · sped up 10×"
+
+
+def band_problems(path: Path, speed: int, window: float) -> list[str]:
+    """A published demo whose band is not what compose.py draws now, or would not fit.
+
+    The first frame (0:00) and the last (the window's end) of a GIF, the end still's one frame,
+    each against compose.band at that time; and, at the file's width, room between the label and
+    every clock the scene shows. A pixel counts as different when the difference's brightness is
+    past 64 of 255, so a GIF's palette and a FreeType build's antialiasing pass (the published
+    files differ by at most 2 on FreeType 2.13 and 2.14). More than STRAY_PIXELS such pixels is a
+    problem: one wrong character, a speed or a clock digit, is about 50."""
+    theme = DEMO.fullmatch(path.name)["theme"]
+    problems = []
+    with Image.open(path) as image:
+        last = getattr(image, "n_frames", 1) - 1
+        shown = [(0, 0.0), (last, window)] if last else [(0, window)]
+        for index, seconds in shown:
+            image.seek(index)
+            band = image.convert("RGB").crop((0, 0, image.width, compose.BAND))
+            difference = ImageChops.difference(band, compose.band(image.width, theme, speed, seconds)).convert("L")
+            changed = sum(difference.histogram()[65:])
+            if changed > STRAY_PIXELS:
+                problems.append(f"{path.name} frame {index}: {changed / (image.width * compose.BAND):.1%} "
+                                "of the band is not what compose.py draws")
+        if (room := min(compose.gap(image.width, speed, t) for t in compose.timeline(window))) < compose.MARGIN:
+            problems.append(f"{path.name}: the label and clock are {room:.0f} px apart")
+    return problems
+
+
+def test_every_published_demo_shows_the_band_compose_draws() -> None:
+    files = sorted(IMAGES.glob("demo-*"))
+    assert files
+    unknown = [path.name for path in files if (match := DEMO.fullmatch(path.name)) is None
+               or match["scene"] not in PUBLISHED or (match["end"] and path.suffix != ".png")]
+    assert unknown == []
+    assert [problem for path in files for problem in band_problems(path, *PUBLISHED[DEMO.fullmatch(path.name)["scene"]])] == []
+
+
+def _old_band(path: Path, width: int, words: str) -> None:
+    """A one-frame GIF whose band is drawn with other words, as the stale GIFs had."""
+    image = Image.new("RGB", (width, compose.BAND + 20), compose.THEMES["light"][0])
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype(compose.FONT, compose.SIZE)
+    draw.text((compose.MARGIN, compose.BAND // 2), words, fill=compose.THEMES["light"][2], font=font, anchor="lm")
+    draw.text((width - compose.MARGIN, compose.BAND // 2), compose.clock(0), fill=compose.THEMES["light"][1],
+              font=font, anchor="rm")
+    image.save(path)
+
+
+def test_the_band_check_reports_other_words_and_a_band_too_narrow(tmp_path: Path) -> None:
+    """Negative: both labels the GIFs had before (#144 and #164), and a band too narrow for the
+    label and clock."""
+    stale = tmp_path / "demo-fan-hold-light.gif"
+    for words in ("Simulation · invented heads and rooms · 25× speed", "Simulation · invented rooms · sped up 25×"):
+        _old_band(stale, 880, words)
+        [problem] = band_problems(stale, 25, 0)
+        assert re.fullmatch(r"demo-fan-hold-light\.gif frame 0: \d\.\d% of the band is not what compose\.py draws", problem)
+    narrow = tmp_path / "demo-mode-wait-light.png"
+    compose.band(600, "light", 25, 600).save(narrow)
+    [problem] = band_problems(narrow, 25, 600)
+    assert problem.startswith("demo-mode-wait-light.png: the label and clock are -")
+    fine = tmp_path / "demo-mode-wait-dark.gif"
+    compose.band(880, "dark", 25, 0).save(fine)
+    assert band_problems(fine, 25, 0) == []
+
+
+@pytest.mark.parametrize(("speed", "seconds"), [(10, 0), (26, 0), (25, 1), (25, 5)])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_band_check_reports_one_wrong_character(tmp_path: Path, theme: str, speed: int, seconds: float) -> None:
+    """Negative: a band with the right words but another speed (10× or 26× on a 25× scene) or a
+    clock one or five seconds on. One character is about 50 pixels, a tenth of a percent of an
+    880-wide band."""
+    wrong = tmp_path / f"demo-fan-hold-{theme}.gif"
+    compose.band(880, theme, speed, seconds).save(wrong)
+    [problem] = band_problems(wrong, 25, 0)
+    assert re.fullmatch(rf"demo-fan-hold-{theme}\.gif frame 0: \d\.\d% of the band is not what compose\.py draws", problem)

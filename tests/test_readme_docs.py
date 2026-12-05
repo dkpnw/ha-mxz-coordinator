@@ -19,7 +19,8 @@
 - Each screenshot the docs show is in the theme SETUP.md's note says (the pixels are the oracle).
 - No screenshot's file name carries a version, so a page's link outlives the release it shows.
 - Every filmed demo the docs show is a <picture> with a light and a dark copy that exist and
-  are in the theme their names say, and its alt text says it is a simulation. Every demo
+  are in the theme their names say, and its alt text says it comes from a test install with
+  simulated heads and rooms, as the band on the image does. Every demo
   scene (verification/instance/scenes.py) is shown, and the README's first demo is the hook.
 - The comfort-priority clip's caption says which winner comes within the Mode switch threshold
   before the clip ends, and what then keeps the mode (the invented house's run rate, the comfort
@@ -27,6 +28,8 @@
 - The feature map's fan-hold entry explains why Fan auto turns off in the pick's second on one
   run and at the next compute on another, while the journey picks on a compute
   (``REQUEST_COOLDOWN``, the invented house's tick and the journey's ``LATER`` are the oracle).
+- The feature map's mode-wait entry gives the stretches the card's count holds and the steps
+  that differ from main's clip as the committed clip shows them (its pixels are the oracle).
 - The Quick start installs from the Marketplace (Home Assistant 2026.11 or newer) and links to
   SETUP.md's HACS steps for older versions, which keep search, Download, restart and Add
   integration. The README's main badge opens the Marketplace.
@@ -39,7 +42,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from PIL import Image, ImageStat
+from PIL import Image, ImageChops, ImageStat
 
 from custom_components.mxz_coordinator.const import (
     DEFAULT_DEMAND_THRESHOLD,
@@ -50,7 +53,8 @@ from custom_components.mxz_coordinator.const import (
 from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
 
 sys.path.append(str(Path(__file__).parents[1] / "verification" / "instance"))
-from compose import EVERY
+import cards
+from compose import BAND, EVERY, MARGIN
 from journeys import comfort, fan_hold
 from scenes import SCENES
 
@@ -557,17 +561,130 @@ def _release_step(releasing: str, number: int) -> str:
     return match.group(1)
 
 
+# A particular home, named or owned: "the house's heads", "the house this was built on", "the
+# maintainer's system", "the system MXZ was developed on". The house as the reader's own system
+# ("while the house heats") is fine.
+PARTICULAR_HOME = re.compile(
+    r"\b(?:the house's|the house this|house hardware|house check|my (?:house|home)|our (?:house|home|units?|heads?|system)|maintainer's (?:[\w-]+ )?system"
+    r"|(?:system|install|setup|heads?|units?) (?:MXZ|this|it) was (?:developed|built) on)",
+    re.IGNORECASE,
+)
+
+
+def particular_homes(texts: dict[str, str]) -> list[str]:
+    """Each phrase in the public docs that points at one particular home, wherever a line wraps."""
+    return [f"{name}: {match.group(0)}" for name, text in texts.items()
+            for match in PARTICULAR_HOME.finditer(" ".join(text.split()))]
+
+
+def _public_docs() -> dict[str, str]:
+    """The README, every page under docs (the simulator's and the formal checks' with them) and the
+    instance's feature map, by path."""
+    public = [Path("README.md"), *sorted(Path("docs").rglob("*.md")), Path("verification/instance/FEATURE-MAP.md")]
+    return {str(path): path.read_text() for path in public}
+
+
+def test_the_public_docs_point_at_no_particular_home() -> None:
+    assert particular_homes(_public_docs()) == []
+
+
+def test_the_home_check_reports_each_phrase_and_leaves_the_reader_s_house_alone() -> None:
+    """Negative: the phrases RELEASING, FEATURES, README, HOW-IT-WORKS and ENTITY-MAP had, and
+    the ones that mean the reader's own system: the house, and "my head" in a reader's question."""
+    texts = {"a.md": "a house hardware check on the house's\nMitsubishi heads",
+             "b.md": "the house this was built on; On the\nmaintainer's two-head system; on the maintainer's system",
+             "c.md": "while the house heats, in the mode the house is in; My head looks off",
+             "d.md": "is unknown, and a house\ncheck is needed before a stable release. A House check is needed",
+             "e.md": "made it throw **HTTP 500** on our\nunits; Our head showed it; on our system",
+             "f.md": "On the system MXZ was developed on, it read warmer; On the system MXZ was\ndeveloped on,"
+                     " compressor pauses; On the heads MXZ was developed on, idle air; the unit this was built on",
+             "g.md": "On a real install, it read warmer; changes made at the head; built first on a fork;"
+                     " On the system MXZ coordinates, the heads"}
+    assert particular_homes(texts) == [
+        "a.md: house hardware", "a.md: the house's",
+        "b.md: the house this", "b.md: maintainer's two-head system", "b.md: maintainer's system",
+        "d.md: house check", "d.md: House check",
+        "e.md: our units", "e.md: Our head", "e.md: our system",
+        "f.md: system MXZ was developed on", "f.md: system MXZ was developed on",
+        "f.md: heads MXZ was developed on", "f.md: unit this was built on",
+    ]
+
+
+# The README's clip is called that wherever a page names it, as its alt text does. "Simulation"
+# alone does not say where the clip came from: a test install with simulated heads and rooms.
+README_MEDIA_NAME = re.compile(r"\bREADME's (?:simulation|animation|GIF|video|demo)\b", re.IGNORECASE)
+
+
+def readme_media_names(texts: dict[str, str]) -> list[str]:
+    """Each name for the README's clip other than "clip", wherever a line wraps."""
+    return [f"{name}: {match.group(0)}" for name, text in texts.items()
+            for match in README_MEDIA_NAME.finditer(" ".join(text.split()))]
+
+
+def test_the_public_docs_call_the_readme_s_clip_a_clip() -> None:
+    assert readme_media_names(_public_docs()) == []
+
+
+def test_the_clip_name_check_reports_each_other_name() -> None:
+    """Negative: the sentence HOW-IT-WORKS had, the other names, and the README's other things."""
+    texts = {"a.md": "The README's\nsimulation applies only that rule",
+             "b.md": "the README's animation, the README's GIF, the README's video, the README's demo",
+             "c.md": "The README's clip, the README's short list, the README's exceptions, demo the README's"}
+    assert readme_media_names(texts) == [
+        "a.md: README's simulation",
+        "b.md: README's animation", "b.md: README's GIF", "b.md: README's video", "b.md: README's demo",
+    ]
+
+
+# The Allow Dry cases the 3.15.0 notes list as not tested on hardware. No later release's
+# notes report either one tested (3.16.0's hardware test covers other cases).
+DRY_UNTESTED = ("Dry as a cool vote", "parking a Dry head")
+
+
+def _missing_dry_cases(text: str) -> list[str]:
+    """Each untested Allow Dry case the text does not name, wherever a line wraps."""
+    flat = " ".join(text.split())
+    return [case for case in DRY_UNTESTED if case not in flat]
+
+
+def _release_notes(changelog: str, version: str) -> str:
+    return re.split(rf"\n## {re.escape(version)}\b", changelog, maxsplit=1)[1].split("\n## ", 1)[0]
+
+
+def test_the_allow_dry_note_names_every_case_left_untested_on_hardware() -> None:
+    changelog = Path("CHANGELOG.md").read_text()
+    record = " ".join(_release_notes(changelog, "3.15.0").split())
+    assert _missing_dry_cases(record.split("**Not tested** on hardware:", 1)[1].split(";", 1)[0]) == []
+    section = Path("docs/FEATURES.md").read_text().split("\n## Allow Dry mode\n", 1)[1].split("\n## ", 1)[0]
+    note = section.split("Not tested on hardware", 1)[1].split("\n\n", 1)[0]
+    assert _missing_dry_cases(note) == []
+    lines = [line for line in _release_notes(changelog, "Unreleased").splitlines() if "Allow Dry note" in line]
+    assert len(lines) == 1
+    assert _missing_dry_cases(lines[0]) == []
+
+
+def test_the_dry_case_check_reports_a_note_that_names_one_case() -> None:
+    """Negative: the note as this branch first had it names only the parking case; a case
+    split across a line wrap still counts."""
+    parking_only = ("Not tested on hardware yet: parking a Dry head when another room on the same outdoor unit\n"
+                    "wins heat is covered by tests with invented heads only.")
+    assert _missing_dry_cases(parking_only) == ["Dry as a cool vote"]
+    assert _missing_dry_cases("Dry as a\ncool vote, and parking a Dry\nhead") == []
+    assert _missing_dry_cases("") == list(DRY_UNTESTED)
+
+
 def test_release_cadence_policy_is_stated_and_its_steps_line_up() -> None:
     releasing = Path("docs/RELEASING.md").read_text()
     cadence = releasing.split("## Release cadence", 1)[1].split("\n## ", 1)[0]
     assert "Batch releases" in cadence
     assert "not one release per merge" in cadence
     assert "GitHub pre-releases" in cadence
-    assert "house hardware check on the Mitsubishi" in " ".join(cadence.split())
+    assert "a hardware check on Mitsubishi heads" in " ".join(cadence.split())
     assert "one-tap OK" in cadence
     assert "--prerelease` (step 8)" in cadence
     assert "(step 6)" in cadence
-    assert "House hardware check and owner's OK" in _release_step(releasing, 6)
+    assert "Hardware check and owner's OK" in _release_step(releasing, 6)
+    assert "on Mitsubishi heads" in " ".join(_release_step(releasing, 6).split())
     assert "**Tag.**" in _release_step(releasing, 7)
     publish = _release_step(releasing, 8)
     assert "**Publish.**" in publish
@@ -697,6 +814,8 @@ DEMO_PICTURE = re.compile(
     r'<img src="[^"]*/images/(demo-[\w.-]+)"[^>]*?alt="([^"]*)">\s*</picture>'
 )
 DEMO_NAME = re.compile(r"images/(demo-[\w-]+\.(?:gif|png))")
+# What every demo is, in the words of the band compose.py draws on it.
+DEMO_SOURCE = "test install with simulated heads and rooms"
 
 
 def _demo_pictures(text: str) -> list[tuple[str, str, str]]:
@@ -706,7 +825,7 @@ def _demo_pictures(text: str) -> list[tuple[str, str, str]]:
 
 def _demo_problems(text: str, images: Path) -> list[str]:
     """A demo shown outside a light/dark <picture>, a missing or mis-themed copy, or alt text
-    that does not say simulation."""
+    that does not say it comes from a test install with simulated heads and rooms."""
     problems = []
     pictures = _demo_pictures(text)
     pictured = {name for dark, light, _ in pictures for name in (dark, light)}
@@ -714,8 +833,8 @@ def _demo_problems(text: str, images: Path) -> list[str]:
     for dark, light, alt in pictures:
         if dark.replace("-dark.", "-light.") != light or "-dark." not in dark:
             problems.append(f"{dark} and {light} are not one image's dark and light copies")
-        if "simulation" not in alt.lower():
-            problems.append(f"{light}: the alt text does not say simulation")
+        if DEMO_SOURCE not in alt.lower():
+            problems.append(f"{light}: the alt text does not say {DEMO_SOURCE}")
         for name, theme in ((dark, "dark"), (light, "light")):
             if not (images / name).exists():
                 problems.append(f"{name} does not exist")
@@ -731,13 +850,198 @@ def _demo_pages() -> str:
     return "\n".join(page.read_text() for page in [Path("README.md"), *sorted(Path("docs").glob("*.md"))])
 
 
+def _mode_wait_alt_problems(alt: str) -> list[str]:
+    """The mode-wait card shows `mode_change_hold_remaining`, the time left as of the
+    thermostat's last state update (FEATURES), so on screen it holds a value for minutes
+    and then jumps. The turn to cool comes before the card shows zero, with the count
+    already back at 10 minutes (FEATURE-MAP 6.4). The alt text must say the time left
+    updates in steps and must not describe a count reaching zero."""
+    problems = []
+    if "in steps" not in alt:
+        problems.append("the alt text does not say the time left updates in steps")
+    if re.search(r"\breach(?:es)? (?:zero|0:00)", alt):
+        problems.append("the alt text describes a count that reaches zero")
+    return problems
+
+
+def test_the_mode_wait_alt_text_describes_the_count_the_card_shows() -> None:
+    assert "'mode_change_hold_remaining'" in cards.mode_wait({"primary_thermostat": "climate.studio"})
+    alts = [alt for _, light, alt in _demo_pictures(_demo_pages()) if light == "demo-mode-wait-light.gif"]
+    assert len(alts) == 1
+    assert _mode_wait_alt_problems(alts[0]) == []
+
+
+def test_the_mode_wait_alt_check_reports_a_count_to_zero() -> None:
+    """Negative: the alt text this branch first had, and one that says 0:00."""
+    assert _mode_wait_alt_problems(
+        "The card counts down the time until MXZ can switch modes. When the count reaches zero, "
+        "the shared mode changes to cool.") == [
+        "the alt text does not say the time left updates in steps",
+        "the alt text describes a count that reaches zero",
+    ]
+    assert _mode_wait_alt_problems("The time left updates in steps until it reaches 0:00.") == [
+        "the alt text describes a count that reaches zero",
+    ]
+
+
+# The mode-wait card's heading and the count on the line under it, above its table: the top of
+# the one row compose.py pastes under the band. The count is the only part of it that changes
+# before the turn.
+MODE_WAIT_HEADING = (BAND, BAND + 170)
+MODE_WAIT_RUN = "Run on postb2media1204"
+
+
+def _heading_steps(frames: list[Image.Image], every: float = EVERY) -> list[int]:
+    """Seconds into the run of each frame whose card heading differs from the frame before."""
+    top, bottom = MODE_WAIT_HEADING
+    headings = [frame.convert("RGB").crop((0, top, frame.width, bottom)) for frame in frames]
+    return [int(index * every) for index in range(1, len(headings))
+            if ImageChops.difference(headings[index], headings[index - 1]).getbbox()]
+
+
+def _gif_frames(gif: Path) -> list[Image.Image]:
+    with Image.open(gif) as image:
+        frames = []
+        for index in range(image.n_frames):
+            image.seek(index)
+            frames.append(image.convert("RGB"))
+    return frames
+
+
+def _seconds(moment: str) -> int:
+    minutes, seconds = moment.split(":")
+    return int(minutes) * 60 + int(seconds)
+
+
+def _mode_wait_step_problems(text: str, steps: list[int], end: int, every: float = EVERY) -> list[str]:
+    """Each "from A to B" the text gives for the count is a whole stretch between two steps
+    the clip shows, and each "(A against B)" names a step this clip shows at A where the
+    other clip showed it at B."""
+    problems = []
+    spans = re.findall(r"from (\d+:\d\d) to (\d+:\d\d)", text)
+    if not spans:
+        problems.append("gives no stretch the count holds")
+    for start, stop in spans:
+        if _seconds(start) > 0 and _seconds(start) not in steps:
+            problems.append(f"the count does not change at {start}")
+        if _seconds(stop) < end and _seconds(stop) + every not in steps:
+            problems.append(f"the count does not change after {stop}")
+        problems += [f"the count changes at {step // 60}:{step % 60:02d}, inside {start} to {stop}"
+                     for step in steps if _seconds(start) < step <= _seconds(stop)]
+    for here, there in re.findall(r"(\d+:\d\d) against (\d+:\d\d)", text):
+        if _seconds(here) not in steps:
+            problems.append(f"the count does not change at {here}")
+        if _seconds(there) in steps:
+            problems.append(f"the count changes at {there} in this clip too")
+    return problems
+
+
+def test_the_mode_wait_entry_gives_the_steps_the_clip_shows() -> None:
+    """FEATURE-MAP 6.4 says when the committed clip's count changes and how its steps line up
+    with main's; the pixels of both theme copies are the oracle for this clip's steps."""
+    light, dark = (_gif_frames(Path(f"images/demo-mode-wait-{theme}.gif")) for theme in ("light", "dark"))
+    steps = _heading_steps(light)
+    assert steps == _heading_steps(dark)
+    assert steps[:6] == [30, 70, 195, 320, 360, 370]
+    entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), "6.4")
+    run = entry[entry.index(MODE_WAIT_RUN):]
+    assert _mode_wait_step_problems(run, steps, end=int((len(light) - 1) * EVERY)) == []
+
+
+def test_the_mode_wait_step_check_reports_steps_the_clip_does_not_show() -> None:
+    """Negative: the sentence this branch had, a stretch that runs over a step, and a text
+    with no stretch are caught; the band alone changing is not a step."""
+    steps = [10, 30, 70, 195, 325, 360]
+    old = ("it reads 4:48 from 1:15 to 3:00 into the run, as the committed GIF reads 4:47. Below "
+           "the band the two differ only in those values, in one step that the committed GIF shows "
+           "a frame later (3:30 against 3:15).")
+    assert _mode_wait_step_problems(old, steps, end=600) == [
+        "the count does not change at 1:15",
+        "the count does not change after 3:00",
+        "the count does not change at 3:30",
+        "the count changes at 3:15 in this clip too",
+    ]
+    assert _mode_wait_step_problems("It reads 4:48 from 1:10 to 3:20.", steps, end=600) == [
+        "the count does not change after 3:20",
+        "the count changes at 3:15, inside 1:10 to 3:20",
+    ]
+    assert _mode_wait_step_problems("It steps.", steps, end=600) == ["gives no stretch the count holds"]
+    good = "It reads 4:48 from 1:10 to 3:10 and 2:43 from 3:15 to 5:20 (1:10 against 1:15)."
+    assert _mode_wait_step_problems(good, steps, end=600) == []
+    top, bottom = MODE_WAIT_HEADING
+    still = Image.new("RGB", (40, bottom + 20), "white")
+    band_only, heading = still.copy(), still.copy()
+    band_only.putpixel((5, top - 1), (0, 0, 0))
+    heading.putpixel((5, top + 1), (0, 0, 0))
+    assert _heading_steps([still, band_only, band_only, heading]) == [15]
+
+
+HEIGHT = re.compile(r"the (clip|card) (is|was) (\d+) px high")
+
+
+def _height_problems(entry: str, clip_height: int, cards: int) -> list[str]:
+    """Each "the clip/card is N px high" in a FEATURE-MAP entry is the committed clip's height
+    or, on a clip of one card, that card's: the clip less compose.py's band and one margin.
+    Every height an entry compares ("was", "against") measures the same thing as that one."""
+    found = HEIGHT.findall(entry)
+    problems = []
+    if len({noun for noun, _, _ in found}) > 1:
+        problems.append("gives a card's height beside a clip's")
+    for noun, tense, said in found:
+        if tense == "was":
+            continue
+        if noun == "clip":
+            truth = clip_height
+        elif cards == 1:
+            truth = clip_height - BAND - MARGIN
+        else:
+            problems.append(f"says the card is {said} px high on a clip of {cards} cards")
+            continue
+        if int(said) != truth:
+            problems.append(f"says the {noun} is {said} px high; it is {truth}")
+    return problems
+
+
+@pytest.mark.parametrize("number", ["6.3", "6.4", "6.5"])
+def test_the_feature_map_gives_each_clip_s_height(number: str) -> None:
+    """FEATURE-MAP 6.3 to 6.5 give how high each re-filmed clip came out; the committed GIF
+    is the oracle, and a card's height is what is left once compose.py's band and margin go."""
+    entry = _feature_map_entry(Path("verification/instance/FEATURE-MAP.md").read_text(), number)
+    scene = SCENES[re.search(r"\(`([a-z-]+)`\)", entry)[1]]
+    with Image.open(f"images/demo-{scene.name}-light.gif") as image:
+        height = image.height
+    assert HEIGHT.search(entry)
+    assert _height_problems(entry, height, len(scene.rows)) == []
+
+
+def test_the_height_check_reports_a_clip_s_height_given_as_the_card_s() -> None:
+    """Negative: the clip's height given as the card's, a card's and a clip's height side by
+    side, and a card height on a clip of two cards are caught; the right figures pass."""
+    card = 530 - BAND - MARGIN
+    old = "the card was 636 px high. Here the card is 530 px high against 494."
+    assert _height_problems(old, 530, 1) == [f"says the card is 530 px high; it is {card}"]
+    assert _height_problems(f"the card is {card} px high", 530, 1) == []
+    assert _height_problems("the clip is 530 px high against 494", 530, 1) == []
+    assert _height_problems("the card was 636 px high. Now the clip is 530 px high.", 530, 1) == [
+        "gives a card's height beside a clip's",
+    ]
+    assert _height_problems("the card is 932 px high", 1004, 2) == [
+        "says the card is 932 px high on a clip of 2 cards",
+    ]
+    assert _height_problems("the clip is 1004 px high against 932", 1004, 2) == []
+    assert _height_problems("the clip is 1000 px high", 1004, 2) == [
+        "says the clip is 1000 px high; it is 1004",
+    ]
+
+
 def test_every_demo_shown_is_a_simulation_in_both_themes() -> None:
     assert _demo_pictures(_demo_pages())
     assert _demo_problems(_demo_pages(), Path("images")) == []
 
 
 def test_demo_check_reports_each_kind_of_problem(tmp_path: Path) -> None:
-    """Negative: a bare image, a mismatched pair, alt text without the word, a missing copy, a wrong theme."""
+    """Negative: a bare image, a mismatched pair, alt text without the words (also the old
+    "Simulation."), a missing copy, a wrong theme."""
     Image.new("RGB", (8, 8), (255, 255, 255)).save(tmp_path / "demo-a-light.gif")
     Image.new("RGB", (8, 8), (255, 255, 255)).save(tmp_path / "demo-a-dark.gif")
     Image.new("RGB", (8, 8), (0, 0, 0)).save(tmp_path / "demo-b-dark.gif")
@@ -746,13 +1050,17 @@ def test_demo_check_reports_each_kind_of_problem(tmp_path: Path) -> None:
         return (f'<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="x/images/{dark}">\n'
                 f'  <img src="x/images/{light}" alt="{alt}">\n</picture>\n')
 
+    said = "Test install with simulated heads and rooms."
     text = (picture("demo-a-dark.gif", "demo-a-light.gif", "Rooms cooling.")
-            + picture("demo-b-dark.gif", "demo-a-light.gif", "Simulation.")
-            + picture("demo-z-dark.gif", "demo-z-light.gif", "Simulation.")
+            + picture("demo-a-dark.gif", "demo-a-light.gif", "Simulation.")
+            + picture("demo-b-dark.gif", "demo-a-light.gif", said)
+            + picture("demo-z-dark.gif", "demo-z-light.gif", said)
             + "![x](images/demo-c-light.gif)\n")
     assert _demo_problems(text, tmp_path) == [
         "demo-c-light.gif is not in a light/dark picture",
-        "demo-a-light.gif: the alt text does not say simulation",
+        f"demo-a-light.gif: the alt text does not say {DEMO_SOURCE}",
+        "demo-a-dark.gif is light",
+        f"demo-a-light.gif: the alt text does not say {DEMO_SOURCE}",
         "demo-a-dark.gif is light",
         "demo-b-dark.gif and demo-a-light.gif are not one image's dark and light copies",
         "demo-z-dark.gif does not exist",
@@ -1040,7 +1348,7 @@ def _hook_speed_problems(readme: str, images: Path, speed: int) -> list[str]:
             problems.append(f"{name} does not play at {speed}×: {played} ms a frame")
     if f"sped up {speed} times" not in alt:
         problems.append(f"the alt text does not say sped up {speed} times")
-    if f"<sub>Simulation, sped up {speed}×." not in readme:
+    if f"<sub>Test install with simulated heads and rooms, sped up {speed}×." not in readme:
         problems.append(f"the caption does not say sped up {speed}×")
     return problems
 
@@ -1052,8 +1360,8 @@ def test_the_hook_says_the_speed_its_gif_plays_at() -> None:
 
 def _hook_readme(speed: int) -> str:
     return ('<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="x/images/demo-stock-vs-mxz-dark.gif">\n'
-            f'  <img src="x/images/{HOOK}" alt="Simulation, sped up {speed} times.">\n</picture>\n'
-            f"<sub>Simulation, sped up {speed}×.</sub>")
+            f'  <img src="x/images/{HOOK}" alt="Test install with simulated heads and rooms, sped up {speed} times.">\n'
+            f"</picture>\n<sub>Test install with simulated heads and rooms, sped up {speed}×.</sub>")
 
 
 def _hook_gif(path: Path, every: int) -> None:

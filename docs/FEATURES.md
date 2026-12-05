@@ -394,9 +394,9 @@ avoid that, save the toggle on its own.
   Assistant's HomeKit bridge rebuilds a thermostat when its features change while it
   stays available, so a toggle saved on its own reaches Apple Home without reloading the
   bridge; one saved with other changes needs a bridge reload or a restart (see above).
-  This is read from the bridge's code and tested against a copy of its rule. On the
-  maintainer's system, the bridge's store was rewritten with the two thresholds after a
-  toggle saved on its own, with no bridge reload; it hasn't been checked on an iPhone
+  This is read from the bridge's code and tested against a copy of its rule. On a real
+  install, the bridge's store was rewritten with the two thresholds after a toggle saved
+  on its own, with no bridge reload; it hasn't been checked on an iPhone
   yet. Apple Home sends a threshold change as a pair with the other one unchanged, so
   the push rule applies. When you drag one threshold past the other, though, Home
   Assistant's HomeKit bridge pushes first: it sets the other one 5 °C (9 °F) away,
@@ -777,9 +777,8 @@ it, otherwise null), and `dry_vote` (`cool`, or null). The room's thermostat sho
 `drying` while its head is held in Dry. A room without the option has none of these
 keys.
 
-Not tested on hardware yet: the house this was built on has one Mitsubishi head, so the
-heat-versus-Dry case on a shared outdoor unit is covered by tests with invented heads
-only.
+Not tested on hardware yet: Dry as a cool vote, and parking a Dry head when another room on
+the same outdoor unit wins heat. Both are covered by tests with invented heads only.
 
 ## Safety priority
 
@@ -914,7 +913,7 @@ while, then lets go:
   loses its connection to Home Assistant doesn't take them: it keeps running its last
   command. Mitsubishi's outdoor unit stays in that head's mode, so a room that needs the
   other mode may wait in standby until the head reconnects or is turned off at the unit.
-  On the maintainer's system, a lost head kept heating the whole time it was offline,
+  On a real install, a lost head kept heating the whole time it was offline,
   about 7.5 minutes, and the other room sat in standby after the vote expired; when the
   head reconnected, MXZ turned it off and the other room started cooling, and no faults
   were seen.
@@ -1507,7 +1506,7 @@ runs it in `fan_only` so the louvre can move (a "vane kick"), then parks it agai
 
 ## How a satisfied head idles
 
-`fan_only` idle keeps the indoor fan moving. On the heads MXZ was developed on, idle air
+`fan_only` idle keeps the indoor fan moving. On a real install, idle air
 smelled off and the smell stopped while the coil was actively cooling. That pattern does
 not diagnose its cause; it is why **When a room reaches target** (Configure → Fan and
 idle) offers three parks:

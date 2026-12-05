@@ -89,8 +89,8 @@ the evidence.
   (`test_known_cost_two_copies_of_the_mode_across_a_restart_take_a_press_back_once`).
   A call the head refuses takes back the copy it counted
   (`test_a_refused_write_leaves_no_copy_to_take_a_later_press`, code mutant C55).
-  Whether a real CN105 or cloud head queues commands that way is unknown. A house check is
-  needed before a stable release.
+  Whether a real CN105 or cloud head queues commands that way is unknown. A hardware check on
+  Mitsubishi heads is needed before a stable release.
 
 Both were replayed again on the real code at `ca78324`, on invented heads, each with a control
 that passes (SM-1 before its fix): SM-10 on the path the `/statechart` chart draws, where the target ends at 72 over
