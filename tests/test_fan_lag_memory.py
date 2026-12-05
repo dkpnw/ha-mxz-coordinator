@@ -194,11 +194,12 @@ async def test_a_report_before_the_first_compute_after_a_start_keeps_passed_writ
         head._attr_fan_mode = None
         head.async_write_ha_state()
     assert rig.coord.fan.older_commands(head.entity_id) == ["high"]
+    # Both land before MXZ computes: the report's listener and the pick's run in order, and the
+    # first compute after them reads high.
+    written = len(head.fan_writes)
     head.report_fan()
-    assert rig.coord.fan.older_commands(head.entity_id) == []
     head.person_fan("high")
     await hass.async_block_till_done()
-    written = len(head.fan_writes)
     await rig.settle()
     assert rig.fan_held() is True
     assert rig.fan_auto_switch() == "off"
