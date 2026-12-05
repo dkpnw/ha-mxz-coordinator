@@ -1008,7 +1008,7 @@ in a °F system) keeps whole-°F targets. See
 | Feature | On a cloud head |
 | --- | --- |
 | Shared heat/cool mode, room order, 10-minute switch wait, idle parking (fan only, off, dry the coil (fan only), then off), away (eco), standby hold, safety priority, freeze floor and overheat ceiling (from the room sensor), weather lockouts, restart memory, room thermostats, plan sensor | Works |
-| Fan boost | Slower: one speed every 5 minutes. Only speeds named like MXZ's ladder (quiet, low, medium, middle, high) that the head lists are used; a head whose speeds are named otherwise keeps its own fan. |
+| Fan boost | Slower: one speed every 5 minutes, through the speeds the head lists. Named (quiet, low, medium, middle, high, in any case) and numbered speeds are used; a head whose speeds have other names keeps its own fan. See [Fan speeds each head gets](#fan-speeds-each-head-gets). |
 | Own-remote rooms | Vote by mode only. |
 | Timing | Minutes, not seconds. |
 | Comfort accuracy | The head's own sensor plus the drive offset. |
@@ -1090,9 +1090,9 @@ time is sent nothing while it is, as a cloud head is.
 - **No current temperature:** no change. MXZ never reads a head's own temperature; the
   room sensor decides.
 - **No fan modes, or no `auto` among them:** no fan boost, and no fan write at all. Fan
-  boost uses only the speeds named like MXZ's ladder (quiet, low, medium, middle, high)
-  that the head lists, one speed every 5 minutes; a head whose speeds are named otherwise
-  keeps its own fan.
+  boost uses the named (quiet, low, medium, middle, high, in any case) and numbered speeds
+  the head lists, one speed every 5 minutes; a head whose speeds have other names keeps its
+  own fan. See [Fan speeds each head gets](#fan-speeds-each-head-gets).
 - **No target temperature step:** the setpoint is rounded to 1 °F or 0.5 °C.
 - **No `hvac_action`:** an own-remote room votes by mode. Vote only while running is off
   for generic heads, as for cloud heads.
@@ -1443,8 +1443,8 @@ does for a room run from its own remote.
 
 Fan boost starts enabled. The further a room is from target, the faster the fan runs, up
 to **Fan boost top speed** (default `high`), and it steps back down as the room closes
-in. On compatible heads it follows the supported ladder
-`quiet < low < medium < middle < high`, skipping absent rungs. To take over:
+in. It runs each head on that head's own speeds; see
+[Fan speeds each head gets](#fan-speeds-each-head-gets). To take over:
 
 | You do | What happens |
 | --- | --- |
@@ -1456,6 +1456,64 @@ in. On compatible heads it follows the supported ladder
 A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to
 `auto` when its run ends, unless you hold a speed; a speed you pick while it is left on is held
 the same way.
+
+### Fan speeds each head gets
+
+Fan boost writes only speeds a head lists in Home Assistant, spelled as the head spells them
+(`High` stays `High`). It knows the order of two kinds:
+
+- the named Mitsubishi speeds, `quiet < low < medium < middle < high` (`middle` is faster
+  than `medium`), in any case;
+- numbered speeds, `1 < 2 < 3` and so on.
+
+A head that lists both is run on its named speeds. Boost never writes a speed with any other
+name (`powerful`, `turbo`). You can still pick one, and it is held like any pick. The head's
+own auto is the speed named `auto`, in any case.
+
+Each speed keeps the band it has on a full head. Boost steps up into `low`, `medium`,
+`middle` and `high` at 1, 2, 3 and 4 °F off target (0.5, 1, 1.5 and 2 °C), and back down
+below 0.5, 1.5, 2.5 and 3.5 °F (0.25, 0.75, 1.25 and 1.75 °C). A head that lacks a speed runs
+the one below it through that band: a ceiling cassette that lists `low`, `medium` and `high`
+runs `low` until the room is 2 °F off and `medium` until 4 °F. Numbered speeds spread evenly
+over the same scale, so `1` to `5` get the five standard bands and `1` to `3` sit where
+`quiet`, `medium` and `high` do. **Fan boost top speed** is a place on that scale: on `1` to
+`5`, `medium` is `3`.
+
+A head with an `auto` but no speed boost knows the order of gets no boost, and its room's
+`control_reasons` says so.
+
+**A room's own limits.** On a room's page (Configure → Rooms), **Fan boost limits** sets the
+slowest and fastest of its head's speeds that boost runs, for example to keep a big room off
+`quiet` and `low`. Blank keeps the head's whole range, up to **Fan boost top speed**. A room's
+fastest speed replaces the top speed for that room, and a slowest speed above the top speed
+wins. The limits apply to boost only: a speed you pick is held wherever it is, and the room
+thermostat still lists every speed. If the head stops listing a stored limit, MXZ doesn't apply
+it and names it in the room's `control_reasons`.
+
+**A boost when a run starts.** MXZ has no timed startup boost. An automation can give one: it
+sets the head's fan when the head starts heating or cooling, then turns the room's Fan auto
+back on a few minutes later. Until then the speed it set is held like any pick. (If boost had
+just written that same speed itself, MXZ reads it as its own and carries on boosting.)
+
+```yaml
+alias: Living room fan on high for the first 10 minutes of a run
+triggers:
+  - trigger: state
+    entity_id: climate.living_room_head  # the room's head
+    to:
+      - heat
+      - cool
+actions:
+  - action: climate.set_fan_mode
+    target:
+      entity_id: climate.living_room_head
+    data:
+      fan_mode: high  # one of the speeds the head lists
+  - delay: "00:10:00"
+  - action: switch.turn_on
+    target:
+      entity_id: switch.mxz_coordinator_living_room_fan_auto  # the room's Fan auto switch
+```
 
 **What the controls show**
 

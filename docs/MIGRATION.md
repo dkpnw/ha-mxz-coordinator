@@ -1,5 +1,19 @@
 # Upgrading and migrating MXZ Coordinator
 
+## Fan boost runs each head's own speeds (unreleased)
+
+**Nothing to do, but fan boost now drives heads it used to leave alone.** No config-entry
+version change, and no migration writes anything. A head that lists `quiet`, `low`, `medium`,
+`middle` and `high` in lowercase is boosted exactly as before. A head that lists fewer of
+them now gets one of its own speeds at every distance from target, where MXZ used to send
+nothing and leave the head on the speed it had. A head whose speeds are capitalized or
+numbered is now boosted, and its Fan auto switch works. A head that lists speeds but doesn't
+advertise fan control in Home Assistant is sent no fan command at all. To keep a head on its
+own fan, turn **Fan boost** off (Configure → Fan and idle). The new **Fan boost limits** on
+each room's page are blank for every room; set, they are stored as `fan_boost_min` and
+`fan_boost_max` in that room's record, and a rollback to an earlier release ignores them. See
+[Fan speeds each head gets](FEATURES.md#fan-speeds-each-head-gets).
+
 ## A running room finishes first (unreleased)
 
 **Nothing to do, but the default behavior changes.** No config-entry version change, and no
