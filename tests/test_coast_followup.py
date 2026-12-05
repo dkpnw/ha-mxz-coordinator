@@ -41,6 +41,7 @@ from custom_components.mxz_coordinator.const import (
     CONF_PRIMARY_SENSOR,
     CONF_SECONDARY_CLIMATE,
     CONF_SECONDARY_SENSOR,
+    DEMAND_NEUTRAL,
     DOMAIN,
     ENGAGE_SATISFIED,
     FAN_AUTO,
@@ -51,7 +52,10 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
-from custom_components.mxz_coordinator.timing import COAST_FOLLOWUP_DELAY
+from custom_components.mxz_coordinator.timing import (
+    COAST_FOLLOWUP_DELAY,
+    REQUEST_COOLDOWN,
+)
 from tests.clocks import Armed
 from tests.ha_test import (
     MockConfigEntry,
@@ -480,12 +484,27 @@ async def test_an_input_event_before_the_followup_resolves_it(
     """
     entry, _a, head_b = await _setup_coast(hass)
     coord = await _engage_then_flip(hass, entry, head_b)
+    [followup] = coord.clock.armed("coast")  # the one the flip armed
 
     await _set_temp(hass, SENSOR_B, NEUTRAL[False])  # back on target
+    # The event's refresh waits out the cooldown the flip's compute started.
+    assert _plan(hass, entry).attributes["secondary_demand"] == MODE_HEAT
+    assert armed(coord, "coast")
+
     calls = _record_calls(hass)
     with _count_refresh_requests(coord) as requests:
+        # Time passes in order: the cooldown ends a second before the follow-up
+        # is due. One jump past both would let HA's test helper run them in heap
+        # order, which is not deadline order.
+        await _advance(hass, REQUEST_COOLDOWN)
+        plan = _plan(hass, entry)  # the event's refresh ran
+        assert plan.attributes["secondary_demand"] == DEMAND_NEUTRAL
+        assert followup.cancelled  # that compute dropped the follow-up
+        assert not armed(coord, "coast")
+
         await _settle(hass, COAST_FOLLOWUP_DELAY + 1)
 
+    assert followup.fired == 0
     assert requests == []  # the replaced follow-up never fired
     assert hass.states.get(head_b).state == MODE_FAN_ONLY
     assert [e for _s, e in _head_calls(calls, head_b) if e == MODE_HEAT] == []
