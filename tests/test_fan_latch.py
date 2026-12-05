@@ -26,7 +26,11 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
     MODE_OFF,
 )
-from custom_components.mxz_coordinator.fan_ladder import NO_LADDER, FanLadder
+from custom_components.mxz_coordinator.fan_ladder import (
+    NO_LADDER,
+    FanLadder,
+    fan_ladder,
+)
 from custom_components.mxz_coordinator.fan_latch import (
     FanEcho,
     FanLatch,
@@ -273,9 +277,11 @@ def test_restored_keeps_only_speeds_boost_could_write_once_read_against_the_ladd
     # Shown as saved until the head's ladder reads it: a start can come before the head
     # has listed its speeds.
     assert memory(latch) == ("high", "middle", ["quiet", "turbo", "medium", "middle", "high"])
+    assert latch.unread is True
+    assert read_saved(latch, NO_LADDER) is latch  # a head that lists nothing yet reads nothing
     read = read_saved(latch, cut(MIDDLE))
     assert memory(read) == (FAN_AUTO, "middle", ["quiet", "medium", "middle", FAN_AUTO])
-    assert read.saved is None
+    assert read.unread is False
     assert read_saved(read, LADDER) is read  # read once
 
 
@@ -302,6 +308,19 @@ def test_a_saved_token_off_the_ladder_arms_no_echo_after_a_provisional_auto() ->
     assert observe_fan(latch, "powerful", MODE_COOL, 9.0, limits).held is True
 
 
+def test_a_report_that_passed_saved_writes_before_the_first_read_keeps_them_passed() -> None:
+    """A lagging head stopped showing high with medium and low written after it. After the
+    start it reports low before any compute: high is behind it for good. A person then picks
+    high, and the first compute reads that. High is a pick and holds; reading the start's
+    record again would bring high back as MXZ's echo and boost would write low over the pick."""
+    latch = restored(fresh(), False, last="low", prior="medium", older=("high",), on_pending=False)
+    assert latch.echo.caught_up("low") is True
+    assert latch.echo.older_commands() == []
+    latch = observe_fan(latch, "high", MODE_COOL, 0.7, LIMITS)
+    assert latch.held is True
+    assert memory(latch) == ("high", "high", [])
+
+
 def test_restored_with_no_prior_uses_the_last_for_both() -> None:
     latch = restored(fresh(), False, last="low", prior=None, older=(), on_pending=False)
     assert memory(read_saved(latch, LADDER)) == ("low", "low", [])
@@ -311,7 +330,7 @@ def test_a_restored_hold_carries_no_memory_and_no_waiting_fan_auto_on() -> None:
     before = FanLatch(echo=FanEcho("low", "quiet"), held=True, rung=LOW)
     latch = restored(before, True, last="low", prior="quiet", older=(), on_pending=True)
     assert memory(latch) == (None, None, [])
-    assert latch.saved is None
+    assert latch.unread is False
     assert (latch.restored, latch.on_pending) == (True, False)
     assert (latch.held, latch.rung) == (True, LOW)  # a restore leaves the live latch alone
 
@@ -388,6 +407,31 @@ def test_fan_auto_off_with_no_speed_cancels_a_waiting_on_or_does_nothing() -> No
     assert acted is False
     assert memory(latch) == memory(driving())
     assert (latch.held, latch.restored, latch.on_pending) == (False, None, False)
+
+
+def test_an_ignored_fan_auto_off_before_the_head_lists_its_speeds_keeps_the_start_record() -> None:
+    """After a start the head shows no speed and lists none yet, and Fan auto off is tapped: it
+    is ignored (nothing to hold). The head then lists the standard five and shows medium, the
+    speed MXZ wrote before the stop. That is MXZ's echo, not a pick: the ignored tap must not
+    have read the start's record against a head that listed nothing."""
+    latch = restored(fresh(), False, last="medium", prior="low", older=(), on_pending=False)
+    after, acted = fan_auto(latch, None, False, NO_LADDER)
+    assert acted is False
+    assert memory(after) == memory(latch)
+    assert after.restored is False
+    after, token = fan_step(after, "medium", MODE_COOL, 2.2, limits=LIMITS)
+    assert after.held is False
+    assert (token, after.rung) == (None, MEDIUM)
+
+
+def test_a_fan_auto_gesture_before_the_head_lists_its_speeds_ends_the_start_record() -> None:
+    """Fan auto on with a speed showing but no list yet adopts that speed, even one boost never
+    writes; reading the start's record later must not turn it into a pick."""
+    latch = restored(fresh(), False, last="medium", prior="low", older=(), on_pending=False)
+    latch, acted = fan_auto(latch, "turbo", True, NO_LADDER)
+    assert acted is True
+    assert memory(latch) == ("turbo", "medium", [])
+    assert observe_fan(latch, "turbo", MODE_COOL, 2.2, LIMITS).held is False
 
 
 def test_adopt_rolls_the_last_write_into_prior() -> None:
@@ -499,6 +543,20 @@ def test_a_head_with_auto_and_no_speed_keeps_its_fan_but_is_handed_back() -> Non
     assert step(replace(latch, echo=FanEcho("x", "x")), "x", MODE_FAN_ONLY, 0.0, limits)[1] == FAN_AUTO
 
 
+@pytest.mark.parametrize("count", [9, 10, 12])
+def test_a_head_with_many_numbered_speeds_comes_back_down_to_its_slowest(count) -> None:
+    """Boost stepped a many-speed head up to "2"; the room is then 0.1 °F off. That is under
+    every band, so the head goes back to "1". The ladder is built by fan_ladder from the head's
+    list, as FanHold builds it."""
+    modes = ["auto", *(str(n) for n in range(1, count + 1))]
+    limits = replace(LIMITS, ladder=fan_ladder(
+        modes, up_at=LADDER.up_at, down_at=LADDER.down_at, ceiling="high",
+    ))
+    latch = FanLatch(echo=FanEcho("2", "1"), held=False, rung=1)
+    latch, token = step(latch, "2", MODE_COOL, 0.1, limits)
+    assert (token, latch.rung) == ("1", 0)
+
+
 @pytest.mark.parametrize(("delta", "rung"), [(6.0, MIDDLE), (0.2, LOW)])
 def test_one_rung_moves_at_most_one_speed(delta, rung) -> None:
     """From medium, 6 °F off is high and 0.2 °F is quiet; one speed at a time stops a step short."""
@@ -519,6 +577,28 @@ def test_a_cloud_step_not_yet_due_carries_nothing_and_says_when() -> None:
     latch, token, wait = cloud_fan_step(driving(), "medium", MODE_COOL, 6.0, limits=LIMITS, since=120.0)
     assert (token, wait) == (None, 180.0)
     assert latch.rung == MEDIUM
+
+
+FOUR = FanLadder(FAN_AUTO, ("quiet", "low", "medium", "high"), (1.0, 2.0, 4.0), (0.5, 1.5, 3.5))
+
+
+@pytest.mark.parametrize(("latch", "shown", "kept"), [
+    # A start: MXZ had the head on medium, its own write. The rung is read from the head.
+    (restored(FanLatch(echo=FanEcho()), False, last="medium", prior="low", older=(), on_pending=False),
+     "medium", 2),
+    # A Fan auto on given with no speed showing adopts the first speed, from the top.
+    (restored(FanLatch(echo=FanEcho()), False, last=None, prior=None, older=(), on_pending=True),
+     "low", 3),
+], ids=["restart_on_medium", "fan_auto_on_waiting"])
+def test_a_cloud_step_held_back_keeps_the_rung_its_first_read_found(latch, shown, kept) -> None:
+    """6 °F off, a start counts as a step, so the first read is held back. The rung that read
+    found stays, and the step five minutes later goes up from it: never down to low, and
+    never stuck on the speed the head shows."""
+    limits = replace(LIMITS, ladder=FOUR)
+    latch, token, wait = cloud_fan_step(latch, shown, MODE_COOL, 6.0, limits=limits, since=90.0)
+    assert (token, wait, latch.rung, latch.held) == (None, 210.0, kept, False)
+    _, token, wait = cloud_fan_step(latch, shown, MODE_COOL, 6.0, limits=limits, since=300.0)
+    assert (token, wait) == ("high", None)
 
 
 def test_a_cloud_step_passes_no_speed_the_head_lacks() -> None:

@@ -19,6 +19,7 @@ from custom_components.mxz_coordinator.fan_hold import FanEcho
 from custom_components.mxz_coordinator.fan_latch import observe_fan, read_saved
 from custom_components.mxz_coordinator.switch import FanHoldRestoreData
 from tests.property_rig import TARGET, Rig, open_rig
+from tests.restart import stopped
 
 HIGH_RUNG = TARGET + 6
 MEDIUM_RUNG = TARGET + 2.2
@@ -178,6 +179,31 @@ async def test_the_memory_rides_a_start_with_the_head_still_behind(hass: HomeAss
     await rig.report_fan()
     assert rig.fan_held() is False
     assert "older_fan_commands" not in _switch_attrs(rig)
+    await rig.close()
+
+
+async def test_a_report_before_the_first_compute_after_a_start_keeps_passed_writes_passed(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The head stops showing high with medium and low written after it, and starts showing no
+    speed. It then reports low, so high is behind it, and a person picks high before MXZ
+    computes. High is the person's: it holds and nothing is written over it."""
+    rig = await _lagging_walk(hass, freezer)
+    head = rig.heads[0]
+    async with stopped(hass, rig.entry):
+        head._attr_fan_mode = None
+        head.async_write_ha_state()
+    assert rig.coord.fan.older_commands(head.entity_id) == ["high"]
+    head.report_fan()
+    assert rig.coord.fan.older_commands(head.entity_id) == []
+    head.person_fan("high")
+    await hass.async_block_till_done()
+    written = len(head.fan_writes)
+    await rig.settle()
+    assert rig.fan_held() is True
+    assert rig.fan_auto_switch() == "off"
+    assert head.fan == "high"
+    assert head.fan_writes[written:] == []
     await rig.close()
 
 

@@ -86,10 +86,18 @@ def test_a_head_with_lowercase_auto_reads_and_writes_it_unchanged() -> None:
     (["auto", "1", "2"], ("1", "2"), (4.0,), (3.5,)),
     # Four at 0, 4/3, 8/3 and 4: between the standard thresholds, linearly.
     (["auto", "1", "2", "3", "4"], ("1", "2", "3", "4"), (4 / 3, 8 / 3, 4.0), (5 / 6, 13 / 6, 3.5)),
-    # Seven: the second sits below low's position, on the first step's slope (2/3 and 1/6).
+    # Seven: the second sits below low's position, between the slowest speed's 0 (at 0 off
+    # target) and low's 1 and 0.5: 2/3 of each, so 2/3 and 1/3.
     (["auto", *map(str, range(1, 8))], tuple(map(str, range(1, 8))),
-     (2 / 3, 4 / 3, 2.0, 8 / 3, 10 / 3, 4.0), (1 / 6, 5 / 6, 1.5, 13 / 6, 17 / 6, 3.5)),
-], ids=["five", "three", "two", "four", "seven"])
+     (2 / 3, 4 / 3, 2.0, 8 / 3, 10 / 3, 4.0), (1 / 3, 5 / 6, 1.5, 13 / 6, 17 / 6, 3.5)),
+    # Nine: every half step. The second, at 0.5, is half of low's 1 and 0.5.
+    (["auto", *map(str, range(1, 10))], tuple(map(str, range(1, 10))),
+     (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0), (0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)),
+    # Ten: the second at 4/9 is 4/9 of low's 1 and 0.5; the third at 8/9 likewise.
+    (["auto", *map(str, range(1, 11))], tuple(map(str, range(1, 11))),
+     (4 / 9, 8 / 9, 4 / 3, 16 / 9, 20 / 9, 8 / 3, 28 / 9, 32 / 9, 4.0),
+     (2 / 9, 4 / 9, 5 / 6, 23 / 18, 31 / 18, 13 / 6, 47 / 18, 55 / 18, 3.5)),
+], ids=["five", "three", "two", "four", "seven", "nine", "ten"])
 def test_numbered_speeds_spread_evenly_over_the_standard_scale(modes, rungs, up, down) -> None:
     got = ladder(modes)
     assert (got.auto, got.rungs) == ("auto", rungs)
@@ -185,10 +193,18 @@ def test_room_limits_on_numbered_speeds_are_the_heads_own_tokens() -> None:
         st.sampled_from((*NAMED, *(n.upper() for n in NAMED), "auto", "Auto", "1", "2", "3", "turbo")),
         unique=True,
     ),
+    # Any count of numbered speeds, up to well past the standard five (a head with nine or
+    # more once got a slowest band boost could never come back down into).
+    numbered=st.integers(min_value=0, max_value=16),
     ceiling=st.sampled_from(NAMED),
+    profile=st.sampled_from(((UP_F, DOWN_F), (UP_C, DOWN_C))),
 )
-def test_every_ladder_is_the_heads_own_speeds_in_true_order_with_rising_bands(modes, ceiling) -> None:
-    got = ladder(modes, ceiling=ceiling)
+def test_every_ladder_is_the_heads_own_speeds_in_true_order_with_rising_bands(
+    modes, numbered, ceiling, profile,
+) -> None:
+    modes = [*modes, *(str(n) for n in range(1, numbered + 1) if str(n) not in modes)]
+    up, down = profile
+    got = ladder(modes, ceiling=ceiling, up=up, down=down)
     assert set(got.rungs) <= set(modes)
     assert len(got.up_at) == len(got.down_at) == max(len(got.rungs) - 1, 0)
     named = [rung.casefold() for rung in got.rungs if rung.casefold() in NAMED]
@@ -197,4 +213,8 @@ def test_every_ladder_is_the_heads_own_speeds_in_true_order_with_rising_bands(mo
         assert len(named) == len(got.rungs)
     assert list(got.up_at) == sorted(got.up_at)
     assert all(down < up for down, up in zip(got.down_at, got.up_at, strict=True))
+    # Every speed above the slowest is left again on the way down: a room is never closer
+    # than 0 off target, so a band edge at or below 0 is a speed boost never leaves.
+    assert all(edge > 0 for edge in got.down_at)
+    assert all(a < b for a, b in zip(got.down_at, got.down_at[1:], strict=False))
     assert bool(got.rungs) is bool(boost_speeds(modes))  # a limit never leaves a head no speed

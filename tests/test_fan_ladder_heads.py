@@ -211,6 +211,32 @@ async def test_a_start_with_nothing_saved_still_holds_a_speed_off_the_band(
         await rig.close()
 
 
+async def test_fan_auto_off_tapped_while_a_started_head_lists_no_speeds_holds_nothing(
+    hass: HomeAssistant, freezer: Any
+) -> None:
+    """Boost left the head on medium, 2.2 °F off. It starts listing only its auto and showing
+    no speed, and Fan auto off is tapped then: nothing to hold, so it is ignored. The head then
+    lists its speeds and shows medium, MXZ's own speed from before the stop. Boost keeps
+    driving it. (With no list at all the switch is unavailable and the tap never arrives.)"""
+    rig = await open_rig(hass, freezer, temps=(TARGET + 2.2, TARGET))
+    head = rig.heads[0]
+    try:
+        assert head.fan == "medium"
+        async with stopped(hass, rig.entry):
+            head._attr_fan_modes = ["auto"]
+            head._attr_fan_mode = None
+            head.async_write_ha_state()
+        await rig.switch("_primary_fan_auto", False)
+        assert rig.fan_auto_switch() == "on"
+        await _head_lists(rig, NO_MIDDLE, shown="medium")
+        assert rig.fan_held() is False
+        assert rig.fan_auto_switch() == "on"
+        await rig.temp(0, TARGET + 4.2)
+        assert head.fan == "high"
+    finally:
+        await rig.close()
+
+
 def _fans(calls: Any, head: Any) -> list[str]:
     return [w[1]["fan_mode"] for w in writes(calls, head.entity_id) if w[0] == "set_fan_mode"]
 
