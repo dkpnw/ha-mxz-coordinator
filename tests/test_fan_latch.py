@@ -321,6 +321,35 @@ def test_a_report_that_passed_saved_writes_before_the_first_read_keeps_them_pass
     assert memory(latch) == ("high", "high", [])
 
 
+def test_a_report_of_the_last_saved_write_before_the_first_read_keeps_the_prior_passed() -> None:
+    """The same stop, and the head reports low after the start: high and medium are both
+    behind it for good, and the memory is low alone. The first compute reads it on the ladder
+    and boost writes high. Medium must not come back as an older write: a person who then
+    picks it while high is still on its way has picked it, and it holds with nothing written."""
+    latch = restored(fresh(), False, last="low", prior="medium", older=("high",), on_pending=False)
+    assert latch.echo.caught_up("low") is True
+    assert memory(latch) == ("low", "medium", ["low"])
+    latch, token = fan_step(latch, "low", MODE_COOL, 6.0, limits=LIMITS)
+    assert token == "high"
+    latch.echo.wrote(token)
+    assert memory(latch) == ("high", "low", ["low", "high"])
+    assert latch.echo.older_commands() == []
+    assert latch.echo.caught_up("medium") is False
+    latch, token = fan_step(latch, "medium", MODE_COOL, 6.0, limits=LIMITS)
+    assert latch.held is True
+    assert token is None
+
+
+def test_reading_a_saved_memory_keeps_the_shape_the_reports_left() -> None:
+    """The read drops what the head's ladder can't hold and nothing else: a memory a report
+    cut to its last write stays that one write, read on the ladder like the last two."""
+    latch = restored(fresh(), False, last="high", prior="middle", older=("quiet",), on_pending=False)
+    assert latch.echo.caught_up("high") is True
+    assert memory(latch) == ("high", "middle", ["high"])
+    assert memory(read_saved(latch, LADDER)) == ("high", "middle", ["high"])
+    assert memory(read_saved(latch, cut(MIDDLE))) == (FAN_AUTO, "middle", [FAN_AUTO])
+
+
 def test_restored_with_no_prior_uses_the_last_for_both() -> None:
     latch = restored(fresh(), False, last="low", prior=None, older=(), on_pending=False)
     assert memory(read_saved(latch, LADDER)) == ("low", "low", [])

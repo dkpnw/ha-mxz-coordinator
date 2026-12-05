@@ -208,6 +208,31 @@ async def test_a_report_before_the_first_compute_after_a_start_keeps_passed_writ
     await rig.close()
 
 
+async def test_a_head_caught_up_over_a_start_doesnt_bring_back_the_speed_it_passed(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The head stops showing high with medium and low written after it, and reports both
+    while MXZ is stopped. The room is then 6 °F off, so boost writes high to a head showing
+    low. Medium is behind the head for good: a person who picks it before high lands has
+    picked it. It holds, and nothing is written over it."""
+    rig = await _lagging_walk(hass, freezer)
+    head = rig.heads[0]
+    async with stopped(hass, rig.entry):
+        head.report_fan()
+        head.report_fan()
+        assert head.fan == "low"
+    await rig.temp(0, HIGH_RUNG)
+    assert rig.coord.fan.command_memory(head.entity_id) == ("high", "low")
+    assert rig.coord.fan.older_commands(head.entity_id) == []
+    written = len(head.fan_writes)
+    await rig.person_fan("medium")
+    assert rig.fan_held() is True
+    assert rig.fan_auto_switch() == "off"
+    assert head.fan == "medium"
+    assert head.fan_writes[written:] == []
+    await rig.close()
+
+
 async def test_a_record_without_the_memory_still_holds_conservatively(hass: HomeAssistant, freezer: Any) -> None:
     """A record from before this field: ``fan_latch.reconcile_restored_hold``'s documented false hold,
     unchanged. It is what the memory above is for, so a start with it lost must show it."""
