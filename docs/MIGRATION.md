@@ -14,6 +14,11 @@ each room's page are blank for every room; set, they are stored as `fan_boost_mi
 `fan_boost_max` in that room's record, and a rollback to an earlier release ignores them. See
 [Fan speeds each head gets](FEATURES.md#fan-speeds-each-head-gets).
 
+Each head's fan record (in the room-state store and the Fan auto switch's restore data and
+attributes) gains `own_fan_speeds`: which remembered speeds a start may read as MXZ's own. A
+record from an earlier release has none and is read on the head's speeds as before. A rollback
+ignores the key.
+
 ## A running room finishes first (unreleased)
 
 **Nothing to do, but the default behavior changes.** No config-entry version change, and no

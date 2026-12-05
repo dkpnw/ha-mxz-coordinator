@@ -494,7 +494,10 @@
     {
      "held": false,
      "last_fan_command": "low",
-     "prior_fan_command": "low"
+     "prior_fan_command": "low",
+     "own_fan_speeds": [
+      "low"
+     ]
     }
    ]
   },
@@ -510,6 +513,9 @@
       "last_fan_command": "low",
       "prior_fan_command": "low",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "low"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
      }
@@ -532,7 +538,10 @@
     "record": {
      "held": false,
      "last_fan_command": "low",
-     "prior_fan_command": "low"
+     "prior_fan_command": "low",
+     "own_fan_speeds": [
+      "low"
+     ]
     }
    },
    {

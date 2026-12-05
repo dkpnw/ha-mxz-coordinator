@@ -363,6 +363,7 @@ class FanHold:
         prior: str | None = None,
         older: Iterable[str] = (),
         on_pending: bool = False,
+        own_speeds: Iterable[str] | None = None,
     ) -> None:
         """Record the restored pre-restart latch truth, replacing any restored before.
 
@@ -373,12 +374,13 @@ class FanHold:
         filtered by the switch and never reach here. With fan boost disabled
         the data is simply never consumed (the fan machinery is inert). What it
         keeps of the record is ``fan_latch.restored``'s rule; its memory is read
-        against the head's ladder when the restored truth is first read.
+        on ``own_speeds`` (or, with none said, the head's ladder) when the restored
+        truth is first read.
         """
         self._restore_problem.pop(climate_id, None)
         self._keep(climate_id, restored(
             self._latch(climate_id), held,
-            last=last, prior=prior, older=older, on_pending=on_pending,
+            last=last, prior=prior, older=older, on_pending=on_pending, own_speeds=own_speeds,
         ))
 
     def restore_record(self, climate_id: str, record: FanRecord) -> None:
@@ -394,17 +396,20 @@ class FanHold:
             prior=record.prior,
             older=record.older,
             on_pending=record.on_pending and self._host.config_entry.created_at is not None,
+            own_speeds=record.own_speeds,
         )
 
     def record(self, climate_id: str) -> FanHoldRestoreData:
         """What a start needs back of this head's hold and echo memory (``fan_latch.fan_record``)."""
-        record = fan_record(self._latch(climate_id), self._shown(climate_id))
+        ladder = self.ladder(climate_id)
+        record = fan_record(self._latch(climate_id), self._shown(climate_id, ladder), ladder)
         return FanHoldRestoreData(
             held=record.held,
             last=record.last,
             prior=record.prior,
             on_pending=record.on_pending,
             older=record.older,
+            own_speeds=record.own_speeds,
         )
 
     def _shown(self, climate_id: str, ladder: FanLadder | None = None) -> str | None:
@@ -439,7 +444,7 @@ class FanHold:
         Unlike ``older_commands`` it's the writes in order, trimmed against the
         fan the head shows.
         """
-        return list(fan_record(self._latch(climate_id), self._shown(climate_id)).older)
+        return list(self.record(climate_id).older)
 
     def reseed_after_standby(self, climate_ids: Iterable[str]) -> None:
         """Release edge: carry each head's pre-hold latch truth into the restore

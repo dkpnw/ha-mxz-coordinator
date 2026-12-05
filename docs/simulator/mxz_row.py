@@ -413,7 +413,7 @@ class MxzRow:
                 fan = saved_room.fan
                 room.latch = fl.restored(
                     room.latch, fan.held, last=fan.last, prior=fan.prior, older=fan.older,
-                    on_pending=fan.on_pending,
+                    on_pending=fan.on_pending, own_speeds=fan.own_speeds,
                 )
             room.memories.update(saved_room.head_writes)
             room.shown = self.heads.shown(room.key)
@@ -450,7 +450,9 @@ class MxzRow:
                 KEY_HEAT_LOCKOUT: False, KEY_COOL_LOCKOUT: False,
             },
             rs.SECTION_FAN: {
-                room.climate_id: fl.fan_record(room.latch, room.shown[1].get("fan_mode") if room.shown else None).as_dict()
+                room.climate_id: fl.fan_record(
+                    room.latch, room.shown[1].get("fan_mode") if room.shown else None, self._ladder(room),
+                ).as_dict()
                 for room in self.rooms
             },
             **({rs.SECTION_MODE: self.mode_data} if self.mode_data is not None else {}),

@@ -309,7 +309,10 @@
      "record": {
       "held": false,
       "last_fan_command": "middle",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": [
+       "middle"
+      ]
      },
      "problem": null
     },
@@ -712,7 +715,10 @@
       "record": {
        "held": false,
        "last_fan_command": "middle",
-       "prior_fan_command": "auto"
+       "prior_fan_command": "auto",
+       "own_fan_speeds": [
+        "middle"
+       ]
       },
       "problem": null
      },

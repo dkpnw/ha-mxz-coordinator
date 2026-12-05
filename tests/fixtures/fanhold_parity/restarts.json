@@ -40,17 +40,24 @@
     {
      "held": false,
      "last_fan_command": "auto",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": []
     },
     {
      "held": false,
      "last_fan_command": "medium",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "medium"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "medium",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "medium"
+     ]
     },
     {
      "held": true,
@@ -62,22 +69,32 @@
     {
      "held": false,
      "last_fan_command": "auto",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": []
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    ]
   },
@@ -129,6 +146,9 @@
       "last_fan_command": "high",
       "prior_fan_command": "auto",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -153,7 +173,10 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    }
   ]
@@ -178,12 +201,18 @@
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    ]
   },
@@ -234,6 +263,9 @@
       "last_fan_command": "high",
       "prior_fan_command": "auto",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -256,7 +288,10 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    }
   ]
@@ -281,12 +316,18 @@
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    ]
   },
@@ -337,6 +378,9 @@
       "last_fan_command": "high",
       "prior_fan_command": "auto",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -359,7 +403,10 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    }
   ]
@@ -384,12 +431,18 @@
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    ]
   },
@@ -440,6 +493,9 @@
       "last_fan_command": "high",
       "prior_fan_command": "auto",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -462,7 +518,10 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    }
   ]
@@ -483,39 +542,63 @@
     {
      "held": false,
      "last_fan_command": "quiet",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "quiet",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    ],
    "climate.property_head_b": [
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    ]
   },
@@ -533,6 +616,10 @@
       "last_fan_command": "high",
       "prior_fan_command": "quiet",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "quiet",
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
      }
@@ -557,7 +644,11 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    },
    {
@@ -571,6 +662,9 @@
       "last_fan_command": "high",
       "prior_fan_command": "auto",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -593,7 +687,10 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    }
   ]
@@ -606,24 +703,38 @@
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    ],
    "climate.property_head_b": [
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    ]
   },
@@ -639,6 +750,10 @@
       "last_fan_command": "high",
       "prior_fan_command": "quiet",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "quiet",
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
      }
@@ -661,7 +776,11 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    },
    {
@@ -675,6 +794,9 @@
       "last_fan_command": "high",
       "prior_fan_command": "auto",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -697,7 +819,10 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     }
    }
   ]
@@ -718,34 +843,57 @@
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    ],
    "climate.property_head_b": [
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "auto"
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "middle",
-     "prior_fan_command": "high"
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "middle"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "middle",
-     "prior_fan_command": "high"
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "middle"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "middle",
-     "prior_fan_command": "high"
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "middle"
+     ]
     }
    ]
   },
@@ -761,6 +909,10 @@
       "last_fan_command": "high",
       "prior_fan_command": "quiet",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "quiet",
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
      }
@@ -783,7 +935,11 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    },
    {
@@ -799,6 +955,10 @@
       "last_fan_command": "middle",
       "prior_fan_command": "high",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high",
+       "middle"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -823,7 +983,11 @@
     "record": {
      "held": false,
      "last_fan_command": "middle",
-     "prior_fan_command": "high"
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "middle"
+     ]
     }
    }
   ]
@@ -836,24 +1000,40 @@
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    ],
    "climate.property_head_b": [
     {
      "held": false,
      "last_fan_command": "middle",
-     "prior_fan_command": "high"
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "middle"
+     ]
     },
     {
      "held": false,
      "last_fan_command": "middle",
-     "prior_fan_command": "high"
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "middle"
+     ]
     }
    ]
   },
@@ -869,6 +1049,10 @@
       "last_fan_command": "high",
       "prior_fan_command": "quiet",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "quiet",
+       "high"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
      }
@@ -891,7 +1075,11 @@
     "record": {
      "held": false,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet"
+     "prior_fan_command": "quiet",
+     "own_fan_speeds": [
+      "quiet",
+      "high"
+     ]
     }
    },
    {
@@ -905,6 +1093,10 @@
       "last_fan_command": "middle",
       "prior_fan_command": "high",
       "fan_control_reason": null,
+      "own_fan_speeds": [
+       "high",
+       "middle"
+      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Den fan auto"
      }
@@ -927,7 +1119,11 @@
     "record": {
      "held": false,
      "last_fan_command": "middle",
-     "prior_fan_command": "high"
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "middle"
+     ]
     }
    }
   ]

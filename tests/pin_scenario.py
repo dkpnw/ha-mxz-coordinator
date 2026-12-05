@@ -511,6 +511,47 @@ def climate_units(recorded: dict[str, Any], unit: str) -> dict[str, Any]:
     return dict.fromkeys(_climate_attributes(recorded), value)
 
 
+# Each room's Fan auto switch shows own_fan_speeds (#184, a save of Fan boost limits): which of
+# its remembered speeds a start may read as MXZ's own writes. The 3.9.0 record predates it. A
+# replay takes it out with take_own_fan_speeds and checks it against own_fan_speeds, read off
+# the record: a switch that is on, with a speed remembered, lists its remembered speeds other
+# than auto, oldest first (both heads list all five speeds and no room sets limits); a switch
+# that is off (a hold) or remembers nothing has none.
+OWN_FAN_SPEEDS = "own_fan_speeds"
+
+
+def _fan_auto_switches(step: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each Fan auto switch in ``step`` (the entity dicts themselves), by name."""
+    return {
+        name: entity
+        for name, entity in step["entities"].items()
+        if entity["attributes"] is not None and "last_fan_command" in entity["attributes"]
+    }
+
+
+def take_own_fan_speeds(step: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``step`` without own_fan_speeds on its Fan auto switches, and each one's value."""
+    step = deepcopy(step)
+    taken = {
+        name: entity["attributes"].pop(OWN_FAN_SPEEDS, "<missing>")
+        for name, entity in _fan_auto_switches(step).items()
+    }
+    return step, taken
+
+
+def own_fan_speeds(recorded: dict[str, Any]) -> dict[str, Any]:
+    """What take_own_fan_speeds must find in a replay of ``recorded``."""
+    want: dict[str, Any] = {}
+    for name, entity in _fan_auto_switches(recorded).items():
+        attributes = entity["attributes"]
+        last, prior = attributes["last_fan_command"], attributes["prior_fan_command"]
+        if entity["state"] != "on" or last is None:
+            want[name] = "<missing>"
+        else:
+            want[name] = [token for token in dict.fromkeys((prior, last)) if token != "auto"]
+    return want
+
+
 # 3.18 keeps the time of the last real mode change and shows the hold it sets
 # on every room thermostat (mode_change_hold_remaining, mode_change_hold_until);
 # the 3.9.0 record predates both. A replay takes them out with take_mode_hold

@@ -29,12 +29,14 @@ from tests.pin_scenario import (
     climate_units,
     dumps,
     mode_hold,
+    own_fan_speeds,
     provenance,
     run_scenario,
     take_climate_units,
     take_comfort,
     take_entry,
     take_mode_hold,
+    take_own_fan_speeds,
     take_provenance,
     take_vote_rows,
 )
@@ -77,6 +79,8 @@ async def test_all_single_install_is_3_9_0(hass: HomeAssistant, unit: str) -> No
         assert by_comfort is False, seen["step"]
         seen, units = take_climate_units(seen)
         assert units == climate_units(want, unit), seen["step"]
+        seen, own = take_own_fan_speeds(seen)
+        assert own == own_fan_speeds(want), seen["step"]
         seen, holds, since = take_mode_hold(seen)
         want_holds, want_since = mode_hold(want)
         assert (holds, since) == (want_holds, want_since), seen["step"]

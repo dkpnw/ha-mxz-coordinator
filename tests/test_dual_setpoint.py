@@ -49,12 +49,14 @@ from tests.pin_scenario import (
     Recorder,
     climate_units,
     mode_hold,
+    own_fan_speeds,
     provenance,
     room_page_pass,
     run_scenario,
     take_climate_units,
     take_comfort,
     take_mode_hold,
+    take_own_fan_speeds,
     take_provenance,
     take_vote_rows,
 )
@@ -801,6 +803,8 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
         assert (comfort, by_comfort) == ([COMFORT_OFF_ROW, COMFORT_OFF_ROW], False), seen["step"]
         seen, units = take_climate_units(seen)  # (added by HA 2026.11; see pin_scenario)
         assert units == climate_units(want, unit), seen["step"]
+        seen, own = take_own_fan_speeds(seen)  # (added for #184; see pin_scenario)
+        assert own["primary_fan_auto"] == own_fan_speeds(want)["primary_fan_auto"], seen["step"]
         seen, holds, since = take_mode_hold(seen)  # (added in 3.18; see pin_scenario)
         assert (holds, since) == mode_hold(want), seen["step"]
         want = take_mode_hold(want)[0]
@@ -816,6 +820,8 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
     first, comfort, by_comfort = take_comfort(take_vote_rows(first)[0])
     assert (comfort, by_comfort) == ([COMFORT_OFF_ROW, COMFORT_OFF_ROW], False)
     first, units = take_climate_units(first)
+    first, own = take_own_fan_speeds(first)
+    assert own == own_fan_speeds(pinned[0])
     first, holds, since = take_mode_hold(first)
     assert (holds, since) == mode_hold(pinned[0])
     assert (first, units) == (take_mode_hold(pinned[0])[0], climate_units(pinned[0], unit))

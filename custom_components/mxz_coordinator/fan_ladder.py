@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .const import FAN_AUTO, FAN_LADDER
@@ -44,17 +44,36 @@ class FanLadder:
     are the speeds boost may write, as the head writes them, slowest first. ``up_at[i]`` is how
     far off target the room must be to step up from ``rungs[i]`` to ``rungs[i + 1]``, and
     ``down_at[i]`` how close it must come to step back down; one fewer of each than rungs.
+    ``speeds`` are all the head's speeds boost knows the order of, slowest first, the limits
+    aside: ``rungs`` is one run of them. They only place a speed outside the limits
+    (``rung_for``), so two ladders that write the same speeds on the same bands are equal
+    whatever they were cut from.
     """
 
     auto: str | None
     rungs: tuple[str, ...]
     up_at: tuple[float, ...]
     down_at: tuple[float, ...]
+    speeds: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def top(self) -> int | None:
         """Index of the fastest speed boost may write, None with none."""
         return len(self.rungs) - 1 if self.rungs else None
+
+    def rung_for(self, token: str) -> int | None:
+        """The rung boost goes on from while the head shows ``token``.
+
+        Its own rung, or for a speed of the head outside the limits the nearer end of the
+        ladder: the slowest below them, the fastest above. None for a speed boost doesn't know
+        the order of, or no ladder.
+        """
+        if token in self.rungs:
+            return self.rungs.index(token)
+        if not self.rungs or token not in self.speeds:
+            return None
+        below = self.speeds.index(token) < self.speeds.index(self.rungs[0])
+        return 0 if below else len(self.rungs) - 1
 
     def reading(self, shown: Any) -> str | None:
         """A fan the head shows, as the fan hold reads it: its auto is ``FAN_AUTO``.
@@ -137,6 +156,7 @@ def fan_ladder(
     high = max(high, low)
     return FanLadder(
         auto_token(modes), tuple(tokens[low:high + 1]), tuple(rises[low:high]), tuple(falls[low:high]),
+        tuple(tokens),
     )
 
 

@@ -306,7 +306,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -327,7 +328,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     }
@@ -659,7 +661,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -680,7 +683,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     }
@@ -1050,7 +1054,8 @@
       "record": {
        "held": false,
        "last_fan_command": "auto",
-       "prior_fan_command": "auto"
+       "prior_fan_command": "auto",
+       "own_fan_speeds": []
       },
       "problem": null
      },
@@ -1071,7 +1076,8 @@
       "record": {
        "held": false,
        "last_fan_command": "auto",
-       "prior_fan_command": "auto"
+       "prior_fan_command": "auto",
+       "own_fan_speeds": []
       },
       "problem": null
      }
@@ -1342,7 +1348,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -1363,7 +1370,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     }
@@ -1752,7 +1760,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -1773,7 +1782,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     }
@@ -2151,7 +2161,8 @@
       "record": {
        "held": false,
        "last_fan_command": "auto",
-       "prior_fan_command": "auto"
+       "prior_fan_command": "auto",
+       "own_fan_speeds": []
       },
       "problem": null
      },
@@ -2172,7 +2183,8 @@
       "record": {
        "held": false,
        "last_fan_command": "auto",
-       "prior_fan_command": "auto"
+       "prior_fan_command": "auto",
+       "own_fan_speeds": []
       },
       "problem": null
      }
@@ -2443,7 +2455,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -2464,7 +2477,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     }
@@ -2853,7 +2867,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -2874,7 +2889,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     }
@@ -3281,7 +3297,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -3303,7 +3320,10 @@
      "record": {
       "held": false,
       "last_fan_command": "high",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": [
+       "high"
+      ]
      },
      "problem": null
     }
@@ -3694,7 +3714,8 @@
       "record": {
        "held": false,
        "last_fan_command": "auto",
-       "prior_fan_command": "auto"
+       "prior_fan_command": "auto",
+       "own_fan_speeds": []
       },
       "problem": null
      },
@@ -3715,7 +3736,10 @@
       "record": {
        "held": false,
        "last_fan_command": "high",
-       "prior_fan_command": "auto"
+       "prior_fan_command": "auto",
+       "own_fan_speeds": [
+        "high"
+       ]
       },
       "problem": null
      }
@@ -3999,7 +4023,8 @@
      "record": {
       "held": false,
       "last_fan_command": "auto",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": []
      },
      "problem": null
     },
@@ -4021,7 +4046,10 @@
      "record": {
       "held": false,
       "last_fan_command": "high",
-      "prior_fan_command": "auto"
+      "prior_fan_command": "auto",
+      "own_fan_speeds": [
+       "high"
+      ]
      },
      "problem": null
     }
