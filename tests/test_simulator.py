@@ -289,6 +289,27 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         ],
         temps={"studio": 76.0},
     ),
+    # Studio cools on high when MXZ starts, and the store's fan record remembers high and middle
+    # but lists only middle as MXZ's own (high was outside the room's limits when it was
+    # remembered). High is in today's range, but the record decides: the head on high is read as
+    # a person's pick and held through readings that would step the fan.
+    "restart_own_fan_speeds": _script(
+        [
+            ["until", 60.5],
+            ["reading", "studio", 72.8],
+            ["until", 300.5],
+        ],
+        temps={"studio": 76.0},
+        heads={"studio": {"hvac_mode": "cool", "target_temp_low": 68.0, "target_temp_high": 70.0,
+                          "fan_mode": "high"}},
+        saved=store(
+            targets=AT_70, enables=ALL_ON,
+            mode={"mode": "cool", "mode_at": WALL - 7200, "mode_by_votes": False,
+                  "last_mode_change": WALL - 7200},
+            fan={climate_id("studio"): {"held": False, "last_fan_command": "high",
+                                        "prior_fan_command": "middle", "own_fan_speeds": ["middle"]}},
+        ),
+    ),
     # A person raises Studio's cool setpoint at its remote 10 seconds after a start, inside the
     # startup quiet: MXZ takes nothing from the head, and the startup compute writes 70 back.
     "startup_quiet": _script(
@@ -658,6 +679,12 @@ def _restart_fan_record(real: list[dict[str, Any]]) -> None:
     assert real[-1]["heads"]["studio"][3] == "medium"
 
 
+def _restart_own_fan_speeds(real: list[dict[str, Any]]) -> None:
+    assert all(snapshot["rooms"]["studio"]["fan_held"] for snapshot in real)
+    assert [c for c in _calls(real, "studio") if c[0] == "set_fan_mode"] == []
+    assert real[-1]["heads"]["studio"][3] == "high"
+
+
 def _startup_quiet(real: list[dict[str, Any]]) -> None:
     pressed = _step(real, "press studio {'target_temp_high': 73.0}")
     assert "startup None" in pressed["waits"] and ADOPT_STUDIO not in pressed["waits"]
@@ -800,6 +827,7 @@ REACHES = {
     "target_write": _target_write,
     "restart_target": _restart_target,
     "restart_fan_record": _restart_fan_record,
+    "restart_own_fan_speeds": _restart_own_fan_speeds,
     "startup_quiet": _startup_quiet,
     "adopt_hold_reading": _adopt_hold_reading,
     "startup_resume": _startup_resume,
@@ -886,6 +914,10 @@ BREAKS = {
             "                )\n"
         ),
         "                pass\n",
+    ),
+    "the fan record's own speeds at a start": (
+        "restart_own_fan_speeds", "on_pending=fan.on_pending, own_speeds=fan.own_speeds,",
+        "on_pending=fan.on_pending,",
     ),
     "the startup quiet": (
         "startup_quiet", "self.starting = tm.startup_quiet(running=False, startup_ran=False)",
