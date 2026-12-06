@@ -1,5 +1,40 @@
 # Upgrading and migrating MXZ Coordinator
 
+## Plan sensor history leaves out the room rows (unreleased)
+
+**Nothing to do, unless you read the plan's room rows from history.** No config-entry
+version change, and no migration writes anything. MXZ decides and commands the heads
+exactly as before.
+
+Home Assistant's Recorder stores a state's attributes as one row and refuses a row over
+16,384 bytes: it logs `State attributes for sensor.…_plan exceed maximum size of 16384
+bytes` and keeps none of that state's attributes. The plan sensor's `zones` list has a
+row of about 2 KB for each room, so an outdoor unit with eight rooms can pass the limit.
+In a test with eight simulated cloud heads, all unavailable during a cloud outage, the
+plan's attributes were 17,177 bytes and its history kept none of them.
+
+From this release the Recorder leaves out the plan sensor's `zones` and
+`seconds_since_mode_change` (a counter that changes on every update). The plan's
+decision is still recorded: `standoff`, `mode_by_hands_off`, `mode_by_safety`,
+`mode_by_comfort_priority`, `mode_by_floor`, `sensors_ok`, `mode_change_allowed`,
+`inhibited`, `idle_action`, `paused_rooms`, and `primary_demand`, `secondary_demand`,
+`primary_engage` and `secondary_engage`; 393 bytes in the test above. The live sensor is
+unchanged: templates, automations, dashboards and Developer tools see every attribute,
+`zones` included. What changes is history: a history graph, a `history_stats` sensor or a
+database query that read a room's row from the plan's history finds no `zones` from this
+release on. Each room thermostat's history still has that room's `command_*` fields,
+`control_reasons`, start points and door/window state. History recorded before the upgrade
+is not rewritten.
+
+Delivery progress is now written once at the end of each event-loop turn, to the plan
+sensor and to that room's thermostat and Window override switch only. Before, each step
+wrote the plan and every room's surfaces at once: in a test, one mode change on eight
+simulated cloud heads changed the plan 41 times, 40 of them within one turn; it now
+changes it twice. A command still waiting at its head shows `pending` while it waits, and
+a refused one shows `rejected` with its error, as before. A room thermostat's
+`mode_change_hold_remaining`, which is as of the thermostat's last update, is no longer
+refreshed by another room's delivery steps.
+
 ## Fan boost runs each head's own speeds (unreleased)
 
 **Nothing to do, but fan boost now drives heads it used to leave alone.** No config-entry

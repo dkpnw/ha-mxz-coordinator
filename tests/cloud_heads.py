@@ -99,6 +99,12 @@ class _CloudFake(HeadEntity):
         self._show({**self.device, **values})
         self.async_write_ha_state()
 
+    @callback
+    def go_unavailable(self, unavailable: bool = True) -> None:
+        """The cloud stops answering for this head (or answers again)."""
+        self._attr_available = not unavailable
+        self.async_write_ha_state()
+
     def _landed(self) -> None:
         if not self.delayed:
             self.poll()
@@ -173,11 +179,6 @@ class MelcloudHead(_CloudFake):
 
     def _accepts(self) -> bool:
         return not self.rate_limited
-
-    @callback
-    def go_unavailable(self, unavailable: bool = True) -> None:
-        self._attr_available = not unavailable
-        self.async_write_ha_state()
 
 
 async def register(hass: HomeAssistant, heads: dict[str, list[Any]]) -> None:

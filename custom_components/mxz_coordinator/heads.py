@@ -130,7 +130,7 @@ class HeadsHost(ControllerHost, Protocol):
     def floor(self) -> FloorReports: ...
 
     def eco_active(self) -> bool: ...
-    def publish_delivery(self) -> None: ...
+    def publish_delivery(self, climate_id: str | None = None) -> None: ...
     def note_head_act(self, climate_id: str, steps: DeliverySteps, act: str, at: float) -> None: ...
     def perform_arm(self, arm: Arm | CancelAll) -> None: ...
     def head_setpoints(self, climate_id: str) -> tuple[float, ...]: ...
@@ -372,7 +372,7 @@ def _publish_if_changed(
     steps are published when it ends (``DeliveryQueue._finish``). A report or wakeup that
     leaves the record as it was publishes nothing, so it adds no room state event."""
     if parked.status(climate_id) != was:
-        host.publish_delivery()
+        host.publish_delivery(climate_id)
 
 
 def _on_parked_due(host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str) -> None:
@@ -759,7 +759,7 @@ class CloudDriver:
             if not cloud.pending(clock) and not cloud.confirmed:
                 cloud.confirmed = True
                 cloud.confirmed_at = dt_util.utcnow().isoformat()
-                host.publish_delivery()
+                host.publish_delivery(climate_id)
             return
         if (wait := cloud.wait_for_slot(clock)) > 0:
             cloud.release_at = clock + wait
@@ -778,7 +778,7 @@ class CloudDriver:
                 cloud.fan_at = clock
             host.fan.sent(climate_id, fan)
         _LOGGER.debug("MXZ: cloud head %s batch %s", climate_id, calls)
-        host.publish_delivery()
+        host.publish_delivery(climate_id)
         try:
             for service, payload in calls:
                 if not host.deliveries.owned(delivery):

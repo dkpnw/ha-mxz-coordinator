@@ -1195,7 +1195,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # Keep the current decision, while each delivery slot separately owns
         # its head's applicable action until those pending reports are dispatched.
         self._applying_plan: Plan | None = None
-        self._delivery_listeners: set[Callable[[], None]] = set()
+        # Each delivery listener and the head of the room it shows (None: every room).
+        self._delivery_listeners: dict[Callable[[], None], str | None] = {}
+        # The rooms published since the last flush (None: every room), and the flush.
+        self._unpublished: set[str | None] = set()
+        self._publish_task: asyncio.Task[None] | None = None
         self.deliveries = DeliveryQueue(self, debouncer, super().async_request_refresh)
         # MXZ's memory of its mode and setpoint writes, by head and field. The room
         # state store keeps it, so a reload or a restart keeps what a head may still
@@ -2683,13 +2687,34 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             listener()
 
     @callback
-    def async_add_delivery_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
-        """Observe software delivery without a refresh-completion notification."""
-        self._delivery_listeners.add(listener)
-        return partial(self._delivery_listeners.discard, listener)
+    def async_add_delivery_listener(
+        self, listener: Callable[[], None], climate_id: str | None = None,
+    ) -> Callable[[], None]:
+        """Observe software delivery without a refresh-completion notification.
 
-    def publish_delivery(self) -> None:
-        """Publish changed diagnostics immediately, without another decision."""
+        ``climate_id``: the head of the room the listener shows, so it is called
+        for that room's changes only. None (the plan sensor): for every room's.
+        """
+        self._delivery_listeners[listener] = climate_id
+
+        @callback
+        def unsubscribe() -> None:
+            self._delivery_listeners.pop(listener, None)
+
+        return unsubscribe
+
+    def publish_delivery(self, climate_id: str | None = None) -> None:
+        """Publish changed diagnostics, without another decision.
+
+        ``climate_id`` names the head whose delivery changed; None, every head
+        (a retirement, a fault). The plan's rows are refreshed now. The room
+        surfaces are written at the end of this event-loop turn, once however
+        many steps publish in it, and only the plan sensor and the named rooms'
+        surfaces. A step that lasts past the turn (a call its head has not
+        returned) is shown while it lasts; a state that changes again in the
+        same turn is shown as the turn leaves it. The flush is a task Home
+        Assistant tracks, so whatever waits for HA's pending work waits for it.
+        """
         for plan in (self.data, self._applying_plan):
             if plan:
                 for room, zone in zip(plan.rooms, self.zones):
@@ -2697,13 +2722,24 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     room.floor = self.floor.attributes(zone)
                     room.head = self.heads.attributes(zone)
                     room.control_reasons = self._control_reasons(zone)
-        for listener in tuple(self._delivery_listeners):
-            listener()
+        self._unpublished.add(climate_id)
+        if self._publish_task is None:
+            self._publish_task = self.hass.async_create_task(
+                self._async_flush_delivery(), "mxz_coordinator publish delivery", eager_start=False,
+            )
         successor = getattr(self.config_entry, "runtime_data", None)
         if isinstance(successor, MXZCoordinator) and successor is not self and not successor.retired:
             # The old handler may return after unload; publish that software
             # observation on the current incarnation's existing room surfaces.
-            successor.publish_delivery()
+            successor.publish_delivery(climate_id)
+
+    async def _async_flush_delivery(self) -> None:
+        """Write each listener whose room was published since the last flush, once."""
+        self._publish_task = None
+        rooms, self._unpublished = self._unpublished, set()
+        for listener, shows in tuple(self._delivery_listeners.items()):
+            if shows is None or None in rooms or shows in rooms:
+                listener()
 
     def parked_by_standby(self) -> bool:
         """Whether an inhibit hold is parking every head at one fixed mode.

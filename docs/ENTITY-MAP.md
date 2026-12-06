@@ -34,12 +34,19 @@ fan-hold reason. A record that exists but is stale or malformed adds a distinct 
 reason. No fan write is sent before
 the head reports a usable current speed.
 
-Delivery observations publish immediately, including outside refresh completion.
+Delivery observations publish without waiting for a refresh to complete: at the end
+of the event-loop turn they happen in, once per turn, on the plan sensor and on that
+room's thermostat and Window override switch. Other rooms' surfaces are not rewritten
+for them.
 Delivery progress, fan state, and reason changes can produce `state_changed` events
 even when a thermostat's visible mode/temperature is unchanged. A head attribute-only
 update the thermostat does not display adds none.
 When recorded, these entities can add history/storage and trigger bare state
-automations more often. Actual recorder rows, bytes, and hourly growth have not been
+automations more often. The Recorder doesn't keep the plan sensor's `zones` or
+`seconds_since_mode_change`: it stores a state's attributes whole or not at all, and
+not over 16,384 bytes, which the rows of eight rooms can pass (17,177 bytes in a test
+with eight simulated cloud heads all unavailable). The rest of the plan is recorded,
+393 bytes in that test. Rows and hourly growth on a live database have not been
 measured. See [Migration](MIGRATION.md#added-diagnostics-and-state-events) for the
 tradeoff and [Diagnose a room that is waiting](TROUBLESHOOTING.md#diagnose-a-room-that-is-waiting) for use.
 
@@ -64,7 +71,7 @@ These are extra attributes only. A single-target room's thermostat has no
 | Entity surface | Fields | Meaning |
 | --- | --- | --- |
 | Every room `climate.*_thermostat` | `mode_change_hold_remaining`, `mode_change_hold_until` | Whole seconds before the shared mode may change between cool and heat (`0` when it may now), and when that wait ends in UTC (`null` when none). The seconds are as of the thermostat's last state update, not a live countdown; the end time is exact, and both clear on time when the wait ends. The same on every room; not recorded. See [Mode-change wait](FEATURES.md#everyday-control). |
-| `sensor.*_plan` | `seconds_since_mode_change`, `mode_change_allowed` | Seconds since the last real change (`null` when none is on record, as on a fresh install), and whether a change is allowed. |
+| `sensor.*_plan` | `seconds_since_mode_change`, `mode_change_allowed` | Seconds since the last real change (`null` when none is on record, as on a fresh install), and whether a change is allowed. The seconds are not recorded; `mode_change_allowed` is. |
 
 ## Integration dual setpoint (opt-in per room)
 

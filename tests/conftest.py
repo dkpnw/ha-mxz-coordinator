@@ -25,6 +25,9 @@ def pytest_configure(config: pytest.Config) -> None:
 def auto_enable_custom_integrations(request):
     """Enable the custom component, but only for tests that use ``hass``."""
     if "hass" in request.fixturenames:
+        if "recorder_mock" in request.fixturenames:
+            # The test plugin refuses to make the Recorder's database after hass.
+            request.getfixturevalue("recorder_db_url")
         request.getfixturevalue("enable_custom_integrations")
         request.getfixturevalue("mxz_clock")
     yield
