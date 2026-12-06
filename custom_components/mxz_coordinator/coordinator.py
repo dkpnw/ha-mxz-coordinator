@@ -2696,7 +2696,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         for that room's changes only. None (the plan sensor): for every room's.
         """
         self._delivery_listeners[listener] = climate_id
-        return partial(self._delivery_listeners.pop, listener, None)
+
+        @callback
+        def unsubscribe() -> None:
+            self._delivery_listeners.pop(listener, None)
+
+        return unsubscribe
 
     def publish_delivery(self, climate_id: str | None = None) -> None:
         """Publish changed diagnostics, without another decision.

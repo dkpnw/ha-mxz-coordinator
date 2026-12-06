@@ -222,6 +222,23 @@ async def test_a_change_for_every_room_writes_every_surface_once(hass: HomeAssis
     assert written == Counter(dict.fromkeys({plan_id, *rooms}, 1))
 
 
+async def test_an_unsubscribed_delivery_listener_is_not_called_again(hass: HomeAssistant) -> None:
+    """The unsubscribe a delivery listener gets back removes it, and returns nothing."""
+    entry, _heads = await eight_cloud_rooms(hass)
+    coordinator = entry.runtime_data
+    room = coordinator.zones[0].climate_id
+    calls: Counter[str] = Counter()
+    unsubscribe = coordinator.async_add_delivery_listener(lambda: calls.update(["room"]), room)
+    coordinator.publish_delivery(room)
+    await hass.async_block_till_done()
+    assert calls == Counter({"room": 1})
+    assert unsubscribe() is None
+    coordinator.publish_delivery(room)
+    coordinator.publish_delivery()
+    await hass.async_block_till_done()
+    assert calls == Counter({"room": 1})
+
+
 async def test_a_held_command_shows_pending_on_both_surfaces_until_it_returns(delivery) -> None:
     """A call its head holds open is shown pending, then returned, on the plan and the thermostat."""
     r = delivery
