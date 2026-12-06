@@ -107,6 +107,85 @@ async def test_an_eight_head_mode_flip_writes_the_plan_once_a_turn(hass: HomeAss
     assert max(per_turn.values()) == 1, per_turn
 
 
+async def test_a_delivery_adds_no_write_to_the_rooms_it_does_not_command(hass: HomeAssistant) -> None:
+    """Heads commanded in a compute write their own rooms; the other rooms get what an idle compute gives.
+
+    Every compute writes every room once through the coordinator update, and
+    other paths (a redraw) write every room too, so a count alone cannot say
+    which writes a delivery made. The control is an idle compute on the same
+    rooms, which commands no head. A compute that commands some heads must
+    give each room it does not command exactly the writes the idle compute
+    gave it. On 3.24.0b4 every delivery sub-step wrote every room, so the
+    uncommanded rooms' count rose with the other rooms' sub-steps.
+    """
+    entry, heads = await eight_cloud_rooms(hass)
+    coordinator = entry.runtime_data
+    surfaces = {
+        _eid(hass, entry, f"_{zone.slug}_{kind}"): index
+        for index, zone in enumerate(coordinator.zones)
+        for kind in ("thermostat", "window_override")
+    }
+
+    async def one_compute(*, after: float) -> tuple[list[int], Counter[str]]:
+        """The heads commanded and the room surface writes of one compute, ``after`` seconds on."""
+        sent = [len(head.received) for head in heads]
+        written = _writes(hass, set(surfaces))
+        pass_time(coordinator, after)
+        await recompute(hass, entry)
+        commanded = [index for index, head in enumerate(heads) if len(head.received) > sent[index]]
+        return commanded, Counter(dict(written))
+
+    idle_commanded, idle = await one_compute(after=0)
+    assert idle_commanded == []
+    assert set(idle) == set(surfaces), "the idle compute wrote no room: no control"
+
+    # An hour on, the fan boost sends a fan speed to each cooling room's head
+    # (rooms 0, 2, 4 and 6) and nothing to the others.
+    commanded, written = await one_compute(after=3600)
+    assert commanded == [0, 2, 4, 6]
+    quiet = {entity_id for entity_id, index in surfaces.items() if index not in commanded}
+    assert {entity_id: written[entity_id] for entity_id in quiet} == {
+        entity_id: idle[entity_id] for entity_id in quiet
+    }
+    # The commanded rooms show their delivery on both of their surfaces.
+    for entity_id, index in surfaces.items():
+        if index in commanded:
+            assert written[entity_id] > idle[entity_id], entity_id
+
+
+async def test_a_held_call_that_returns_alone_writes_only_its_own_room(delivery) -> None:
+    """One head's call returns and its delivery ends while the other room has nothing in flight.
+
+    The other room's thermostat may be written by the coordinator's own
+    updates (each writes every room once, and the test counts them through
+    the coordinator's listener API) and by nothing else. On 3.24.0b4 the
+    returned call and the end of its delivery each wrote it as well.
+    """
+    r = delivery
+    own = _eid(r.hass, r.entry, "_primary_thermostat")
+    other = _eid(r.hass, r.entry, "_secondary_thermostat")
+    gate = r.arm()
+    r.sensor()
+    r.tick()
+    await until(gate["entered"].is_set)
+    await until(lambda: r.zone()["command_status"] == "pending")
+    await until(lambda: bool(r.calls("b")) and r.zone(1)["command_status"] == "returned")
+    # The other room's delivery has ended (the rig's own end-of-test check reads the same).
+    await until(lambda: r.heads["b"].entity_id not in r.coord.deliveries._active)
+
+    updates: list[None] = []
+    stop_counting = r.coord.async_add_listener(lambda: updates.append(None))
+    written = _writes(r.hass, {own, other})
+    r.release(gate)
+    await until(lambda: r.zone()["command_status"] == "returned")
+    await r.settle()
+    stop_counting()
+
+    assert r.hass.states.get(own).attributes["command_status"] == "returned"
+    assert written[own] > len(updates), "the returned call was not shown on its own room"
+    assert written[other] == len(updates), (written, len(updates))
+
+
 async def test_one_heads_delivery_writes_only_its_room_and_the_plan(hass: HomeAssistant) -> None:
     """Two sub-steps for the first room in one turn: one write each to the plan and that room."""
     entry, _heads = await eight_cloud_rooms(hass)
