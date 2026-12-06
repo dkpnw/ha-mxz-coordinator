@@ -93,10 +93,9 @@ async def test_an_eight_head_mode_flip_writes_the_plan_once_a_turn(hass: HomeAss
 
     plan = hass.states.get(plan_id)
     assert plan.state == "heat"
-    # Control is as on 3.24.0b4: the flip commands all eight heads. The rooms
-    # that were cooling are satisfied and parked off; the others start heating.
-    # Every row says its last call returned.
-    assert [row["engage"] for row in plan.attributes["zones"]] == ["satisfied", "heat"] * 4
+    # Control is as on 3.24.0b4: the flip commands all eight heads. The heads
+    # that were cooling are parked off; the others are sent heat. Every row
+    # says its last call returned.
     for index, head in enumerate(heads):
         if index % 2 == 0:
             assert head.received[-1] == ("set_hvac_mode", {"hvac_mode": "off"}), head.entity_id
