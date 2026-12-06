@@ -27,6 +27,7 @@ import asyncio
 import logging
 import math
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, ClassVar
 
 import pytest
@@ -39,7 +40,9 @@ from homeassistant.const import (
 )
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
+from homeassistant.util.async_ import get_scheduled_timer_handles
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import (
@@ -83,7 +86,11 @@ from tests.cloud_heads import (
     setup_rooms,
     writes,
 )
-from tests.ha_test import MockConfigEntry, async_fire_time_changed
+from tests.ha_test import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_fire_time_changed_exact,
+)
 from tests.head_entity import HeadEntity
 from tests.peek import debug_view
 from tests.room_state_store import saved_section
@@ -181,6 +188,56 @@ class ParkedHead(HeadEntity):
         self.async_write_ha_state()
 
 
+async def pass_time(hass: HomeAssistant, freezer: Any, seconds: float) -> None:
+    """``seconds`` pass on both clocks as they do in a house: the clock stops at each timer's due
+    time, earliest first, runs the timers due then, and lets what they start settle before it
+    moves on. A timer armed on the way runs at its own due time too, if that comes within
+    ``seconds``; none due later runs. For a test whose outcome depends on the order timers run
+    in (``House.later`` runs them all at the end of the jump)."""
+    loop = hass.loop
+    end = loop.time() + seconds
+    while True:
+        now = loop.time()
+        due = min(
+            (handle.when() for handle in get_scheduled_timer_handles(loop) if not handle.cancelled()),
+            default=end,
+        )
+        stop = min(max(due, now), end)
+        freezer.tick(timedelta(microseconds=math.ceil((stop - now) * 1_000_000)))
+        async_fire_time_changed_exact(hass)
+        await hass.async_block_till_done()
+        await hass.async_block_till_done()
+        if stop >= end:
+            return
+
+
+async def test_time_passes_timer_by_timer_in_the_order_each_falls_due(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """``pass_time`` runs each timer at its own due time, earliest first, and none due after the
+    time it passes. Armed at 1 s, 40 s and 10 s, the 10 s timer runs 30 s before the 40 s one;
+    one at 40.4 s waits for the next second. Firing every due timer after a single 40 s jump
+    (``House.later``) runs them all at 40 s, in the order of the event loop's timer heap, which
+    is not the order they fall due: there the request debouncer's 10 s cooldown could run after
+    the 40 s startup recompute, and the next room reading then computed at once instead of
+    waiting out the cooldown
+    (``test_a_value_written_again_inside_its_window_is_given_a_new_window``)."""
+    loop = hass.loop
+    start = loop.time()
+    ran: list[tuple[float, float]] = []
+
+    @callback
+    def _ran(delay: float, _now: datetime) -> None:
+        ran.append((delay, round(loop.time() - start, 3)))
+
+    for delay in (1, 40, 10, 40.4):
+        async_call_later(hass, delay, partial(_ran, delay))
+    await pass_time(hass, freezer, 40)
+    assert ran == [(1, 1.0), (10, 10.0), (40, 40.0)]
+    await pass_time(hass, freezer, 1)
+    assert ran[3:] == [(40.4, 40.4)]
+
+
 class House:
     """Two rooms: the parked head's (first) and a cold room that keeps the house in heat."""
 
@@ -236,7 +293,9 @@ class House:
         await self.hass.async_block_till_done()
 
     async def later(self, seconds: float) -> None:
-        """Time passes on both clocks; any wakeup that falls due fires."""
+        """Time passes on both clocks in one jump; any wakeup that falls due fires at the end of
+        it, in the order of the event loop's timer heap, not the order they fall due. A test
+        whose outcome depends on that order passes its time with ``pass_time``."""
         self.freezer.tick(timedelta(seconds=seconds))
         async_fire_time_changed(self.hass, dt_util.utcnow())
         await self.hass.async_block_till_done()
@@ -3099,25 +3158,31 @@ async def test_a_value_written_again_inside_its_window_is_given_a_new_window(
     21.0 °C (70): that may be the run's write landing, so it is read as MXZ's own and adopts
     nothing. (Until fix round 9 this head refused every setpoint, which fix round 8 took as calls
     that might still land; a refused call to an ESPHome head never went out, so a lost write is
-    the one that keeps a window.)"""
+    the one that keeps a window.)
+
+    Time passes with ``pass_time``: the startup recompute is due at 40 s, and the cooldown of the
+    debounced refresh before it at 10 s. ``House.later(40)`` ran both at 40 s in either order;
+    with the cooldown last, the cold room computed at once and the recompute after it sent the
+    head 70 a third time, a correct re-send to a head that does not show it, but not the run
+    this test describes."""
     head = LosesEverySetpointHead("a")
     house = await _house(hass, freezer, head=head)
     assert house.parked_writes() == [_bare(TARGET)]
-    await house.later(40)
+    await pass_time(hass, freezer, 40)
     await set_room(hass, SENSORS[0], COLD)
     await house.recompute()
     assert house.shows() == ("heat", 74.3)
     assert sum(math.isclose(value, 21.111, abs_tol=0.01) for value in head.lost) == 2, head.lost
     await set_room(hass, SENSORS[0], TARGET)
     await house.recompute()
-    await house.later(25)
+    await pass_time(hass, freezer, 25)
     await _set_target(hass, house.eid("_primary_target"), 68.0)
     await set_room(hass, SENSORS[0], 68.0)
     await house.recompute()
     assert house.shows() == ("off", 74.3)
     head.person(mode="heat", setpoint=21.0)
     await hass.async_block_till_done()
-    await house.later(HELD)
+    await pass_time(hass, freezer, HELD)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (68, "home_assistant"), (
         house.coord._head_writes_record().get(house.head.entity_id)
