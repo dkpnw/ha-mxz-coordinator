@@ -418,13 +418,16 @@ the HA mode report.
 include added diagnostics listed in
 [Entity map](ENTITY-MAP.md#integration-diagnostic-surfaces-340).
 
-- Delivery changes publish immediately, even outside refresh completion.
+- Delivery changes publish without waiting for a refresh: once at the end of the event-loop
+  turn they happen in, on the plan sensor and on that room's own surfaces.
 - A head update the room thermostat does not display, such as the head's own temperature
   reading, adds no thermostat `state_changed` event.
 - Delivery progress, fan state, and reason changes still update these attributes, which
   can add recorder history/storage and fire automations with a bare state trigger. Use an
   explicit state transition or selected attribute when that is your automation's intent.
-- Exact database rows, bytes, and hourly growth have not been measured.
+- The Recorder doesn't keep the plan sensor's `zones` rows or `seconds_since_mode_change`,
+  which keeps the plan under its 16,384-byte limit on eight rooms. Database rows and hourly
+  growth on a live install have not been measured.
 
 **How refreshes are coalesced.** Sensor refreshes already covered by a newer decision are
 coalesced by generation. Pending delivery can prompt a follow-up outside the ordinary

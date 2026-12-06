@@ -54,6 +54,12 @@ class MXZPlanSensor(MXZEntity, CoordinatorEntity[MXZCoordinator], SensorEntity):
     """Read-only view of the coordinator's computed plan."""
 
     _attr_icon = "mdi:head-cog"
+    # The Recorder stores a state's attributes whole or not at all, and not
+    # over 16 KB, which the room rows of eight rooms can pass. So the rows stay
+    # live only (each room thermostat records its own delivery, reasons and
+    # start points), with the counter that differs on every compute. The
+    # decision itself (standoff, the mode_by_* flags, the gate) is recorded.
+    _unrecorded_attributes = frozenset({"zones", "seconds_since_mode_change"})
 
     def __init__(self, coordinator: MXZCoordinator) -> None:
         MXZEntity.__init__(self, coordinator, KEY_PLAN)

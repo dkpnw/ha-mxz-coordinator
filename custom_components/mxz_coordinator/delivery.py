@@ -73,7 +73,7 @@ class DeliveryHost(ControllerHost, Protocol):
 
     def async_update_listeners(self) -> None: ...
     async def async_refresh(self) -> None: ...
-    def publish_delivery(self) -> None: ...
+    def publish_delivery(self, climate_id: str | None = None) -> None: ...
     def remember_head_write(self, climate_id: str, payload: Mapping[str, Any]) -> dict[str, Any]: ...
     def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None: ...
 
@@ -340,7 +340,7 @@ class DeliveryQueue:
             active.next = self if changed else None
             active.superseded = changed
             if changed:
-                host.publish_delivery()
+                host.publish_delivery(climate_id)
             return None
         active = Delivery(owner=self, act=act, intent=intent)
         self._active[climate_id] = active
@@ -392,7 +392,7 @@ class DeliveryQueue:
                 # real handler/cleanup, but do not hold its creating service or
                 # entry setup open until an unrelated input wakes the plan.
                 self._wake.set()
-                host.publish_delivery()
+                host.publish_delivery(climate_id)
             async with lock:
                 await self._wait_cleanup(climate_id)
                 active.locked = True
@@ -423,7 +423,7 @@ class DeliveryQueue:
         """Release ownership after the call's queued state callbacks run."""
         if self._active.get(climate_id) is active:
             self._active.pop(climate_id)
-            self._host.publish_delivery()
+            self._host.publish_delivery(climate_id)
         successor = active.next
         if successor is not None and not successor.retired:
             successor.follow_up()
@@ -453,7 +453,7 @@ class DeliveryQueue:
         active = self._active.get(climate_id)
         if active is not None and active.owner is self:
             active.superseded = True
-            self._host.publish_delivery()
+            self._host.publish_delivery(climate_id)
 
     def disown_task(self, climate_id: str, task: asyncio.Task[Any] | None) -> None:
         """A retired task's call still pending at this head is no longer anyone's."""
@@ -550,7 +550,7 @@ class DeliveryQueue:
             observed.pop("vane_retirement_cleanup", None)
             observed.update(_owner=self, _task=asyncio.current_task(), command_ownership_retired=False)
         observed.update(command_status="pending", command_attempted_at=dt_util.utcnow().isoformat())
-        self._host.publish_delivery()
+        self._host.publish_delivery(climate_id)
         try:
             await self._host.hass.services.async_call(
                 "climate", service, {"entity_id": climate_id, **payload}, blocking=True,
@@ -575,7 +575,7 @@ class DeliveryQueue:
             observed.update(command_status="returned", command_returned_at=dt_util.utcnow().isoformat())
             observed.pop("command_error", None)
         finally:
-            self._host.publish_delivery()
+            self._host.publish_delivery(climate_id)
 
     def attributes(self, climate_id: str) -> dict[str, Any]:
         """Software observations, with honest absence rather than invented dates."""

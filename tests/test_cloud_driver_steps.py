@@ -102,7 +102,7 @@ class Host:
     def note_head_act(self, *args: Any) -> None:
         pass
 
-    def publish_delivery(self) -> None:
+    def publish_delivery(self, climate_id: str | None = None) -> None:
         pass
 
 
