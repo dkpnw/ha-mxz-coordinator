@@ -771,6 +771,125 @@ def test_a_refused_repeat_of_the_write_in_flight_takes_back_its_copy() -> None:
     assert heat.field_actors["hvac_mode"] == EXTERNAL
 
 
+def test_a_refused_repeat_whose_first_copy_showed_while_it_was_out_takes_back_its_copy() -> None:
+    """The same floor run as above, but the head shows the target while the repeat's call is
+    still out, and only then does the call raise. The echo moved the repeat's copy out of the
+    write in flight; the refusal takes it back from there. The setpoint never went out, so it
+    leaves nothing; the mode may have, so it is a refused value, which counts no copy."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=55.0))
+    target = {"hvac_mode": "heat", "temperature": 60.0}
+    shown = shows("off", 55.0)
+    issue(state, target, shown, at=0.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    repeat = issue(state, target, shown, at=10.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    assert report(state, shows("heat", 60.0), at=11.0, previous=shown).confirmed_now
+    refuse_write(state, repeat, PLAIN)
+    assert state.pending is None
+    assert state.preempted == {}
+    assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
+    assert not state.mode_owed()
+    assert next_deadline(state) is None
+    # A person turns the head off and back to heat: both are the person's.
+    off = report(state, shows("off", 60.0), at=12.0, previous=shows("heat", 60.0))
+    assert off.field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), shows("off", 60.0), PLAIN)
+    heat = report(state, shows("heat", 60.0), at=13.0, previous=shows("off", 60.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+
+
+def test_a_refused_call_whose_only_copy_showed_while_it_was_out_changes_nothing() -> None:
+    """The head showed the call's one copy before the call raised: the refusal has no copy left
+    to take back, and what the head showed stays what MXZ last saw."""
+    state = cooling_at(70.0)
+    issued = issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    assert report(state, shows("cool", 72.0), at=1.0, previous=shows("cool", 70.0)).confirmed_now
+    assert not refuse_write(state, issued, PLAIN)
+    assert state.pending is None and state.preempted == {} and state.refused == {}
+    assert state.confirmed == HeadSnapshot(hvac_mode="cool", temperature=72.0)
+
+
+def test_a_refused_call_displaced_while_it_was_out_takes_back_its_displaced_copy() -> None:
+    """An ESPHome head: a plan write goes out, a stop is sent over it while its call is still
+    out, and then the plan's call raises. Its displaced copies are taken back: the setpoint
+    leaves nothing, the mode is a refused value, and only the stop can still land."""
+    state = cooling_at(70.0)
+    plan = issue(state, {"hvac_mode": "heat", "temperature": 72.0}, shows("cool", 70.0), at=0.0, unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": "off"}, shows("cool", 70.0), at=1.0, unsent=ESPHOME_TEMP)
+    assert state.preempted == {"hvac_mode": [("heat", ECHO_TIMEOUT)], "temperature": [(72.0, ECHO_TIMEOUT)]}
+    refuse_write(state, plan, PLAIN)
+    assert state.preempted == {}
+    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
+    pending = state.pending
+    assert pending is not None and dict(pending.written) == {"hvac_mode": "off"}
+    # A person's 72 is the person's: no 72 of MXZ's went out.
+    seen = report(state, shows("cool", 72.0), at=2.0, previous=shows("cool", 70.0))
+    assert seen.field_actors["temperature"] == EXTERNAL
+
+
+def test_a_refused_call_takes_back_its_own_copy_not_an_older_one_of_the_same_value() -> None:
+    """Heat goes out at t=0 and is displaced by a stop; heat goes out again at t=10 and is
+    displaced by a stop; then the t=10 call raises. Its copy is the one that can land until 70;
+    the t=0 heat still can until 60, and is kept."""
+    state = cooling_at(70.0)
+    shown = shows("cool", 70.0)
+    issue(state, {"hvac_mode": "heat"}, shown, at=0.0)
+    issue(state, {"hvac_mode": "off"}, shown, at=5.0)
+    again = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
+    issue(state, {"hvac_mode": "fan_only"}, shown, at=12.0)
+    assert state.preempted == {"hvac_mode": [
+        ("heat", ECHO_TIMEOUT), ("off", 5.0 + ECHO_TIMEOUT), ("heat", 10.0 + ECHO_TIMEOUT),
+    ]}
+    refuse_write(state, again, PLAIN)
+    assert state.preempted == {"hvac_mode": [("heat", ECHO_TIMEOUT), ("off", 5.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
+
+
+def test_a_refused_call_takes_back_its_own_copy_not_a_newer_one_of_the_same_value() -> None:
+    """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15 and is
+    displaced by another; then the t=10 call raises. Its copy is the one that can land until
+    70; the t=15 heat still can until 75, and is kept."""
+    state = cooling_at(70.0)
+    shown = shows("cool", 70.0)
+    first = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
+    issue(state, {"hvac_mode": "off"}, shown, at=12.0)
+    issue(state, {"hvac_mode": "heat"}, shown, at=15.0)
+    issue(state, {"hvac_mode": "fan_only"}, shown, at=16.0)
+    refuse_write(state, first, PLAIN)
+    assert state.preempted == {"hvac_mode": [("off", 12.0 + ECHO_TIMEOUT), ("heat", 15.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
+
+
+def test_a_refused_call_displaced_before_its_value_went_out_again_leaves_the_new_write() -> None:
+    """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15 and is the
+    write in flight; then the t=10 call raises. Its copy is the displaced one: the t=15 heat
+    still holds the gate until 75."""
+    state = cooling_at(70.0)
+    shown = shows("cool", 70.0)
+    first = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
+    issue(state, {"hvac_mode": "off"}, shown, at=12.0)
+    issue(state, {"hvac_mode": "heat"}, shown, at=15.0)
+    refuse_write(state, first, PLAIN)
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+    assert pending.deadline == 15.0 + ECHO_TIMEOUT
+    assert state.preempted == {"hvac_mode": [("off", 12.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
+
+
+def test_a_refused_call_still_in_flight_is_taken_from_the_write_in_flight() -> None:
+    """Heat, a stop and heat again, all at t=0: the first heat and the refused second one can
+    land until the same moment. The refused call's copy is the write in flight's, so nothing of
+    heat holds the gate any longer, and the first heat is still a displaced write."""
+    state = cooling_at(70.0)
+    shown = shows("cool", 70.0)
+    issue(state, {"hvac_mode": "heat"}, shown, at=0.0)
+    issue(state, {"hvac_mode": "off"}, shown, at=0.0)
+    again = issue(state, {"hvac_mode": "heat"}, shown, at=0.0)
+    refuse_write(state, again, PLAIN)
+    assert state.pending is None
+    assert state.preempted == {"hvac_mode": [("heat", ECHO_TIMEOUT), ("off", ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
+
+
 def test_a_refused_call_of_one_delivery_takes_back_only_its_own_copy() -> None:
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=66.0))
     issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=4)
@@ -904,13 +1023,25 @@ def test_a_refused_value_refused_again_keeps_one_entry() -> None:
     assert state.refused == {"hvac_mode": [("heat", 5.0 + ECHO_TIMEOUT)]}
 
 
-def test_a_refusal_after_the_write_moved_on_takes_nothing() -> None:
+def test_a_refusal_after_the_write_moved_on_takes_back_the_displaced_copy() -> None:
+    """The refused 72 was displaced by a stop while its call was out. On a head that may send a
+    call before it raises, it is a refused value, which counts no copy: it no longer holds the
+    gate, and a stop's echo ends it. A refusal of the stop leaves the displaced 72 alone."""
     state = cooling_at(70.0)
     first = issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
     issue(state, {"hvac_mode": "off"}, shows("cool", 70.0), at=1.0)
     assert not refuse_write(state, first, PLAIN)
-    assert state.preempted == {"temperature": [(72.0, ECHO_TIMEOUT)]}
-    assert state.refused == {}
+    assert state.preempted == {}
+    assert state.refused == {"temperature": [(72.0, ECHO_TIMEOUT)]}
+    assert next_deadline(state) == 1.0 + ECHO_TIMEOUT
+
+    other = cooling_at(70.0)
+    issue(other, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    stop = issue(other, {"hvac_mode": "off"}, shows("cool", 70.0), at=1.0)
+    assert refuse_write(other, stop, PLAIN) is False
+    assert other.pending is None
+    assert other.preempted == {"temperature": [(72.0, ECHO_TIMEOUT)]}
+    assert other.refused == {"hvac_mode": [("off", 1.0 + ECHO_TIMEOUT)]}
 
 
 def test_a_refused_fan_call_opens_the_gate_and_stays_mxzs_until_its_deadline() -> None:

@@ -300,8 +300,9 @@ class PendingWrite:
     ones not yet shown. ``baseline``: what the head showed as it went out; a report of that value
     of a field still unconfirmed is the head not there yet, until a person's change the adopt
     hold took clears it for that field (``baseline_cleared``). ``deadline``: when it can no
-    longer land (monotonic clock). ``unsent_fields``: fields a refused call never sent (an
-    ESPHome head's setpoint), so a refusal takes them back without a trace. ``from_restart``:
+    longer land (monotonic clock). ``unsent_fields``: fields of its calls that a refusal proves
+    never went out (an ESPHome head's setpoint), kept with the write in the record a store
+    keeps; a refusal reads its own call's (``Issued.unsent``). ``from_restart``:
     restored at a start, which lets the same fan speed be sent once more. ``copies``: each field
     that went out more than once, and how often: a call that sends a field again with the value
     it waits on adds one copy of that field only, and a refusal of that call takes it back. Each
@@ -394,10 +395,15 @@ class HeadWriteState:
 @dataclass(frozen=True, slots=True)
 class Issued:
     """What one call put in flight (:func:`issue_or_extend_pending`): the fields a refusal takes
-    back (:func:`refuse_write`), and whether a plan the gate held back is owed a refresh now."""
+    back (:func:`refuse_write`), and whether a plan the gate held back is owed a refresh now.
+    ``deadline``: when the call's own copies can no longer land; every copy of a field the call
+    sent is kept with this deadline or a later one. ``unsent``: the fields a refusal of this call
+    proves never went out."""
 
     fields: Mapping[str, Any]
     refresh: bool = False
+    deadline: float = 0.0
+    unsent: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -616,7 +622,8 @@ def issue_or_extend_pending(
     the new write unless the call sends one. On a cloud head, a batch after a batch leaves the
     earlier one's superseded values to the confirm wait (:func:`cloud_batch_sent`) and its
     still-wanted ones in flight. A fan speed MXZ sends rolls the fan memory. The returned
-    :class:`Issued` names every field the call sent, so a refusal takes back exactly its copy.
+    :class:`Issued` names every field the call sent, its own deadline and the fields a refusal
+    would prove unsent, so a refusal takes back exactly its copy, wherever it is kept by then.
 
     ``manual``: a person's call, whose fan speed is never MXZ's: it takes any fan speed of
     MXZ's out of the write in flight, and the fan memory stays. ``unsent_fields``: fields a
@@ -684,33 +691,53 @@ def issue_or_extend_pending(
         )
     if HEAD_WRITE_FAN in changed:
         state.fan = _fan_wrote(state.fan, changed[HEAD_WRITE_FAN])
-    return Issued(changed, refresh)
+    return Issued(changed, refresh, deadline, unsent_fields & changed.keys())
 
 
 def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
     """The head refused the call that put ``issued`` in flight: its copy of each field it sent
-    is taken back, and a field with no copy left leaves the write in flight (and no longer holds
-    the gate). A field the call never sent (``unsent_fields``) leaves no trace. Any other may
-    still have gone out: a report of it is MXZ's until the write's deadline (``refused``),
-    unless any write of MXZ's of the field shows or a person's change of it is adopted first: a
-    refused value counts no copy. A field the write in flight no longer waits on with that value
-    is left alone. Returns whether a plan the gate held back is owed a refresh now."""
+    is taken back, wherever the record keeps it by now. That is the write in flight while it
+    still waits on the field; once a report showed the field or a later call displaced it, the
+    copy is a displaced write (``preempted``). Copies of one value are told apart only by their
+    deadlines, and the call's own is the earliest-ending one that went out no earlier than the
+    call (``issued.deadline`` or later; the write in flight first). A field of the write in
+    flight with no copy left leaves it (and no longer holds the gate). A field with no copy of
+    the call's value left anywhere showed every copy that went out, and the refusal changes
+    nothing of it.
+
+    A field the call never sent (``issued.unsent``) leaves no trace. Any other may still have
+    gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
+    of MXZ's of the field shows or a person's change of it is adopted first: a refused value
+    counts no copy. Returns whether a plan the gate held back is owed a refresh now."""
     pending = state.pending
-    if pending is None:
-        return False
-    names = frozenset(
-        name for name, value in issued.fields.items()
-        if name in pending.unconfirmed and _same(name, grid)(value, pending.written[name])
-    )
-    if not names:
-        return False
-    for name in sorted(names - pending.unsent_fields):
-        _keep_refused(state, name, pending.written[name], pending.deadline, _same(name, grid))
-    copies = {name: count - 1 if name in names else count for name, count in pending.copies.items()}
-    state.pending = _without(
-        replace(pending, copies={name: count for name, count in copies.items() if count > 1}),
-        frozenset(name for name in names if pending.copies_of(name) == 1),
-    )
+    in_flight: set[str] = set()
+    for name, value in sorted(issued.fields.items()):
+        same = _same(name, grid)
+        displaced = [
+            (until, index) for index, (old, until) in enumerate(state.preempted.get(name, ()))
+            if until >= issued.deadline and same(value, old)
+        ]
+        if (
+            pending is not None and name in pending.unconfirmed and same(value, pending.written[name])
+            and pending.deadline <= min(displaced, default=(pending.deadline,))[0]
+        ):
+            in_flight.add(name)
+            kept, until = pending.written[name], pending.deadline
+        elif displaced:
+            until, index = min(displaced)
+            kept = state.preempted[name].pop(index)[0]
+            if not state.preempted[name]:
+                del state.preempted[name]
+        else:
+            continue
+        if name not in issued.unsent:
+            _keep_refused(state, name, kept, until, same)
+    if pending is not None and in_flight:
+        copies = {name: count - 1 if name in in_flight else count for name, count in pending.copies.items()}
+        state.pending = _without(
+            replace(pending, copies={name: count for name, count in copies.items() if count > 1}),
+            frozenset(name for name in in_flight if pending.copies_of(name) == 1),
+        )
     return _settle(state)
 
 
