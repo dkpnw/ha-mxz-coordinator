@@ -14,19 +14,27 @@ head does not show (:func:`field_shows`): one into an empty memory while the hea
 setpoint. Such a field's memory keeps what the head showed apart from MXZ's writes of it, so
 neither ever forgets a value the head showed. A report of a setpoint compares with a write on the head's own grid
 (``grid.Grid.already_at``); the mode compares as it is.
+
+Below those, the one-write record that is to replace them (:class:`HeadWriteState`, one per
+head): what the head last showed, at most one write of MXZ's still waiting on its echo, the
+writes that one displaced and the calls the head refused while either can still land, the last
+two fan speeds MXZ commanded, and a cloud head's confirm wait. Nothing in the integration calls
+it yet; each function is pure and takes the clock it needs.
 """
 
 from __future__ import annotations
 
 import operator
+from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
 
 from .const import UNAVAILABLE_STATES
 from .grid import Grid
-from .logic import HeadWriteMemory, as_float
+from .logic import HeadWriteMemory, as_float, finite_number
+from .parked_setpoint import ECHO_TIMEOUT
 
 HEAD_WRITE_MODE = "hvac_mode"
 HEAD_WRITE_FIELDS = (HEAD_WRITE_MODE, "temperature", "target_temp_low", "target_temp_high")
@@ -205,3 +213,900 @@ def write_is_own(
     """Whether MXZ's own writes of this field explain what the head shows."""
     memory = memories.get(name)
     return memory is not None and memory.own(shown, same_as(name, grid))
+
+
+# The one-write record ------------------------------------------------------------------------
+
+HEAD_WRITE_FAN = "fan"
+# Every field the record keeps: the mode and setpoints, and the fan speed.
+WRITE_STATE_FIELDS = (*HEAD_WRITE_FIELDS, HEAD_WRITE_FAN)
+# What sent a write: an ordinary delivery (a stop or park among them), a freeze floor or
+# overheat ceiling run, a parked setpoint, a vane kick's wake or restore, a floor's hand-back, a
+# person's Dry, a cloud head's batch.
+WRITE_KINDS = frozenset({
+    "delivery", "floor_safety", "parked_setpoint", "vane_kick", "floor_handback", "manual_dry",
+    "cloud_batch",
+})
+# The displaced and refused writes kept per field, newest last; a fifth drops the oldest.
+DISPLACED_KEPT = 4
+WRITE_STATE_VERSION = 1
+
+# What a report of one field is (:func:`classify_report`).
+MXZ_ECHO = "mxz_echo"  # a write of MXZ's landing
+STALE_BASELINE = "stale_baseline"  # what the head showed before a write still in flight
+NO_CHANGE = "none"  # what MXZ last saw it show, with nothing in flight
+FAN_SEED = "seed"  # a first fan speed, with no fan memory yet
+EXTERNAL = "external"  # a person's change
+CLOUD_STALE = "stale"  # a cloud poll from before MXZ's batch, inside its confirm wait
+
+# A call's service data names the fan speed ``fan_mode``; the record calls it ``fan``.
+_SERVICE_FIELDS = {"fan_mode": HEAD_WRITE_FAN}
+
+
+def head_reading(mode: str | None, attributes: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Each field (``WRITE_STATE_FIELDS``) a head showing ``mode`` and ``attributes`` shows;
+    None for one it shows nothing usable for, and for all while it is unavailable."""
+    reading = {name: field_shown(mode, attributes, name) for name in HEAD_WRITE_FIELDS}
+    fan = (attributes or {}).get("fan_mode") if reading[HEAD_WRITE_MODE] is not None else None
+    reading[HEAD_WRITE_FAN] = fan if isinstance(fan, str) else None
+    return reading
+
+
+def _same(name: str, grid: Grid) -> Callable[[Any, Any], bool]:
+    """How a report of this field compares with a write of it (:func:`same_as`; a fan speed as
+    it is)."""
+    return operator.eq if name == HEAD_WRITE_FAN else same_as(name, grid)
+
+
+@dataclass(frozen=True, slots=True)
+class HeadSnapshot:
+    """The mode and setpoints a head showed; None for a field it never showed."""
+
+    hvac_mode: str | None = None
+    temperature: float | None = None
+    target_temp_low: float | None = None
+    target_temp_high: float | None = None
+
+    @classmethod
+    def of(cls, reading: Mapping[str, Any]) -> HeadSnapshot:
+        """The mode and setpoints of a reading (:func:`head_reading`)."""
+        return cls(*(reading.get(name) for name in HEAD_WRITE_FIELDS))
+
+    def get(self, name: str) -> Any:
+        return getattr(self, name)
+
+    def with_value(self, name: str, value: Any) -> HeadSnapshot:
+        return replace(self, **{name: value})
+
+
+@dataclass(frozen=True, slots=True)
+class FanEchoState:
+    """The last fan speed MXZ commanded or adopted and the one before it (``fan_latch.FanEcho``'s
+    last two). A head can still show the one before: a speed is a person's only if it is
+    neither. Kept across an echo, so a provisional ``auto`` and then a late report of the speed
+    before it is no hold. ``own_speeds``: which of them a start's fan record said can be MXZ's
+    own (``fan_latch.FanRecord.own_speeds``); it goes with the memory as it rolls."""
+
+    last: str | None = None
+    prior: str | None = None
+    own_speeds: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PendingWrite:
+    """The one write of MXZ's to a head still waiting on its echo.
+
+    ``written``: each field it changed (never one the head already showed). ``unconfirmed``: the
+    ones not yet shown. ``baseline``: what the head showed as it went out; a report of that value
+    of a field still unconfirmed is the head not there yet, until a person's change the adopt
+    hold took clears it for that field (``baseline_cleared``). ``deadline``: when it can no
+    longer land (monotonic clock). ``unsent_fields``: fields a refused call never sent (an
+    ESPHome head's setpoint), so a refusal takes them back without a trace. ``from_restart``:
+    restored at a start, which lets the same fan speed be sent once more. ``copies``: how often
+    it went out (a repeat of the same write adds one); each copy beyond the first can still land
+    after the first is shown. ``delivery_id``: the delivery whose calls extend it, in memory only.
+    """
+
+    written: Mapping[str, Any]
+    baseline: HeadSnapshot
+    unconfirmed: frozenset[str]
+    sent_at: float
+    sent_wall: float
+    deadline: float
+    kind: str
+    unsent_fields: frozenset[str] = frozenset()
+    baseline_cleared: frozenset[str] = frozenset()
+    from_restart: bool = False
+    copies: int = 1
+    delivery_id: int | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            not self.unconfirmed or not self.unconfirmed <= set(self.written)
+            or not set(self.written) <= set(WRITE_STATE_FIELDS)
+        ):
+            raise ValueError(f"a pending write waits on some of its own fields: {self!r}")
+        if self.kind not in WRITE_KINDS:
+            raise ValueError(f"unknown write kind {self.kind!r}")
+        if self.copies < 1:
+            raise ValueError(f"a pending write went out at least once: {self!r}")
+
+
+@dataclass(slots=True)
+class CloudWindowState:
+    """A cloud or generic head's confirm wait (``cloud.CloudHead``'s window): until
+    ``window_until`` a report of a state from before MXZ's last batch is a stale poll, even after
+    the integration's own cache showed the batch at once. A start opens one of its own
+    (``startup``), in which any report can be stale. In memory only."""
+
+    window_until: float
+    confirm_wait: float = 90.0
+    startup: bool = True
+    # The last batch's (mode, setpoint or None, fan speed or None).
+    intent: tuple[str, float | None, str | None] | None = None
+    # What the head showed when that batch went out, and every earlier batch since the last
+    # confirmation: a report of one of these inside the window is stale.
+    older_modes: set[str] = field(default_factory=set)
+    older_fans: set[str] = field(default_factory=set)
+    older_setpoints: set[float] = field(default_factory=set)
+    last_fan: str | None = None
+    last_setpoint: float | None = None
+    confirmed: bool = False
+    confirmed_at: str | None = None
+
+
+@dataclass(slots=True)
+class HeadWriteState:
+    """MXZ's one record of its writes to one head and what the head showed.
+
+    ``confirmed``: what MXZ last saw the head show of each field; never forgotten, and never a
+    value only written. ``pending``: at most one write still waiting on its echo. ``preempted``:
+    each field's other writes of MXZ's that can still land (displaced by a later one while still
+    in flight, or a further copy of the write in flight once its first copy showed), as (value,
+    deadline), oldest first, each sent copy its own entry. ``refused``: values of calls the head refused that
+    may still have gone out, as (value, deadline), each once. A report of either before its
+    deadline is MXZ's. ``desired_deferred``: the plan wanted a write while ``pending`` held the
+    gate, so the gate opening owes it a refresh.
+    """
+
+    confirmed: HeadSnapshot = field(default_factory=HeadSnapshot)
+    pending: PendingWrite | None = None
+    fan: FanEchoState = field(default_factory=FanEchoState)
+    cloud: CloudWindowState | None = None
+    preempted: dict[str, list[tuple[Any, float]]] = field(default_factory=dict)
+    refused: dict[str, list[tuple[Any, float]]] = field(default_factory=dict)
+    desired_deferred: bool = False
+    last_confirmed_wall: float | None = None
+
+    def mode_owed(self) -> bool:
+        """Whether a mode write of MXZ's can still land: one in flight or one it displaced."""
+        return (
+            self.pending is not None and HEAD_WRITE_MODE in self.pending.unconfirmed
+        ) or bool(self.preempted.get(HEAD_WRITE_MODE))
+
+
+@dataclass(frozen=True, slots=True)
+class Issued:
+    """What one call put in flight (:func:`issue_or_extend_pending`): the fields a refusal takes
+    back (:func:`refuse_write`), and whether a plan the gate held back is owed a refresh now."""
+
+    fields: Mapping[str, Any]
+    refresh: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Expiry:
+    """What :func:`expire_write` did: whether the record changed, the write in flight it dropped,
+    and whether a plan the gate held back is owed a refresh now."""
+
+    changed: bool
+    dropped: PendingWrite | None
+    refresh: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ReportClassification:
+    """What a head's report is, field by field (``MXZ_ECHO`` ... ``CLOUD_STALE``), for each
+    field it shows; whether the write in flight expired before it was read or was confirmed by
+    it; whether a plan the gate held back is owed a refresh; whether the record changed."""
+
+    field_actors: Mapping[str, str]
+    expired: bool
+    confirmed_now: bool
+    refresh: bool
+    changed: bool
+
+
+def write_states_of(host: Any) -> defaultdict[str, HeadWriteState]:
+    """``host``'s record of each head, by climate entity id, made on first use."""
+    states: defaultdict[str, HeadWriteState] | None = getattr(host, "_write_states", None)
+    if states is None:
+        states = defaultdict(HeadWriteState)
+        host._write_states = states
+    return states
+
+
+def _keep(entries: dict[str, list[tuple[Any, float]]], name: str, value: Any, deadline: float) -> None:
+    """One more displaced write of this field; the oldest goes past ``DISPLACED_KEPT``."""
+    kept = entries.setdefault(name, [])
+    kept.append((value, deadline))
+    del kept[:-DISPLACED_KEPT]
+
+
+def _keep_refused(
+    state: HeadWriteState, name: str, value: Any, deadline: float, same: Callable[[Any, Any], bool],
+) -> None:
+    """A refused value of this field, once, with the latest deadline any refusal of it gave."""
+    kept = state.refused.get(name, [])
+    latest = max([deadline, *(until for old, until in kept if same(value, old))])
+    kept = [(old, until) for old, until in kept if not same(value, old)]
+    kept.append((value, latest))
+    state.refused[name] = kept[-DISPLACED_KEPT:]
+
+
+def _take(
+    entries: dict[str, list[tuple[Any, float]]], name: str, value: Any, same: Callable[[Any, Any], bool],
+) -> bool:
+    """Take the oldest entry of this field a report of ``value`` matches; whether one did."""
+    kept = entries.get(name, [])
+    index = next((i for i, (old, _until) in enumerate(kept) if same(value, old)), None)
+    if index is None:
+        return False
+    del kept[index]
+    if not kept:
+        del entries[name]
+    return True
+
+
+def _prune(entries: dict[str, list[tuple[Any, float]]], now: float) -> bool:
+    """Forget every entry whose deadline has come; whether any was."""
+    changed = False
+    for name in list(entries):
+        kept = [(value, until) for value, until in entries[name] if now < until]
+        if len(kept) != len(entries[name]):
+            changed = True
+            if kept:
+                entries[name] = kept
+            else:
+                del entries[name]
+    return changed
+
+
+def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | None]:
+    """Drop the write in flight once its deadline comes, and every displaced or refused value
+    whose deadline has: whether anything changed, and the write dropped. What the head showed
+    stays."""
+    dropped = None
+    if state.pending is not None and now >= state.pending.deadline:
+        dropped, state.pending = state.pending, None
+    displaced = _prune(state.preempted, now)
+    refused = _prune(state.refused, now)
+    return dropped is not None or displaced or refused, dropped
+
+
+def _settle(state: HeadWriteState) -> bool:
+    """With nothing in flight, a plan the gate held back is owed a refresh: whether it is."""
+    if state.pending is None and state.desired_deferred:
+        state.desired_deferred = False
+        return True
+    return False
+
+
+def expire_write(state: HeadWriteState, *, now: float) -> Expiry:
+    """The record at ``now``: a write in flight whose deadline came is dropped, and so is each
+    displaced or refused value whose deadline came. ``confirmed`` is never forgotten."""
+    changed, dropped = _expire(state, now)
+    return Expiry(changed, dropped, _settle(state))
+
+
+def next_deadline(state: HeadWriteState) -> float | None:
+    """When the write in flight or a displaced one next stops being able to land; None for
+    neither. A refused value never holds the gate, so it waits for no wakeup."""
+    deadlines = [until for kept in state.preempted.values() for _value, until in kept]
+    if state.pending is not None:
+        deadlines.append(state.pending.deadline)
+    return min(deadlines, default=None)
+
+
+def _call_deadline(state: HeadWriteState, now: float) -> float:
+    """When a call sent now can no longer land: ``ECHO_TIMEOUT`` on a local head; on a cloud or
+    generic head, never before its confirm wait ends."""
+    deadline = now + ECHO_TIMEOUT
+    if state.cloud is not None:
+        deadline = max(deadline, now + state.cloud.confirm_wait, state.cloud.window_until)
+    return deadline
+
+
+def _fan_wrote(fan: FanEchoState, token: str) -> FanEchoState:
+    """The fan memory rolled for a speed MXZ sends (``fan_latch.FanEcho.wrote``'s last two): a
+    rewrite of the speed already commanded rolls nothing, and with no memory yet it starts from
+    this one."""
+    if token == fan.last:
+        return fan
+    return FanEchoState(token, token if fan.last is None else fan.last, fan.own_speeds)
+
+
+def _without(pending: PendingWrite, names: frozenset[str]) -> PendingWrite | None:
+    """The write in flight without these fields; None if it waits on nothing else."""
+    unconfirmed = pending.unconfirmed - names
+    if not unconfirmed:
+        return None
+    return replace(
+        pending, written={name: value for name, value in pending.written.items() if name not in names},
+        unconfirmed=unconfirmed, unsent_fields=pending.unsent_fields - names,
+    )
+
+
+def _refreshes(pending: PendingWrite, changed: Mapping[str, Any], kind: str, grid: Grid) -> bool:
+    """Whether a call sends again exactly what the write in flight waits on, so that write goes
+    on with a new deadline instead of being displaced: the same fan speed once more after a
+    start, or the same mode and setpoints (a park repeated over a stubborn head, a floor run's
+    retry). A parked setpoint sent again is a copy of its own, never this."""
+    if (
+        pending.from_restart and HEAD_WRITE_FAN in pending.unconfirmed
+        and dict(changed) == {HEAD_WRITE_FAN: pending.written[HEAD_WRITE_FAN]}
+    ):
+        return True
+    if kind == "parked_setpoint" or HEAD_WRITE_FAN in changed:
+        return False
+    target = {name: pending.written[name] for name in pending.unconfirmed if name != HEAD_WRITE_FAN}
+    return bool(target) and target.keys() == changed.keys() and all(
+        _same(name, grid)(changed[name], value) for name, value in target.items()
+    )
+
+
+def issue_or_extend_pending(
+    state: HeadWriteState,
+    payload: Mapping[str, Any],
+    *,
+    shown: Mapping[str, Any],
+    grid: Grid,
+    kind: str,
+    now: float,
+    now_wall: float,
+    delivery_id: int | None = None,
+    unsent_fields: frozenset[str] = frozenset(),
+    manual: bool = False,
+) -> Issued:
+    """A call with service data ``payload`` goes to a head that shows ``shown`` (a
+    :func:`head_reading`), just before it is sent; returns what it put in flight.
+
+    What the head shows of each field the call writes becomes what MXZ last saw. A field the
+    head already shows is no write, unless MXZ still has a write of it that can land. Of the
+    rest, a call of the delivery the write in flight belongs to (``delivery_id``) joins it; one
+    that sends again exactly what that write waits on (:func:`_refreshes`) is one more copy of
+    it, with a new deadline; any other displaces it: each of its mode and setpoint fields still
+    unconfirmed is kept as a displaced write with its own deadline, once per copy that went out,
+    and a fan speed still unconfirmed goes on in the new write unless the call sends one. On a cloud head, a batch after a batch leaves
+    the earlier one's superseded values to the confirm wait (:func:`cloud_batch_sent`) and its
+    still-wanted ones in flight. A fan speed MXZ sends rolls the fan memory.
+
+    ``manual``: a person's call, whose fan speed is never MXZ's: it takes any fan speed of
+    MXZ's out of the write in flight, and the fan memory stays. ``unsent_fields``: fields a
+    refusal of this call proves never went out.
+    """
+    if kind not in WRITE_KINDS:
+        raise ValueError(f"unknown write kind {kind!r}")
+    _expire(state, now)
+    call = {
+        _SERVICE_FIELDS.get(key, key): value for key, value in payload.items()
+        if _SERVICE_FIELDS.get(key, key) in WRITE_STATE_FIELDS
+    }
+    refresh = False
+    if manual and call.pop(HEAD_WRITE_FAN, None) is not None:
+        if state.pending is not None and HEAD_WRITE_FAN in state.pending.written:
+            state.pending = _without(state.pending, frozenset({HEAD_WRITE_FAN}))
+        refresh = _settle(state)
+    pending = state.pending
+    owed = pending.unconfirmed if pending is not None else frozenset()
+    changed: dict[str, Any] = {}
+    for name, value in call.items():
+        seen = shown.get(name)
+        if seen is not None and name != HEAD_WRITE_FAN:
+            state.confirmed = state.confirmed.with_value(name, seen)
+        if (
+            seen is not None and _same(name, grid)(seen, value)
+            and name not in owed and name not in state.preempted
+        ):
+            continue
+        changed[name] = value
+    if not changed:
+        return Issued({}, refresh)
+    deadline = _call_deadline(state, now)
+    issued: Mapping[str, Any] = changed
+    if pending is not None and delivery_id is not None and pending.delivery_id == delivery_id:
+        state.pending = replace(
+            pending, written={**pending.written, **changed},
+            unconfirmed=pending.unconfirmed | changed.keys(), deadline=max(pending.deadline, deadline),
+            unsent_fields=pending.unsent_fields | (unsent_fields & changed.keys()),
+            from_restart=pending.from_restart and HEAD_WRITE_FAN not in changed,
+        )
+    elif pending is not None and _refreshes(pending, changed, kind, grid):
+        state.pending = replace(
+            pending, sent_at=now, sent_wall=now_wall, deadline=max(pending.deadline, deadline),
+            kind=kind, delivery_id=delivery_id, copies=pending.copies + 1,
+            from_restart=pending.from_restart and HEAD_WRITE_FAN not in changed,
+        )
+        issued = {}
+    else:
+        carried: dict[str, Any] = {}
+        if pending is not None:
+            if state.cloud is not None and kind == pending.kind == "cloud_batch":
+                going_on = pending.unconfirmed
+            else:
+                going_on = pending.unconfirmed & {HEAD_WRITE_FAN}
+                for name in sorted(pending.unconfirmed - going_on):
+                    for _copy in range(pending.copies):
+                        _keep(state.preempted, name, pending.written[name], pending.deadline)
+            carried = {name: pending.written[name] for name in going_on if name not in changed}
+        state.pending = PendingWrite(
+            {**carried, **changed}, HeadSnapshot.of(shown), frozenset(carried) | changed.keys(),
+            now, now_wall, deadline, kind,
+            unsent_fields=(unsent_fields & changed.keys()) | (
+                pending.unsent_fields & carried.keys() if pending is not None else frozenset()
+            ),
+            from_restart=pending is not None and pending.from_restart and HEAD_WRITE_FAN in carried,
+            delivery_id=delivery_id,
+        )
+    if HEAD_WRITE_FAN in changed:
+        state.fan = _fan_wrote(state.fan, changed[HEAD_WRITE_FAN])
+    return Issued(issued, refresh)
+
+
+def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
+    """The head refused the call that put ``issued`` in flight. A field the call never sent
+    (``unsent_fields``) is taken back without a trace. Any other may still have gone out: it no
+    longer holds the gate, and a report of it is MXZ's until the write's deadline (``refused``),
+    unless any write of MXZ's of the field shows or a person's change of it is adopted first: a
+    refused value counts no copy. A
+    field the write in flight no longer waits on with that value is left alone. Returns whether
+    a plan the gate held back is owed a refresh now."""
+    pending = state.pending
+    if pending is None:
+        return False
+    names = frozenset(
+        name for name, value in issued.fields.items()
+        if name in pending.unconfirmed and pending.written[name] == value
+    )
+    if not names:
+        return False
+    for name in sorted(names - pending.unsent_fields):
+        _keep_refused(state, name, pending.written[name], pending.deadline, _same(name, grid))
+    left = _without(pending, names & pending.unsent_fields)
+    if left is not None:
+        unconfirmed = left.unconfirmed - names
+        left = replace(left, unconfirmed=unconfirmed) if unconfirmed else None
+    state.pending = left
+    return _settle(state)
+
+
+def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool) -> str:
+    """What a report of this fan speed is: MXZ's write in flight or a refused one landing (only
+    a speed the report ``moved`` to shows a write landing), the last speed MXZ commanded, the
+    one before it, a first speed with no fan memory, or a person's pick."""
+    pending = state.pending
+    if moved and pending is not None and pending.written.get(HEAD_WRITE_FAN) == value:
+        owed.discard(HEAD_WRITE_FAN)
+        state.refused.pop(HEAD_WRITE_FAN, None)
+        return MXZ_ECHO
+    if moved and _take(state.refused, HEAD_WRITE_FAN, value, operator.eq):
+        state.refused.pop(HEAD_WRITE_FAN, None)
+        return MXZ_ECHO
+    if value == state.fan.last:
+        return MXZ_ECHO
+    if value == state.fan.prior:
+        return STALE_BASELINE
+    return FAN_SEED if state.fan.last is None else EXTERNAL
+
+
+def _cloud_stale(window: CloudWindowState, name: str, value: Any, grid: Grid) -> bool:
+    """Whether a report of this field inside a cloud head's confirm wait can be an older state
+    (``cloud.CloudHead.stale``): any report in a start's window; in a batch's, a value the head
+    showed before that batch or MXZ sent before it, but never the batch's own setpoint."""
+    if window.startup:
+        return True
+    if name == HEAD_WRITE_MODE:
+        return value in window.older_modes
+    if name == HEAD_WRITE_FAN:
+        return value in window.older_fans
+    if name != "temperature":
+        return False
+    same = grid.already_at
+    intended = window.intent[1] if window.intent is not None else None
+    return any(same(value, older) for older in window.older_setpoints) and not (
+        intended is not None and same(value, intended)
+    )
+
+
+def classify_report(
+    state: HeadWriteState,
+    reading: Mapping[str, Any],
+    *,
+    previous: Mapping[str, Any] | None = None,
+    grid: Grid,
+    now: float,
+    now_wall: float,
+) -> ReportClassification:
+    """What a head's report showing ``reading`` (:func:`head_reading`) is, field by field.
+    ``previous``: what the head showed at its last report that showed anything (an unavailable
+    head shows nothing, so a head coming back is compared with what it showed before it went);
+    None: not known, so every field moved.
+
+    The record is first brought to ``now`` (:func:`expire_write`), so a report at a write's
+    deadline reads as if that write had never been sent. A report of an unavailable head reads
+    as nothing and forgets nothing. For each field the head shows, in order: a write MXZ
+    displaced, the write in flight, then (with nothing in flight) what MXZ last saw it show, a
+    value the head refused, then (with a write in flight) the value before it or what MXZ last
+    saw; anything else is a person's. Only a field the report moved shows a write landing: one
+    it did not move shows nothing new, so it takes no copy of a write that can still land.
+
+    A write of MXZ's that lands becomes what MXZ last saw; a person's change never does here:
+    the adopt hold commits it (:func:`mark_pressed`). The write in flight is confirmed once
+    every field it waits on is shown, and each further copy of it stays MXZ's as a displaced
+    write until its deadline. A refused value counts no copy: any write of MXZ's the field shows
+    ends every refused value of it. Inside a cloud head's confirm wait, a report of an older
+    state is stale whatever it was otherwise, unless it is a write of MXZ's landing.
+    """
+    changed, dropped = _expire(state, now)
+    actors: dict[str, str] = {}
+    if reading.get(HEAD_WRITE_MODE) is None:
+        return ReportClassification(actors, dropped is not None, False, _settle(state), changed)
+    pending = state.pending
+    owed = set(pending.unconfirmed) if pending is not None else set()
+    confirmed = state.confirmed
+    for name in WRITE_STATE_FIELDS:
+        value = reading.get(name)
+        if value is None:
+            continue
+        moved = previous is None or previous.get(name) != value
+        if name == HEAD_WRITE_FAN:
+            refused = HEAD_WRITE_FAN in state.refused
+            actors[name] = _fan_actor(state, value, owed, moved=moved)
+            changed = changed or refused != (HEAD_WRITE_FAN in state.refused)
+            continue
+        same = _same(name, grid)
+        last = confirmed.get(name)
+        before = pending.baseline.get(name) if pending is not None else None
+        if moved and _take(state.preempted, name, value, same):
+            actor = MXZ_ECHO
+        elif (
+            moved and pending is not None and name in pending.written
+            and same(value, pending.written[name])
+        ):
+            actor = MXZ_ECHO
+            owed.discard(name)
+            if name in pending.unconfirmed:
+                for _copy in range(pending.copies - 1):
+                    _keep(state.preempted, name, pending.written[name], pending.deadline)
+        elif pending is None and last is not None and same(value, last):
+            actor = NO_CHANGE
+        elif moved and _take(state.refused, name, value, same):
+            actor = MXZ_ECHO
+        elif pending is not None and (
+            (
+                name in pending.unconfirmed and name not in pending.baseline_cleared
+                and before is not None and same(value, before)
+            )
+            or (last is not None and same(value, last))
+        ):
+            actor = STALE_BASELINE
+        else:
+            actor = EXTERNAL
+        if actor == MXZ_ECHO:
+            changed = True
+            state.refused.pop(name, None)
+            confirmed = confirmed.with_value(name, value)
+        actors[name] = actor
+    state.confirmed = confirmed
+    confirmed_now = False
+    if pending is not None and owed != pending.unconfirmed:
+        changed = True
+        if owed:
+            state.pending = replace(pending, unconfirmed=frozenset(owed))
+        else:
+            state.pending = None
+            state.last_confirmed_wall = now_wall
+            confirmed_now = True
+    window = state.cloud
+    if window is not None and now < window.window_until:
+        for name, actor in actors.items():
+            if actor != MXZ_ECHO and _cloud_stale(window, name, reading[name], grid):
+                actors[name] = CLOUD_STALE
+    return ReportClassification(actors, dropped is not None, confirmed_now, _settle(state), changed)
+
+
+def _mxz_value(state: HeadWriteState, name: str, value: Any, grid: Grid) -> bool:
+    """Whether a write of MXZ's that can still land explains this value of the field."""
+    same = _same(name, grid)
+    pending = state.pending
+    return (
+        (pending is not None and name in pending.written and same(value, pending.written[name]))
+        or any(same(value, old) for kept in (state.preempted, state.refused) for old, _ in kept.get(name, ()))
+    )
+
+
+def mark_pressed(
+    state: HeadWriteState, fields: Collection[str], reading: Mapping[str, Any], grid: Grid,
+) -> bool:
+    """A person's change of these fields that the adopt hold took (``planner.AdoptEnd.seen``),
+    while the head shows ``reading``. Each field's value becomes what MXZ last saw, where MXZ
+    keeps anything of that field (a field it never wrote or saw stays unknown), unless a write
+    of MXZ's that can still land explains it. A refused value of the field is forgotten, and a
+    write still in flight no longer takes its old value of the field as the head not there
+    yet. Returns whether the record changed."""
+    changed = False
+    for name in fields:
+        value = reading.get(name)
+        if name not in HEAD_WRITE_FIELDS or value is None or _mxz_value(state, name, value, grid):
+            continue
+        pending = state.pending
+        remembered = (
+            state.confirmed.get(name) is not None or name in state.preempted or name in state.refused
+            or (pending is not None and name in pending.written)
+        )
+        if remembered and state.confirmed.get(name) != value:
+            state.confirmed = state.confirmed.with_value(name, value)
+            changed = True
+        if state.refused.pop(name, None) is not None:
+            changed = True
+        if pending is not None and name not in pending.baseline_cleared:
+            state.pending = replace(pending, baseline_cleared=pending.baseline_cleared | {name})
+            changed = True
+    return changed
+
+
+def reconcile_startup(
+    state: HeadWriteState, reading: Mapping[str, Any], grid: Grid, *, held: bool,
+) -> bool:
+    """A start's look at a head showing ``reading``, with the record restored. Each mode and
+    setpoint of the write in flight the head already shows landed while Home Assistant was down,
+    unless something else explains it (what the head showed before, or another write of MXZ's
+    of that value): it is confirmed. Its fan speed goes on only while the fan record (``held``, and the fan
+    memory's last speed, which it restored) says it is still MXZ's to wait on; shown, it is
+    confirmed, and the fan memory stays. A value the head shows that the write does not explain
+    changes nothing. Returns whether the record changed."""
+    pending = state.pending
+    if pending is None:
+        return False
+    owed = set(pending.unconfirmed)
+    written = dict(pending.written)
+    confirmed = state.confirmed
+    for name in sorted(pending.unconfirmed - {HEAD_WRITE_FAN}):
+        value = reading.get(name)
+        same = _same(name, grid)
+        if value is None or not same(value, written[name]):
+            continue
+        last = confirmed.get(name)
+        if (last is not None and same(value, last)) or any(
+            same(value, old) for kept in (state.preempted, state.refused) for old, _ in kept.get(name, ())
+        ):
+            continue
+        owed.discard(name)
+        confirmed = confirmed.with_value(name, value)
+    if HEAD_WRITE_FAN in owed:
+        if held or state.fan.last != written[HEAD_WRITE_FAN]:
+            owed.discard(HEAD_WRITE_FAN)
+            del written[HEAD_WRITE_FAN]
+        elif reading.get(HEAD_WRITE_FAN) == written[HEAD_WRITE_FAN]:
+            owed.discard(HEAD_WRITE_FAN)
+    if owed == pending.unconfirmed:
+        return False
+    state.confirmed = confirmed
+    state.pending = replace(pending, written=written, unconfirmed=frozenset(owed)) if owed else None
+    return True
+
+
+def cloud_batch_sent(
+    window: CloudWindowState, now: float, intent: tuple[str, float | None, str | None],
+    shown: Mapping[str, Any],
+) -> None:
+    """A cloud head's batch went out while it showed ``shown`` (:func:`head_reading`): a new
+    confirm wait, and the states the batch supersedes (``cloud.CloudHead.sent``). A batch with no
+    fan supersedes no fan: the fan the head shows then, and the last one MXZ sent even if
+    unconfirmed, is the one it should keep showing. The same for a batch with no setpoint."""
+    if window.confirmed:
+        window.older_modes.clear()
+        window.older_fans.clear()
+        window.older_setpoints.clear()
+        window.last_fan = None
+        window.last_setpoint = None
+    elif window.intent is not None:
+        window.older_modes.add(window.intent[0])
+    shown_mode = shown.get(HEAD_WRITE_MODE)
+    if shown_mode is not None:
+        window.older_modes.add(shown_mode)
+    window.older_modes.discard(intent[0])
+    mode, setpoint, fan = intent
+    if fan is not None:
+        window.older_fans.update(f for f in (window.last_fan, shown.get(HEAD_WRITE_FAN)) if f is not None)
+        window.older_fans.discard(fan)
+        window.last_fan = fan
+    if setpoint is not None:
+        window.older_setpoints.update(
+            v for v in (window.last_setpoint, shown.get("temperature")) if v is not None
+        )
+        window.older_setpoints.discard(setpoint)
+        window.last_setpoint = setpoint
+    window.intent = (mode, setpoint, fan)
+    window.window_until = now + window.confirm_wait
+    window.startup = False
+    window.confirmed = False
+
+
+# The record a store keeps --------------------------------------------------------------------
+
+
+class _NotARecord(ValueError):
+    """A stored record of a head's writes that is not one."""
+
+
+def write_state_record(state: HeadWriteState) -> dict[str, Any]:
+    """What a store keeps of a head's record: what it showed, and the writes that can still
+    land. Deadlines, the fan memory (the fan record keeps it) and a cloud head's confirm wait
+    (a start opens its own) are not kept."""
+    record: dict[str, Any] = {
+        "v": WRITE_STATE_VERSION,
+        "confirmed": {name: state.confirmed.get(name) for name in HEAD_WRITE_FIELDS},
+    }
+    if state.last_confirmed_wall is not None:
+        record["confirmed_wall"] = state.last_confirmed_wall
+    pending = state.pending
+    if pending is not None:
+        saved: dict[str, Any] = {
+            "written": dict(pending.written),
+            "baseline": {
+                name: pending.baseline.get(name) for name in HEAD_WRITE_FIELDS
+                if pending.baseline.get(name) is not None
+            },
+            "unconfirmed": sorted(pending.unconfirmed),
+            "sent_wall": pending.sent_wall,
+            "kind": pending.kind,
+        }
+        if pending.unsent_fields:
+            saved["unsent_fields"] = sorted(pending.unsent_fields)
+        if pending.baseline_cleared:
+            saved["baseline_cleared"] = sorted(pending.baseline_cleared)
+        if pending.copies > 1:
+            saved["copies"] = pending.copies
+        record["pending"] = saved
+    for key, entries in (("preempted", state.preempted), ("refused", state.refused)):
+        if entries:
+            record[key] = {name: [value for value, _until in kept] for name, kept in entries.items()}
+    return record
+
+
+def _value(name: str, value: Any) -> Any:
+    """A stored value of this field, or :class:`_NotARecord`."""
+    good = finite_number(value) if name in HEAD_WRITE_FIELDS[1:] else isinstance(value, str)
+    if not good:
+        raise _NotARecord(name)
+    return value
+
+
+def _names(data: Any, allowed: Collection[str]) -> frozenset[str]:
+    if not isinstance(data, list) or not all(isinstance(name, str) and name in allowed for name in data):
+        raise _NotARecord("names")
+    return frozenset(data)
+
+
+def _snapshot(data: Any) -> HeadSnapshot:
+    if not isinstance(data, dict):
+        raise _NotARecord("snapshot")
+    return HeadSnapshot(*(
+        None if data.get(name) is None else _value(name, data[name]) for name in HEAD_WRITE_FIELDS
+    ))
+
+
+def _pending(data: Any, now: float, deadline: float) -> PendingWrite:
+    if not isinstance(data, dict) or not isinstance(data.get("written"), dict) or not data["written"]:
+        raise _NotARecord("pending")
+    written = {name: _value(name, value) for name, value in data["written"].items()}
+    if not set(written) <= set(WRITE_STATE_FIELDS) or data.get("kind") not in WRITE_KINDS:
+        raise _NotARecord("pending")
+    if not finite_number(data.get("sent_wall")):
+        raise _NotARecord("sent_wall")
+    copies = data.get("copies", 1)
+    if type(copies) is not int:
+        raise _NotARecord("copies")
+    try:
+        return PendingWrite(
+            written, _snapshot(data.get("baseline", {})), _names(data.get("unconfirmed"), written),
+            now, data["sent_wall"], deadline, data["kind"],
+            unsent_fields=_names(data.get("unsent_fields", []), WRITE_STATE_FIELDS),
+            baseline_cleared=_names(data.get("baseline_cleared", []), HEAD_WRITE_FIELDS),
+            from_restart=True, copies=copies,
+        )
+    except ValueError as err:
+        raise _NotARecord("pending") from err
+
+
+def _entries(data: Any, allowed: Collection[str], deadline: float) -> dict[str, list[tuple[Any, float]]]:
+    if not isinstance(data, dict):
+        raise _NotARecord("entries")
+    entries: dict[str, list[tuple[Any, float]]] = {}
+    for name, values in data.items():
+        if name not in allowed or not isinstance(values, list):
+            raise _NotARecord(name)
+        if values:
+            entries[name] = [(_value(name, value), deadline) for value in values[-DISPLACED_KEPT:]]
+    return entries
+
+
+def write_state_restored(
+    record: Any, *, now: float, deadline: float, same_unit: bool = True,
+) -> HeadWriteState | None:
+    """The record a store kept (:func:`write_state_record`), restored at a start at ``now``;
+    None if it is not one. Every write it keeps can land until ``deadline`` (the start's own
+    echo wait), and the one in flight may send its fan speed once more (``from_restart``).
+    Saved in the other temperature unit (``same_unit`` false), it keeps only a fan speed in
+    flight: its modes and setpoints are another unit's."""
+    try:
+        if not isinstance(record, dict) or record.get("v") != WRITE_STATE_VERSION:
+            raise _NotARecord("version")
+        confirmed = _snapshot(record.get("confirmed"))
+        wall = record.get("confirmed_wall")
+        if wall is not None and not finite_number(wall):
+            raise _NotARecord("confirmed_wall")
+        pending = _pending(record["pending"], now, deadline) if "pending" in record else None
+        preempted = _entries(record.get("preempted", {}), HEAD_WRITE_FIELDS, deadline)
+        refused = _entries(record.get("refused", {}), WRITE_STATE_FIELDS, deadline)
+    except _NotARecord:
+        return None
+    if not same_unit:
+        confirmed = HeadSnapshot()
+        preempted = {}
+        refused = {name: kept for name, kept in refused.items() if name == HEAD_WRITE_FAN}
+        if pending is not None:
+            fan_only = _without(pending, frozenset(HEAD_WRITE_FIELDS))
+            pending = None if fan_only is None else replace(fan_only, baseline=HeadSnapshot())
+    return HeadWriteState(
+        confirmed=confirmed, pending=pending, preempted=preempted, refused=refused,
+        last_confirmed_wall=wall,
+    )
+
+
+def write_state_from_legacy(
+    records: Mapping[str, Any],
+    *,
+    now: float,
+    now_wall: float,
+    deadline: float,
+    unsent_fields: frozenset[str] = frozenset(),
+    fan: FanEchoState | None = None,
+    fan_behind: bool = False,
+) -> HeadWriteState:
+    """A head's record built from what a store kept before it (each field's ``HeadWriteMemory``
+    record, by field), at a start at ``now``. The value the head showed first in a record (none
+    behind a blank entry) is what MXZ last saw. Every copy the record still counts is a write
+    that can still land until ``deadline``: the last one in flight, the ones before it
+    displaced. A value with no copy left after the first is a refused one. A record that is
+    not one is skipped. ``fan``: the fan memory the fan record restored; ``fan_behind``: that
+    record kept older speeds, so the head was still behind its last one, which is in flight
+    (:func:`reconcile_startup` then reads it against the fan record and the head)."""
+    state = HeadWriteState(fan=fan if fan is not None else FanEchoState())
+    written: dict[str, Any] = {}
+    for name in HEAD_WRITE_FIELDS:
+        record = records.get(name)
+        if not isinstance(record, list) or HeadWriteMemory.restored(len(record), record) is None:
+            continue
+        blank = record[0][0] is None
+        entries = record[1:] if blank else record
+        shown = None if blank else entries[0][0]
+        if shown is not None:
+            state.confirmed = state.confirmed.with_value(name, shown)
+        flying = [value for value, copies in entries for _copy in range(copies)]
+        if flying:
+            written[name] = flying[-1]
+            for value in flying[:-1]:
+                _keep(state.preempted, name, value, deadline)
+        for value, copies in entries[1:]:
+            if not copies and value != shown and value not in flying:
+                _keep_refused(state, name, value, deadline, operator.eq)
+    if fan_behind and state.fan.last is not None:
+        written[HEAD_WRITE_FAN] = state.fan.last
+    if written:
+        state.pending = PendingWrite(
+            written, state.confirmed, frozenset(written), now, now_wall, deadline, "delivery",
+            unsent_fields=unsent_fields & written.keys(), from_restart=True,
+        )
+    return state
