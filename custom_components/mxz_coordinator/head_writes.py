@@ -306,8 +306,9 @@ class PendingWrite:
     restored at a start, which lets the same fan speed be sent once more. ``copies``: each field
     that went out more than once, and how often: a call that sends a field again with the value
     it waits on adds one copy of that field only, and a refusal of that call takes it back. Each
-    copy beyond the first can still land after the first is shown. ``delivery_id``: the
-    delivery whose calls extend it, in memory only.
+    copy beyond the first can still land after the first is shown. ``groups``: the copy group of
+    each field (:class:`HeadWriteState`), in memory only; a field not in it is in group 0, one no
+    call can name. ``delivery_id``: the delivery whose calls extend it, in memory only.
     """
 
     written: Mapping[str, Any]
@@ -321,6 +322,7 @@ class PendingWrite:
     baseline_cleared: frozenset[str] = frozenset()
     from_restart: bool = False
     copies: Mapping[str, int] = field(default_factory=dict)
+    groups: Mapping[str, int] = field(default_factory=dict)
     delivery_id: int | None = None
 
     def __post_init__(self) -> None:
@@ -333,10 +335,16 @@ class PendingWrite:
             raise ValueError(f"unknown write kind {self.kind!r}")
         if not all(name in self.written and count > 1 for name, count in self.copies.items()):
             raise ValueError(f"a pending write counts copies of its own fields sent again: {self!r}")
+        if not set(self.groups) <= set(self.written):
+            raise ValueError(f"a pending write numbers copy groups of its own fields: {self!r}")
 
     def copies_of(self, name: str) -> int:
         """How often this field of the write went out."""
         return self.copies.get(name, 1)
+
+    def group_of(self, name: str) -> int:
+        """The copy group of this field of the write."""
+        return self.groups.get(name, 0)
 
 
 @dataclass(slots=True)
@@ -370,20 +378,28 @@ class HeadWriteState:
     value only written. ``pending``: at most one write still waiting on its echo. ``preempted``:
     each field's other writes of MXZ's that can still land (displaced by a later one while still
     in flight, or a further copy of the write in flight once its first copy showed), as (value,
-    deadline), oldest first, each sent copy its own entry. ``refused``: values of calls the head refused that
-    may still have gone out, as (value, deadline), each once. A report of either before its
-    deadline is MXZ's. ``desired_deferred``: the plan wanted a write while ``pending`` held the
-    gate, so the gate opening owes it a refresh.
+    deadline, copy group), oldest first, each sent copy its own entry. ``refused``: values of
+    calls the head refused that may still have gone out, as (value, deadline), each once. A
+    report of either before its deadline is MXZ's. ``desired_deferred``: the plan wanted a write
+    while ``pending`` held the gate, so the gate opening owes it a refresh.
+
+    A copy group is the copies of one value of one field that went out one after another and
+    that no report can tell apart. Every call that sends anything takes the next number
+    (``last_group``, in memory); a field it sends anew opens a group with that number, and one
+    it sends with the value the write in flight waits on adds a copy to that field's group. A
+    field carried into the next write keeps its group, and a displaced or further copy takes it
+    along, so a refusal finds its call's copy wherever it is.
     """
 
     confirmed: HeadSnapshot = field(default_factory=HeadSnapshot)
     pending: PendingWrite | None = None
     fan: FanEchoState = field(default_factory=FanEchoState)
     cloud: CloudWindowState | None = None
-    preempted: dict[str, list[tuple[Any, float]]] = field(default_factory=dict)
+    preempted: dict[str, list[tuple[Any, float, int]]] = field(default_factory=dict)
     refused: dict[str, list[tuple[Any, float]]] = field(default_factory=dict)
     desired_deferred: bool = False
     last_confirmed_wall: float | None = None
+    last_group: int = 0
 
     def mode_owed(self) -> bool:
         """Whether a mode write of MXZ's can still land: one in flight or one it displaced."""
@@ -396,13 +412,12 @@ class HeadWriteState:
 class Issued:
     """What one call put in flight (:func:`issue_or_extend_pending`): the fields a refusal takes
     back (:func:`refuse_write`), and whether a plan the gate held back is owed a refresh now.
-    ``deadline``: when the call's own copies can no longer land; every copy of a field the call
-    sent is kept with this deadline or a later one. ``unsent``: the fields a refusal of this call
-    proves never went out."""
+    ``groups``: the copy group the call's copy of each field went into. ``unsent``: the fields
+    a refusal of this call proves never went out."""
 
     fields: Mapping[str, Any]
     refresh: bool = False
-    deadline: float = 0.0
+    groups: Mapping[str, int] = field(default_factory=dict)
     unsent: frozenset[str] = frozenset()
 
 
@@ -438,10 +453,12 @@ def write_states_of(host: Any) -> defaultdict[str, HeadWriteState]:
     return states
 
 
-def _keep(entries: dict[str, list[tuple[Any, float]]], name: str, value: Any, deadline: float) -> None:
+def _keep(
+    entries: dict[str, list[tuple[Any, float, int]]], name: str, value: Any, deadline: float, group: int,
+) -> None:
     """One more displaced write of this field; the oldest goes past ``DISPLACED_KEPT``."""
     kept = entries.setdefault(name, [])
-    kept.append((value, deadline))
+    kept.append((value, deadline, group))
     del kept[:-DISPLACED_KEPT]
 
 
@@ -456,12 +473,12 @@ def _keep_refused(
     state.refused[name] = kept[-DISPLACED_KEPT:]
 
 
-def _take(
-    entries: dict[str, list[tuple[Any, float]]], name: str, value: Any, same: Callable[[Any, Any], bool],
+def _take[E: (tuple[Any, float], tuple[Any, float, int])](
+    entries: dict[str, list[E]], name: str, value: Any, same: Callable[[Any, Any], bool],
 ) -> bool:
     """Take the oldest entry of this field a report of ``value`` matches; whether one did."""
     kept = entries.get(name, [])
-    index = next((i for i, (old, _until) in enumerate(kept) if same(value, old)), None)
+    index = next((i for i, entry in enumerate(kept) if same(value, entry[0])), None)
     if index is None:
         return False
     del kept[index]
@@ -470,11 +487,11 @@ def _take(
     return True
 
 
-def _prune(entries: dict[str, list[tuple[Any, float]]], now: float) -> bool:
+def _prune[E: (tuple[Any, float], tuple[Any, float, int])](entries: dict[str, list[E]], now: float) -> bool:
     """Forget every entry whose deadline has come; whether any was."""
     changed = False
     for name in list(entries):
-        kept = [(value, until) for value, until in entries[name] if now < until]
+        kept = [entry for entry in entries[name] if now < entry[1]]
         if len(kept) != len(entries[name]):
             changed = True
             if kept:
@@ -514,7 +531,7 @@ def expire_write(state: HeadWriteState, *, now: float) -> Expiry:
 def next_deadline(state: HeadWriteState) -> float | None:
     """When the write in flight or a displaced one next stops being able to land; None for
     neither. A refused value never holds the gate, so it waits for no wakeup."""
-    deadlines = [until for kept in state.preempted.values() for _value, until in kept]
+    deadlines = [until for kept in state.preempted.values() for _value, until, _group in kept]
     if state.pending is not None:
         deadlines.append(state.pending.deadline)
     return min(deadlines, default=None)
@@ -547,24 +564,26 @@ def _without(pending: PendingWrite, names: frozenset[str]) -> PendingWrite | Non
         pending, written={name: value for name, value in pending.written.items() if name not in names},
         unconfirmed=unconfirmed, unsent_fields=pending.unsent_fields - names,
         copies={name: count for name, count in pending.copies.items() if name not in names},
+        groups={name: group for name, group in pending.groups.items() if name not in names},
     )
 
 
 def _displace(state: HeadWriteState, pending: PendingWrite, name: str) -> None:
     """Each copy of this field of the write in flight that went out is a displaced write."""
     for _copy in range(pending.copies_of(name)):
-        _keep(state.preempted, name, pending.written[name], pending.deadline)
+        _keep(state.preempted, name, pending.written[name], pending.deadline, pending.group_of(name))
 
 
 def _sent_again(
-    state: HeadWriteState, pending: PendingWrite, changed: Mapping[str, Any], grid: Grid,
+    state: HeadWriteState, pending: PendingWrite, changed: Mapping[str, Any], grid: Grid, group: int,
 ) -> PendingWrite:
     """The write in flight with one more call's fields in it. A field it waits on, sent again
-    with that value, is one more copy of that field; sent with another value, its copies are
-    displaced (a fan speed's earlier one stays in the fan memory) and the new value goes out
-    once. Any other field joins it, sent once."""
+    with that value, is one more copy of that field, in its group; sent with another value, its
+    copies are displaced (a fan speed's earlier one stays in the fan memory) and the new value
+    goes out once, in the call's new ``group``. Any other field joins it the same way."""
     written = dict(pending.written)
     copies = dict(pending.copies)
+    groups = dict(pending.groups)
     for name, value in changed.items():
         if name in pending.unconfirmed:
             if _same(name, grid)(value, pending.written[name]):
@@ -574,7 +593,10 @@ def _sent_again(
                 _displace(state, pending, name)
         written[name] = value
         copies.pop(name, None)
-    return replace(pending, written=written, copies=copies, unconfirmed=pending.unconfirmed | changed.keys())
+        groups[name] = group
+    return replace(
+        pending, written=written, copies=copies, groups=groups, unconfirmed=pending.unconfirmed | changed.keys(),
+    )
 
 
 def _refreshes(pending: PendingWrite, changed: Mapping[str, Any], kind: str, grid: Grid) -> bool:
@@ -657,15 +679,17 @@ def issue_or_extend_pending(
     if not changed:
         return Issued({}, refresh)
     deadline = _call_deadline(state, now)
+    state.last_group += 1
+    group = state.last_group
     if pending is not None and delivery_id is not None and pending.delivery_id == delivery_id:
         state.pending = replace(
-            _sent_again(state, pending, changed, grid), deadline=max(pending.deadline, deadline),
+            _sent_again(state, pending, changed, grid, group), deadline=max(pending.deadline, deadline),
             unsent_fields=pending.unsent_fields | (unsent_fields & changed.keys()),
             from_restart=pending.from_restart and HEAD_WRITE_FAN not in changed,
         )
     elif pending is not None and _refreshes(pending, changed, kind, grid):
         state.pending = replace(
-            _sent_again(state, pending, changed, grid), sent_at=now, sent_wall=now_wall,
+            _sent_again(state, pending, changed, grid, group), sent_at=now, sent_wall=now_wall,
             deadline=max(pending.deadline, deadline), kind=kind, delivery_id=delivery_id,
             from_restart=pending.from_restart and HEAD_WRITE_FAN not in changed,
         )
@@ -687,23 +711,27 @@ def issue_or_extend_pending(
             ),
             from_restart=pending is not None and pending.from_restart and HEAD_WRITE_FAN in carried,
             copies={name: count for name, count in pending.copies.items() if name in carried} if pending else {},
+            groups={
+                **({name: pending.group_of(name) for name in carried} if pending is not None else {}),
+                **dict.fromkeys(changed, group),
+            },
             delivery_id=delivery_id,
         )
     if HEAD_WRITE_FAN in changed:
         state.fan = _fan_wrote(state.fan, changed[HEAD_WRITE_FAN])
-    return Issued(changed, refresh, deadline, unsent_fields & changed.keys())
+    groups = {name: state.pending.group_of(name) for name in changed}
+    return Issued(changed, refresh, groups, unsent_fields & changed.keys())
 
 
 def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
     """The head refused the call that put ``issued`` in flight: its copy of each field it sent
-    is taken back, wherever the record keeps it by now. That is the write in flight while it
-    still waits on the field; once a report showed the field or a later call displaced it, the
-    copy is a displaced write (``preempted``). Copies of one value are told apart only by their
-    deadlines, and the call's own is the earliest-ending one that went out no earlier than the
-    call (``issued.deadline`` or later; the write in flight first). A field of the write in
-    flight with no copy left leaves it (and no longer holds the gate). A field with no copy of
-    the call's value left anywhere showed every copy that went out, and the refusal changes
-    nothing of it.
+    is taken back from the copy group it went into (``issued.groups``), wherever that group is
+    by now: the write in flight while it still waits on the field; once a report showed the
+    field or a later call displaced it, a displaced write (``preempted``). A report cannot tell
+    the copies of one group apart, so any of them is the call's. A field of the write in flight
+    with no copy left leaves it (and no longer holds the gate). A group with no copy left (each
+    one shown, or its deadline come) changes nothing, and a copy of the same value in another
+    group is another call's.
 
     A field the call never sent (``issued.unsent``) leaves no trace. Any other may still have
     gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
@@ -711,27 +739,20 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
     counts no copy. Returns whether a plan the gate held back is owed a refresh now."""
     pending = state.pending
     in_flight: set[str] = set()
-    for name, value in sorted(issued.fields.items()):
-        same = _same(name, grid)
-        displaced = [
-            (until, index) for index, (old, until) in enumerate(state.preempted.get(name, ()))
-            if until >= issued.deadline and same(value, old)
-        ]
-        if (
-            pending is not None and name in pending.unconfirmed and same(value, pending.written[name])
-            and pending.deadline <= min(displaced, default=(pending.deadline,))[0]
-        ):
+    for name, group in sorted(issued.groups.items()):
+        kept = state.preempted.get(name, [])
+        index = next((i for i, (_value, _until, of) in enumerate(kept) if of == group), None)
+        if pending is not None and name in pending.unconfirmed and pending.group_of(name) == group:
             in_flight.add(name)
-            kept, until = pending.written[name], pending.deadline
-        elif displaced:
-            until, index = min(displaced)
-            kept = state.preempted[name].pop(index)[0]
-            if not state.preempted[name]:
+            value, until = pending.written[name], pending.deadline
+        elif index is not None:
+            value, until, _group = kept.pop(index)
+            if not kept:
                 del state.preempted[name]
         else:
             continue
         if name not in issued.unsent:
-            _keep_refused(state, name, kept, until, same)
+            _keep_refused(state, name, value, until, _same(name, grid))
     if pending is not None and in_flight:
         copies = {name: count - 1 if name in in_flight else count for name, count in pending.copies.items()}
         state.pending = _without(
@@ -842,7 +863,7 @@ def classify_report(
             actor = MXZ_ECHO
             owed.discard(name)
             for _copy in range(pending.copies_of(name) - 1):
-                _keep(state.preempted, name, pending.written[name], pending.deadline)
+                _keep(state.preempted, name, pending.written[name], pending.deadline, pending.group_of(name))
         elif pending is None and last is not None and same(value, last):
             actor = NO_CHANGE
         elif moved and _take(state.refused, name, value, same):
@@ -886,7 +907,7 @@ def _mxz_value(state: HeadWriteState, name: str, value: Any, grid: Grid) -> bool
     pending = state.pending
     return (
         (pending is not None and name in pending.unconfirmed and same(value, pending.written[name]))
-        or any(same(value, old) for kept in (state.preempted, state.refused) for old, _ in kept.get(name, ()))
+        or any(same(value, entry[0]) for kept in (state.preempted, state.refused) for entry in kept.get(name, ()))
     )
 
 
@@ -944,13 +965,13 @@ def reconcile_startup(
             continue
         last = confirmed.get(name)
         if (last is not None and same(value, last)) or any(
-            same(value, old) for kept in (state.preempted, state.refused) for old, _ in kept.get(name, ())
+            same(value, entry[0]) for kept in (state.preempted, state.refused) for entry in kept.get(name, ())
         ):
             continue
         owed.discard(name)
         confirmed = confirmed.with_value(name, value)
         for _copy in range(pending.copies_of(name) - 1):
-            _keep(state.preempted, name, written[name], pending.deadline)
+            _keep(state.preempted, name, written[name], pending.deadline, pending.group_of(name))
     if HEAD_WRITE_FAN in owed:
         if held or state.fan.last != written[HEAD_WRITE_FAN]:
             owed.discard(HEAD_WRITE_FAN)
@@ -1039,7 +1060,7 @@ def write_state_record(state: HeadWriteState) -> dict[str, Any]:
         record["pending"] = saved
     for key, entries in (("preempted", state.preempted), ("refused", state.refused)):
         if entries:
-            record[key] = {name: [value for value, _until in kept] for name, kept in entries.items()}
+            record[key] = {name: [entry[0] for entry in kept] for name, kept in entries.items()}
     return record
 
 
@@ -1088,16 +1109,23 @@ def _pending(data: Any, now: float, deadline: float) -> PendingWrite:
         raise _NotARecord("pending") from err
 
 
-def _entries(data: Any, allowed: Collection[str], deadline: float) -> dict[str, list[tuple[Any, float]]]:
+def _values(data: Any, allowed: Collection[str]) -> dict[str, list[Any]]:
     if not isinstance(data, dict):
         raise _NotARecord("entries")
-    entries: dict[str, list[tuple[Any, float]]] = {}
+    entries: dict[str, list[Any]] = {}
     for name, values in data.items():
         if name not in allowed or not isinstance(values, list):
             raise _NotARecord(name)
         if values:
-            entries[name] = [(_value(name, value), deadline) for value in values[-DISPLACED_KEPT:]]
+            entries[name] = [_value(name, value) for value in values[-DISPLACED_KEPT:]]
     return entries
+
+
+def _numbered(pending: PendingWrite) -> PendingWrite:
+    """A write a start restored or built, with a copy group of its own for each field (1, 2,
+    ...), so a call of this run that sends a field of it again adds to that field's group. What
+    else the start keeps (displaced and refused writes) is in group 0, which no call names."""
+    return replace(pending, groups={name: number for number, name in enumerate(sorted(pending.written), 1)})
 
 
 def write_state_restored(
@@ -1116,8 +1144,14 @@ def write_state_restored(
         if wall is not None and not finite_number(wall):
             raise _NotARecord("confirmed_wall")
         pending = _pending(record["pending"], now, deadline) if "pending" in record else None
-        preempted = _entries(record.get("preempted", {}), HEAD_WRITE_FIELDS, deadline)
-        refused = _entries(record.get("refused", {}), WRITE_STATE_FIELDS, deadline)
+        preempted = {
+            name: [(value, deadline, 0) for value in values]
+            for name, values in _values(record.get("preempted", {}), HEAD_WRITE_FIELDS).items()
+        }
+        refused = {
+            name: [(value, deadline) for value in values]
+            for name, values in _values(record.get("refused", {}), WRITE_STATE_FIELDS).items()
+        }
     except _NotARecord:
         return None
     if not same_unit:
@@ -1127,9 +1161,11 @@ def write_state_restored(
         if pending is not None:
             fan_only = _without(pending, frozenset(HEAD_WRITE_FIELDS))
             pending = None if fan_only is None else replace(fan_only, baseline=HeadSnapshot())
+    if pending is not None:
+        pending = _numbered(pending)
     return HeadWriteState(
         confirmed=confirmed, pending=pending, preempted=preempted, refused=refused,
-        last_confirmed_wall=wall,
+        last_confirmed_wall=wall, last_group=len(pending.written) if pending is not None else 0,
     )
 
 
@@ -1166,15 +1202,16 @@ def write_state_from_legacy(
         if flying:
             written[name] = flying[-1]
             for value in flying[:-1]:
-                _keep(state.preempted, name, value, deadline)
+                _keep(state.preempted, name, value, deadline, 0)
         for value, copies in entries[1:]:
             if not copies and value != shown and value not in flying:
                 _keep_refused(state, name, value, deadline, operator.eq)
     if fan_behind and state.fan.last is not None:
         written[HEAD_WRITE_FAN] = state.fan.last
     if written:
-        state.pending = PendingWrite(
+        state.pending = _numbered(PendingWrite(
             written, state.confirmed, frozenset(written), now, now_wall, deadline, "delivery",
             unsent_fields=unsent_fields & written.keys(), from_restart=True,
-        )
+        ))
+        state.last_group = len(written)
     return state
