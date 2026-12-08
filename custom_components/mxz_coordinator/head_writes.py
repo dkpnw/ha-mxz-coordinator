@@ -302,9 +302,11 @@ class PendingWrite:
     hold took clears it for that field (``baseline_cleared``). ``deadline``: when it can no
     longer land (monotonic clock). ``unsent_fields``: fields a refused call never sent (an
     ESPHome head's setpoint), so a refusal takes them back without a trace. ``from_restart``:
-    restored at a start, which lets the same fan speed be sent once more. ``copies``: how often
-    it went out (a repeat of the same write adds one); each copy beyond the first can still land
-    after the first is shown. ``delivery_id``: the delivery whose calls extend it, in memory only.
+    restored at a start, which lets the same fan speed be sent once more. ``copies``: each field
+    that went out more than once, and how often: a call that sends a field again with the value
+    it waits on adds one copy of that field only, and a refusal of that call takes it back. Each
+    copy beyond the first can still land after the first is shown. ``delivery_id``: the
+    delivery whose calls extend it, in memory only.
     """
 
     written: Mapping[str, Any]
@@ -317,7 +319,7 @@ class PendingWrite:
     unsent_fields: frozenset[str] = frozenset()
     baseline_cleared: frozenset[str] = frozenset()
     from_restart: bool = False
-    copies: int = 1
+    copies: Mapping[str, int] = field(default_factory=dict)
     delivery_id: int | None = None
 
     def __post_init__(self) -> None:
@@ -328,8 +330,12 @@ class PendingWrite:
             raise ValueError(f"a pending write waits on some of its own fields: {self!r}")
         if self.kind not in WRITE_KINDS:
             raise ValueError(f"unknown write kind {self.kind!r}")
-        if self.copies < 1:
-            raise ValueError(f"a pending write went out at least once: {self!r}")
+        if not all(name in self.written and count > 1 for name, count in self.copies.items()):
+            raise ValueError(f"a pending write counts copies of its own fields sent again: {self!r}")
+
+    def copies_of(self, name: str) -> int:
+        """How often this field of the write went out."""
+        return self.copies.get(name, 1)
 
 
 @dataclass(slots=True)
@@ -534,7 +540,35 @@ def _without(pending: PendingWrite, names: frozenset[str]) -> PendingWrite | Non
     return replace(
         pending, written={name: value for name, value in pending.written.items() if name not in names},
         unconfirmed=unconfirmed, unsent_fields=pending.unsent_fields - names,
+        copies={name: count for name, count in pending.copies.items() if name not in names},
     )
+
+
+def _displace(state: HeadWriteState, pending: PendingWrite, name: str) -> None:
+    """Each copy of this field of the write in flight that went out is a displaced write."""
+    for _copy in range(pending.copies_of(name)):
+        _keep(state.preempted, name, pending.written[name], pending.deadline)
+
+
+def _sent_again(
+    state: HeadWriteState, pending: PendingWrite, changed: Mapping[str, Any], grid: Grid,
+) -> PendingWrite:
+    """The write in flight with one more call's fields in it. A field it waits on, sent again
+    with that value, is one more copy of that field; sent with another value, its copies are
+    displaced (a fan speed's earlier one stays in the fan memory) and the new value goes out
+    once. Any other field joins it, sent once."""
+    written = dict(pending.written)
+    copies = dict(pending.copies)
+    for name, value in changed.items():
+        if name in pending.unconfirmed:
+            if _same(name, grid)(value, pending.written[name]):
+                copies[name] = pending.copies_of(name) + 1
+                continue
+            if name != HEAD_WRITE_FAN:
+                _displace(state, pending, name)
+        written[name] = value
+        copies.pop(name, None)
+    return replace(pending, written=written, copies=copies, unconfirmed=pending.unconfirmed | changed.keys())
 
 
 def _refreshes(pending: PendingWrite, changed: Mapping[str, Any], kind: str, grid: Grid) -> bool:
@@ -574,12 +608,15 @@ def issue_or_extend_pending(
     What the head shows of each field the call writes becomes what MXZ last saw. A field the
     head already shows is no write, unless MXZ still has a write of it that can land. Of the
     rest, a call of the delivery the write in flight belongs to (``delivery_id``) joins it; one
-    that sends again exactly what that write waits on (:func:`_refreshes`) is one more copy of
-    it, with a new deadline; any other displaces it: each of its mode and setpoint fields still
-    unconfirmed is kept as a displaced write with its own deadline, once per copy that went out,
-    and a fan speed still unconfirmed goes on in the new write unless the call sends one. On a cloud head, a batch after a batch leaves
-    the earlier one's superseded values to the confirm wait (:func:`cloud_batch_sent`) and its
-    still-wanted ones in flight. A fan speed MXZ sends rolls the fan memory.
+    that sends again exactly what that write waits on (:func:`_refreshes`) goes on in it, with a
+    new deadline; either way a field sent again with the value the write waits on is one more
+    copy of that field (:func:`_sent_again`). Any other call displaces the write in flight: each
+    of its mode and setpoint fields still unconfirmed is kept as a displaced write with its own
+    deadline, once per copy of it that went out, and a fan speed still unconfirmed goes on in
+    the new write unless the call sends one. On a cloud head, a batch after a batch leaves the
+    earlier one's superseded values to the confirm wait (:func:`cloud_batch_sent`) and its
+    still-wanted ones in flight. A fan speed MXZ sends rolls the fan memory. The returned
+    :class:`Issued` names every field the call sent, so a refusal takes back exactly its copy.
 
     ``manual``: a person's call, whose fan speed is never MXZ's: it takes any fan speed of
     MXZ's out of the write in flight, and the fan memory stays. ``unsent_fields``: fields a
@@ -613,21 +650,18 @@ def issue_or_extend_pending(
     if not changed:
         return Issued({}, refresh)
     deadline = _call_deadline(state, now)
-    issued: Mapping[str, Any] = changed
     if pending is not None and delivery_id is not None and pending.delivery_id == delivery_id:
         state.pending = replace(
-            pending, written={**pending.written, **changed},
-            unconfirmed=pending.unconfirmed | changed.keys(), deadline=max(pending.deadline, deadline),
+            _sent_again(state, pending, changed, grid), deadline=max(pending.deadline, deadline),
             unsent_fields=pending.unsent_fields | (unsent_fields & changed.keys()),
             from_restart=pending.from_restart and HEAD_WRITE_FAN not in changed,
         )
     elif pending is not None and _refreshes(pending, changed, kind, grid):
         state.pending = replace(
-            pending, sent_at=now, sent_wall=now_wall, deadline=max(pending.deadline, deadline),
-            kind=kind, delivery_id=delivery_id, copies=pending.copies + 1,
+            _sent_again(state, pending, changed, grid), sent_at=now, sent_wall=now_wall,
+            deadline=max(pending.deadline, deadline), kind=kind, delivery_id=delivery_id,
             from_restart=pending.from_restart and HEAD_WRITE_FAN not in changed,
         )
-        issued = {}
     else:
         carried: dict[str, Any] = {}
         if pending is not None:
@@ -636,8 +670,7 @@ def issue_or_extend_pending(
             else:
                 going_on = pending.unconfirmed & {HEAD_WRITE_FAN}
                 for name in sorted(pending.unconfirmed - going_on):
-                    for _copy in range(pending.copies):
-                        _keep(state.preempted, name, pending.written[name], pending.deadline)
+                    _displace(state, pending, name)
             carried = {name: pending.written[name] for name in going_on if name not in changed}
         state.pending = PendingWrite(
             {**carried, **changed}, HeadSnapshot.of(shown), frozenset(carried) | changed.keys(),
@@ -646,37 +679,38 @@ def issue_or_extend_pending(
                 pending.unsent_fields & carried.keys() if pending is not None else frozenset()
             ),
             from_restart=pending is not None and pending.from_restart and HEAD_WRITE_FAN in carried,
+            copies={name: count for name, count in pending.copies.items() if name in carried} if pending else {},
             delivery_id=delivery_id,
         )
     if HEAD_WRITE_FAN in changed:
         state.fan = _fan_wrote(state.fan, changed[HEAD_WRITE_FAN])
-    return Issued(issued, refresh)
+    return Issued(changed, refresh)
 
 
 def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
-    """The head refused the call that put ``issued`` in flight. A field the call never sent
-    (``unsent_fields``) is taken back without a trace. Any other may still have gone out: it no
-    longer holds the gate, and a report of it is MXZ's until the write's deadline (``refused``),
+    """The head refused the call that put ``issued`` in flight: its copy of each field it sent
+    is taken back, and a field with no copy left leaves the write in flight (and no longer holds
+    the gate). A field the call never sent (``unsent_fields``) leaves no trace. Any other may
+    still have gone out: a report of it is MXZ's until the write's deadline (``refused``),
     unless any write of MXZ's of the field shows or a person's change of it is adopted first: a
-    refused value counts no copy. A
-    field the write in flight no longer waits on with that value is left alone. Returns whether
-    a plan the gate held back is owed a refresh now."""
+    refused value counts no copy. A field the write in flight no longer waits on with that value
+    is left alone. Returns whether a plan the gate held back is owed a refresh now."""
     pending = state.pending
     if pending is None:
         return False
     names = frozenset(
         name for name, value in issued.fields.items()
-        if name in pending.unconfirmed and pending.written[name] == value
+        if name in pending.unconfirmed and _same(name, grid)(value, pending.written[name])
     )
     if not names:
         return False
     for name in sorted(names - pending.unsent_fields):
         _keep_refused(state, name, pending.written[name], pending.deadline, _same(name, grid))
-    left = _without(pending, names & pending.unsent_fields)
-    if left is not None:
-        unconfirmed = left.unconfirmed - names
-        left = replace(left, unconfirmed=unconfirmed) if unconfirmed else None
-    state.pending = left
+    copies = {name: count - 1 if name in names else count for name, count in pending.copies.items()}
+    state.pending = _without(
+        replace(pending, copies={name: count for name, count in copies.items() if count > 1}),
+        frozenset(name for name in names if pending.copies_of(name) == 1),
+    )
     return _settle(state)
 
 
@@ -685,7 +719,10 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
     a speed the report ``moved`` to shows a write landing), the last speed MXZ commanded, the
     one before it, a first speed with no fan memory, or a person's pick."""
     pending = state.pending
-    if moved and pending is not None and pending.written.get(HEAD_WRITE_FAN) == value:
+    if (
+        moved and pending is not None and HEAD_WRITE_FAN in pending.unconfirmed
+        and pending.written[HEAD_WRITE_FAN] == value
+    ):
         owed.discard(HEAD_WRITE_FAN)
         state.refused.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO
@@ -735,16 +772,18 @@ def classify_report(
     The record is first brought to ``now`` (:func:`expire_write`), so a report at a write's
     deadline reads as if that write had never been sent. A report of an unavailable head reads
     as nothing and forgets nothing. For each field the head shows, in order: a write MXZ
-    displaced, the write in flight, then (with nothing in flight) what MXZ last saw it show, a
-    value the head refused, then (with a write in flight) the value before it or what MXZ last
-    saw; anything else is a person's. Only a field the report moved shows a write landing: one
-    it did not move shows nothing new, so it takes no copy of a write that can still land.
+    displaced, the write in flight (a field it still waits on), then (with nothing in flight)
+    what MXZ last saw it show, a value the head refused, then (with a write in flight) the
+    value before it or what MXZ last saw; anything else is a person's. Only a field the report
+    moved shows a write landing: one it did not move shows nothing new, so it takes no copy of
+    a write that can still land.
 
     A write of MXZ's that lands becomes what MXZ last saw; a person's change never does here:
     the adopt hold commits it (:func:`mark_pressed`). The write in flight is confirmed once
-    every field it waits on is shown, and each further copy of it stays MXZ's as a displaced
-    write until its deadline. A refused value counts no copy: any write of MXZ's the field shows
-    ends every refused value of it. Inside a cloud head's confirm wait, a report of an older
+    every field it waits on is shown; a field shown is no longer in flight, and each further
+    copy of that field that went out stays MXZ's as a displaced write until its deadline. A
+    refused value counts no copy: any write of MXZ's the field shows ends every refused value
+    of it. Inside a cloud head's confirm wait, a report of an older
     state is stale whatever it was otherwise, unless it is a write of MXZ's landing.
     """
     changed, dropped = _expire(state, now)
@@ -770,14 +809,13 @@ def classify_report(
         if moved and _take(state.preempted, name, value, same):
             actor = MXZ_ECHO
         elif (
-            moved and pending is not None and name in pending.written
+            moved and pending is not None and name in pending.unconfirmed
             and same(value, pending.written[name])
         ):
             actor = MXZ_ECHO
             owed.discard(name)
-            if name in pending.unconfirmed:
-                for _copy in range(pending.copies - 1):
-                    _keep(state.preempted, name, pending.written[name], pending.deadline)
+            for _copy in range(pending.copies_of(name) - 1):
+                _keep(state.preempted, name, pending.written[name], pending.deadline)
         elif pending is None and last is not None and same(value, last):
             actor = NO_CHANGE
         elif moved and _take(state.refused, name, value, same):
@@ -820,7 +858,7 @@ def _mxz_value(state: HeadWriteState, name: str, value: Any, grid: Grid) -> bool
     same = _same(name, grid)
     pending = state.pending
     return (
-        (pending is not None and name in pending.written and same(value, pending.written[name]))
+        (pending is not None and name in pending.unconfirmed and same(value, pending.written[name]))
         or any(same(value, old) for kept in (state.preempted, state.refused) for old, _ in kept.get(name, ()))
     )
 
@@ -861,9 +899,10 @@ def reconcile_startup(
     """A start's look at a head showing ``reading``, with the record restored. Each mode and
     setpoint of the write in flight the head already shows landed while Home Assistant was down,
     unless something else explains it (what the head showed before, or another write of MXZ's
-    of that value): it is confirmed. Its fan speed goes on only while the fan record (``held``, and the fan
-    memory's last speed, which it restored) says it is still MXZ's to wait on; shown, it is
-    confirmed, and the fan memory stays. A value the head shows that the write does not explain
+    of that value): it is confirmed, and each further copy of it that went out stays MXZ's as a
+    displaced write until the write's deadline. Its fan speed goes on only while the fan record
+    (``held``, and the fan memory's last speed, which it restored) says it is still MXZ's to
+    wait on; shown, it is confirmed, and the fan memory stays. A value the head shows that the write does not explain
     changes nothing. Returns whether the record changed."""
     pending = state.pending
     if pending is None:
@@ -883,6 +922,8 @@ def reconcile_startup(
             continue
         owed.discard(name)
         confirmed = confirmed.with_value(name, value)
+        for _copy in range(pending.copies_of(name) - 1):
+            _keep(state.preempted, name, written[name], pending.deadline)
     if HEAD_WRITE_FAN in owed:
         if held or state.fan.last != written[HEAD_WRITE_FAN]:
             owed.discard(HEAD_WRITE_FAN)
@@ -966,8 +1007,8 @@ def write_state_record(state: HeadWriteState) -> dict[str, Any]:
             saved["unsent_fields"] = sorted(pending.unsent_fields)
         if pending.baseline_cleared:
             saved["baseline_cleared"] = sorted(pending.baseline_cleared)
-        if pending.copies > 1:
-            saved["copies"] = pending.copies
+        if pending.copies:
+            saved["copies"] = dict(pending.copies)
         record["pending"] = saved
     for key, entries in (("preempted", state.preempted), ("refused", state.refused)):
         if entries:
@@ -1005,8 +1046,8 @@ def _pending(data: Any, now: float, deadline: float) -> PendingWrite:
         raise _NotARecord("pending")
     if not finite_number(data.get("sent_wall")):
         raise _NotARecord("sent_wall")
-    copies = data.get("copies", 1)
-    if type(copies) is not int:
+    copies = data.get("copies", {})
+    if not isinstance(copies, dict) or not all(type(count) is int for count in copies.values()):
         raise _NotARecord("copies")
     try:
         return PendingWrite(
