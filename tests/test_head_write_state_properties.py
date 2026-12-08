@@ -4,24 +4,27 @@ No Home Assistant: a model head with a wire of packets in send order, a model dr
 the record's send gate (one active write in flight; stops, floor runs and parked setpoints go out
 at once; a plan's mode and setpoint, then its fan speed, as two calls of one delivery; a fan
 speed restored at a start sent once more), people who press values the driver never writes and
-values it does, lost packets, refused calls, time, and restarts through the record a store would
-keep. The oracles are the model's own facts (which packet landed and when it was sent, what a
-person pressed, what the head ever showed), never a second copy of the core's rules:
+values it does, lost packets, refused calls (refused at once, or after reports and other calls
+were handled while the call was out), time, and restarts through the record a store would keep.
+The oracles are the model's own facts (which packet landed and when it was sent, what a person
+pressed, what the head ever showed), never a second copy of the core's rules:
 
 * a packet MXZ sent that lands within ECHO_TIMEOUT of being sent is never read as a person's
   (OwnWriteNeverAdopted), with the plan's two costs of a call that may have gone out though the
-  head refused it: such a call counts no copy, so once any write of MXZ's of the field shows or
-  a person's change of it is adopted, it can read as a person's (RefusedLeavesNoCopy,
-  RefusedPressIsAPerson); and a report is matched by value, so a packet that landed unprotected
-  (refused, or after its deadline) may have stood in for a later write of the same value, whose
-  own echo then can read as a person's;
+  head refused it: such a call counts no copy, so once any write of MXZ's of the field shows
+  (and is read as MXZ's) or a person's change of it is adopted after the refusal, it can read
+  as a person's
+  (RefusedLeavesNoCopy, RefusedPressIsAPerson); and a report is matched by value, so a packet
+  that landed unprotected (refused, or after its deadline) or that the head refused after it
+  landed may have stood in for a later write of the same value, whose own echo then can read
+  as a person's;
 * a value a person pressed is always read as a person's, or as a first fan reading while MXZ
   has never written the fan (RefusedPressIsAPerson, GivenUpPressIsAPerson: such a value can be
   nothing of MXZ's);
 * a person's press of a mode or setpoint MXZ also writes reads as MXZ's echo only while a copy
   of MXZ's of that value can still land: sent and not yet shown, or refused with no write of the
-  field shown and no press adopted since, and MXZ sent or started within ECHO_TIMEOUT (a refused
-  call and a field sent once more count no further copy than went out);
+  field shown as MXZ's and no press adopted since the refusal, and MXZ sent or started within
+  ECHO_TIMEOUT (a refused call and a field sent once more count no further copy than went out);
 * what MXZ saw a head show is never forgotten, and is always something the head showed
   (ShownValueNeverForgotten, UnshownWriteNotKeptAsShown);
 * a person's change is never taken before the adopt hold commits it (HoldBlocksWrite's part in
@@ -34,8 +37,9 @@ cutover (one-write PR 4), and the plan's gate, which counts only ``pending``, le
 active write out while a displaced one can still land (after a parked setpoint sent over it, or
 a refused stop that displaced it). Stated bound: the record keeps the newest four displaced
 writes of a field (``head_writes.DISPLACED_KEPT``), so the model driver sends nothing while five
-packets are on the wire. Integration-level properties (the real driver,
-the adopt hold's timer, the fan hold) come with the cutover, as the plan's PR 4 says.
+of its calls can still land (on the wire, or still out and not yet refused). Integration-level
+properties (the real driver, the adopt hold's timer, the fan hold) come with the cutover, as the
+plan's PR 4 says.
 
 Seeded from each test's name: for a wider search, MXZ_PROPERTY_EXAMPLES=2000 MXZ_PROPERTY_RANDOM=1.
 """
@@ -44,7 +48,7 @@ from __future__ import annotations
 
 import itertools
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from hypothesis import HealthCheck, example, given, settings
@@ -59,6 +63,7 @@ from custom_components.mxz_coordinator.head_writes import (
     MXZ_ECHO,
     FanEchoState,
     HeadWriteState,
+    Issued,
     classify_report,
     expire_write,
     issue_or_extend_pending,
@@ -89,6 +94,9 @@ PERSON_MODES = ("dry", "heat_cool", "auto")
 WRITTEN = {"hvac_mode": (*ACTIVE_MODES, *STOP_MODES), "temperature": MXZ_SETPOINTS}
 WIRE_KEPT = DISPLACED_KEPT + 1
 ACTIVE_KINDS = ("plan", "fan")
+# A call the head refuses after other steps: its refusal comes with a ``refuse`` step.
+LATER = "later"
+Refuse = bool | str
 
 
 @dataclass
@@ -96,10 +104,15 @@ class Packet:
     sent: float
     values: dict[str, Any]
     kind: str  # the model's: plan, fan, stop, floor, parked
-    refused: bool
+    # When the head refused the call (``World.events``), or None while it has not.
+    refused_at: int | None = None
     # Fields whose landing moved the head: that copy showed. A copy that landed on a value the
     # head already showed is not one the head can be seen to have used.
     shown: set[str] = field(default_factory=set)
+
+    @property
+    def refused(self) -> bool:
+        return self.refused_at is not None
 
 
 @dataclass
@@ -111,11 +124,12 @@ class World:
     wire: list[Packet] = field(default_factory=list)
     ever_shown: dict[str, set[Any]] = field(default_factory=lambda: {f: set() for f in FIELDS})
     fan_written: bool = False
-    # When a write of MXZ's last showed in each field, or a person's change of it was adopted.
-    passed: dict[str, float] = field(default_factory=dict)
-    # The same, as how many calls MXZ had made by then (``len(sent)``): it orders a pass and a
-    # call made at the same moment.
-    passed_after: dict[str, int] = field(default_factory=dict)
+    # Passes and refusals in the order they happened: a pass and a refusal at the same moment
+    # are still one before the other.
+    events: itertools.count[int] = field(default_factory=itertools.count)
+    # When (``events``) a write of MXZ's last showed in each field, or a person's change of it was
+    # adopted.
+    passed: dict[str, int] = field(default_factory=dict)
     # (sent, field, value) of each packet that landed refused or after its deadline.
     unprotected: list[tuple[float, str, Any]] = field(default_factory=list)
     # What the head showed at its last report: the next report's ``previous``.
@@ -134,6 +148,9 @@ class World:
     # (time, field, value) of each press of a value MXZ writes that read as MXZ's: it used up the
     # entry of a copy still on the wire, so that copy's own landing can read as a person's.
     pressed_as_mxz: list[tuple[float, str, Any]] = field(default_factory=list)
+    # Calls still out that the head will refuse, oldest first, with what each put in flight: a
+    # report can be handled before the refusal comes back.
+    out: list[tuple[Packet, Issued]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         for name, value in self.shown.items():
@@ -199,9 +216,10 @@ def _held(world: World, kind: str, values: dict[str, Any]) -> bool:
 
 
 def _call(
-    world: World, kind: str, payload: dict[str, Any], *, delivery: int, refuse: bool, went_out: bool,
+    world: World, kind: str, payload: dict[str, Any], *, delivery: int, refuse: Refuse, went_out: bool,
 ) -> None:
-    """One call of a delivery goes to the head; refused, or put on the wire."""
+    """One call of a delivery goes to the head: put on the wire, or refused, at once or after
+    other steps (``later``) while it may already be on the wire."""
     unsent = frozenset({"temperature"}) if world.esphome else frozenset()
     service = {("fan_mode" if name == "fan" else name): value for name, value in payload.items()}
     issued = issue_or_extend_pending(
@@ -212,32 +230,50 @@ def _call(
     world.last_sent = world.now
     if "fan" in payload:
         world.fan_written = True
-    packet = Packet(world.now, payload, kind, refuse)
-    if refuse:
-        refuse_write(world.state, issued, GRID)
-        # An ESPHome head raises before it sends a setpoint (the record keeps no trace of it);
-        # any other may have sent it.
-        if world.esphome and "temperature" in payload:
-            world.sent.append(replace(packet, values={k: v for k, v in payload.items() if k != "temperature"}))
-            return
-        world.sent.append(packet)
-        if not went_out:
-            return
-    else:
-        world.sent.append(packet)
-    world.wire.append(packet)
+    packet = Packet(world.now, payload, kind)
+    world.sent.append(packet)
+    if not refuse:
+        world.wire.append(packet)
+        return
+    world.out.append((packet, issued))
+    # An ESPHome head raises before it sends a setpoint, so none of that call went out; any other
+    # may have sent it.
+    if went_out and not (world.esphome and "temperature" in payload):
+        world.wire.append(packet)
+    if refuse != LATER:
+        _refuse(world, len(world.out) - 1)
 
 
-def _send(world: World, kind: str, values: dict[str, Any], *, refuse: bool, went_out: bool) -> None:
+def _refuse(world: World, index: int) -> None:
+    """The head refuses a call still out. An ESPHome setpoint it refused never went out (the
+    record keeps no trace of it). A copy of it that already showed is one the record cannot tell
+    from another copy of that value: a later copy's own landing can then read as a person's."""
+    if not world.out:
+        return
+    packet, issued = world.out.pop(index % len(world.out))
+    refuse_write(world.state, issued, GRID)
+    packet.refused_at = next(world.events)
+    if world.esphome:
+        packet.values = {name: value for name, value in packet.values.items() if name != "temperature"}
+    world.unprotected.extend((packet.sent, name, packet.values[name]) for name in packet.shown)
+
+
+def _depth(world: World) -> int:
+    """How many of MXZ's calls can still land: the packets on the wire, and each call still out
+    that is not on it (the record counts its copy until the refusal comes back)."""
+    return len(world.wire) + sum(all(packet is not sent for sent in world.wire) for packet, _issued in world.out)
+
+
+def _send(world: World, kind: str, values: dict[str, Any], *, refuse: Refuse, went_out: bool) -> None:
     payload = {name: value for name, value in values.items() if world.shown.get(name) != value}
-    if not payload or len(world.wire) >= WIRE_KEPT or _held(world, kind, payload):
+    if not payload or _depth(world) >= WIRE_KEPT or _held(world, kind, payload):
         return
     world.calls += 1
     _call(world, kind, payload, delivery=world.calls, refuse=refuse, went_out=went_out)
 
 
 def _deliver(
-    world: World, mode: str, setpoint: float, fan: str, calls: tuple[tuple[bool, bool], tuple[bool, bool]],
+    world: World, mode: str, setpoint: float, fan: str, calls: tuple[tuple[Refuse, bool], tuple[Refuse, bool]],
 ) -> None:
     """A plan delivery of two calls on a head that takes them apart: the mode and setpoint,
     then the fan speed, both of one delivery (``_async_apply`` and then ``FanHold.async_apply``)."""
@@ -245,7 +281,7 @@ def _deliver(
         {name: value for name, value in values.items() if world.shown.get(name) != value}
         for values in ({"hvac_mode": mode, "temperature": setpoint}, {"fan": fan})
     ]
-    if not any(payloads) or len(world.wire) + 2 > WIRE_KEPT or _held(world, "plan", {"fan": fan}):
+    if not any(payloads) or _depth(world) + 2 > WIRE_KEPT or _held(world, "plan", {"fan": fan}):
         return
     world.calls += 1
     for payload, (refuse, went_out) in zip(payloads, calls, strict=True):
@@ -268,12 +304,15 @@ def _land(world: World) -> None:
         ) or any(
             seen == name and old == value and at >= packet.sent for at, seen, old in world.pressed_as_mxz
         )
-        no_copy = packet.refused and world.passed.get(name, -1.0) >= packet.sent
+        no_copy = packet.refused_at is not None and world.passed.get(name, -1) > packet.refused_at
         if protected and not stood_in and not no_copy:
             assert actors[name] != EXTERNAL, (name, packet, world.state)
         if packet.refused or not protected:
             world.unprotected.append((packet.sent, name, value))
-        _pass(world, name)
+        # Read as a person's, the landing is a change the record saw no write of MXZ's in (it
+        # waits for the adopt hold), so it ends no refused value of the field.
+        if actors[name] == MXZ_ECHO:
+            _pass(world, name)
 
 
 def _press(world: World, name: str, adopt: bool) -> None:
@@ -293,23 +332,23 @@ def _press(world: World, name: str, adopt: bool) -> None:
 
 
 def _pass(world: World, name: str) -> None:
-    """A write of MXZ's of this field showed, or a person's change of it was adopted."""
-    world.passed[name] = world.now
-    world.passed_after[name] = len(world.sent)
+    """A write of MXZ's of this field showed and was read as MXZ's, or a person's change of it
+    was adopted."""
+    world.passed[name] = next(world.events)
 
 
 def _can_still_land(world: World, name: str, value: Any) -> bool:
     """Whether a copy of MXZ's of this value can still land, by the model's own facts: a call
     that sent it has not shown it, and, if the head refused that call, no write of MXZ's of the
-    field has shown and no person's change of it was adopted since (a refused call counts no
-    copy); and MXZ sent or started within ECHO_TIMEOUT (a bound that is never shorter than the
-    record's own deadline for any copy)."""
+    field has shown and no person's change of it was adopted since the refusal (a refused call
+    counts no copy); and MXZ sent or started within ECHO_TIMEOUT (a bound that is never shorter
+    than the record's own deadline for any copy)."""
     if world.now >= max(world.last_sent, world.last_start) + ECHO_TIMEOUT:
         return False
     return any(
         packet.values.get(name) == value and name not in packet.shown
-        and not (packet.refused and world.passed_after.get(name, -1) > index)
-        for index, packet in enumerate(world.sent)
+        and not (packet.refused_at is not None and world.passed.get(name, -1) > packet.refused_at)
+        for packet in world.sent
     )
 
 
@@ -333,7 +372,8 @@ def _press_written(world: World, name: str, value: Any, adopt: bool) -> None:
 
 def _restart(world: World) -> None:
     """HA stops and starts: the record a store keeps, the fan memory the fan record keeps, and
-    a start's look at the head. The packets on the wire still land."""
+    a start's look at the head. The packets on the wire still land; a call still out ends with
+    the stop, unrefused (the record a start restores cannot tell it went out from one that did)."""
     fan = world.state.fan
     restored = write_state_restored(
         write_state_record(world.state), now=world.now, deadline=world.now + ECHO_TIMEOUT,
@@ -343,22 +383,26 @@ def _restart(world: World) -> None:
     reconcile_startup(restored, world.reading(), GRID, held=False)
     world.state = restored
     world.last_start = world.now
+    world.out.clear()
 
 
+# Whether the head refuses a call: no, at once, or after other steps (``later``).
+REFUSALS = st.sampled_from((False, True, LATER))
 STEPS = st.one_of(
     st.tuples(st.just("plan"), st.sampled_from(ACTIVE_MODES), st.sampled_from(MXZ_SETPOINTS),
-              st.booleans(), st.booleans()),
-    st.tuples(st.just("fan"), st.sampled_from(MXZ_FANS), st.booleans(), st.booleans()),
-    st.tuples(st.just("stop"), st.sampled_from(STOP_MODES), st.booleans(), st.booleans()),
-    st.tuples(st.just("floor"), st.sampled_from(MXZ_SETPOINTS[:2]), st.booleans(), st.booleans()),
-    st.tuples(st.just("parked"), st.sampled_from(MXZ_SETPOINTS), st.booleans(), st.booleans()),
+              REFUSALS, st.booleans()),
+    st.tuples(st.just("fan"), st.sampled_from(MXZ_FANS), REFUSALS, st.booleans()),
+    st.tuples(st.just("stop"), st.sampled_from(STOP_MODES), REFUSALS, st.booleans()),
+    st.tuples(st.just("floor"), st.sampled_from(MXZ_SETPOINTS[:2]), REFUSALS, st.booleans()),
+    st.tuples(st.just("parked"), st.sampled_from(MXZ_SETPOINTS), REFUSALS, st.booleans()),
+    st.tuples(st.just("refuse"), st.integers(0, 3)),
     st.tuples(st.just("land")),
     st.tuples(st.just("lose")),
     st.tuples(st.just("press"), st.sampled_from(FIELDS), st.booleans()),
     st.tuples(st.just("press_written"), st.sampled_from(tuple(WRITTEN)), st.integers(0, 3), st.booleans()),
     st.tuples(
         st.just("deliver"), st.sampled_from(ACTIVE_MODES), st.sampled_from(MXZ_SETPOINTS), st.sampled_from(MXZ_FANS),
-        st.tuples(st.booleans(), st.booleans()), st.tuples(st.booleans(), st.booleans()),
+        st.tuples(REFUSALS, st.booleans()), st.tuples(REFUSALS, st.booleans()),
     ),
     st.tuples(st.just("wait"), st.sampled_from((0.5, 5.0, 20.0, 45.0, 61.0))),
     st.tuples(st.just("expire")),
@@ -382,6 +426,8 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                 _send(world, "parked", {"temperature": setpoint}, refuse=refuse, went_out=went_out)
             case ("deliver", mode, setpoint, token, first, second):
                 _deliver(world, mode, setpoint, token, (first, second))
+            case ("refuse", index):
+                _refuse(world, index)
             case ("land",):
                 _land(world)
             case ("lose",):
@@ -418,6 +464,27 @@ REFUSED_REPEAT = [
     ("floor", 66.0, False, True), ("floor", 66.0, True, False), ("land",),
     ("press_written", "hvac_mode", 2, True), ("press_written", "hvac_mode", 1, False),
 ]
+# The same, but the first heat shows while the repeat's call is still out, and only then does the
+# head refuse it: the repeat's copy is taken back from wherever the echo left it.
+REFUSED_REPEAT_AFTER_ITS_ECHO = [
+    ("floor", 66.0, False, True), ("floor", 66.0, LATER, False), ("land",), ("refuse", 0),
+    ("press_written", "hvac_mode", 2, True), ("press_written", "hvac_mode", 1, False),
+]
+# A delivery's cool 68 never goes out, and the head refuses its call only after the write's echo
+# wait has ended and a new write of cool 68 has gone out: that new 68 is still MXZ's when it lands.
+REFUSED_AFTER_ITS_WRITE_EXPIRED = [
+    ("deliver", "cool", 68.0, "auto", (LATER, False), (False, False)), ("land",), ("wait", 61.0),
+    ("plan", "cool", 68.0, False, False), ("refuse", 0), ("plan", "cool", 66.0, False, False),
+    ("press", "temperature", True), ("land",),
+]
+# A refused 68 that went out anyway lands after a person's adopted press, and reads as a
+# person's change (it counts no copy). The record sees no write of MXZ's show in that, so a
+# refused 66 that may have gone out is still MXZ's when a person presses 66.
+REFUSED_LANDING_READ_AS_A_PERSONS = [
+    ("plan", "cool", 66.0, False, False), ("land",), ("plan", "cool", 68.0, True, True),
+    ("press", "temperature", True), ("floor", 66.0, True, False), ("land",),
+    ("press_written", "temperature", 0, False),
+]
 # A delivery of cool 72 and auto, a restart with it all in flight, and the fan alone sent once
 # more (Rule 2b): one 72 ever went out, so once it shows, a person's 72 later is the person's.
 FAN_REPEAT_AFTER_A_START = [
@@ -430,6 +497,9 @@ FAN_REPEAT_AFTER_A_START = [
 @PURE
 @given(st.booleans(), st.lists(STEPS, max_size=40))
 @example(esphome=True, steps=REFUSED_REPEAT)
+@example(esphome=True, steps=REFUSED_REPEAT_AFTER_ITS_ECHO)
+@example(esphome=False, steps=REFUSED_LANDING_READ_AS_A_PERSONS)
+@example(esphome=False, steps=REFUSED_AFTER_ITS_WRITE_EXPIRED)
 @example(esphome=False, steps=FAN_REPEAT_AFTER_A_START)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
