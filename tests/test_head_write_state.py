@@ -584,6 +584,26 @@ def test_a_field_a_report_did_not_move_shows_no_write_landing() -> None:
     assert state.preempted == {"temperature": [(72.0, 70.0)]}
 
 
+def test_known_cost_a_write_no_report_can_show_waits_out_its_deadline() -> None:
+    """(cool, 72) goes out and a stop displaces it; the 72 never lands. A write of (cool, 70)
+    then goes out, its 70 too, because the displaced 72 can still land. The head shows cool at
+    70 at once, but that report's cool is taken by the displaced cool, and its 70 moved nothing,
+    so neither shows this write's own copy: the write waits on both until its deadline. Stated
+    in WRITE-SUMMARY.md under "Known costs"; what it holds back is the send gate's (PR 4)."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=70.0))
+    issue(state, {"hvac_mode": "cool", "temperature": 72.0}, shows("off", 70.0), at=0.0)
+    issue(state, {"hvac_mode": "off"}, shows("off", 70.0), at=1.0)
+    report(state, shows("off", 70.0), at=2.0, previous=shows("off", 70.0))
+    issue(state, {"hvac_mode": "cool", "temperature": 70.0}, shows("off", 70.0), at=10.0)
+    seen = report(state, shows("cool", 70.0), at=11.0, previous=shows("off", 70.0))
+    assert seen.field_actors == {"hvac_mode": MXZ_ECHO, "temperature": STALE_BASELINE}
+    assert not seen.confirmed_now
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
+    assert pending.deadline == 10.0 + ECHO_TIMEOUT
+    assert expire_write(state, now=10.0 + ECHO_TIMEOUT).dropped is not None
+
+
 def test_a_fan_speed_a_report_did_not_move_confirms_nothing() -> None:
     state = cooling_at(70.0, fan="low")
     issue(state, {"fan_mode": "medium"}, shows("cool", 70.0, fan="medium"), at=0.0)
