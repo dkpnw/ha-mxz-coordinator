@@ -39,10 +39,10 @@ from __future__ import annotations
 
 import itertools
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from custom_components.mxz_coordinator.grid import Grid
@@ -51,6 +51,7 @@ from custom_components.mxz_coordinator.head_writes import (
     EXTERNAL,
     FAN_SEED,
     HEAD_WRITE_FIELDS,
+    MXZ_ECHO,
     FanEchoState,
     HeadWriteState,
     classify_report,
@@ -79,6 +80,8 @@ MXZ_FANS = ("auto", "low", "high")
 ACTIVE_MODES = ("cool", "heat")
 STOP_MODES = ("off", "fan_only")
 PERSON_MODES = ("dry", "heat_cool", "auto")
+# The values a person can press that MXZ also writes, by field.
+WRITTEN = {"hvac_mode": (*ACTIVE_MODES, *STOP_MODES), "temperature": MXZ_SETPOINTS}
 WIRE_KEPT = DISPLACED_KEPT + 1
 ACTIVE_KINDS = ("plan", "fan")
 
@@ -89,6 +92,9 @@ class Packet:
     values: dict[str, Any]
     kind: str  # the model's: plan, fan, stop, floor, parked
     refused: bool
+    # Fields whose landing moved the head: that copy showed. A copy that landed on a value the
+    # head already showed is not one the head can be seen to have used.
+    shown: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -102,12 +108,27 @@ class World:
     fan_written: bool = False
     # When a write of MXZ's last showed in each field, or a person's change of it was adopted.
     passed: dict[str, float] = field(default_factory=dict)
+    # The same, as how many calls MXZ had made by then (``len(sent)``): it orders a pass and a
+    # call made at the same moment.
+    passed_after: dict[str, int] = field(default_factory=dict)
     # (sent, field, value) of each packet that landed refused or after its deadline.
     unprotected: list[tuple[float, str, Any]] = field(default_factory=list)
     # What the head showed at its last report: the next report's ``previous``.
     reported: dict[str, Any] | None = None
     fresh: itertools.count[int] = field(default_factory=lambda: itertools.count(1))
     calls: int = 0
+    # Every call MXZ made, whether it went out, was lost or was refused (a refused call that
+    # never went out is still one the record cannot tell from one that did, except an ESPHome
+    # setpoint, which is left out of it).
+    sent: list[Packet] = field(default_factory=list)
+    # When MXZ last sent a call or Home Assistant last started: no write of MXZ's can still land
+    # ECHO_TIMEOUT after the later of the two (a repeat extends a write's wait, and a start gives
+    # every write it restores its own).
+    last_sent: float = 0.0
+    last_start: float = 0.0
+    # (time, field, value) of each press of a value MXZ writes that read as MXZ's: it used up the
+    # entry of a copy still on the wire, so that copy's own landing can read as a person's.
+    pressed_as_mxz: list[tuple[float, str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         for name, value in self.shown.items():
@@ -152,36 +173,79 @@ def _gate_open(world: World) -> bool:
     return pending is None or pending.kind == "parked_setpoint" or world.now >= pending.deadline
 
 
-def _send(world: World, kind: str, values: dict[str, Any], *, refuse: bool, went_out: bool) -> None:
-    payload = {name: value for name, value in values.items() if world.shown.get(name) != value}
-    if not payload:
-        return
-    if len(world.wire) >= WIRE_KEPT:
-        return
+def _held(world: World, kind: str, values: dict[str, Any]) -> bool:
+    """Whether the driver's gate holds an active call back (and owes the plan a refresh). A fan
+    speed restored in flight at a start may go out once more (the plan's Rule 2b)."""
+    if kind not in ACTIVE_KINDS:
+        return False
     pending = world.state.pending
+    if (
+        kind == "fan" and pending is not None and pending.from_restart and "fan" in pending.unconfirmed
+        and pending.written["fan"] == values.get("fan")
+    ):
+        return False
     fan_in_flight = (
-        kind == "fan" and pending is not None and "fan" in pending.unconfirmed and world.now < pending.deadline
+        "fan" in values and pending is not None and "fan" in pending.unconfirmed and world.now < pending.deadline
     )
-    if kind in ACTIVE_KINDS and (not _gate_open(world) or fan_in_flight):
+    if not _gate_open(world) or fan_in_flight:
         world.state.desired_deferred = True
-        return
+        return True
+    return False
 
-    world.calls += 1
+
+def _call(
+    world: World, kind: str, payload: dict[str, Any], *, delivery: int, refuse: bool, went_out: bool,
+) -> None:
+    """One call of a delivery goes to the head; refused, or put on the wire."""
     unsent = frozenset({"temperature"}) if world.esphome else frozenset()
     service = {("fan_mode" if name == "fan" else name): value for name, value in payload.items()}
     issued = issue_or_extend_pending(
         world.state, service, shown=world.reading(), grid=GRID,
         kind={"floor": "floor_safety", "parked": "parked_setpoint"}.get(kind, "delivery"),
-        now=world.now, now_wall=WALL + world.now, delivery_id=world.calls, unsent_fields=unsent,
+        now=world.now, now_wall=WALL + world.now, delivery_id=delivery, unsent_fields=unsent,
     )
+    world.last_sent = world.now
     if "fan" in payload:
         world.fan_written = True
+    packet = Packet(world.now, payload, kind, refuse)
     if refuse:
         refuse_write(world.state, issued, GRID)
-        # An ESPHome head raises before it sends a setpoint; any other may have sent it.
-        if not went_out or (world.esphome and "temperature" in payload):
+        # An ESPHome head raises before it sends a setpoint (the record keeps no trace of it);
+        # any other may have sent it.
+        if world.esphome and "temperature" in payload:
+            world.sent.append(replace(packet, values={k: v for k, v in payload.items() if k != "temperature"}))
             return
-    world.wire.append(Packet(world.now, payload, kind, refuse))
+        world.sent.append(packet)
+        if not went_out:
+            return
+    else:
+        world.sent.append(packet)
+    world.wire.append(packet)
+
+
+def _send(world: World, kind: str, values: dict[str, Any], *, refuse: bool, went_out: bool) -> None:
+    payload = {name: value for name, value in values.items() if world.shown.get(name) != value}
+    if not payload or len(world.wire) >= WIRE_KEPT or _held(world, kind, payload):
+        return
+    world.calls += 1
+    _call(world, kind, payload, delivery=world.calls, refuse=refuse, went_out=went_out)
+
+
+def _deliver(
+    world: World, mode: str, setpoint: float, fan: str, calls: tuple[tuple[bool, bool], tuple[bool, bool]],
+) -> None:
+    """A plan delivery of two calls on a head that takes them apart: the mode and setpoint,
+    then the fan speed, both of one delivery (``_async_apply`` and then ``FanHold.async_apply``)."""
+    payloads = [
+        {name: value for name, value in values.items() if world.shown.get(name) != value}
+        for values in ({"hvac_mode": mode, "temperature": setpoint}, {"fan": fan})
+    ]
+    if not any(payloads) or len(world.wire) + 2 > WIRE_KEPT or _held(world, "plan", {"fan": fan}):
+        return
+    world.calls += 1
+    for payload, (refuse, went_out) in zip(payloads, calls, strict=True):
+        if payload:
+            _call(world, "plan", payload, delivery=world.calls, refuse=refuse, went_out=went_out)
 
 
 def _land(world: World) -> None:
@@ -190,18 +254,21 @@ def _land(world: World) -> None:
     packet = world.wire.pop(0)
     moved = {name: value for name, value in packet.values.items() if world.shown[name] != value}
     world.shown.update(packet.values)
+    packet.shown.update(moved)
     actors = _report(world, moved)
     protected = world.now < packet.sent + ECHO_TIMEOUT
     for name, value in moved.items():
         stood_in = any(
             seen == name and old == value and sent <= packet.sent for sent, seen, old in world.unprotected
+        ) or any(
+            seen == name and old == value and at >= packet.sent for at, seen, old in world.pressed_as_mxz
         )
         no_copy = packet.refused and world.passed.get(name, -1.0) >= packet.sent
         if protected and not stood_in and not no_copy:
             assert actors[name] != EXTERNAL, (name, packet, world.state)
         if packet.refused or not protected:
             world.unprotected.append((packet.sent, name, value))
-        world.passed[name] = world.now
+        _pass(world, name)
 
 
 def _press(world: World, name: str, adopt: bool) -> None:
@@ -217,7 +284,46 @@ def _press(world: World, name: str, adopt: bool) -> None:
     assert actors[name] in expected, (name, value, actors, world.state)
     if adopt and name != "fan":
         mark_pressed(world.state, (name,), world.reading(), GRID)
-        world.passed[name] = world.now
+        _pass(world, name)
+
+
+def _pass(world: World, name: str) -> None:
+    """A write of MXZ's of this field showed, or a person's change of it was adopted."""
+    world.passed[name] = world.now
+    world.passed_after[name] = len(world.sent)
+
+
+def _can_still_land(world: World, name: str, value: Any) -> bool:
+    """Whether a copy of MXZ's of this value can still land, by the model's own facts: a call
+    that sent it has not shown it, and, if the head refused that call, no write of MXZ's of the
+    field has shown and no person's change of it was adopted since (a refused call counts no
+    copy); and MXZ sent or started within ECHO_TIMEOUT (a bound that is never shorter than the
+    record's own deadline for any copy)."""
+    if world.now >= max(world.last_sent, world.last_start) + ECHO_TIMEOUT:
+        return False
+    return any(
+        packet.values.get(name) == value and name not in packet.shown
+        and not (packet.refused and world.passed_after.get(name, -1) > index)
+        for index, packet in enumerate(world.sent)
+    )
+
+
+def _press_written(world: World, name: str, value: Any, adopt: bool) -> None:
+    """A person presses a value MXZ also writes. It is MXZ's echo only while a copy of MXZ's of
+    that value can still land (reports are matched by value): once every copy that went out has
+    shown, it is the person's (or the head back at what MXZ last saw, or at the baseline of the
+    write in flight, which the adopt hold then sorts out)."""
+    if world.shown[name] == value:
+        return
+    world.shown[name] = value
+    actor = _report(world, {name: value})[name]
+    if actor == MXZ_ECHO:
+        assert _can_still_land(world, name, value), (name, value, world.state)
+        world.pressed_as_mxz.append((world.now, name, value))
+        _pass(world, name)
+    elif actor == EXTERNAL and adopt:
+        mark_pressed(world.state, (name,), world.reading(), GRID)
+        _pass(world, name)
 
 
 def _restart(world: World) -> None:
@@ -231,6 +337,7 @@ def _restart(world: World) -> None:
     restored.fan = fan
     reconcile_startup(restored, world.reading(), GRID, held=False)
     world.state = restored
+    world.last_start = world.now
 
 
 STEPS = st.one_of(
@@ -243,6 +350,11 @@ STEPS = st.one_of(
     st.tuples(st.just("land")),
     st.tuples(st.just("lose")),
     st.tuples(st.just("press"), st.sampled_from(FIELDS), st.booleans()),
+    st.tuples(st.just("press_written"), st.sampled_from(tuple(WRITTEN)), st.integers(0, 3), st.booleans()),
+    st.tuples(
+        st.just("deliver"), st.sampled_from(ACTIVE_MODES), st.sampled_from(MXZ_SETPOINTS), st.sampled_from(MXZ_FANS),
+        st.tuples(st.booleans(), st.booleans()), st.tuples(st.booleans(), st.booleans()),
+    ),
     st.tuples(st.just("wait"), st.sampled_from((0.5, 5.0, 20.0, 45.0, 61.0))),
     st.tuples(st.just("expire")),
     st.tuples(st.just("blank")),
@@ -263,6 +375,8 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                 _send(world, "floor", {"hvac_mode": "heat", "temperature": setpoint}, refuse=refuse, went_out=went_out)
             case ("parked", setpoint, refuse, went_out):
                 _send(world, "parked", {"temperature": setpoint}, refuse=refuse, went_out=went_out)
+            case ("deliver", mode, setpoint, token, first, second):
+                _deliver(world, mode, setpoint, token, (first, second))
             case ("land",):
                 _land(world)
             case ("lose",):
@@ -270,6 +384,8 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                     world.wire.pop(0)
             case ("press", name, adopt):
                 _press(world, name, adopt)
+            case ("press_written", name, index, adopt):
+                _press_written(world, name, WRITTEN[name][index], adopt)
             case ("wait", seconds):
                 world.now += seconds
             case ("expire",):
@@ -291,8 +407,25 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
         _check(world)
 
 
+# A floor run's target sent again and refused on an ESPHome head: only one heat went out, so
+# once it shows, a person's heat after an adopted off is the person's.
+REFUSED_REPEAT = [
+    ("floor", 66.0, False, True), ("floor", 66.0, True, False), ("land",),
+    ("press_written", "hvac_mode", 2, True), ("press_written", "hvac_mode", 1, False),
+]
+# A delivery of cool 72 and auto, a restart with it all in flight, and the fan alone sent once
+# more (Rule 2b): one 72 ever went out, so once it shows, a person's 72 later is the person's.
+FAN_REPEAT_AFTER_A_START = [
+    ("deliver", "cool", 72.0, "auto", (False, True), (False, True)), ("restart",),
+    ("fan", "auto", False, True), ("land",),
+    ("press_written", "temperature", 0, True), ("press_written", "temperature", 3, False),
+]
+
+
 @PURE
 @given(st.booleans(), st.lists(STEPS, max_size=40))
+@example(esphome=True, steps=REFUSED_REPEAT)
+@example(esphome=False, steps=FAN_REPEAT_AFTER_A_START)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
