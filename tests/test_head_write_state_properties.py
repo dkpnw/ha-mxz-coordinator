@@ -2,10 +2,11 @@
 
 No Home Assistant: a model head with a wire of packets in send order, a model driver that keeps
 the record's send gate (one active write in flight; stops, floor runs and parked setpoints go out
-at once), people who press values the driver never writes, lost packets, refused calls, time,
-and restarts through the record a store would keep. The oracles are the model's own facts (which
-packet landed and when it was sent, what a person pressed, what the head ever showed), never a
-second copy of the core's rules:
+at once; a plan's mode and setpoint, then its fan speed, as two calls of one delivery; a fan
+speed restored at a start sent once more), people who press values the driver never writes and
+values it does, lost packets, refused calls, time, and restarts through the record a store would
+keep. The oracles are the model's own facts (which packet landed and when it was sent, what a
+person pressed, what the head ever showed), never a second copy of the core's rules:
 
 * a packet MXZ sent that lands within ECHO_TIMEOUT of being sent is never read as a person's
   (OwnWriteNeverAdopted), with the plan's two costs of a call that may have gone out though the
@@ -17,6 +18,10 @@ second copy of the core's rules:
 * a value a person pressed is always read as a person's, or as a first fan reading while MXZ
   has never written the fan (RefusedPressIsAPerson, GivenUpPressIsAPerson: such a value can be
   nothing of MXZ's);
+* a person's press of a mode or setpoint MXZ also writes reads as MXZ's echo only while a copy
+  of MXZ's of that value can still land: sent and not yet shown, or refused with no write of the
+  field shown and no press adopted since, and MXZ sent or started within ECHO_TIMEOUT (a refused
+  call and a field sent once more count no further copy than went out);
 * what MXZ saw a head show is never forgotten, and is always something the head showed
   (ShownValueNeverForgotten, UnshownWriteNotKeptAsShown);
 * a person's change is never taken before the adopt hold commits it (HoldBlocksWrite's part in
