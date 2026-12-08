@@ -5,7 +5,9 @@ the record's send gate (one active write in flight; stops, floor runs and parked
 at once; a plan's mode and setpoint, then its fan speed, as two calls of one delivery; a fan
 speed restored at a start sent once more), people who press values the driver never writes and
 values it does, lost packets, refused calls (refused at once, or after reports and other calls
-were handled while the call was out), time, and restarts through the record a store would keep.
+were handled while the call was out), time, and restarts through the record a store would keep
+and a fan record that keeps the fan memory, holds the fan, or was saved before MXZ's last speed
+went out.
 The oracles are the model's own facts (which packet landed and when it was sent, what a person
 pressed, what the head ever showed), never a second copy of the core's rules:
 
@@ -37,7 +39,9 @@ cutover (one-write PR 4), and the plan's gate, which counts only ``pending``, le
 active write out while a displaced one can still land (after a parked setpoint sent over it, or
 a refused stop that displaced it). Stated bound: the record keeps the newest four displaced
 writes of a field (``head_writes.DISPLACED_KEPT``), so the model driver sends nothing while five
-of its calls can still land (on the wire, or still out and not yet refused). Integration-level
+of its calls can still land (on the wire, or still out and not yet refused). A fan record a start
+restores that was saved before MXZ's last speed went out owns the fan speeds sent before that
+start: the model claims nothing of how they read when they land. Integration-level
 properties (the real driver, the adopt hold's timer, the fan hold) come with the cutover, as the
 plan's PR 4 says.
 
@@ -109,6 +113,9 @@ class Packet:
     # Fields whose landing moved the head: that copy showed. A copy that landed on a value the
     # head already showed is not one the head can be seen to have used.
     shown: set[str] = field(default_factory=set)
+    # A start's fan record was saved before MXZ's last speed went out: from then on the fan
+    # record, not the one-write record, says whose this packet's fan speed is.
+    fan_disowned: bool = False
 
     @property
     def refused(self) -> bool:
@@ -124,6 +131,9 @@ class World:
     wire: list[Packet] = field(default_factory=list)
     ever_shown: dict[str, set[Any]] = field(default_factory=lambda: {f: set() for f in FIELDS})
     fan_written: bool = False
+    # The fan memory and ``fan_written`` as they were before MXZ's last fan call: what a fan
+    # record saved before that speed went out holds.
+    fan_before: tuple[FanEchoState, bool] = field(default_factory=lambda: (FanEchoState(), False))
     # Passes and refusals in the order they happened: a pass and a refusal at the same moment
     # are still one before the other.
     events: itertools.count[int] = field(default_factory=itertools.count)
@@ -221,6 +231,8 @@ def _call(
     """One call of a delivery goes to the head: put on the wire, or refused, at once or after
     other steps (``later``) while it may already be on the wire."""
     unsent = frozenset({"temperature"}) if world.esphome else frozenset()
+    if "fan" in payload:
+        world.fan_before = (world.state.fan, world.fan_written)
     service = {("fan_mode" if name == "fan" else name): value for name, value in payload.items()}
     issued = issue_or_extend_pending(
         world.state, service, shown=world.reading(), grid=GRID,
@@ -305,7 +317,8 @@ def _land(world: World) -> None:
             seen == name and old == value and at >= packet.sent for at, seen, old in world.pressed_as_mxz
         )
         no_copy = packet.refused_at is not None and world.passed.get(name, -1) > packet.refused_at
-        if protected and not stood_in and not no_copy:
+        disowned = name == "fan" and packet.fan_disowned
+        if protected and not stood_in and not no_copy and not disowned:
             assert actors[name] != EXTERNAL, (name, packet, world.state)
         if packet.refused or not protected:
             world.unprotected.append((packet.sent, name, value))
@@ -370,22 +383,36 @@ def _press_written(world: World, name: str, value: Any, adopt: bool) -> None:
         _pass(world, name)
 
 
-def _restart(world: World) -> None:
-    """HA stops and starts: the record a store keeps, the fan memory the fan record keeps, and
-    a start's look at the head. The packets on the wire still land; a call still out ends with
-    the stop, unrefused (the record a start restores cannot tell it went out from one that did)."""
+def _restart(world: World, fan_record: str) -> None:
+    """HA stops and starts: the record a store keeps, the fan record a start restores, and a
+    start's look at the head. The packets on the wire still land; a call still out ends with the
+    stop, unrefused (the record a start restores cannot tell it went out from one that did).
+
+    The fan record (``FAN_RECORDS``) keeps the run's fan memory (``kept``), keeps it with a
+    person holding the fan (``held``), or is one saved before MXZ's last speed went out
+    (``forgot``). In the last two a start takes the fan speed out of the write it restored (the
+    plan's section 2.5). A held fan's memory still knows the speeds MXZ sent, so their landings
+    stay MXZ's. A fan record that forgot owns what it forgot: the model claims nothing of how a
+    speed MXZ sent before that stop reads when it lands (the record's cost the plan states:
+    an older fan record cannot prove a later speed was MXZ's)."""
     fan = world.state.fan
+    if fan_record == "forgot":
+        fan, world.fan_written = world.fan_before
+        for packet in world.sent:
+            packet.fan_disowned = packet.fan_disowned or "fan" in packet.values
     restored = write_state_restored(
         write_state_record(world.state), now=world.now, deadline=world.now + ECHO_TIMEOUT,
     )
     assert restored is not None
     restored.fan = fan
-    reconcile_startup(restored, world.reading(), GRID, held=False)
+    reconcile_startup(restored, world.reading(), GRID, held=fan_record == "held")
     world.state = restored
     world.last_start = world.now
     world.out.clear()
 
 
+# What the fan record a start restores says (``_restart``).
+FAN_RECORDS = st.sampled_from(("kept", "held", "forgot"))
 # Whether the head refuses a call: no, at once, or after other steps (``later``).
 REFUSALS = st.sampled_from((False, True, LATER))
 STEPS = st.one_of(
@@ -407,7 +434,7 @@ STEPS = st.one_of(
     st.tuples(st.just("wait"), st.sampled_from((0.5, 5.0, 20.0, 45.0, 61.0))),
     st.tuples(st.just("expire")),
     st.tuples(st.just("blank")),
-    st.tuples(st.just("restart")),
+    st.tuples(st.just("restart"), FAN_RECORDS),
 )
 
 
@@ -453,8 +480,8 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                 assert (world.state.confirmed, world.state.fan) == before[::2]
                 if not seen.expired:
                     assert world.state.pending == before[1]
-            case ("restart",):
-                _restart(world)
+            case ("restart", fan_record):
+                _restart(world, fan_record)
         _check(world)
 
 
@@ -488,9 +515,19 @@ REFUSED_LANDING_READ_AS_A_PERSONS = [
 # A delivery of cool 72 and auto, a restart with it all in flight, and the fan alone sent once
 # more (Rule 2b): one 72 ever went out, so once it shows, a person's 72 later is the person's.
 FAN_REPEAT_AFTER_A_START = [
-    ("deliver", "cool", 72.0, "auto", (False, True), (False, True)), ("restart",),
+    ("deliver", "cool", 72.0, "auto", (False, True), (False, True)), ("restart", "kept"),
     ("fan", "auto", False, True), ("land",),
     ("press_written", "temperature", 0, True), ("press_written", "temperature", 3, False),
+]
+# The same delivery with a fan record at the start that holds the fan, or that was saved before
+# auto went out: the start drops auto and waits on cool and 72, which are still MXZ's when they
+# land.
+FAN_HELD_AT_A_START = [
+    ("deliver", "cool", 72.0, "auto", (False, True), (False, True)), ("restart", "held"), ("land",), ("land",),
+]
+FAN_FORGOTTEN_AT_A_START = [
+    ("deliver", "cool", 72.0, "auto", (False, True), (False, True)), ("restart", "forgot"), ("land",), ("land",),
+    ("press", "fan", False),
 ]
 
 
@@ -501,6 +538,8 @@ FAN_REPEAT_AFTER_A_START = [
 @example(esphome=False, steps=REFUSED_LANDING_READ_AS_A_PERSONS)
 @example(esphome=False, steps=REFUSED_AFTER_ITS_WRITE_EXPIRED)
 @example(esphome=False, steps=FAN_REPEAT_AFTER_A_START)
+@example(esphome=False, steps=FAN_HELD_AT_A_START)
+@example(esphome=True, steps=FAN_FORGOTTEN_AT_A_START)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
