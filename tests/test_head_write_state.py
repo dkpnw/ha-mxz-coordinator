@@ -9,6 +9,7 @@ worked by hand from invented values on invented heads.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -1534,6 +1535,113 @@ def test_a_start_with_only_a_disowned_fan_in_flight_has_nothing_in_flight() -> N
     )
     assert reconcile_startup(state, shows("cool", 70.0, fan="high"), PLAIN, held=True)
     assert state.pending is None
+
+
+# A head showing cool 70 at high, and what a fan record a start restores can say of the fan
+# speed in flight: a person holds the fan, or its last speed is not the one MXZ sent.
+STARTING_AT_HIGH = shows("cool", 70.0, fan="high")
+DISOWNED_FAN = pytest.mark.parametrize(
+    ("held", "fan_memory"),
+    [(True, FanEchoState(last="auto", prior="high")), (False, FanEchoState(last="quiet", prior="high"))],
+    ids=["fan_held", "fan_record_without_the_speed"],
+)
+
+
+def temperature_and_fan_restored(*, temperature_copies: int, fan_copies: int) -> HeadWriteState:
+    """One delivery sent 72 and then auto to a head at cool 70 and high, each field as often as
+    asked, and HA stopped with both in flight: the record a start restores from it."""
+    state = cooling_at(70.0, fan="high")
+    for _copy in range(temperature_copies):
+        issue(state, {"temperature": 72.0}, STARTING_AT_HIGH, at=0.0, delivery=1)
+    for _copy in range(fan_copies):
+        issue(state, {"fan_mode": "auto"}, STARTING_AT_HIGH, at=0.0, delivery=1)
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"temperature", "fan"}
+    assert pending.copies_of("temperature") == temperature_copies and pending.copies_of("fan") == fan_copies
+    restored = write_state_restored(write_state_record(state), now=100.0, deadline=160.0)
+    assert restored is not None
+    return restored
+
+
+def assert_waits_on_72_alone(state: HeadWriteState, fan_memory: FanEchoState) -> None:
+    pending = state.pending
+    assert pending is not None
+    assert dict(pending.written) == {"temperature": 72.0} and pending.unconfirmed == {"temperature"}
+    assert pending.copies == {} and set(pending.groups) == {"temperature"}
+    assert pending.from_restart and pending.deadline == 160.0
+    assert state.fan == fan_memory
+    assert "fan" not in write_state_record(state)["pending"]["written"]
+    seen = report(state, shows("cool", 72.0, fan="high"), at=101.0, previous=STARTING_AT_HIGH)
+    assert seen.field_actors["temperature"] == MXZ_ECHO
+    assert state.pending is None and state.confirmed.temperature == 72.0
+
+
+@DISOWNED_FAN
+@pytest.mark.parametrize("fan_copies", [1, 2], ids=["fan_sent_once", "fan_sent_twice"])
+def test_a_start_drops_a_restored_fan_speed_the_fan_record_does_not_own(
+    held: bool, fan_memory: FanEchoState, fan_copies: int,
+) -> None:
+    """A start drops the fan speed from the write it restored, with the copies it counted and
+    the copy group it had, and keeps waiting on the setpoint."""
+    state = temperature_and_fan_restored(temperature_copies=1, fan_copies=fan_copies)
+    state.fan = fan_memory
+    assert reconcile_startup(state, STARTING_AT_HIGH, PLAIN, held=held)
+    assert state.preempted == {} and state.refused == {}
+    assert_waits_on_72_alone(state, fan_memory)
+
+
+@DISOWNED_FAN
+def test_a_start_drops_a_fan_speed_a_legacy_record_left_in_flight(held: bool, fan_memory: FanEchoState) -> None:
+    """The same for the write a start builds from the legacy records: a setpoint in flight, and a
+    fan record that kept older speeds, so its last one is in flight too."""
+    state = legacy({"temperature": [[70.0, 0], [72.0, 1]]}, fan=FanEchoState(last="auto", prior="high"), fan_behind=True)
+    assert state.pending is not None and dict(state.pending.written) == {"temperature": 72.0, "fan": "auto"}
+    state.fan = fan_memory
+    state.pending = replace(state.pending, deadline=160.0)
+    assert reconcile_startup(state, STARTING_AT_HIGH, PLAIN, held=held)
+    assert_waits_on_72_alone(state, fan_memory)
+
+
+@DISOWNED_FAN
+def test_a_start_that_sees_the_setpoint_landed_and_drops_the_fan_has_nothing_in_flight(
+    held: bool, fan_memory: FanEchoState,
+) -> None:
+    """72 went out twice and the head shows it: it is confirmed, the second copy is MXZ's until
+    the start's deadline, and once the fan speed is dropped nothing is left in flight."""
+    state = temperature_and_fan_restored(temperature_copies=2, fan_copies=2)
+    state.fan = fan_memory
+    assert reconcile_startup(state, shows("cool", 72.0, fan="high"), PLAIN, held=held)
+    assert state.pending is None
+    assert state.confirmed.temperature == 72.0
+    assert [entry[:2] for entry in state.preempted["temperature"]] == [(72.0, 160.0)]
+    assert set(state.preempted) == {"temperature"}
+    assert state.fan == fan_memory
+
+
+@DISOWNED_FAN
+def test_a_start_that_sees_one_field_landed_and_drops_the_fan_keeps_the_rest(
+    held: bool, fan_memory: FanEchoState,
+) -> None:
+    """A delivery sent heat and 72 (72 twice), then auto, and the head shows 72 but still cool: a
+    start confirms 72 and keeps its second copy as MXZ's once, waits on heat, and drops the fan
+    speed."""
+    state = cooling_at(70.0, fan="high")
+    issue(state, {"hvac_mode": "heat", "temperature": 72.0}, STARTING_AT_HIGH, at=0.0, delivery=1)
+    issue(state, {"temperature": 72.0}, STARTING_AT_HIGH, at=0.0, delivery=1)
+    issue(state, {"fan_mode": "auto"}, STARTING_AT_HIGH, at=0.0, delivery=1)
+    restored = write_state_restored(write_state_record(state), now=100.0, deadline=160.0)
+    assert restored is not None
+    restored.fan = fan_memory
+    assert reconcile_startup(restored, shows("cool", 72.0, fan="high"), PLAIN, held=held)
+    pending = restored.pending
+    assert pending is not None
+    assert dict(pending.written) == {"hvac_mode": "heat", "temperature": 72.0}
+    assert pending.unconfirmed == {"hvac_mode"} and set(pending.groups) == {"hvac_mode", "temperature"}
+    assert "fan" not in pending.copies
+    assert restored.confirmed.temperature == 72.0
+    assert [entry[:2] for entry in restored.preempted["temperature"]] == [(72.0, 160.0)]
+    assert set(restored.preempted) == {"temperature"}
+    assert restored.fan == fan_memory
 
 
 # The record main keeps today --------------------------------------------------------------

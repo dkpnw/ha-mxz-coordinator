@@ -951,37 +951,42 @@ def reconcile_startup(
     displaced write until the write's deadline. Its fan speed goes on only while the fan record
     (``held``, and the fan memory's last speed, which it restored) says it is still MXZ's to
     wait on; shown, it is confirmed, and the fan memory stays. A value the head shows that the write does not explain
-    changes nothing. Returns whether the record changed."""
+    changes nothing. A fan speed the fan record does not own leaves the write as
+    :func:`_without` takes a field out, with its copies and copy group. Returns whether the
+    record changed."""
     pending = state.pending
     if pending is None:
         return False
-    owed = set(pending.unconfirmed)
-    written = dict(pending.written)
-    confirmed = state.confirmed
+    shown: list[str] = []
     for name in sorted(pending.unconfirmed - {HEAD_WRITE_FAN}):
         value = reading.get(name)
         same = _same(name, grid)
-        if value is None or not same(value, written[name]):
+        if value is None or not same(value, pending.written[name]):
             continue
-        last = confirmed.get(name)
+        last = state.confirmed.get(name)
         if (last is not None and same(value, last)) or any(
             same(value, entry[0]) for kept in (state.preempted, state.refused) for entry in kept.get(name, ())
         ):
             continue
-        owed.discard(name)
-        confirmed = confirmed.with_value(name, value)
-        for _copy in range(pending.copies_of(name) - 1):
-            _keep(state.preempted, name, written[name], pending.deadline, pending.group_of(name))
-    if HEAD_WRITE_FAN in owed:
-        if held or state.fan.last != written[HEAD_WRITE_FAN]:
-            owed.discard(HEAD_WRITE_FAN)
-            del written[HEAD_WRITE_FAN]
-        elif reading.get(HEAD_WRITE_FAN) == written[HEAD_WRITE_FAN]:
-            owed.discard(HEAD_WRITE_FAN)
-    if owed == pending.unconfirmed:
+        shown.append(name)
+    dropped: frozenset[str] = frozenset()
+    if HEAD_WRITE_FAN in pending.unconfirmed:
+        fan = pending.written[HEAD_WRITE_FAN]
+        if held or state.fan.last != fan:
+            dropped = frozenset({HEAD_WRITE_FAN})
+        elif reading.get(HEAD_WRITE_FAN) == fan:
+            shown.append(HEAD_WRITE_FAN)
+    if not shown and not dropped:
         return False
-    state.confirmed = confirmed
-    state.pending = replace(pending, written=written, unconfirmed=frozenset(owed)) if owed else None
+    owed = pending.unconfirmed - dropped - set(shown)
+    rest = _without(pending, dropped) if owed else None
+    state.pending = replace(rest, unconfirmed=owed) if rest is not None else None
+    for name in shown:
+        if name == HEAD_WRITE_FAN:
+            continue
+        state.confirmed = state.confirmed.with_value(name, reading[name])
+        for _copy in range(pending.copies_of(name) - 1):
+            _keep(state.preempted, name, pending.written[name], pending.deadline, pending.group_of(name))
     return True
 
 
