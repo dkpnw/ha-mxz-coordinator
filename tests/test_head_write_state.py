@@ -123,6 +123,13 @@ def test_a_pending_write_is_never_empty() -> None:
         PendingWrite({"temperature": 70.0}, base, frozenset({"temperature"}), 0.0, WALL, 60.0, "delivery", copies=0)
 
 
+def test_a_write_of_an_unknown_kind_is_refused_before_it_touches_the_record() -> None:
+    state = cooling_at(70.0)
+    with pytest.raises(ValueError):
+        issue(state, {"temperature": 72.0}, shows("cool", 70.0), kind="guess")
+    assert state == cooling_at(70.0)
+
+
 # A write and its echo, per head kind --------------------------------------------------------
 
 
@@ -582,6 +589,15 @@ def test_a_refused_esphome_setpoint_leaves_no_trace() -> None:
     assert report(state, shows("cool", 72.0), at=1.0).field_actors["temperature"] == EXTERNAL
 
 
+def test_a_refusal_with_nothing_in_flight_takes_nothing() -> None:
+    state = cooling_at(70.0)
+    issued = issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    assert report(state, shows("cool", 72.0), at=1.0).confirmed_now
+    after = write_state_record(state)
+    assert not refuse_write(state, issued, PLAIN)
+    assert write_state_record(state) == after and state.refused == {}
+
+
 def test_a_refused_call_that_may_have_gone_out_stays_mxzs_until_its_deadline() -> None:
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=70.0))
     issued = issue(state, {"hvac_mode": "heat"}, shows("off", 70.0), at=0.0)
@@ -802,6 +818,29 @@ def test_a_cloud_batch_superseding_another_leaves_its_values_to_the_window() -> 
     assert report(state, shows("heat", 70.0, fan="medium"), at=330.0).field_actors["temperature"] == MXZ_ECHO
 
 
+def test_a_cloud_window_never_makes_a_range_bound_stale() -> None:
+    state = cloud_head(startup=False)
+    window = state.cloud
+    assert window is not None
+    cloud_batch_sent(window, 0.0, ("heat", 70.0, None), shows("heat", 68.0, fan="low"))
+    assert window.older_setpoints == {68.0}
+    # A batch never sends a range bound, so a bound that moves inside the window is a person's
+    # even at a value the window counts as an older setpoint.
+    seen = report(
+        state, shows("heat", 68.0, low=68.0, fan="low"), at=10.0, previous=shows("heat", 68.0, fan="low"),
+    )
+    assert seen.field_actors["target_temp_low"] == EXTERNAL
+
+
+def test_a_cloud_batch_to_a_blank_head_supersedes_no_mode() -> None:
+    window = CloudWindowState(window_until=0.0, startup=False)
+    cloud_batch_sent(window, 0.0, ("heat", 70.0, None), shows())
+    assert window.older_modes == set()
+    cloud_batch_sent(window, 10.0, ("cool", 70.0, None), shows())
+    # The first batch's mode never showed but may still land: it is older now.
+    assert window.older_modes == {"heat"}
+
+
 def test_a_cloud_batch_after_a_confirmed_one_starts_a_fresh_window() -> None:
     window = CloudWindowState(window_until=0.0, startup=False)
     cloud_batch_sent(window, 0.0, ("heat", 70.0, "medium"), shows("cool", 72.0, fan="low"))
@@ -915,6 +954,22 @@ def test_a_unit_switch_keeps_only_the_fan_in_flight() -> None:
     assert dict(restored.pending.written) == {"fan": "auto"}
     assert restored.pending.baseline == HeadSnapshot()
     assert restored.confirmed == HeadSnapshot() and restored.preempted == {} and restored.refused == {}
+
+
+def test_a_unit_switch_keeps_a_refused_fan_speed_with_nothing_in_flight() -> None:
+    state = cooling_at(70.0, fan="low")
+    refuse_write(state, issue(state, {"fan_mode": "high"}, shows("cool", 70.0, fan="low"), at=0.0), PLAIN)
+    refuse_write(state, issue(state, {"temperature": 72.0}, shows("cool", 70.0, fan="low"), at=1.0), PLAIN)
+    assert state.pending is None and set(state.refused) == {"fan", "temperature"}
+    restored = write_state_restored(write_state_record(state), now=0.0, deadline=60.0, same_unit=False)
+    assert restored is not None and restored.pending is None
+    assert restored.refused == {"fan": [("high", 60.0)]}
+
+
+def test_a_record_with_an_empty_list_keeps_no_entry() -> None:
+    record = {"v": 1, "confirmed": {}, "preempted": {"temperature": []}, "refused": {"fan": []}}
+    restored = write_state_restored(record, now=0.0, deadline=60.0)
+    assert restored is not None and restored.preempted == {} and restored.refused == {}
 
 
 @pytest.mark.parametrize("record", [
