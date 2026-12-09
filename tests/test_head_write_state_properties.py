@@ -4,10 +4,13 @@ No Home Assistant: a model head with a wire of packets in send order, a model dr
 the record's send gate (one active write in flight; stops, floor runs and parked setpoints go out
 at once; a plan's mode and setpoint, then its fan speed, as two calls of one delivery; a fan
 speed restored at a start sent once more), people who press values the driver never writes and
-values it does, lost packets, refused calls (refused at once, or after reports and other calls
-were handled while the call was out), time, and restarts through the record a store would keep
+values it does, lost packets, refused calls (refused at once, or after other steps while the
+call was out), time, and restarts through the record a store would keep
 and a fan record that keeps the fan memory, holds the fan, or was saved before MXZ's last speed
-went out.
+went out. The driver keeps the head's lock as ``delivery.DeliveryQueue`` does (``_locked``):
+while a call is out, no other call is registered but one cleanup off of a retiring coordinator,
+and while that cleanup is out, none at all. Between a call and its refusal there are only
+reports, landings, presses, time, a stop and that cleanup. The record relies on this.
 The oracles are the model's own facts (which packet landed and when it was sent, what a person
 pressed, what the head ever showed), never a second copy of the core's rules:
 
@@ -308,7 +311,7 @@ def _depth(world: World) -> int:
 
 def _send(world: World, kind: str, values: dict[str, Any], *, refuse: Refuse, went_out: bool) -> None:
     payload = {name: value for name, value in values.items() if world.shown.get(name) != value}
-    if not payload or _depth(world) >= WIRE_KEPT or _held(world, kind, payload):
+    if not payload or _locked(world, kind) or _depth(world) >= WIRE_KEPT or _held(world, kind, payload):
         return
     world.calls += 1
     _call(world, kind, payload, delivery=world.calls, refuse=refuse, went_out=went_out)
@@ -318,17 +321,24 @@ def _deliver(
     world: World, mode: str, setpoint: float, fan: str, calls: tuple[tuple[Refuse, bool], tuple[Refuse, bool]],
 ) -> None:
     """A plan delivery of two calls on a head that takes them apart: the mode and setpoint,
-    then the fan speed, both of one delivery (``_async_apply`` and then ``FanHold.async_apply``)."""
+    then the fan speed, both of one delivery (``_async_apply`` and then ``FanHold.async_apply``).
+    The second waits for the first under the head's lock, so a first call still out ends the
+    delivery (the head refuses it, and a refused call ends its delivery)."""
     payloads = [
         {name: value for name, value in values.items() if world.shown.get(name) != value}
         for values in ({"hvac_mode": mode, "temperature": setpoint}, {"fan": fan})
     ]
-    if not any(payloads) or _depth(world) + 2 > WIRE_KEPT or _held(world, "plan", {"fan": fan}):
+    if (
+        not any(payloads) or _locked(world, "plan") or _depth(world) + 2 > WIRE_KEPT
+        or _held(world, "plan", {"fan": fan})
+    ):
         return
     world.calls += 1
     for payload, (refuse, went_out) in zip(payloads, calls, strict=True):
         if payload:
             _call(world, "plan", payload, delivery=world.calls, refuse=refuse, went_out=went_out)
+            if refuse == LATER:
+                return
 
 
 def _land(world: World) -> None:
@@ -543,7 +553,8 @@ REFUSED_REPEAT_AFTER_ITS_ECHO = [
     ("press_written", "hvac_mode", 2, True), ("press_written", "hvac_mode", 1, False),
 ]
 # A delivery's cool 68 never goes out, and the head refuses its call only after the write's echo
-# wait has ended and a new write of cool 68 has gone out: that new 68 is still MXZ's when it lands.
+# wait has ended. The head's lock holds the new write of cool 68 back until that refusal (the
+# record's side of a new write sent over such a call is pinned in the unit tests).
 REFUSED_AFTER_ITS_WRITE_EXPIRED = [
     ("deliver", "cool", 68.0, "auto", (LATER, False), (False, False)), ("land",), ("wait", 61.0),
     ("plan", "cool", 68.0, False, False), ("refuse", 0), ("plan", "cool", 66.0, False, False),
@@ -590,18 +601,14 @@ A_CALL_OUT_AT_A_STOP = [
     ("parked", 66.0, False, False), ("plan", "cool", 66.0, LATER, False), ("restart", "kept"),
     ("stop", "fan_only", False, False), ("land",),
 ]
-# An ESPHome head: a floor run's heat 66 is still out when a stop and a second floor run of heat
-# 66 go out, and the head shows the second run's 66, which the record matches to the first's
-# displaced copy. The first run's call then raises: its 66 never went out, so no 66 of MXZ's can
-# still land, and a person's 66 is the person's.
+# An ESPHome head: a floor run's heat 66 is still out. The head's lock holds a stop and a second
+# floor run back until its call raises; the 66 never went out, so a person's 66 is the person's.
 A_REFUSED_SETPOINT_WHOSE_COPY_A_REPORT_TOOK = [
     ("floor", 66.0, LATER, False), ("stop", "fan_only", LATER, False), ("floor", 66.0, False, False), ("land",),
     ("refuse", 0), ("press", "temperature", False), ("press_written", "temperature", 0, False),
 ]
-# A plan's heat 66 is still out when a floor run's heat 68 goes out over it, and the head shows
-# heat 68, whose heat the record matches to the plan's displaced copy. The head then refuses the
-# plan's call, which may have gone out: it counts no copy, so the heat that showed was the floor
-# run's, and once a person's cool is adopted, a person's heat is the person's.
+# A plan's heat 66 is still out. The head's lock holds a floor run's heat 68 back until the head
+# refuses the plan's call; once a person's cool is adopted, a person's heat is the person's.
 A_REFUSED_CALL_WHOSE_COPY_A_REPORT_TOOK = [
     ("plan", "heat", 66.0, LATER, False), ("floor", 68.0, False, False), ("refuse", 0),
     ("press_written", "hvac_mode", 0, True), ("press_written", "hvac_mode", 1, False),
@@ -615,6 +622,35 @@ A_NEWER_PACKET_LOST = [
     ("parked", 68.0, False, False), ("parked", 66.0, False, False), ("parked", 70.0, False, False),
     ("parked", 72.0, False, False), ("parked", 66.0, False, False), ("lose", 4), ("parked", 70.0, False, False),
     ("land",),
+]
+
+# Review 5's two sequences: each sends further calls while the first is out, which the head's
+# lock holds back. They failed while the model let them out (the record then had to follow a
+# chain of reports that each took another call's copy).
+CALLS_WHILE_A_SETPOINT_IS_OUT = [
+    ("floor", 66.0, LATER, False), ("stop", "fan_only", False, False), ("floor", 66.0, False, False), ("land",),
+    ("land",), ("parked", 70.0, False, False), ("land",), ("parked", 66.0, False, False), ("land",), ("refuse", 0),
+    ("press", "temperature", False), ("press_written", "temperature", 0, False),
+]
+CALLS_WHILE_A_MODE_IS_OUT = [
+    ("plan", "heat", 66.0, LATER, False), ("stop", "fan_only", False, False), ("floor", 68.0, False, False),
+    ("land",), ("land",), ("stop", "off", False, False), ("land",), ("floor", 68.0, False, False), ("land",),
+    ("refuse", 0), ("press_written", "hvac_mode", 0, True), ("press_written", "hvac_mode", 1, False),
+]
+# A head left in fan_only: a floor run's heat 66 goes out and its call is still out when a
+# retiring coordinator's cleanup off displaces it. Both land, and only then is the floor run
+# refused: its copy showed, so no heat of MXZ's can still land, and a person's heat is the
+# person's.
+A_CLEANUP_OVER_A_CALL_OUT = [
+    ("stop", "fan_only", False, False), ("land",), ("floor", 66.0, LATER, True), (CLEANUP, False, False),
+    ("land",), ("land",), ("refuse", 0), ("press_written", "hvac_mode", 1, False),
+]
+# The same floor run never goes out, and the cleanup off is out too. The off shows, the cleanup
+# is refused, then the floor run: its heat may have gone out and is a refused value, so a heat
+# after that is still MXZ's.
+TWO_CALLS_OUT_REFUSED_AFTER_A_REPORT = [
+    ("stop", "fan_only", False, False), ("land",), ("floor", 66.0, LATER, False), (CLEANUP, LATER, True),
+    ("land",), ("refuse", 1), ("refuse", 0), ("press_written", "hvac_mode", 1, False),
 ]
 
 
@@ -631,6 +667,10 @@ A_NEWER_PACKET_LOST = [
 @example(esphome=False, steps=A_CALL_OUT_AT_A_STOP)
 @example(esphome=True, steps=A_REFUSED_SETPOINT_WHOSE_COPY_A_REPORT_TOOK)
 @example(esphome=False, steps=A_NEWER_PACKET_LOST)
+@example(esphome=True, steps=CALLS_WHILE_A_SETPOINT_IS_OUT)
+@example(esphome=False, steps=CALLS_WHILE_A_MODE_IS_OUT)
+@example(esphome=False, steps=A_CLEANUP_OVER_A_CALL_OUT)
+@example(esphome=False, steps=TWO_CALLS_OUT_REFUSED_AFTER_A_REPORT)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
