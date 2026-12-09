@@ -10,7 +10,10 @@ entity's restore data uses:
 - :func:`resume` reads every room's values, the switches, each head's fan hold and MXZ's
   memory of its head writes out of the store, and says which values the store resumes;
 - :func:`resumed_enable` is what a resumed enable does to the engage latch and the startup
-  seeds, the hands-off release and the floor record.
+  seeds, the hands-off release and the floor record;
+- :func:`resumed_write_state` reads one head's one-write record (``head_writes``) from its
+  section, or builds it from the legacy memory and fan record of a store without one, and
+  :func:`write_state_section` is that section as a store keeps it (not written yet).
 
 Time comes in as numbers. Which source wins (the store, or an entity's newer restore data),
 and when each is read, stays with the coordinator and the entities.
@@ -34,8 +37,16 @@ from .const import (
     TARGET_SOURCES,
 )
 from .fan_latch import FanRecord
-from .head_writes import HEAD_WRITE_FIELDS
+from .head_writes import (
+    HEAD_WRITE_FIELDS,
+    FanEchoState,
+    HeadWriteState,
+    write_state_from_legacy,
+    write_state_record,
+    write_state_restored,
+)
 from .logic import HeadWriteMemory, finite_number
+from .parked_setpoint import ECHO_TIMEOUT
 from .units import offset_in_unit, snap_to_step, target_in_unit
 
 # The room state store's sections (room_state.py says what each holds).
@@ -46,6 +57,11 @@ SECTION_FLOOR = "floor"
 SECTION_MODE = "mode"
 SECTION_OPENINGS = "openings"
 SECTION_HEAD_WRITES = "head_writes"
+# Each head's one-write record (head_writes.HeadWriteState), by head: what the head last showed
+# and the writes of MXZ's that can still land. Added beside the others under the same store
+# version, so a release that does not know it reads the rest of the store and leaves it out of
+# its next save. Not written yet (one-write PR 3 wires it in).
+SECTION_HEAD_WRITE_STATE = "head_write_state"
 
 # The switches the room state store keeps; each is a coordinator attribute of that name.
 SWITCH_KEYS = (KEY_COORDINATOR_ENABLE, KEY_ECO_IDLE, KEY_HEAT_LOCKOUT, KEY_COOL_LOCKOUT)
@@ -371,6 +387,56 @@ def resume(
             )
         )
     return Resume(switches=switches, rooms=tuple(resumed_rooms), resumed=frozenset(resumed))
+
+
+def write_state_section(states: Mapping[str, HeadWriteState]) -> dict[str, Any]:
+    """The ``head_write_state`` section: each head's record as a store keeps it
+    (``head_writes.write_state_record``), by climate id."""
+    return {climate_id: write_state_record(state) for climate_id, state in states.items()}
+
+
+def resumed_write_state(
+    saved: SavedState,
+    climate_id: str,
+    *,
+    unit: str,
+    now: float,
+    now_wall: float,
+    fan: FanRecord | None,
+    unsent_fields: frozenset[str] = frozenset(),
+    confirm_wait: float | None = None,
+) -> HeadWriteState:
+    """One head's write record as a start at ``now`` (monotonic; ``now_wall`` the wall clock)
+    takes it back from the store.
+
+    The head's ``head_write_state`` record, if it is one. Otherwise, as a store from before
+    it or one an earlier release saved after a rollback holds none, it is built from the legacy
+    ``head_writes`` memory and the fan record (``head_writes.write_state_from_legacy``). Either
+    way, kept in another unit (``unit`` is the system's), only a fan speed in flight comes back:
+    a remembered 70 °F is no report in °C.
+
+    ``fan`` is the fan record the start restored (the store's, or the Fan auto switch's newer
+    restore data); its memory is the record's fan memory, which the section does not keep, and
+    older speeds in it mean the head was behind its last speed at the stop. ``unsent_fields``
+    are the fields a refusal of this head withdraws (``PendingWrite.unsent_fields``).
+    ``confirm_wait`` is a cloud or generic head's (None for a local head): every write
+    restored can land until ``ECHO_TIMEOUT`` after the start, and on a cloud or generic head
+    not before its confirm wait ends.
+    """
+    deadline = now + (ECHO_TIMEOUT if confirm_wait is None else max(ECHO_TIMEOUT, confirm_wait))
+    same_unit = saved.unit == unit
+    memory = FanEchoState() if fan is None else FanEchoState(fan.last, fan.prior, fan.own_speeds)
+    record = saved.item(SECTION_HEAD_WRITE_STATE, climate_id)
+    if record is not None and (
+        state := write_state_restored(record, now=now, deadline=deadline, same_unit=same_unit)
+    ) is not None:
+        state.fan = memory
+        return state
+    legacy = (saved.item(SECTION_HEAD_WRITES, climate_id) or {}) if same_unit else {}
+    return write_state_from_legacy(
+        legacy, now=now, now_wall=now_wall, deadline=deadline, unsent_fields=unsent_fields,
+        fan=memory, fan_behind=fan is not None and bool(fan.older),
+    )
 
 
 @dataclass(frozen=True, slots=True)
