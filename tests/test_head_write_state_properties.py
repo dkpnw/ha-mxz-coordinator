@@ -838,6 +838,44 @@ A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP = [
     (CLEANUP, False, False), ("land",), ("wait", 20.0), ("refuse", 0), ("press_written", "hvac_mode", 1, True),
     ("press_written", "hvac_mode", 2, False),
 ]
+# A stop's off with its call still out, and a cleanup off that shows at once and takes the stop's
+# copy. A second cleanup off at t=40 is held back by the head's lock: only one retiring coordinator
+# can have woken the head before the stop took its turn. The stop is refused at t=60, after the
+# first cleanup's copy ended, and the refusal finds nothing left to take; a person's adopted heat
+# then ends what MXZ last saw. Had the second cleanup gone out, it would be the copy the refusal
+# took, and its off would read as a person's when it lands (the record's ``outside_the_lock``
+# tests pin that).
+A_SECOND_CLEANUP_OVER_A_STOP_STILL_OUT = [
+    ("stop", "fan_only", False, False), ("land",), ("stop", "off", LATER, False), (CLEANUP, False, False), ("land",),
+    ("press_written", "hvac_mode", 3, False), ("wait", 20.0), ("wait", 20.0), (CLEANUP, False, False),
+    ("wait", 20.0), ("refuse", 0), ("press_written", "hvac_mode", 1, True), ("land",),
+]
+# The same stop's off still out, and five cleanup offs, each shown and each followed by a person's
+# fan_only. Only the first goes out; the others wait for the stop's refusal. Had all five gone out,
+# the fifth take would push the stop's off the record's newest four, and a person's off after the
+# refusal and an adopted heat would read as MXZ's.
+FIVE_CLEANUPS_OVER_A_STOP_STILL_OUT = [
+    ("stop", "fan_only", False, False), ("land",), ("stop", "off", LATER, False),
+    *[(CLEANUP, False, False), ("land",), ("press_written", "hvac_mode", 3, False)] * 5,
+    ("refuse", 0), ("press_written", "hvac_mode", 1, True), ("press_written", "hvac_mode", 2, False),
+]
+
+
+def test_the_heads_lock_lets_one_cleanup_off_out_while_a_call_is_out() -> None:
+    """A cleanup off goes out over a stop still out; a second one is held back until the stop is
+    refused, and then goes out. A cleanup still out holds back another, and with no call out, a
+    cleanup off follows one that returned."""
+    world = World(esphome=False)
+    _run(world, [
+        ("stop", "fan_only", False, False), ("land",), ("stop", "off", LATER, False), (CLEANUP, False, False),
+        ("land",), ("press_written", "hvac_mode", 3, False), (CLEANUP, False, False),
+    ])
+    assert [packet.kind for packet in world.sent] == ["stop", "stop", CLEANUP]
+    _run(world, [("refuse", 0), (CLEANUP, LATER, False), (CLEANUP, False, False)])
+    assert [packet.kind for packet in world.sent] == ["stop", "stop", CLEANUP, CLEANUP]
+    _run(world, [("refuse", 0), (CLEANUP, False, False), ("land",), ("press_written", "hvac_mode", 3, False)])
+    _run(world, [(CLEANUP, False, False)])
+    assert [packet.kind for packet in world.sent] == ["stop", "stop", CLEANUP, CLEANUP, CLEANUP, CLEANUP]
 
 
 @PURE
@@ -886,6 +924,10 @@ A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP = [
 @example(esphome=True, steps=A_CLEANUP_REFUSED_OVER_A_STOP_STILL_OUT)
 @example(esphome=False, steps=A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP)
 @example(esphome=True, steps=A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP)
+@example(esphome=False, steps=A_SECOND_CLEANUP_OVER_A_STOP_STILL_OUT)
+@example(esphome=True, steps=A_SECOND_CLEANUP_OVER_A_STOP_STILL_OUT)
+@example(esphome=False, steps=FIVE_CLEANUPS_OVER_A_STOP_STILL_OUT)
+@example(esphome=True, steps=FIVE_CLEANUPS_OVER_A_STOP_STILL_OUT)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
