@@ -945,29 +945,38 @@ def two_floor_runs_with_a_stop_between(*, unsent: frozenset[str]) -> tuple[HeadW
 
 def test_a_refused_esphome_setpoint_whose_copy_a_report_took_was_never_what_showed() -> None:
     """An ESPHome head refuses the first run's call only now: its 66 never went out, so the 66
-    the head showed was the second run's. The second run waits on heat alone (the first run's heat
-    may have gone out), and a person's 66 later is no echo of MXZ's: the head is back at what MXZ
-    last saw while a write is in flight, which the adopt hold sorts out."""
+    the head showed was the second run's. Its heat may have gone out, but a refused call counts
+    no copy, so the heat that showed was the second run's too: nothing is left in flight, and
+    the first run's heat is a refused value. A person's 66 later is no echo of MXZ's: the head
+    is back at what MXZ last saw."""
     state, first = two_floor_runs_with_a_stop_between(unsent=ESPHOME_TEMP)
     refuse_write(state, first, PLAIN)
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
-    assert dict(pending.written) == {"hvac_mode": "heat"}
-    assert displaced(state) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT)]} and state.refused == {}
+    assert state.pending is None
+    assert displaced(state) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
     assert report(state, shows("heat", 80.0), at=3.0, previous=shows("heat", 66.0)).field_actors["temperature"] == EXTERNAL
     seen = report(state, shows("heat", 66.0), at=4.0, previous=shows("heat", 80.0))
-    assert seen.field_actors["temperature"] == STALE_BASELINE
+    assert seen.field_actors["temperature"] == NO_CHANGE
 
 
-def test_a_refused_call_that_may_have_sent_its_copy_leaves_the_other_copy_of_the_value() -> None:
-    """The same on a head where the refused call may have gone out: the 66 that showed may have
-    been its, so the second run's 66 can still land and stays in flight."""
+def test_a_refused_call_that_may_have_sent_its_copy_counts_no_copy_once_another_showed() -> None:
+    """The same on a head where the refused call may have gone out. A refused call counts no
+    copy, so the record takes the heat 66 that showed as the second run's, whichever came back
+    first, the report or the refusal: nothing is left in flight, and the first run's heat and 66
+    are refused values until their deadline. A 66 after that is what MXZ last saw, unless a
+    person's change of the setpoint was adopted first: then it is the person's."""
     state, first = two_floor_runs_with_a_stop_between(unsent=frozenset())
     refuse_write(state, first, PLAIN)
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
+    assert state.pending is None
+    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)], "temperature": [(66.0, ECHO_TIMEOUT)]}
+    assert displaced(state) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT)]}
+    late = replace(state, refused={name: list(kept) for name, kept in state.refused.items()})
+    seen = report(late, shows("heat", 66.0), at=4.0, previous=shows("heat", 80.0))
+    assert seen.field_actors["temperature"] == NO_CHANGE
+    assert report(state, shows("heat", 80.0), at=3.0, previous=shows("heat", 66.0)).field_actors["temperature"] == EXTERNAL
+    mark_pressed(state, ("temperature",), shows("heat", 80.0), PLAIN)
     seen = report(state, shows("heat", 66.0), at=4.0, previous=shows("heat", 80.0))
-    assert seen.field_actors["temperature"] == MXZ_ECHO
+    assert seen.field_actors["temperature"] == EXTERNAL
 
 
 def test_a_refused_esphome_setpoint_hands_its_shown_copy_to_a_displaced_one_of_the_value() -> None:
@@ -1042,12 +1051,12 @@ def test_a_refused_esphome_setpoint_moves_only_its_own_match() -> None:
     issue(state, target, shows("off", 65.0), at=2.0, kind="floor_safety", unsent=ESPHOME_TEMP)
     report(state, shows("heat", 66.0), at=3.0, previous=shows("off", 65.0))
     refuse_write(state, first, PLAIN)
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+    assert state.pending is None and state.refused == {"hvac_mode": [("heat", 1.0 + ECHO_TIMEOUT)]}
     before = replace(state, matched={name: list(kept) for name, kept in state.matched.items()})
     assert not refuse_write(state, earlier, PLAIN)
     assert state.pending == before.pending and state.preempted == before.preempted
-    assert state.refused == {} and state.confirmed == HeadSnapshot(hvac_mode="heat", temperature=66.0)
+    assert state.refused == before.refused
+    assert state.confirmed == HeadSnapshot(hvac_mode="heat", temperature=66.0)
 
 
 FLOOR_66 = {"hvac_mode": "heat", "temperature": 66.0}
@@ -1079,6 +1088,25 @@ def test_a_refused_esphome_setpoint_moves_its_match_to_a_displaced_copy_before_t
     refuse_write(state, second, PLAIN)
     pending = state.pending
     assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+
+
+def test_a_refused_call_moves_its_match_to_the_oldest_copy_and_keeps_its_own_deadline() -> None:
+    """66 goes out at t=0, 5 and 10, each displaced by a stop, and the head shows 66 at t=11,
+    matched to the t=0 copy. Then the t=0 call raises: the match moves to the t=5 copy, the
+    oldest other one (the order a report takes them in), so the t=10 copy can still land until
+    70, and the t=0 call's 66 is a refused value until its own deadline, 60."""
+    state = cooling_at(70.0)
+    shown = shows("cool", 70.0)
+    first = issue(state, {"temperature": 66.0}, shown, at=0.0)
+    for at, stop in ((0.0, "off"), (5.0, "fan_only"), (10.0, "off")):
+        if at:
+            issue(state, {"temperature": 66.0}, shown, at=at)
+        issue(state, {"hvac_mode": stop}, shown, at=at)
+    assert displaced(state)["temperature"] == [(66.0, 60.0), (66.0, 65.0), (66.0, 70.0)]
+    report(state, shows("off", 66.0), at=11.0, previous=shown)
+    refuse_write(state, first, PLAIN)
+    assert displaced(state)["temperature"] == [(66.0, 70.0)]
+    assert state.refused == {"temperature": [(66.0, 60.0)]}
 
 
 def test_a_match_moved_to_a_displaced_copy_keeps_the_first_report_as_its_bound() -> None:
@@ -1139,7 +1167,7 @@ def test_the_record_keeps_the_newest_four_matches_of_displaced_copies() -> None:
         issue(state, {"hvac_mode": "fan_only" if step % 2 else "off"}, shown, at=float(step), unsent=ESPHOME_TEMP)
         report(state, shows(shown["hvac_mode"], value), at=step + 0.5, previous=shown)
         shown = shows(shown["hvac_mode"], value)
-    assert [(value, group) for value, group, _before in state.matched["temperature"]] == [
+    assert [(value, group) for value, _until, group, _before in state.matched["temperature"]] == [
         (68.0, 5), (69.0, 7), (70.0, 9), (71.0, 11),
     ]
 

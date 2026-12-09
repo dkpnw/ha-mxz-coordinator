@@ -576,6 +576,15 @@ A_REFUSED_SETPOINT_WHOSE_COPY_A_REPORT_TOOK = [
     ("floor", 66.0, LATER, False), ("stop", "fan_only", LATER, False), ("floor", 66.0, False, False), ("land",),
     ("refuse", 0), ("press", "temperature", False), ("press_written", "temperature", 0, False),
 ]
+# A plan's heat 66 is still out when a floor run's heat 68 goes out over it, and the head shows
+# heat 68, whose heat the record matches to the plan's displaced copy. The head then refuses the
+# plan's call, which may have gone out: it counts no copy, so the heat that showed was the floor
+# run's, and once a person's cool is adopted, a person's heat is the person's.
+A_REFUSED_CALL_WHOSE_COPY_A_REPORT_TOOK = [
+    ("plan", "heat", 66.0, LATER, False), ("floor", 68.0, False, False), ("refuse", 0),
+    ("press_written", "hvac_mode", 0, True), ("press_written", "hvac_mode", 1, False),
+]
+
 
 
 @PURE
@@ -596,6 +605,7 @@ def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, ste
 
 @PURE
 @given(st.lists(st.sampled_from(FIELDS), min_size=1, max_size=6), st.lists(STEPS, max_size=30))
+@example(order=["hvac_mode"], steps=A_REFUSED_CALL_WHOSE_COPY_A_REPORT_TOOK)
 def test_a_slow_head_that_shows_every_write_late_never_looks_like_a_person(
     order: list[str], steps: list[tuple[Any, ...]],
 ) -> None:
