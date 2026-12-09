@@ -81,6 +81,7 @@ from custom_components.mxz_coordinator.head_writes import (
     FanEchoState,
     HeadWriteState,
     Issued,
+    PendingWrite,
     classify_report,
     expire_write,
     issue_or_extend_pending,
@@ -498,6 +499,22 @@ STEPS = st.one_of(
 )
 
 
+def _kept_until_now(world: World, old: PendingWrite | None) -> None:
+    """The write in flight after a report that showed nothing, when its own deadline has not come:
+    each field still waits with exactly the copies of it whose own deadline has not come, and a
+    field with none has left it. Nothing else changed."""
+    pending = world.state.pending
+    if old is None:
+        assert pending is None
+        return
+    live = {name: tuple(copy for copy in old.field_copies(name) if world.now < copy.until) for name in old.unconfirmed}
+    waiting = {name for name, copies in live.items() if copies}
+    assert pending is not None and pending.unconfirmed == waiting, (old, pending)
+    assert all(pending.field_copies(name) == live[name] for name in waiting), (old, pending)
+    assert all(pending.written[name] == old.written[name] for name in pending.written), (old, pending)
+    assert (pending.baseline, pending.kind, pending.sent_at) == (old.baseline, old.kind, old.sent_at)
+
+
 def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
     for step in steps:
         match step:
@@ -532,8 +549,8 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
             case ("expire",):
                 expire_write(world.state, now=world.now)
             case ("blank",):
-                # The head drops out and comes back: nothing it showed or MXZ sent is forgotten.
-                # Its next report is compared with what it showed before it went.
+                # The head drops out and comes back: nothing it showed or MXZ sent that can still
+                # land is forgotten. Its next report is compared with what it showed before it went.
                 before = (world.state.confirmed, world.state.pending, world.state.fan)
                 blank = {name: None for name in (*HEAD_WRITE_FIELDS, "fan")}
                 seen = classify_report(
@@ -542,7 +559,7 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                 assert not seen.field_actors
                 assert (world.state.confirmed, world.state.fan) == before[::2]
                 if not seen.expired:
-                    assert world.state.pending == before[1]
+                    _kept_until_now(world, before[1])
             case ("restart", fan_record):
                 _restart(world, fan_record)
         _forget_presses(world)
@@ -779,6 +796,20 @@ A_REPEAT_REFUSED_WHEN_ITS_COPY_ENDS = [step for step in A_REPEAT_REFUSED_AFTER_I
 A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS = [
     *A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES[:-1], ("press", "temperature", True), ("land",),
 ]
+# A stop's off with its call still out, and a cleanup off at t=40 that goes on in the same write.
+# At t=60 the head reports nothing: the stop's copy ended with its own deadline and leaves the
+# write, and the cleanup's still waits until 100.
+A_BLANK_REPORT_AFTER_A_COPY_ENDED = [
+    ("stop", "fan_only", False, False), ("land",), ("stop", "off", LATER, False), ("wait", 20.0), ("wait", 20.0),
+    (CLEANUP, False, False), ("wait", 20.0), ("blank",),
+]
+# A delivery whose mode and setpoint call is refused and whose fan speed goes out at t=0; a floor
+# run at t=20 carries the fan speed on with its own copy (until 60). At t=65 the head reports
+# nothing: the fan leaves the write, and the floor run's heat and 66 still wait until 80.
+A_BLANK_REPORT_AFTER_A_CARRIED_FAN_SPEED_ENDED = [
+    ("deliver", "heat", 72.0, "auto", (True, False), (False, False)), ("wait", 20.0), ("floor", 66.0, False, False),
+    ("wait", 45.0), ("blank",),
+]
 # A stop's off goes out with its call still out, and a cleanup off at t=20 goes on in the same
 # write: each copy keeps its own call's deadline (60 and 80). Only the cleanup's packet is on the
 # wire, and it shows at t=65, after the stop's copy ended. The stop is refused then: its copy
@@ -847,6 +878,8 @@ A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP = [
 @example(esphome=False, steps=A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED)
 @example(esphome=True, steps=A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED)
 @example(esphome=False, steps=A_REPEAT_REFUSED_WHEN_ITS_COPY_ENDS)
+@example(esphome=False, steps=A_BLANK_REPORT_AFTER_A_COPY_ENDED)
+@example(esphome=False, steps=A_BLANK_REPORT_AFTER_A_CARRIED_FAN_SPEED_ENDED)
 @example(esphome=False, steps=A_STOP_REFUSED_AFTER_A_CLEANUP_LANDED)
 @example(esphome=True, steps=A_STOP_REFUSED_AFTER_A_CLEANUP_LANDED)
 @example(esphome=False, steps=A_CLEANUP_REFUSED_OVER_A_STOP_STILL_OUT)
