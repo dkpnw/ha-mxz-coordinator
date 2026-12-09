@@ -131,6 +131,15 @@ def test_a_pending_write_is_never_empty() -> None:
             PendingWrite(
                 {"temperature": 70.0}, base, frozenset({"temperature"}), 0.0, WALL, 60.0, "delivery", copies=copies,
             )
+    # A copy group is numbered only for a field the write holds.
+    with pytest.raises(ValueError):
+        PendingWrite(
+            {"temperature": 70.0}, base, frozenset({"temperature"}), 0.0, WALL, 60.0, "delivery", groups={"fan": 1},
+        )
+    assert PendingWrite(
+        {"temperature": 70.0}, base, frozenset({"temperature"}), 0.0, WALL, 60.0, "delivery",
+        groups={"temperature": 1},
+    ).group_of("temperature") == 1
 
 
 def test_a_write_of_an_unknown_kind_is_refused_before_it_touches_the_record() -> None:
