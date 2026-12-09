@@ -194,7 +194,7 @@ def _check(world: World) -> None:
         value = getattr(state.confirmed, name)
         if value is not None:
             assert value in world.ever_shown.get(name, set()), (name, value)
-    for kept in (state.preempted, state.refused, state.matched):
+    for kept in (state.preempted, state.refused):
         assert all(0 < len(entries) <= DISPLACED_KEPT for entries in kept.values())
     assert state.fan.last is None or state.fan.last in MXZ_FANS
 
