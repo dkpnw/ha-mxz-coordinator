@@ -24,6 +24,7 @@ from custom_components.mxz_coordinator.head_writes import (
     NO_CHANGE,
     STALE_BASELINE,
     CloudWindowState,
+    Copy,
     FanEchoState,
     HeadSnapshot,
     HeadWriteState,
@@ -83,8 +84,14 @@ def report(
 
 def displaced(state: HeadWriteState) -> dict[str, list[tuple[Any, float]]]:
     """Each displaced write a report can still match, as (value, deadline), without its copy
-    group (the refusal tests check those)."""
-    return {name: [(value, until) for value, until, _group in kept] for name, kept in state.preempted.items()}
+    group and call number (the refusal tests check those)."""
+    return {name: [(value, until) for value, until, *_rest in kept] for name, kept in state.preempted.items()}
+
+
+def counts(pending: PendingWrite) -> dict[str, int]:
+    """How often each field of the write in flight that went out more than once went out (the
+    deadline and call of each copy are in ``pending.copies``)."""
+    return {name: pending.copies_of(name) for name in pending.written if pending.copies_of(name) > 1}
 
 
 def cooling_at(temperature: float, fan: str | None = None) -> HeadWriteState:
@@ -126,11 +133,24 @@ def test_a_pending_write_is_never_empty() -> None:
         PendingWrite({"vane": "up"}, base, frozenset({"vane"}), 0.0, WALL, 60.0, "delivery")
     with pytest.raises(ValueError):
         PendingWrite({"temperature": 70.0}, base, frozenset({"temperature"}), 0.0, WALL, 60.0, "guess")
-    for copies in ({"temperature": 0}, {"temperature": 1}, {"fan": 2}):
+    # Each kept field went out at least once, every copy ends by the write's deadline, the one
+    # that ends first first, and a field only of the write's own single copy is not kept.
+    for copies in (
+        {"temperature": ()},
+        {"temperature": (Copy(60.0, 0),)},
+        {"fan": (Copy(30.0, 1),)},
+        {"temperature": (Copy(61.0, 1),)},
+        {"temperature": (Copy(50.0, 2), Copy(40.0, 1))},
+    ):
         with pytest.raises(ValueError):
             PendingWrite(
                 {"temperature": 70.0}, base, frozenset({"temperature"}), 0.0, WALL, 60.0, "delivery", copies=copies,
             )
+    two = PendingWrite(
+        {"temperature": 70.0}, base, frozenset({"temperature"}), 0.0, WALL, 60.0, "delivery",
+        copies={"temperature": (Copy(40.0, 1), Copy(60.0, 2))},
+    )
+    assert two.copies_of("temperature") == 2 and two.field_copies("temperature")[0] == Copy(40.0, 1)
     # A copy group is numbered only for a field the write holds.
     with pytest.raises(ValueError):
         PendingWrite(
@@ -433,12 +453,15 @@ def test_a_restart_lets_the_same_speed_be_sent_once_more() -> None:
     assert pending.deadline == 30.0 + ECHO_TIMEOUT
     assert pending.delivery_id == 4
     assert state.fan == FanEchoState(last="auto", prior="high")
-    assert dict(issued.fields) == {"fan": "auto"} and pending.copies == {"fan": 2}
+    assert dict(issued.fields) == {"fan": "auto"}
+    # Each copy keeps its own call's deadline and number (0: restored at the start).
+    assert pending.copies == {"fan": (Copy(ECHO_TIMEOUT, 0), Copy(90.0, 1))}
     assert state.preempted == {}
-    # Refused, the repeat takes back its own copy; the restored write is still in flight.
+    # Refused, the repeat takes back its own copy; the restored write is still in flight, until
+    # the restored copy's deadline.
     refuse_write(state, issued, PLAIN, now=30.0)
     assert state.pending is not None and state.pending.unconfirmed == {"fan"}
-    assert state.pending.copies == {}
+    assert state.pending.copies == {"fan": (Copy(ECHO_TIMEOUT, 0),)}
 
 
 def test_a_fan_speed_sent_twice_keeps_both_copies_when_a_stop_carries_it() -> None:
@@ -451,10 +474,12 @@ def test_a_fan_speed_sent_twice_keeps_both_copies_when_a_stop_carries_it() -> No
     repeat = issue(state, {"fan_mode": "auto"}, shows("cool", 72.0, fan="high"), at=10.0)
     issue(state, {"hvac_mode": "off"}, shows("cool", 72.0, fan="high"), at=11.0)
     pending = state.pending
-    assert pending is not None and pending.copies == {"fan": 2}
+    assert pending is not None
+    assert pending.copies == {"fan": (Copy(ECHO_TIMEOUT, 0), Copy(70.0, 1)), "hvac_mode": (Copy(71.0, 2),)}
     # A refusal of the repeat that comes back now still leaves the first copy in flight.
     refuse_write(state, repeat, PLAIN, now=11.0)
     assert state.pending is not None and state.pending.unconfirmed == {"hvac_mode", "fan"}
+    assert state.pending.copies == {"fan": (Copy(ECHO_TIMEOUT, 0),), "hvac_mode": (Copy(71.0, 2),)}
 
 
 def test_a_fan_speed_shown_again_is_no_landing_and_ends_no_refused_speed() -> None:
@@ -557,7 +582,7 @@ def test_displaced_writes_keep_the_newest_four() -> None:
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=60.0))
     for at, value in enumerate((61.0, 62.0, 63.0, 64.0, 65.0, 66.0)):
         issue(state, {"temperature": value}, shows("off", 60.0), at=float(at), kind="parked_setpoint")
-    assert [value for value, _until, _group in state.preempted["temperature"]] == [62.0, 63.0, 64.0, 65.0]
+    assert [value for value, *_rest in state.preempted["temperature"]] == [62.0, 63.0, 64.0, 65.0]
     assert state.pending is not None and dict(state.pending.written) == {"temperature": 66.0}
 
 
@@ -571,17 +596,18 @@ def test_the_same_floor_target_again_refreshes_the_write_in_flight() -> None:
     assert pending is not None
     assert pending.deadline == 30.0 + ECHO_TIMEOUT
     assert pending.sent_at == 30.0 and pending.delivery_id == 9
-    assert pending.copies == {"hvac_mode": 2, "target_temp_low": 2, "target_temp_high": 2}
+    both = (Copy(ECHO_TIMEOUT, 1), Copy(90.0, 2))
+    assert pending.copies == {"hvac_mode": both, "target_temp_low": both, "target_temp_high": both}
     assert state.preempted == {}
     # The repeat sent the whole target, so a refusal of it takes back its copy of each field
     # (test_a_refused_repeat_of_the_write_in_flight_takes_back_its_copy).
     assert dict(issued.fields) == target
     # A different floor target displaces the whole write in flight.
     issue(state, {**target, "target_temp_low": 62.0}, shown, at=40.0, kind="floor_safety")
-    # Both copies of it went out, so each can still land.
+    # Both copies of it went out, so each can still land, until its own call's deadline.
     assert displaced(state) == {
-        "hvac_mode": [("heat_cool", 90.0)] * 2, "target_temp_low": [(59.0, 90.0)] * 2,
-        "target_temp_high": [(61.0, 90.0)] * 2,
+        "hvac_mode": [("heat_cool", 60.0), ("heat_cool", 90.0)], "target_temp_low": [(59.0, 60.0), (59.0, 90.0)],
+        "target_temp_high": [(61.0, 60.0), (61.0, 90.0)],
     }
 
 
@@ -648,7 +674,7 @@ def test_a_write_sent_twice_and_displaced_is_two_displaced_copies() -> None:
     issue(state, {"hvac_mode": "off"}, shows("fan_only", 66.0), at=0.0)
     issue(state, {"hvac_mode": "off"}, shows("fan_only", 66.0), at=10.0)
     issue(state, {"hvac_mode": "heat", "temperature": 68.0}, shows("fan_only", 66.0), at=20.0, kind="floor_safety")
-    assert displaced(state) == {"hvac_mode": [("off", 70.0), ("off", 70.0)]}
+    assert displaced(state) == {"hvac_mode": [("off", 60.0), ("off", 70.0)]}
 
 
 def a_restored_write_of_72_and_auto() -> HeadWriteState:
@@ -669,7 +695,8 @@ def test_a_fan_speed_sent_again_after_a_start_is_no_copy_of_the_setpoint() -> No
     state = a_restored_write_of_72_and_auto()
     issue(state, {"fan_mode": "auto"}, shows("cool", 70.0, fan="low"), at=5.0)
     pending = state.pending
-    assert pending is not None and pending.copies == {"fan": 2}
+    assert pending is not None and counts(pending) == {"fan": 2}
+    assert pending.copies == {"temperature": (Copy(ECHO_TIMEOUT, 0),), "fan": (Copy(ECHO_TIMEOUT, 0), Copy(65.0, 1))}
     seen = report(state, shows("cool", 72.0, fan="low"), at=6.0, previous=shows("cool", 70.0, fan="low"))
     assert seen.field_actors["temperature"] == MXZ_ECHO
     assert state.preempted == {}
@@ -685,7 +712,8 @@ def test_a_call_of_one_delivery_that_sends_a_field_again_is_one_more_copy_of_it(
     issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=4)
     issue(state, {"hvac_mode": "heat", "temperature": 70.0}, shows("off", 66.0), at=0.1, delivery=4)
     pending = state.pending
-    assert pending is not None and pending.copies == {"hvac_mode": 2}
+    assert pending is not None and counts(pending) == {"hvac_mode": 2}
+    assert pending.copies == {"hvac_mode": (Copy(ECHO_TIMEOUT, 1), Copy(60.1, 2)), "temperature": (Copy(60.1, 2),)}
     assert report(state, shows("heat", 70.0), at=1.0, previous=shows("off", 66.0)).confirmed_now
     # Two heats went out and one showed: the other can still land, and is MXZ's.
     assert displaced(state) == {"hvac_mode": [("heat", 0.1 + ECHO_TIMEOUT)]}
@@ -706,7 +734,8 @@ def test_a_call_of_one_delivery_that_sends_another_fan_speed_leaves_the_first_to
     issue(state, {"fan_mode": "medium"}, shows("cool", 70.0, fan="low"), at=0.0, delivery=5)
     issue(state, {"fan_mode": "high"}, shows("cool", 70.0, fan="low"), at=0.1, delivery=5)
     pending = state.pending
-    assert pending is not None and dict(pending.written) == {"fan": "high"} and pending.copies == {}
+    assert pending is not None and dict(pending.written) == {"fan": "high"} and counts(pending) == {}
+    assert pending.copies == {"fan": (Copy(60.1, 2),)}
     assert state.preempted == {}
     assert state.fan == FanEchoState(last="high", prior="medium")
     late = report(state, shows("cool", 70.0, fan="medium"), at=1.0, previous=shows("cool", 70.0, fan="low"))
@@ -771,8 +800,9 @@ def test_a_refused_repeat_of_the_write_in_flight_takes_back_its_copy() -> None:
     assert dict(repeat.fields) == target
     refuse_write(state, repeat, PLAIN, now=10.0)
     pending = state.pending
-    assert pending is not None and pending.copies == {}
-    # The first copy is still in flight.
+    assert pending is not None and counts(pending) == {}
+    # The first copy is still in flight, until its own deadline.
+    assert pending.copies == {"hvac_mode": (Copy(ECHO_TIMEOUT, 1),), "temperature": (Copy(ECHO_TIMEOUT, 1),)}
     assert pending.unconfirmed == {"hvac_mode", "temperature"}
     # The refused mode may have gone out; the refused setpoint never did.
     assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
@@ -800,8 +830,9 @@ def test_a_refused_repeat_whose_first_copy_showed_while_it_was_out_takes_back_it
     # The repeat's copies joined the first call's group of each field.
     assert dict(repeat.groups) == {"hvac_mode": 1, "temperature": 1}
     assert report(state, shows("heat", 60.0), at=11.0, previous=shown).confirmed_now
-    # The echo showed one copy of each; the other is a displaced write, still in that group.
-    assert state.preempted == {"hvac_mode": [("heat", 70.0, 1)], "temperature": [(60.0, 70.0, 1)]}
+    # The echo showed one copy of each, the first call's, which ends first; the other is a
+    # displaced write, still in that group: (value, deadline, group, call).
+    assert state.preempted == {"hvac_mode": [("heat", 70.0, 1, 2)], "temperature": [(60.0, 70.0, 1, 2)]}
     refuse_write(state, repeat, PLAIN, now=11.0)
     assert state.pending is None
     assert state.preempted == {}
@@ -1008,13 +1039,14 @@ def test_a_cleanup_off_over_a_delivery_that_sends_a_setpoint_and_then_off_joins_
     off = issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=0.1, delivery=9)
     cleanup = issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=0.5, kind="vane_kick")
     assert dict(cleanup.groups) == dict(off.groups)
-    assert displaced(state) == {"hvac_mode": [("off", 0.1 + ECHO_TIMEOUT)], "temperature": [(66.0, 0.1 + ECHO_TIMEOUT)]}
+    # Each displaced copy keeps its own call's deadline: the 66 went out at t=0.
+    assert displaced(state) == {"hvac_mode": [("off", 0.1 + ECHO_TIMEOUT)], "temperature": [(66.0, ECHO_TIMEOUT)]}
     seen = report(state, shows("off", 64.0), at=1.0, previous=shows("heat", 64.0))
     assert seen.field_actors["hvac_mode"] == MXZ_ECHO
     assert not refuse_write(state, off, PLAIN, now=1.0)
     assert state.pending is None
     assert state.refused == {"hvac_mode": [("off", 0.5 + ECHO_TIMEOUT)]}
-    assert displaced(state) == {"temperature": [(66.0, 0.1 + ECHO_TIMEOUT)]}
+    assert displaced(state) == {"temperature": [(66.0, ECHO_TIMEOUT)]}
     heat = report(state, shows("heat", 64.0), at=2.0, previous=shows("off", 64.0))
     assert heat.field_actors["hvac_mode"] == EXTERNAL
     mark_pressed(state, ("hvac_mode",), shows("heat", 64.0), PLAIN)
@@ -1065,6 +1097,94 @@ def test_a_repeat_refused_just_before_its_copy_ends_takes_that_copy() -> None:
     assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == 40.0 + ECHO_TIMEOUT
 
 
+def a_stop_off_out_and_a_cleanup_off(cleanup_at: float, *, refused: bool) -> tuple[HeadWriteState, Any]:
+    """Under the head's lock: a head in heat at 64; a stop's off goes out at t=0 and its call is
+    still out when a retiring coordinator's cleanup off goes out at ``cleanup_at``. The cleanup
+    sends again what the write waits on, so it goes on in that write: each copy keeps its own
+    call's deadline and number. ``refused``: the head refuses the cleanup at once. Returns the
+    record and the stop's call."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="heat", temperature=64.0))
+    stop = issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=0.0)
+    cleanup = issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=cleanup_at, kind="vane_kick")
+    assert dict(cleanup.groups) == dict(stop.groups) and cleanup.call == stop.call + 1
+    pending = state.pending
+    assert pending is not None
+    assert pending.field_copies("hvac_mode") == (Copy(ECHO_TIMEOUT, stop.call), Copy(cleanup_at + ECHO_TIMEOUT, cleanup.call))
+    assert next_deadline(state) == ECHO_TIMEOUT
+    if refused:
+        assert not refuse_write(state, cleanup, PLAIN, now=cleanup_at)
+    return state, stop
+
+
+def test_a_stop_refused_after_a_cleanup_off_showed_past_the_stops_copy_takes_nothing() -> None:
+    """The cleanup goes out at t=20 and its off shows at t=65, after the stop's copy could no
+    longer land (60): it is the cleanup's own echo. The stop is refused then, and takes nothing:
+    no refused value is left, and after a person's adopted heat, a person's off is the person's."""
+    state, stop = a_stop_off_out_and_a_cleanup_off(20.0, refused=False)
+    seen = report(state, shows("off", 64.0), at=65.0, previous=shows("heat", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO and seen.confirmed_now
+    assert not refuse_write(state, stop, PLAIN, now=65.0)
+    assert state.pending is None and state.preempted == {} and state.refused == {} and state.taken == {}
+    assert a_persons_heat_then_off(state, at=66.0) == EXTERNAL
+
+
+def test_a_cleanup_refused_at_once_takes_its_own_copy_not_the_stops_that_ends_first() -> None:
+    """The cleanup goes out at t=40 and the head refuses it at once: the refusal takes the
+    cleanup's own copy, a refused value until 100, and the stop's copy still holds the gate until
+    60. The stop is refused at t=60, when its copy ends, and takes nothing."""
+    state, stop = a_stop_off_out_and_a_cleanup_off(40.0, refused=True)
+    assert state.refused == {"hvac_mode": [("off", 40.0 + ECHO_TIMEOUT)]}
+    pending = state.pending
+    assert pending is not None and pending.field_copies("hvac_mode") == (Copy(ECHO_TIMEOUT, stop.call),)
+    assert next_deadline(state) == ECHO_TIMEOUT
+    assert not refuse_write(state, stop, PLAIN, now=ECHO_TIMEOUT)
+    assert state.pending is None and state.refused == {"hvac_mode": [("off", 40.0 + ECHO_TIMEOUT)]}
+
+
+def test_a_stop_whose_copy_a_cleanups_off_took_takes_the_cleanups_copy_when_refused() -> None:
+    """The cleanup goes out at t=40 and an off shows at once: the report takes the stop's copy,
+    which ends first, and the cleanup's stays MXZ's until 100. The stop is refused at t=60: its
+    copy was taken, so the off that showed was the cleanup's, and the refusal takes the cleanup's
+    copy as a refused value until 100. No copy of the group is left, so the take is forgotten."""
+    state, stop = a_stop_off_out_and_a_cleanup_off(40.0, refused=False)
+    seen = report(state, shows("off", 64.0), at=40.5, previous=shows("heat", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO and seen.confirmed_now
+    group = stop.groups["hvac_mode"]
+    assert state.preempted == {"hvac_mode": [("off", 40.0 + ECHO_TIMEOUT, group, stop.call + 1)]}
+    assert state.taken == {"hvac_mode": [(group, stop.call)]}
+    assert not refuse_write(state, stop, PLAIN, now=ECHO_TIMEOUT)
+    assert state.preempted == {} and state.taken == {}
+    assert state.refused == {"hvac_mode": [("off", 40.0 + ECHO_TIMEOUT)]}
+    assert a_persons_heat_then_off(state, at=61.0) == EXTERNAL
+
+
+def test_a_field_whose_copies_all_ended_leaves_the_write_before_its_deadline() -> None:
+    """One delivery sends heat at t=0 and 70 at t=30: the write can land until 90, but the heat
+    only until 60. At t=60 the heat leaves the write, which waits on 70 alone, and a person's heat
+    is the person's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=66.0))
+    issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=3)
+    issue(state, {"temperature": 70.0}, shows("off", 66.0), at=30.0, delivery=3)
+    pending = state.pending
+    assert pending is not None and pending.deadline == 30.0 + ECHO_TIMEOUT
+    assert next_deadline(state) == ECHO_TIMEOUT
+    expiry = expire_write(state, now=ECHO_TIMEOUT)
+    assert expiry.changed and expiry.dropped is None
+    pending = state.pending
+    assert pending is not None and dict(pending.written) == {"temperature": 70.0}
+    assert pending.unconfirmed == {"temperature"} and next_deadline(state) == 30.0 + ECHO_TIMEOUT
+    heat = report(state, shows("heat", 66.0), at=61.0, previous=shows("off", 66.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+    # The same field left without a wakeup first: the report brings the record to its time.
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=66.0))
+    issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=3)
+    issue(state, {"temperature": 70.0}, shows("off", 66.0), at=30.0, delivery=3)
+    heat = report(state, shows("heat", 66.0), at=61.0, previous=shows("off", 66.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"temperature"}
+
+
 def test_a_refused_call_displaced_while_it_was_out_takes_back_its_displaced_copy() -> None:
     """An ESPHome head: a plan write goes out, a stop is sent over it while its call is still
     out, and then the plan's call raises. Its displaced copies are taken back: the setpoint
@@ -1086,9 +1206,9 @@ def test_a_refused_call_displaced_while_it_was_out_takes_back_its_displaced_copy
 def test_a_refused_call_sent_while_an_older_copy_of_its_value_can_land_shares_its_group() -> None:
     """Under the head's lock: heat goes out at t=0 and is displaced by a stop; heat goes out
     again at t=10, and no report can tell it from the t=0 copy, so it joins that copy's group.
-    The t=10 call raises: the refusal takes the group's copy that ends first (60), so the t=10
-    write still holds the gate until 70. Either copy that lands is MXZ's, and once one has, a
-    person's heat after an adopted change is the person's."""
+    The t=10 call raises: the refusal takes its own copy, which may still have gone out, as a
+    refused value until 70, and the t=0 copy can still land until 60. Either copy that lands is
+    MXZ's, and once one has, a person's heat after an adopted change is the person's."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     first = issue(state, {"hvac_mode": "heat"}, shown, at=0.0)
@@ -1096,12 +1216,12 @@ def test_a_refused_call_sent_while_an_older_copy_of_its_value_can_land_shares_it
     again = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
     assert dict(again.groups) == dict(first.groups) == {"hvac_mode": 1}
     assert not refuse_write(state, again, PLAIN, now=10.0)
-    assert displaced(state) == {"hvac_mode": [("off", 5.0 + ECHO_TIMEOUT)]}
-    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == 10.0 + ECHO_TIMEOUT
-    assert report(state, shows("heat", 70.0), at=11.0, previous=shown).confirmed_now
-    assert state.refused == {}
+    assert displaced(state) == {"hvac_mode": [("heat", ECHO_TIMEOUT), ("off", 5.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
+    assert state.pending is None
+    heat_shown = report(state, shows("heat", 70.0), at=11.0, previous=shown)
+    assert heat_shown.field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.refused == {} and displaced(state) == {"hvac_mode": [("off", 5.0 + ECHO_TIMEOUT)]}
     off = report(state, shows("off", 70.0), at=12.0, previous=shows("heat", 70.0))
     assert off.field_actors["hvac_mode"] == MXZ_ECHO
     dry = report(state, shows("dry", 70.0), at=13.0, previous=shows("off", 70.0))
@@ -1111,12 +1231,12 @@ def test_a_refused_call_sent_while_an_older_copy_of_its_value_can_land_shares_it
     assert heat.field_actors["hvac_mode"] == EXTERNAL
 
 
-def test_outside_the_lock_a_refused_call_takes_the_copy_of_its_group_that_ends_first() -> None:
+def test_outside_the_lock_a_refused_call_takes_its_own_copy_of_its_group() -> None:
     """Heat goes out at t=0 and is displaced by a stop; heat goes out again at t=10 and joins
     the t=0 copy's group; a stop is sent while the t=10 call is out (which the head's lock never
-    lets happen), and then that call raises. The record cannot tell which copy of the group was
-    the call's: it takes the one that ends first (60) as the refused value, and keeps the one
-    that can land until 70."""
+    lets happen), and then that call raises. Each copy carries its call's number, so the refusal
+    takes the t=10 call's own copy (70) as the refused value, and the t=0 copy can still land
+    until 60."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     issue(state, {"hvac_mode": "heat"}, shown, at=0.0)
@@ -1125,11 +1245,11 @@ def test_outside_the_lock_a_refused_call_takes_the_copy_of_its_group_that_ends_f
     issue(state, {"hvac_mode": "fan_only"}, shown, at=12.0)
     assert dict(again.groups) == {"hvac_mode": 1}
     assert state.preempted == {"hvac_mode": [
-        ("heat", ECHO_TIMEOUT, 1), ("off", 5.0 + ECHO_TIMEOUT, 2), ("heat", 10.0 + ECHO_TIMEOUT, 1),
+        ("heat", ECHO_TIMEOUT, 1, 1), ("off", 5.0 + ECHO_TIMEOUT, 2, 2), ("heat", 10.0 + ECHO_TIMEOUT, 1, 3),
     ]}
     refuse_write(state, again, PLAIN, now=12.0)
-    assert displaced(state) == {"hvac_mode": [("off", 5.0 + ECHO_TIMEOUT), ("heat", 10.0 + ECHO_TIMEOUT)]}
-    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
+    assert displaced(state) == {"hvac_mode": [("heat", ECHO_TIMEOUT), ("off", 5.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
 
 
 def test_outside_the_lock_a_refused_call_takes_its_groups_copy_that_ends_first_not_a_newer_one() -> None:
@@ -1498,7 +1618,7 @@ def test_a_start_gives_each_field_of_the_write_it_restores_a_copy_group_of_its_o
     state = write_state_restored(record, now=0.0, deadline=60.0)
     assert state is not None and state.pending is not None
     assert dict(state.pending.groups) == {"hvac_mode": 1, "temperature": 2}
-    assert state.preempted == {"temperature": [(72.0, 60.0, 3), (68.0, 60.0, 4), (72.0, 60.0, 3)]}
+    assert state.preempted == {"temperature": [(72.0, 60.0, 3, 0), (68.0, 60.0, 4, 0), (72.0, 60.0, 3, 0)]}
     assert state.last_group == 4
     repeat = issue(state, {"hvac_mode": "heat", "temperature": 72.0}, shows("off", 70.0), at=5.0)
     assert dict(repeat.groups) == {"hvac_mode": 1, "temperature": 2}
@@ -1509,15 +1629,15 @@ def test_a_start_gives_each_field_of_the_write_it_restores_a_copy_group_of_its_o
     built = legacy({"temperature": [[68.0, 0], [70.0, 1], [69.0, 2], [72.0, 1]], "hvac_mode": [["off", 0], ["heat", 1]]})
     assert built.pending is not None
     assert dict(built.pending.groups) == {"hvac_mode": 1, "temperature": 2} and built.last_group == 4
-    assert built.preempted == {"temperature": [(70.0, 60.0, 3), (69.0, 60.0, 4), (69.0, 60.0, 4)]}
+    assert built.preempted == {"temperature": [(70.0, 60.0, 3, 0), (69.0, 60.0, 4, 0), (69.0, 60.0, 4, 0)]}
 
 
 def test_a_call_of_one_delivery_that_sends_again_a_value_still_displaced_joins_its_group() -> None:
     """One delivery sends heat, then heat and 70 (two copies of heat), and heat shows: the
     second copy is displaced and can land until 60.1. A third call of the delivery sends heat
-    again: it joins that copy's group. The head refuses it at once: the refusal takes the
-    group's copy that ends first, the displaced one, so the write still waits on heat until 62
-    (and on 70)."""
+    again: it joins that copy's group. The head refuses it at once: the refusal takes its own
+    copy, a refused value until 62, so the write waits only on 70, and the second copy is still
+    MXZ's until 60.1."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=66.0))
     first = issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=7)
     issue(state, {"hvac_mode": "heat", "temperature": 70.0}, shows("off", 66.0), at=0.1, delivery=7)
@@ -1526,18 +1646,19 @@ def test_a_call_of_one_delivery_that_sends_again_a_value_still_displaced_joins_i
     third = issue(state, {"hvac_mode": "heat"}, shows("heat", 66.0), at=2.0, delivery=7)
     assert dict(third.groups) == dict(first.groups) == {"hvac_mode": 1}
     assert not refuse_write(state, third, PLAIN, now=2.0)
-    assert state.preempted == {} and state.refused == {"hvac_mode": [("heat", 0.1 + ECHO_TIMEOUT)]}
+    assert state.preempted == {"hvac_mode": [("heat", 0.1 + ECHO_TIMEOUT, 1, 2)]}
+    assert state.refused == {"hvac_mode": [("heat", 2.0 + ECHO_TIMEOUT)]}
     pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
-    assert pending.deadline == 2.0 + ECHO_TIMEOUT
+    assert pending is not None and pending.unconfirmed == {"temperature"}
+    assert pending.field_copies("temperature") == (Copy(0.1 + ECHO_TIMEOUT, 2),)
 
 
 def test_a_call_joins_the_newest_group_of_a_value_a_start_left_in_two() -> None:
     """A start keeps a displaced 72 (group 2) and a write in flight of 72 (its own group 1).
     A stop displaces the write; then a call sends 72, and joins the newest group of 72, the
     restored write's. A report of 72 takes the oldest copy (group 2); the head then refuses the
-    call: its group's copy that ends first is the restored write's (60), so the new 72 holds the
-    gate until 70."""
+    call: it takes the call's own copy as a refused value until 70, and the restored write's
+    copy can still land until 60."""
     record = {
         "v": 1, "confirmed": {"hvac_mode": "heat", "temperature": 70.0},
         "pending": {"written": {"temperature": 72.0}, "unconfirmed": ["temperature"], "kind": "delivery",
@@ -1547,22 +1668,22 @@ def test_a_call_joins_the_newest_group_of_a_value_a_start_left_in_two() -> None:
     state = write_state_restored(record, now=0.0, deadline=60.0)
     assert state is not None and state.pending is not None and dict(state.pending.groups) == {"temperature": 1}
     issue(state, {"hvac_mode": "off"}, shows("heat", 70.0), at=5.0)
-    assert state.preempted == {"temperature": [(72.0, 60.0, 2), (72.0, 60.0, 1)]}
+    assert state.preempted == {"temperature": [(72.0, 60.0, 2, 0), (72.0, 60.0, 1, 0)]}
     sent = issue(state, {"temperature": 72.0}, shows("off", 70.0), at=10.0)
     assert dict(sent.groups) == {"temperature": 1}
     assert report(state, shows("off", 72.0), at=11.0, previous=shows("off", 70.0)).field_actors["temperature"] == MXZ_ECHO
-    assert state.preempted["temperature"] == [(72.0, 60.0, 1)]
+    assert state.preempted["temperature"] == [(72.0, 60.0, 1, 0)]
     refuse_write(state, sent, PLAIN, now=11.0)
-    assert "temperature" not in state.preempted and state.refused == {"temperature": [(72.0, 60.0)]}
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"temperature"} and pending.deadline == 10.0 + ECHO_TIMEOUT
+    assert state.preempted["temperature"] == [(72.0, 60.0, 1, 0)]
+    assert state.refused == {"temperature": [(72.0, 10.0 + ECHO_TIMEOUT)]}
+    assert state.pending is None
 
 
 def test_a_call_that_sends_a_value_a_start_kept_displaced_joins_its_group() -> None:
     """A start keeps a displaced 72 (group 2, until 60) and a heat in flight (group 1). At t=5
     a call sends 72: no report can tell it from the start's copy, so it joins group 2. The head
-    refuses it at once: the refusal takes the group's copy that ends first, the start's, and
-    the new 72 holds the gate until 65 and is MXZ's when it shows."""
+    refuses it at once: the refusal takes the call's own copy, a refused value until 65, and the
+    start's 72 can still land until 60 and is MXZ's when it shows."""
     record = {
         "v": 1, "confirmed": {"hvac_mode": "off", "temperature": 70.0},
         "pending": {"written": {"hvac_mode": "heat"}, "unconfirmed": ["hvac_mode"], "kind": "delivery",
@@ -1574,22 +1695,22 @@ def test_a_call_that_sends_a_value_a_start_kept_displaced_joins_its_group() -> N
     sent = issue(state, {"temperature": 72.0}, shows("off", 70.0), at=5.0)
     assert dict(sent.groups) == {"temperature": 2}
     assert not refuse_write(state, sent, PLAIN, now=5.0)
-    assert state.refused == {"temperature": [(72.0, 60.0)]}
-    assert displaced(state) == {"hvac_mode": [("heat", 60.0)]}
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"temperature"} and pending.deadline == 5.0 + ECHO_TIMEOUT
-    assert report(state, shows("off", 72.0), at=6.0, previous=shows("off", 70.0)).confirmed_now
-    assert state.refused == {}
+    assert state.refused == {"temperature": [(72.0, 5.0 + ECHO_TIMEOUT)]}
+    assert displaced(state) == {"hvac_mode": [("heat", 60.0)], "temperature": [(72.0, 60.0)]}
+    assert state.pending is None
+    seen = report(state, shows("off", 72.0), at=6.0, previous=shows("off", 70.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO
+    assert state.refused == {} and "temperature" not in state.preempted
 
 
 @pytest.mark.parametrize("unsent", [frozenset(), ESPHOME_TEMP])
 def test_a_call_refused_after_a_start_takes_back_only_a_copy_of_the_value_it_sent(unsent: frozenset[str]) -> None:
     """A start keeps two displaced setpoints, 68 and 70 (each until 60), and a fan_only in
     flight. At t=5 a parked 70 goes out, joins the start's copies of 70 and is refused at once:
-    the refusal takes the start's 70, which ends first, and never the 68. The new 70 holds the
-    gate until 65. On a head that may send a refused setpoint the 70 taken is a refused value;
-    on an ESPHome head it leaves no trace. After a person's adopted 80, the 68 is still MXZ's
-    when it shows, and so is the 70."""
+    the refusal takes the call's own copy and never one of the start's, so the 68 and the
+    start's 70 can still land until 60. On a head that may send a refused setpoint the 70 taken
+    is a refused value until 65; on an ESPHome head it leaves no trace. After a person's
+    adopted 80, the 68 is still MXZ's when it shows, and so is the 70."""
     record = {
         "v": 1, "confirmed": {"hvac_mode": "heat", "temperature": 64.0},
         "pending": {"written": {"hvac_mode": "fan_only"}, "unconfirmed": ["hvac_mode"], "kind": "delivery",
@@ -1600,23 +1721,23 @@ def test_a_call_refused_after_a_start_takes_back_only_a_copy_of_the_value_it_sen
     assert state is not None
     parked = issue(state, {"temperature": 70.0}, shows("fan_only", 64.0), at=5.0, kind="parked_setpoint", unsent=unsent)
     assert not refuse_write(state, parked, PLAIN, now=5.0)
-    assert displaced(state)["temperature"] == [(68.0, 60.0)]
-    assert state.refused == ({} if unsent else {"temperature": [(70.0, 60.0)]})
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"temperature"} and pending.deadline == 5.0 + ECHO_TIMEOUT
+    assert displaced(state)["temperature"] == [(68.0, 60.0), (70.0, 60.0)]
+    assert state.refused == ({} if unsent else {"temperature": [(70.0, 5.0 + ECHO_TIMEOUT)]})
+    assert state.pending is None
     person = report(state, shows("fan_only", 80.0), at=5.5, previous=shows("fan_only", 64.0))
     assert person.field_actors["temperature"] == EXTERNAL
     mark_pressed(state, ("temperature",), shows("fan_only", 80.0), PLAIN)
     seen = report(state, shows("fan_only", 68.0), at=6.0, previous=shows("fan_only", 80.0))
     assert seen.field_actors["temperature"] == MXZ_ECHO
     seen = report(state, shows("fan_only", 70.0), at=7.0, previous=shows("fan_only", 68.0))
-    assert seen.field_actors["temperature"] == MXZ_ECHO and seen.confirmed_now
+    assert seen.field_actors["temperature"] == MXZ_ECHO and "temperature" not in state.preempted
 
 
 def test_a_refused_fan_call_takes_back_the_speed_a_stop_carried_on() -> None:
     """High goes out; a stop is sent while its call is out and carries high on in its own
     write; then the fan call raises. The carried high was that call's copy: it leaves the
-    write, and only the stop is in flight."""
+    write, a refused value until its own call's deadline (60), and only the stop is in
+    flight."""
     state = cooling_at(72.0, fan="low")
     speed = issue(state, {"fan_mode": "high"}, shows("cool", 72.0, fan="low"), at=0.0)
     issue(state, {"hvac_mode": "off"}, shows("cool", 72.0, fan="low"), at=1.0)
@@ -1625,7 +1746,7 @@ def test_a_refused_fan_call_takes_back_the_speed_a_stop_carried_on() -> None:
     refuse_write(state, speed, PLAIN, now=1.0)
     pending = state.pending
     assert pending is not None and pending.unconfirmed == {"hvac_mode"}
-    assert state.refused == {"fan": [("high", 1.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"fan": [("high", ECHO_TIMEOUT)]}
 
 
 def test_outside_the_lock_a_refused_first_call_of_one_delivery_takes_back_the_value_the_second_displaced() -> None:
@@ -1664,7 +1785,7 @@ def test_a_refused_call_of_one_delivery_takes_back_only_its_own_copy() -> None:
     refuse_write(state, second, PLAIN, now=0.1)
     pending = state.pending
     assert pending is not None
-    assert dict(pending.written) == {"hvac_mode": "heat"} and pending.copies == {}
+    assert dict(pending.written) == {"hvac_mode": "heat"} and pending.copies == {"hvac_mode": (Copy(ECHO_TIMEOUT, 1),)}
     assert pending.unconfirmed == {"hvac_mode"}
     # Both refused values may have gone out on this head.
     assert state.refused == {"hvac_mode": [("heat", 0.1 + ECHO_TIMEOUT)], "temperature": [(70.0, 0.1 + ECHO_TIMEOUT)]}
@@ -2064,7 +2185,9 @@ def test_a_record_keeps_how_often_the_write_went_out() -> None:
     assert record["pending"]["copies"] == {"temperature": 2}
     restored = write_state_restored(record, now=0.0, deadline=60.0)
     assert restored is not None and restored.pending is not None
-    assert restored.pending.copies == {"temperature": 2}
+    # A start knows how often each field went out, not when: each copy it restores ends with
+    # the restored write and is no call's.
+    assert restored.pending.copies == {"temperature": (Copy(60.0, 0), Copy(60.0, 0))}
     assert "copies" not in write_state_record(in_flight())["pending"]
 
 
