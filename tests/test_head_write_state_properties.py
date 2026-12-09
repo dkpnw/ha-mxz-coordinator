@@ -447,7 +447,7 @@ STEPS = st.one_of(
     st.tuples(st.just("parked"), st.sampled_from(MXZ_SETPOINTS), REFUSALS, st.booleans()),
     st.tuples(st.just("refuse"), st.integers(0, 3)),
     st.tuples(st.just("land")),
-    st.tuples(st.just("lose")),
+    st.tuples(st.just("lose"), st.integers(0, WIRE_KEPT - 1)),
     st.tuples(st.just("press"), st.sampled_from(FIELDS), st.booleans()),
     st.tuples(st.just("press_written"), st.sampled_from(tuple(WRITTEN)), st.integers(0, 3), st.booleans()),
     st.tuples(
@@ -480,9 +480,10 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                 _refuse(world, index)
             case ("land",):
                 _land(world)
-            case ("lose",):
+            case ("lose", index):
+                # The head drops any packet still on the wire, not only the oldest.
                 if world.wire:
-                    world.wire.pop(0)
+                    world.wire.pop(index % len(world.wire))
             case ("press", name, adopt):
                 _press(world, name, adopt)
             case ("press_written", name, index, adopt):
@@ -585,6 +586,15 @@ A_REFUSED_CALL_WHOSE_COPY_A_REPORT_TOOK = [
     ("press_written", "hvac_mode", 0, True), ("press_written", "hvac_mode", 1, False),
 ]
 
+# Five parked setpoints go out and the head drops the newest. The record cannot tell a lost call
+# from one in flight, so it still counts that copy: a sixth setpoint would make a fifth
+# displaced one and drop the 68 still on the wire, which then lands as a person's. The lost call
+# counts toward the bound until its echo wait ends.
+A_NEWER_PACKET_LOST = [
+    ("parked", 68.0, False, False), ("parked", 66.0, False, False), ("parked", 70.0, False, False),
+    ("parked", 72.0, False, False), ("parked", 66.0, False, False), ("lose", 4), ("parked", 70.0, False, False),
+    ("land",),
+]
 
 
 @PURE
@@ -599,6 +609,7 @@ A_REFUSED_CALL_WHOSE_COPY_A_REPORT_TOOK = [
 @example(esphome=False, steps=FAN_SPEEDS_AFTER_A_HELD_START)
 @example(esphome=False, steps=A_CALL_OUT_AT_A_STOP)
 @example(esphome=True, steps=A_REFUSED_SETPOINT_WHOSE_COPY_A_REPORT_TOOK)
+@example(esphome=False, steps=A_NEWER_PACKET_LOST)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
