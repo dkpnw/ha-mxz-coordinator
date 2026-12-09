@@ -1177,6 +1177,45 @@ def test_a_stop_whose_copy_a_cleanups_off_took_takes_the_cleanups_copy_when_refu
     assert a_persons_heat_then_off(state, at=61.0) == EXTERNAL
 
 
+def test_a_take_is_forgotten_once_its_group_has_no_copy_left() -> None:
+    """Heat goes out twice at t=0 and shows: the report takes the first call's copy, and the
+    second's stays displaced until 60. Off goes out twice at t=1 and shows the same way. At 60
+    the heat group has no copy left, so its take is forgotten, and the off group's stays until
+    61."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="cool", temperature=70.0))
+    heat = issue(state, {"hvac_mode": "heat"}, shows("cool", 70.0), at=0.0)
+    issue(state, {"hvac_mode": "heat"}, shows("cool", 70.0), at=0.0)
+    assert report(state, shows("heat", 70.0), at=0.5, previous=shows("cool", 70.0)).confirmed_now
+    off = issue(state, {"hvac_mode": "off"}, shows("heat", 70.0), at=1.0)
+    issue(state, {"hvac_mode": "off"}, shows("heat", 70.0), at=1.0)
+    assert report(state, shows("off", 70.0), at=1.5, previous=shows("heat", 70.0)).confirmed_now
+    heat_group, off_group = heat.groups["hvac_mode"], off.groups["hvac_mode"]
+    assert state.taken == {"hvac_mode": [(heat_group, heat.call), (off_group, off.call)]}
+    assert expire_write(state, now=ECHO_TIMEOUT).changed
+    assert state.taken == {"hvac_mode": [(off_group, off.call)]}
+    assert expire_write(state, now=1.0 + ECHO_TIMEOUT).changed and state.taken == {}
+
+
+def test_a_field_keeps_the_newest_four_takes() -> None:
+    """Heat goes out five times at t=0 and the head shows it, then a person's off and heat
+    again three times: each heat takes a copy, and the group keeps one. Heat goes out once more
+    and joins that group, and a fifth take forgets the oldest."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=70.0))
+    calls = [issue(state, {"hvac_mode": "heat"}, shows("off", 70.0), at=0.0) for _ in range(5)]
+    group = calls[0].groups["hvac_mode"]
+    assert report(state, shows("heat", 70.0), at=0.5, previous=shows("off", 70.0)).confirmed_now
+    for at in (1.0, 2.0, 3.0):
+        assert report(state, shows("off", 70.0), at=at, previous=shows("heat", 70.0)).field_actors["hvac_mode"] == EXTERNAL
+        assert report(state, shows("heat", 70.0), at=at + 0.5, previous=shows("off", 70.0)).field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.taken == {"hvac_mode": [(group, issued.call) for issued in calls[:4]]}
+    assert state.preempted == {"hvac_mode": [("heat", ECHO_TIMEOUT, group, calls[4].call)]}
+    again = issue(state, {"hvac_mode": "heat"}, shows("heat", 70.0), at=4.0)
+    assert dict(again.groups) == {"hvac_mode": group}
+    assert report(state, shows("off", 70.0), at=5.0, previous=shows("heat", 70.0)).field_actors["hvac_mode"] == EXTERNAL
+    assert report(state, shows("heat", 70.0), at=5.5, previous=shows("off", 70.0)).field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.taken == {"hvac_mode": [(group, issued.call) for issued in calls[1:]]}
+
+
 def test_a_field_whose_copies_all_ended_leaves_the_write_before_its_deadline() -> None:
     """One delivery sends heat at t=0 and 70 at t=30: the write can land until 90, but the heat
     only until 60. At t=60 the heat leaves the write, which waits on 70 alone, and a person's heat
