@@ -1216,6 +1216,42 @@ def test_a_field_keeps_the_newest_four_takes() -> None:
     assert state.taken == {"hvac_mode": [(group, issued.call) for issued in calls[1:]]}
 
 
+def test_a_stop_still_out_keeps_its_take_behind_two_takes_of_another_group() -> None:
+    """A head in heat: fan_only goes out four times at t=0 and shows, which takes the first
+    copy. At t=1 a stop's off goes out with its call still out, and the one cleanup off the
+    head's lock lets out joins its group. The off shows and takes the stop's copy, which ends
+    first. Then fan_only shows twice around a person's change, taking two more copies of the
+    fan_only group, which keeps one. The stop's take now has two takes newer than it, neither a
+    cleanup's, and it is kept. The stop is refused at t=4: the refusal takes the cleanup's copy
+    as a refused value, so once a person's heat is adopted, a person's off is the person's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="heat", temperature=64.0))
+    heat, fan_only, off = shows("heat", 64.0), shows("fan_only", 64.0), shows("off", 64.0)
+    stops = [issue(state, {"hvac_mode": "fan_only"}, heat, at=0.0) for _ in range(4)]
+    assert report(state, fan_only, at=0.5, previous=heat).confirmed_now
+    stop = issue(state, {"hvac_mode": "off"}, fan_only, at=1.0)
+    cleanup = issue(state, {"hvac_mode": "off"}, fan_only, at=1.0, kind="vane_kick")
+    fan_group, off_group = stops[0].groups["hvac_mode"], stop.groups["hvac_mode"]
+    assert dict(cleanup.groups) == {"hvac_mode": off_group} and off_group != fan_group
+    assert report(state, off, at=1.5, previous=fan_only).field_actors["hvac_mode"] == MXZ_ECHO
+    assert report(state, fan_only, at=2.0, previous=off).field_actors["hvac_mode"] == MXZ_ECHO
+    person = shows("auto", 64.0)
+    assert report(state, person, at=2.5, previous=fan_only).field_actors["hvac_mode"] == EXTERNAL
+    assert report(state, fan_only, at=3.0, previous=person).field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.taken == {"hvac_mode": [
+        (fan_group, stops[0].call), (off_group, stop.call), (fan_group, stops[1].call), (fan_group, stops[2].call),
+    ]}
+    assert state.preempted == {"hvac_mode": [
+        ("fan_only", ECHO_TIMEOUT, fan_group, stops[3].call), ("off", 1.0 + ECHO_TIMEOUT, off_group, cleanup.call),
+    ]}
+    assert not refuse_write(state, stop, PLAIN, now=4.0)
+    assert state.refused == {"hvac_mode": [("off", 1.0 + ECHO_TIMEOUT)]}
+    assert state.preempted == {"hvac_mode": [("fan_only", ECHO_TIMEOUT, fan_group, stops[3].call)]}
+    assert state.taken == {"hvac_mode": [(fan_group, issued.call) for issued in stops[:3]]}
+    assert report(state, heat, at=5.0, previous=fan_only).field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), heat, PLAIN)
+    assert report(state, off, at=5.5, previous=heat).field_actors["hvac_mode"] == EXTERNAL
+
+
 def test_a_field_whose_copies_all_ended_leaves_the_write_before_its_deadline() -> None:
     """One delivery sends heat at t=0 and 70 at t=30: the write can land until 90, but the heat
     only until 60. At t=60 the heat leaves the write, which waits on 70 alone, and a person's heat
