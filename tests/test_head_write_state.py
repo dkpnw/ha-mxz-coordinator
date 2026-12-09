@@ -947,6 +947,30 @@ def test_a_cleanup_off_refused_too_leaves_one_refused_off() -> None:
     assert a_persons_heat_then_off(state, at=4.0) == EXTERNAL
 
 
+def test_a_cleanup_off_over_a_delivery_that_sends_a_setpoint_and_then_off_joins_the_offs_group() -> None:
+    """One delivery sends 66 and then off, and its off call is still out when a retiring
+    coordinator's cleanup off goes out: the cleanup displaces the delivery's write and joins
+    its off's group. The head shows off, which takes the delivery's displaced copy; the
+    delivery's off call is then refused, and its group's copy left, the cleanup's, is taken
+    back as a refused value. Once a person's heat is adopted, a person's off is the person's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="heat", temperature=64.0))
+    issue(state, {"temperature": 66.0}, shows("heat", 64.0), at=0.0, delivery=9)
+    off = issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=0.1, delivery=9)
+    cleanup = issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=0.5, kind="vane_kick")
+    assert dict(cleanup.groups) == dict(off.groups)
+    assert displaced(state) == {"hvac_mode": [("off", 0.1 + ECHO_TIMEOUT)], "temperature": [(66.0, 0.1 + ECHO_TIMEOUT)]}
+    seen = report(state, shows("off", 64.0), at=1.0, previous=shows("heat", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO
+    assert not refuse_write(state, off, PLAIN)
+    assert state.pending is None
+    assert state.refused == {"hvac_mode": [("off", 0.5 + ECHO_TIMEOUT)]}
+    assert displaced(state) == {"temperature": [(66.0, 0.1 + ECHO_TIMEOUT)]}
+    heat = report(state, shows("heat", 64.0), at=2.0, previous=shows("off", 64.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), shows("heat", 64.0), PLAIN)
+    assert report(state, shows("off", 64.0), at=3.0, previous=shows("heat", 64.0)).field_actors["hvac_mode"] == EXTERNAL
+
+
 def test_a_cleanup_off_that_shows_after_the_repeats_copy_ended_is_mxzs() -> None:
     """The cleanup's off goes out at t=40 and shows at t=65, after the repeat's displaced copy
     could no longer land (60): it is the cleanup's own echo, and the repeat's refusal after it
