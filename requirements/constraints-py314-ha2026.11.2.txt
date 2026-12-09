@@ -51,7 +51,7 @@ httpcore==1.0.9
 httpcore2==2.14.0
 httpx==0.28.1
 httpx2==2.14.0
-hypothesis==6.170.16
+hypothesis==6.170.29
 icmplib==3.0.4
 idna==3.20
 ifaddr==0.2.0
