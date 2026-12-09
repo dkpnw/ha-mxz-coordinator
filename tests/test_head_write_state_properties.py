@@ -39,9 +39,13 @@ cutover (one-write PR 4), and the plan's gate, which counts only ``pending``, le
 active write out while a displaced one can still land (after a parked setpoint sent over it, or
 a refused stop that displaced it). Stated bound: the record keeps the newest four displaced
 writes of a field (``head_writes.DISPLACED_KEPT``), so the model driver sends nothing while five
-of its calls can still land (on the wire, or still out and not yet refused). A fan record a start
-restores that was saved before MXZ's last speed went out owns the fan speeds sent before that
-start: the model claims nothing of how they read when they land. Integration-level
+of its calls can still land (on the wire, still out and not yet refused, or out at a stop while
+the start's echo wait runs, since the write the start restored still counts that call's copy).
+A start whose fan record holds the fan or was saved before MXZ's last speed went out drops the
+fan speed from the write it restored, and the fan record owns the fan speeds sent before that
+start: the model claims nothing of how they read when they land (with the fan held, the plan's
+gate no longer waits on the dropped speed, so a refused fan call and another after it can roll
+the fan memory past it; PR 4's gap). Integration-level
 properties (the real driver, the adopt hold's timer, the fan hold) come with the cutover, as the
 plan's PR 4 says.
 
@@ -161,6 +165,8 @@ class World:
     # Calls still out that the head will refuse, oldest first, with what each put in flight: a
     # report can be handled before the refusal comes back.
     out: list[tuple[Packet, Issued]] = field(default_factory=list)
+    # Calls that were still out, and not on the wire, at a stop (``_restart``).
+    stopped: list[Packet] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         for name, value in self.shown.items():
@@ -271,9 +277,15 @@ def _refuse(world: World, index: int) -> None:
 
 
 def _depth(world: World) -> int:
-    """How many of MXZ's calls can still land: the packets on the wire, and each call still out
-    that is not on it (the record counts its copy until the refusal comes back)."""
-    return len(world.wire) + sum(all(packet is not sent for sent in world.wire) for packet, _issued in world.out)
+    """How many of MXZ's calls can still land: the packets on the wire, each call still out
+    that is not on it (the record counts its copy until the refusal comes back), and each call
+    that was out at a stop while the last start's echo wait runs (the restored write counts its
+    copy, and no refusal comes back)."""
+    stopped = len(world.stopped) if world.now < world.last_start + ECHO_TIMEOUT else 0
+    return (
+        len(world.wire) + stopped
+        + sum(all(packet is not sent for sent in world.wire) for packet, _issued in world.out)
+    )
 
 
 def _send(world: World, kind: str, values: dict[str, Any], *, refuse: Refuse, went_out: bool) -> None:
@@ -391,13 +403,18 @@ def _restart(world: World, fan_record: str) -> None:
     The fan record (``FAN_RECORDS``) keeps the run's fan memory (``kept``), keeps it with a
     person holding the fan (``held``), or is one saved before MXZ's last speed went out
     (``forgot``). In the last two a start takes the fan speed out of the write it restored (the
-    plan's section 2.5). A held fan's memory still knows the speeds MXZ sent, so their landings
-    stay MXZ's. A fan record that forgot owns what it forgot: the model claims nothing of how a
-    speed MXZ sent before that stop reads when it lands (the record's cost the plan states:
-    an older fan record cannot prove a later speed was MXZ's)."""
+    plan's section 2.5), and the fan record owns every speed MXZ sent before that stop: the
+    model claims nothing of how one reads when it lands. A record that forgot cannot prove a
+    later speed was MXZ's; with the fan held, nothing waits on the dropped speed any more, so a
+    refused fan call and another after it roll the fan memory past it (the plan's gap that
+    PR 4's gate closes).
+
+    A call still out at the stop is one the restored write still counts until the start's echo
+    wait ends: it stays toward the bound (``_depth``)."""
     fan = world.state.fan
     if fan_record == "forgot":
         fan, world.fan_written = world.fan_before
+    if fan_record != "kept":
         for packet in world.sent:
             packet.fan_disowned = packet.fan_disowned or "fan" in packet.values
     restored = write_state_restored(
@@ -407,6 +424,12 @@ def _restart(world: World, fan_record: str) -> None:
     restored.fan = fan
     reconcile_startup(restored, world.reading(), GRID, held=fan_record == "held")
     world.state = restored
+    # A start restores every copy its record keeps with its own echo wait: a call that was out
+    # at an earlier stop still counts while this start's wait runs.
+    world.stopped = [
+        *(packet for packet in world.stopped if world.now < world.last_start + ECHO_TIMEOUT),
+        *(packet for packet, _issued in world.out if all(packet is not sent for sent in world.wire)),
+    ]
     world.last_start = world.now
     world.out.clear()
 
@@ -529,6 +552,22 @@ FAN_FORGOTTEN_AT_A_START = [
     ("deliver", "cool", 72.0, "auto", (False, True), (False, True)), ("restart", "forgot"), ("land",), ("land",),
     ("press", "fan", False),
 ]
+# A fan speed in flight at a start that holds the fan, and two more speeds after it: the start
+# dropped high, a refused low and then auto roll the fan memory past it, and high lands. The
+# fan record owns it from the start on.
+FAN_SPEEDS_AFTER_A_HELD_START = [
+    ("fan", "high", False, False), ("restart", "held"),
+    ("deliver", "cool", 66.0, "low", (False, False), (True, False)),
+    ("stop", "fan_only", True, False), ("fan", "auto", False, False), ("land",),
+]
+# Four calls on the wire and a fifth still out at a stop: the record a start restores still
+# counts the fifth's copy, so the driver holds the stop back while the start's echo wait runs (a
+# fifth displaced setpoint would drop the 68 still on the wire), and the 68 lands as MXZ's.
+A_CALL_OUT_AT_A_STOP = [
+    ("parked", 68.0, False, False), ("plan", "cool", 66.0, False, False), ("floor", 66.0, False, False),
+    ("parked", 66.0, False, False), ("plan", "cool", 66.0, LATER, False), ("restart", "kept"),
+    ("stop", "fan_only", False, False), ("land",),
+]
 
 
 @PURE
@@ -540,6 +579,8 @@ FAN_FORGOTTEN_AT_A_START = [
 @example(esphome=False, steps=FAN_REPEAT_AFTER_A_START)
 @example(esphome=False, steps=FAN_HELD_AT_A_START)
 @example(esphome=True, steps=FAN_FORGOTTEN_AT_A_START)
+@example(esphome=False, steps=FAN_SPEEDS_AFTER_A_HELD_START)
+@example(esphome=False, steps=A_CALL_OUT_AT_A_STOP)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
