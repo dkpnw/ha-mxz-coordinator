@@ -33,14 +33,20 @@ from custom_components.mxz_coordinator.head_writes import (
 )
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
 from custom_components.mxz_coordinator.resume import (
+    SECTION_FAN,
     SECTION_HEAD_WRITE_STATE,
+    SECTION_HEAD_WRITES,
+    Resume,
     RoomSlot,
     SavedState,
     resume,
     resumed_write_state,
     write_state_section,
 )
-from custom_components.mxz_coordinator.room_state import async_load_room_state
+from custom_components.mxz_coordinator.room_state import (
+    ROOM_STATE_VERSION,
+    async_load_room_state,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures/room_state"
 F, C = "°F", "°C"
@@ -346,3 +352,91 @@ async def test_a_store_without_the_section_starts_from_its_fan_records(
         A: HeadWriteState(fan=FanEchoState("high", "high")),
         B: HeadWriteState(fan=FanEchoState("auto", "auto")),
     }
+
+
+# Rollback: 3.23.0 reads a store with the section -------------------------------------------
+#
+# saved_with_head_write_state.json is saved_by_this_release.json with writes still in flight at
+# the stop (legacy head_writes and fan older speeds) and the head_write_state section this
+# release's helpers build from them (gen_saved_with_head_write_state.py). 3.23.0 was started on
+# it with rollback_check_on_3_23_0.py, run on tag v3.23.0 (PR description): it resumes the same
+# state with or without the section and its first save leaves the section out.
+
+
+def migrated_store(fixture: dict[str, Any]) -> dict[str, Any]:
+    """``fixture``'s store with the head_write_state section a start of this release builds
+    from its legacy records, as ``write_state_section`` writes it."""
+    entry_id = fixture["entry"]["entry_id"]
+    key = f"mxz_coordinator.{entry_id}.room_state"
+    data = deepcopy(fixture["storage"][key]["data"])
+    data.pop(SECTION_HEAD_WRITE_STATE, None)
+    store = SavedState(saved_at=data["saved_at"], unit=data["unit"], sections={
+        name: value for name, value in data.items() if isinstance(value, dict)
+    })
+    rooms = resume(store, SLOTS, **SYSTEM).rooms
+    states = {
+        slot.climate_id: resumed_write_state(
+            store, slot.climate_id, unit=F, now=0.0, now_wall=data["saved_at"], fan=room.fan,
+            unsent_fields=ESPHOME_TEMP,
+        )
+        for slot, room in zip(SLOTS, rooms, strict=True)
+    }
+    return {**data, SECTION_HEAD_WRITE_STATE: write_state_section(states)}
+
+
+def _kept(resumed: Resume) -> tuple[Any, ...]:
+    """Everything ``resume`` resumes, with each head write memory as the record it keeps
+    (``HeadWriteMemory`` has no equality of its own)."""
+    rooms = [
+        (replace(room, head_writes={}), {name: memory.record() for name, memory in room.head_writes.items()})
+        for room in resumed.rooms
+    ]
+    return rooms, resumed.switches, resumed.resumed
+
+
+def test_the_store_version_stays_1() -> None:
+    """Decision 2A: a later version makes 3.23.0's Store raise and throw the whole store away
+    (every target, enable, switch and fan hold); an added section does not."""
+    assert ROOM_STATE_VERSION == 1
+    fixture = _fixture("saved_with_head_write_state")
+    stored = fixture["storage"][f"mxz_coordinator.{fixture['entry']['entry_id']}.room_state"]
+    assert (stored["version"], stored["minor_version"]) == (1, 1)
+
+
+def test_the_rollback_fixture_is_what_this_release_writes() -> None:
+    """A change to the record's shape fails here: rerun the rollback check on 3.23.0 with a
+    regenerated fixture before changing this."""
+    fixture = _fixture("saved_with_head_write_state")
+    stored = fixture["storage"][f"mxz_coordinator.{fixture['entry']['entry_id']}.room_state"]["data"]
+    assert migrated_store(fixture) == stored
+    section = stored[SECTION_HEAD_WRITE_STATE]
+    # Something is in flight on each head, so the check reads more than empty records.
+    assert section[A]["pending"]["written"] == {"hvac_mode": "cool", "temperature": 74.0}
+    assert section[A]["preempted"] == {"temperature": [73.0]}
+    assert section[B]["pending"]["written"] == {"fan": "auto"}
+    assert section[B]["refused"] == {"hvac_mode": ["heat"]}
+
+
+async def test_the_section_changes_nothing_else_a_start_resumes(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    store = await _loaded(hass, hass_storage, _fixture("saved_with_head_write_state"))
+    assert store.readable and SECTION_HEAD_WRITE_STATE in store.sections
+    without = replace(store, sections={
+        name: value for name, value in store.sections.items() if name != SECTION_HEAD_WRITE_STATE
+    })
+    with_section, without_section = resume(store, SLOTS, **SYSTEM), resume(without, SLOTS, **SYSTEM)
+    assert [room.head_writes.keys() for room in with_section.rooms] == [
+        {"hvac_mode", "temperature"}, {"hvac_mode"},
+    ]
+    assert {
+        cid: {name: memory.record() for name, memory in room.head_writes.items()}
+        for cid, room in zip((A, B), with_section.rooms, strict=True)
+    } == store.sections[SECTION_HEAD_WRITES]
+    assert with_section.rooms[1].fan == FanRecord(False, "auto", "auto", older=("high",))
+    assert SECTION_FAN in store.sections
+    assert _kept(with_section) == _kept(without_section)
+    # And the section reads back as the records a start of this release builds.
+    assert {cid: write_state_record(state) for cid, state in _started(store).items()} == (
+        store.sections[SECTION_HEAD_WRITE_STATE]
+    )
