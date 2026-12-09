@@ -104,6 +104,9 @@ PERSON_MODES = ("dry", "heat_cool", "auto")
 WRITTEN = {"hvac_mode": (*ACTIVE_MODES, *STOP_MODES), "temperature": MXZ_SETPOINTS}
 WIRE_KEPT = DISPLACED_KEPT + 1
 ACTIVE_KINDS = ("plan", "fan")
+# A retiring coordinator's cleanup call (``DeliveryQueue.async_send_cleanup``): an off, sent
+# outside the head's lock.
+CLEANUP = "cleanup"
 # A call the head refuses after other steps: its refusal comes with a ``refuse`` step.
 LATER = "later"
 Refuse = bool | str
@@ -235,18 +238,30 @@ def _held(world: World, kind: str, values: dict[str, Any]) -> bool:
     return False
 
 
+def _locked(world: World, kind: str) -> bool:
+    """Whether the head's lock (``delivery.DeliveryQueue``) keeps a call from being registered
+    now. Every ordinary call holds the lock from before it is registered until it returns or
+    is refused, and waits for a cleanup call still out; a cleanup call runs outside the lock,
+    one at a time. So between a call and its refusal only reports, landings, presses, time, a
+    stop and one cleanup off can happen."""
+    if kind == CLEANUP:
+        return any(packet.kind == CLEANUP for packet, _issued in world.out)
+    return bool(world.out)
+
+
 def _call(
     world: World, kind: str, payload: dict[str, Any], *, delivery: int, refuse: Refuse, went_out: bool,
 ) -> None:
     """One call of a delivery goes to the head: put on the wire, or refused, at once or after
     other steps (``later``) while it may already be on the wire."""
+    assert not _locked(world, kind), (kind, payload, world.out)
     unsent = frozenset({"temperature"}) if world.esphome else frozenset()
     if "fan" in payload:
         world.fan_before = (world.state.fan, world.fan_written)
     service = {("fan_mode" if name == "fan" else name): value for name, value in payload.items()}
     issued = issue_or_extend_pending(
         world.state, service, shown=world.reading(), grid=GRID,
-        kind={"floor": "floor_safety", "parked": "parked_setpoint"}.get(kind, "delivery"),
+        kind={"floor": "floor_safety", "parked": "parked_setpoint", CLEANUP: "vane_kick"}.get(kind, "delivery"),
         now=world.now, now_wall=WALL + world.now, delivery_id=delivery, unsent_fields=unsent,
     )
     world.last_sent = world.now
@@ -448,6 +463,7 @@ STEPS = st.one_of(
     st.tuples(st.just("stop"), st.sampled_from(STOP_MODES), REFUSALS, st.booleans()),
     st.tuples(st.just("floor"), st.sampled_from(MXZ_SETPOINTS[:2]), REFUSALS, st.booleans()),
     st.tuples(st.just("parked"), st.sampled_from(MXZ_SETPOINTS), REFUSALS, st.booleans()),
+    st.tuples(st.just(CLEANUP), REFUSALS, st.booleans()),
     st.tuples(st.just("refuse"), st.integers(0, 3)),
     st.tuples(st.just("land")),
     st.tuples(st.just("lose"), st.integers(0, WIRE_KEPT - 1)),
@@ -477,6 +493,8 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                 _send(world, "floor", {"hvac_mode": "heat", "temperature": setpoint}, refuse=refuse, went_out=went_out)
             case ("parked", setpoint, refuse, went_out):
                 _send(world, "parked", {"temperature": setpoint}, refuse=refuse, went_out=went_out)
+            case ("cleanup", refuse, went_out):
+                _send(world, CLEANUP, {"hvac_mode": "off"}, refuse=refuse, went_out=went_out)
             case ("deliver", mode, setpoint, token, first, second):
                 _deliver(world, mode, setpoint, token, (first, second))
             case ("refuse", index):
