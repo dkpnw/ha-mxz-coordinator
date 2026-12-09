@@ -39,8 +39,10 @@ cutover (one-write PR 4), and the plan's gate, which counts only ``pending``, le
 active write out while a displaced one can still land (after a parked setpoint sent over it, or
 a refused stop that displaced it). Stated bound: the record keeps the newest four displaced
 writes of a field (``head_writes.DISPLACED_KEPT``), so the model driver sends nothing while five
-of its calls can still land (on the wire, still out and not yet refused, or out at a stop while
-the start's echo wait runs, since the write the start restored still counts that call's copy).
+of its calls sent within their echo wait are not yet shown: on the wire, still out and not yet
+refused, out at a stop while the start's echo wait runs (the write the start restored still
+counts that call's copy), or lost while its own echo wait runs (the record cannot tell a lost
+call from one in flight, so it counts that copy until its deadline).
 A start whose fan record holds the fan or was saved before MXZ's last speed went out drops the
 fan speed from the write it restored, and the fan record owns the fan speeds sent before that
 start: the model claims nothing of how they read when they land (with the fan held, the plan's
@@ -167,6 +169,8 @@ class World:
     out: list[tuple[Packet, Issued]] = field(default_factory=list)
     # Calls that were still out, and not on the wire, at a stop (``_restart``).
     stopped: list[Packet] = field(default_factory=list)
+    # Packets the head dropped (``lose``).
+    lost: list[Packet] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         for name, value in self.shown.items():
@@ -277,15 +281,14 @@ def _refuse(world: World, index: int) -> None:
 
 
 def _depth(world: World) -> int:
-    """How many of MXZ's calls can still land: the packets on the wire, each call still out
-    that is not on it (the record counts its copy until the refusal comes back), and each call
-    that was out at a stop while the last start's echo wait runs (the restored write counts its
-    copy, and no refusal comes back)."""
-    stopped = len(world.stopped) if world.now < world.last_start + ECHO_TIMEOUT else 0
-    return (
-        len(world.wire) + stopped
-        + sum(all(packet is not sent for sent in world.wire) for packet, _issued in world.out)
-    )
+    """How many of MXZ's calls the record may still count a copy of, each once: the packets on
+    the wire, each call still out (the record counts its copy until the refusal comes back),
+    each call that was out at a stop while the last start's echo wait runs (the restored write
+    counts its copy, and no refusal comes back), and each lost packet not refused while its own
+    echo wait runs (the record cannot tell it from one still in flight)."""
+    stopped = world.stopped if world.now < world.last_start + ECHO_TIMEOUT else []
+    lost = [packet for packet in world.lost if not packet.refused and world.now < packet.sent + ECHO_TIMEOUT]
+    return len({id(packet) for packet in (*world.wire, *(packet for packet, _issued in world.out), *stopped, *lost)})
 
 
 def _send(world: World, kind: str, values: dict[str, Any], *, refuse: Refuse, went_out: bool) -> None:
@@ -483,7 +486,7 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
             case ("lose", index):
                 # The head drops any packet still on the wire, not only the oldest.
                 if world.wire:
-                    world.wire.pop(index % len(world.wire))
+                    world.lost.append(world.wire.pop(index % len(world.wire)))
             case ("press", name, adopt):
                 _press(world, name, adopt)
             case ("press_written", name, index, adopt):
