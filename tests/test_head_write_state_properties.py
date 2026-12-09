@@ -253,11 +253,20 @@ def _locked(world: World, kind: str) -> bool:
     """Whether the head's lock (``delivery.DeliveryQueue``) keeps a call from being registered
     now. Every ordinary call holds the lock from before it is registered until it returns or
     is refused, and waits for a cleanup call still out; a cleanup call runs outside the lock,
-    one at a time. So between a call and its refusal only reports, landings, presses, time, a
-    stop and one cleanup off can happen."""
+    one at a time. A coordinator wakes a head only by a call that holds the lock, and parks it
+    with one cleanup when it retires, so only a coordinator that woke the head before a call
+    took the lock can send a cleanup while that call is out. So between a call and its refusal
+    only reports, landings, presses, time, a stop and one cleanup off can happen: a cleanup is
+    held back while a call still out was registered before a cleanup (or is one)."""
     if kind == CLEANUP:
-        return any(packet.kind == CLEANUP for packet, _issued in world.out)
+        return any(_cleanups_since(world, packet) for packet, _issued in world.out)
     return bool(world.out)
+
+
+def _cleanups_since(world: World, packet: Packet) -> int:
+    """How many cleanup calls MXZ made from ``packet``'s on, ``packet`` included."""
+    later = itertools.dropwhile(lambda sent: sent is not packet, world.sent)
+    return sum(sent.kind == CLEANUP for sent in later)
 
 
 def _call(
