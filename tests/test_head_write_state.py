@@ -925,6 +925,225 @@ def test_a_refusal_after_its_copy_showed_leaves_a_later_write_of_the_same_value(
     assert state.preempted == {} and state.refused == {}
 
 
+def two_floor_runs_with_a_stop_between(*, unsent: frozenset[str]) -> tuple[HeadWriteState, Any]:
+    """A head showing off at 64: a floor run's heat 66 goes out (its call still out), a stop is
+    sent over it, and a second floor run sends heat 66 again. The head then shows heat 66, which
+    the record matches to the first run's displaced copies. Returns the record and the first
+    run's call."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    target = {"hvac_mode": "heat", "temperature": 66.0}
+    first = issue(state, target, shows("off", 64.0), at=0.0, kind="floor_safety", unsent=unsent)
+    issue(state, {"hvac_mode": "fan_only"}, shows("off", 64.0), at=0.0, unsent=unsent)
+    issue(state, target, shows("off", 64.0), at=1.0, kind="floor_safety", unsent=unsent)
+    seen = report(state, shows("heat", 66.0), at=2.0, previous=shows("off", 64.0))
+    assert seen.field_actors == {"hvac_mode": MXZ_ECHO, "temperature": MXZ_ECHO}
+    assert displaced(state) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT)]}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
+    return state, first
+
+
+def test_a_refused_esphome_setpoint_whose_copy_a_report_took_was_never_what_showed() -> None:
+    """An ESPHome head refuses the first run's call only now: its 66 never went out, so the 66
+    the head showed was the second run's. The second run waits on heat alone (the first run's heat
+    may have gone out), and a person's 66 later is no echo of MXZ's: the head is back at what MXZ
+    last saw while a write is in flight, which the adopt hold sorts out."""
+    state, first = two_floor_runs_with_a_stop_between(unsent=ESPHOME_TEMP)
+    refuse_write(state, first, PLAIN)
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+    assert dict(pending.written) == {"hvac_mode": "heat"}
+    assert displaced(state) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT)]} and state.refused == {}
+    assert report(state, shows("heat", 80.0), at=3.0, previous=shows("heat", 66.0)).field_actors["temperature"] == EXTERNAL
+    seen = report(state, shows("heat", 66.0), at=4.0, previous=shows("heat", 80.0))
+    assert seen.field_actors["temperature"] == STALE_BASELINE
+
+
+def test_a_refused_call_that_may_have_sent_its_copy_leaves_the_other_copy_of_the_value() -> None:
+    """The same on a head where the refused call may have gone out: the 66 that showed may have
+    been its, so the second run's 66 can still land and stays in flight."""
+    state, first = two_floor_runs_with_a_stop_between(unsent=frozenset())
+    refuse_write(state, first, PLAIN)
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
+    seen = report(state, shows("heat", 66.0), at=4.0, previous=shows("heat", 80.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO
+
+
+def test_a_refused_esphome_setpoint_hands_its_shown_copy_to_a_displaced_one_of_the_value() -> None:
+    """Two floor runs of heat 66, each displaced by a stop, and the head shows 66: the record
+    matches the first run's copy. The first run's call raises: its 66 never went out, so the
+    copy that showed was the second run's, and no 66 of MXZ's can still land: a person's 66 is
+    the head back at what MXZ last saw, under the stop in flight."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    target = {"hvac_mode": "heat", "temperature": 66.0}
+    shown = shows("off", 64.0)
+    first = issue(state, target, shown, at=0.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": "fan_only"}, shown, at=0.0, unsent=ESPHOME_TEMP)
+    issue(state, target, shown, at=1.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": "off"}, shown, at=1.0, unsent=ESPHOME_TEMP)
+    assert displaced(state)["temperature"] == [(66.0, ECHO_TIMEOUT), (66.0, 1.0 + ECHO_TIMEOUT)]
+    report(state, shows("off", 66.0), at=2.0, previous=shown)
+    assert displaced(state)["temperature"] == [(66.0, 1.0 + ECHO_TIMEOUT)]
+    refuse_write(state, first, PLAIN)
+    assert "temperature" not in state.preempted
+    seen = report(state, shows("off", 66.0), at=4.0, previous=shows("off", 80.0))
+    assert seen.field_actors["temperature"] == STALE_BASELINE
+
+
+def test_a_refused_esphome_setpoint_never_takes_a_copy_sent_after_the_report() -> None:
+    """A floor run's 66 is displaced by a stop and the head shows 66, which the record matches
+    to that copy. A new write of 66 goes out after that report, and only then does the floor
+    run's call raise. The new 66 cannot be what showed: it stays in flight, and its echo is
+    MXZ's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    first = issue(
+        state, {"hvac_mode": "heat", "temperature": 66.0}, shows("off", 64.0), at=0.0, kind="floor_safety",
+        unsent=ESPHOME_TEMP,
+    )
+    issue(state, {"hvac_mode": "fan_only"}, shows("off", 64.0), at=0.0, unsent=ESPHOME_TEMP)
+    report(state, shows("off", 66.0), at=1.0, previous=shows("off", 64.0))
+    assert "temperature" not in state.preempted
+    issue(state, {"temperature": 66.0}, shows("off", 80.0), at=2.0, unsent=ESPHOME_TEMP)
+    refuse_write(state, first, PLAIN)
+    pending = state.pending
+    assert pending is not None and "temperature" in pending.unconfirmed
+    seen = report(state, shows("fan_only", 66.0), at=3.0, previous=shows("fan_only", 80.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO
+
+
+def test_an_esphome_refusal_after_its_write_expired_leaves_a_new_write_of_the_value() -> None:
+    """An ESPHome head: 72 goes out at t=0 and never shows, a new 72 goes out at t=61, and only
+    then does the t=0 call raise. No report took its copy, so the new 72 stays in flight."""
+    state = cooling_at(70.0)
+    first = issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0, unsent=ESPHOME_TEMP)
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=61.0, unsent=ESPHOME_TEMP)
+    assert not refuse_write(state, first, PLAIN)
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"temperature"}
+    assert pending.deadline == 61.0 + ECHO_TIMEOUT
+    assert state.preempted == {} and state.refused == {}
+
+
+def test_a_refused_esphome_setpoint_moves_only_its_own_match() -> None:
+    """An ESPHome head: a write of 65 is displaced by a stop and the head shows 65, matched to
+    that displaced copy. Then the two floor runs of heat 66 go out and the head shows 66,
+    matched to the first run's copy. The first run's call raises: the 66 match moves to the
+    second run's copy, and the 65 match stays, so a refusal of the 65 call finds no other 65 to
+    move to and changes nothing."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    earlier = issue(state, {"temperature": 65.0}, shows("off", 64.0), at=0.0, unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": "fan_only"}, shows("off", 64.0), at=0.0, unsent=ESPHOME_TEMP)
+    seen = report(state, shows("off", 65.0), at=0.5, previous=shows("off", 64.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO and "temperature" not in state.preempted
+    target = {"hvac_mode": "heat", "temperature": 66.0}
+    first = issue(state, target, shows("off", 65.0), at=1.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": "fan_only"}, shows("off", 65.0), at=1.0, unsent=ESPHOME_TEMP)
+    issue(state, target, shows("off", 65.0), at=2.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    report(state, shows("heat", 66.0), at=3.0, previous=shows("off", 65.0))
+    refuse_write(state, first, PLAIN)
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+    before = replace(state, matched={name: list(kept) for name, kept in state.matched.items()})
+    assert not refuse_write(state, earlier, PLAIN)
+    assert state.pending == before.pending and state.preempted == before.preempted
+    assert state.refused == {} and state.confirmed == HeadSnapshot(hvac_mode="heat", temperature=66.0)
+
+
+FLOOR_66 = {"hvac_mode": "heat", "temperature": 66.0}
+
+
+def floor_run_then_stop(state: HeadWriteState, at: float, stop: str = "fan_only") -> Any:
+    """An ESPHome floor run's heat 66, and a stop sent over it: its copies are displaced."""
+    run = issue(state, FLOOR_66, shows("off", 64.0), at=at, kind="floor_safety", unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": stop}, shows("off", 64.0), at=at, unsent=ESPHOME_TEMP)
+    return run
+
+
+def test_a_refused_esphome_setpoint_moves_its_match_to_a_displaced_copy_before_the_write_in_flight() -> None:
+    """Two floor runs of heat 66, each displaced by a stop, and a third in flight; the head shows
+    66, matched to the first run's copy. The first run's call raises: the match moves to the
+    second run's displaced copy, and the third run's 66 can still land."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    first = floor_run_then_stop(state, 0.0)
+    second = floor_run_then_stop(state, 1.0, stop="off")
+    issue(state, FLOOR_66, shows("off", 64.0), at=2.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    report(state, shows("off", 66.0), at=3.0, previous=shows("off", 64.0))
+    assert displaced(state)["temperature"] == [(66.0, 1.0 + ECHO_TIMEOUT)]
+    refuse_write(state, first, PLAIN)
+    assert "temperature" not in state.preempted
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
+    # The second run's call raises too: neither run's 66 went out, so the 66 that showed was the
+    # third run's, and it no longer waits on it.
+    refuse_write(state, second, PLAIN)
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+
+
+def test_a_match_moved_to_a_displaced_copy_keeps_the_first_report_as_its_bound() -> None:
+    """Two floor runs of heat 66, each displaced by a stop; the head shows 66, matched to the first
+    run's copy. Then a new 66 goes out and is displaced in turn. The first run's call raises (the
+    match moves to the second run's copy), then the second run's: the new 66 went out after the
+    report, so it cannot be what showed, and it stays MXZ's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    first = floor_run_then_stop(state, 0.0)
+    second = floor_run_then_stop(state, 1.0, stop="off")
+    report(state, shows("fan_only", 66.0), at=2.0, previous=shows("off", 64.0))
+    issue(state, {"temperature": 66.0}, shows("off", 80.0), at=3.0, unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": "fan_only"}, shows("off", 80.0), at=3.0, unsent=ESPHOME_TEMP)
+    refuse_write(state, first, PLAIN)
+    refuse_write(state, second, PLAIN)
+    assert displaced(state)["temperature"] == [(66.0, 3.0 + ECHO_TIMEOUT)]
+    seen = report(state, shows("off", 66.0), at=4.0, previous=shows("off", 80.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO
+
+
+def test_a_refused_esphome_setpoint_never_moves_its_match_to_another_value_in_flight() -> None:
+    """A floor run's 66 is displaced by a plan write of 68, and the head shows 66, matched to the
+    floor run's copy. The floor run's call raises: the 68 in flight is another value, and it
+    stays in flight."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    first = issue(state, FLOOR_66, shows("off", 64.0), at=0.0, kind="floor_safety", unsent=ESPHOME_TEMP)
+    issue(state, {"temperature": 68.0}, shows("off", 64.0), at=1.0, unsent=ESPHOME_TEMP)
+    report(state, shows("off", 66.0), at=2.0, previous=shows("off", 64.0))
+    refuse_write(state, first, PLAIN)
+    pending = state.pending
+    assert pending is not None and dict(pending.written) == {"temperature": 68.0}
+    assert report(state, shows("off", 68.0), at=3.0, previous=shows("off", 66.0)).confirmed_now
+
+
+def test_a_refused_esphome_setpoint_never_takes_a_displaced_copy_sent_after_the_report() -> None:
+    """A floor run's 66 is displaced by a stop and the head shows 66, matched to that copy. A new
+    66 goes out after that report and is displaced in turn, and only then does the floor run's
+    call raise. The new 66 cannot be what showed: it stays MXZ's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    first = floor_run_then_stop(state, 0.0)
+    report(state, shows("off", 66.0), at=1.0, previous=shows("off", 64.0))
+    issue(state, {"temperature": 66.0}, shows("off", 80.0), at=2.0, unsent=ESPHOME_TEMP)
+    issue(state, {"hvac_mode": "fan_only"}, shows("off", 80.0), at=2.0, unsent=ESPHOME_TEMP)
+    refuse_write(state, first, PLAIN)
+    assert displaced(state)["temperature"] == [(66.0, 2.0 + ECHO_TIMEOUT)]
+    seen = report(state, shows("off", 66.0), at=3.0, previous=shows("off", 80.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO
+
+
+def test_the_record_keeps_the_newest_four_matches_of_displaced_copies() -> None:
+    """Six setpoints, each displaced by a stop and then shown: the record keeps the newest four
+    matches of the field, each with its value and copy group."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="cool", temperature=64.0))
+    shown = shows("cool", 64.0)
+    for step in range(6):
+        value = 66.0 + step
+        issue(state, {"temperature": value}, shown, at=float(step), unsent=ESPHOME_TEMP)
+        issue(state, {"hvac_mode": "fan_only" if step % 2 else "off"}, shown, at=float(step), unsent=ESPHOME_TEMP)
+        report(state, shows(shown["hvac_mode"], value), at=step + 0.5, previous=shown)
+        shown = shows(shown["hvac_mode"], value)
+    assert [(value, group) for value, group, _before in state.matched["temperature"]] == [
+        (68.0, 5), (69.0, 7), (70.0, 9), (71.0, 11),
+    ]
+
+
 def test_a_start_gives_each_field_of_the_write_it_restores_a_copy_group_of_its_own() -> None:
     """A call of this run that sends a restored field again adds to that field's group; what
     else the start keeps is in group 0, which no call names, and the next new call opens a

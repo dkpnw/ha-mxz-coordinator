@@ -184,7 +184,7 @@ def _check(world: World) -> None:
         value = getattr(state.confirmed, name)
         if value is not None:
             assert value in world.ever_shown.get(name, set()), (name, value)
-    for kept in (state.preempted, state.refused):
+    for kept in (state.preempted, state.refused, state.matched):
         assert all(0 < len(entries) <= DISPLACED_KEPT for entries in kept.values())
     assert state.fan.last is None or state.fan.last in MXZ_FANS
 
@@ -568,6 +568,14 @@ A_CALL_OUT_AT_A_STOP = [
     ("parked", 66.0, False, False), ("plan", "cool", 66.0, LATER, False), ("restart", "kept"),
     ("stop", "fan_only", False, False), ("land",),
 ]
+# An ESPHome head: a floor run's heat 66 is still out when a stop and a second floor run of heat
+# 66 go out, and the head shows the second run's 66, which the record matches to the first's
+# displaced copy. The first run's call then raises: its 66 never went out, so no 66 of MXZ's can
+# still land, and a person's 66 is the person's.
+A_REFUSED_SETPOINT_WHOSE_COPY_A_REPORT_TOOK = [
+    ("floor", 66.0, LATER, False), ("stop", "fan_only", LATER, False), ("floor", 66.0, False, False), ("land",),
+    ("refuse", 0), ("press", "temperature", False), ("press_written", "temperature", 0, False),
+]
 
 
 @PURE
@@ -581,6 +589,7 @@ A_CALL_OUT_AT_A_STOP = [
 @example(esphome=True, steps=FAN_FORGOTTEN_AT_A_START)
 @example(esphome=False, steps=FAN_SPEEDS_AFTER_A_HELD_START)
 @example(esphome=False, steps=A_CALL_OUT_AT_A_STOP)
+@example(esphome=True, steps=A_REFUSED_SETPOINT_WHOSE_COPY_A_REPORT_TOOK)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 

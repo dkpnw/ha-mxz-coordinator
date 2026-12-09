@@ -389,6 +389,15 @@ class HeadWriteState:
     it sends with the value the write in flight waits on adds a copy to that field's group. A
     field carried into the next write keeps its group, and a displaced or further copy takes it
     along, so a refusal finds its call's copy wherever it is.
+
+    A report matches a value, not a copy: of several copies of one value, it takes the oldest
+    displaced one first. ``matched`` keeps, per field, the displaced copies reports took, as
+    (value, copy group, ``last_group`` at the report), newest last, the newest
+    ``DISPLACED_KEPT``, in memory only. A refusal that proves its call never sent a copy a report
+    took (:func:`refuse_write`) moves that match to another copy of the value sent before the
+    report. A report that takes the write in flight's copy found no displaced one of the value,
+    so no other copy sent before it can be left once that write's own group has none: such a
+    match is not kept.
     """
 
     confirmed: HeadSnapshot = field(default_factory=HeadSnapshot)
@@ -400,6 +409,7 @@ class HeadWriteState:
     desired_deferred: bool = False
     last_confirmed_wall: float | None = None
     last_group: int = 0
+    matched: dict[str, list[tuple[Any, int, int]]] = field(default_factory=dict)
 
     def mode_owed(self) -> bool:
         """Whether a mode write of MXZ's can still land: one in flight or one it displaced."""
@@ -475,16 +485,26 @@ def _keep_refused(
 
 def _take[E: (tuple[Any, float], tuple[Any, float, int])](
     entries: dict[str, list[E]], name: str, value: Any, same: Callable[[Any, Any], bool],
-) -> bool:
-    """Take the oldest entry of this field a report of ``value`` matches; whether one did."""
+    fits: Callable[[E], bool] = lambda _entry: True,
+) -> E | None:
+    """Take the oldest entry of this field that matches ``value`` (and ``fits``); None if none
+    does."""
     kept = entries.get(name, [])
-    index = next((i for i, entry in enumerate(kept) if same(value, entry[0])), None)
+    index = next((i for i, entry in enumerate(kept) if same(value, entry[0]) and fits(entry)), None)
     if index is None:
-        return False
-    del kept[index]
+        return None
+    entry = kept.pop(index)
     if not kept:
         del entries[name]
-    return True
+    return entry
+
+
+def _matched(state: HeadWriteState, name: str, value: Any, group: int, before: int | None = None) -> None:
+    """A report took a copy of this value from this copy group (``HeadWriteState.matched``);
+    ``before``: the last group number at that report, if it was an earlier one."""
+    kept = state.matched.setdefault(name, [])
+    kept.append((value, group, state.last_group if before is None else before))
+    del kept[:-DISPLACED_KEPT]
 
 
 def _prune[E: (tuple[Any, float], tuple[Any, float, int])](entries: dict[str, list[E]], now: float) -> bool:
@@ -731,7 +751,8 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
     the copies of one group apart, so any of them is the call's. A field of the write in flight
     with no copy left leaves it (and no longer holds the gate). A group with no copy left (each
     one shown, or its deadline come) changes nothing, and a copy of the same value in another
-    group is another call's.
+    group is another call's, with one exception: when a report took the group's copy of a field
+    the call never sent, that report showed another copy of the value (:func:`_rematch`).
 
     A field the call never sent (``issued.unsent``) leaves no trace. Any other may still have
     gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
@@ -750,6 +771,8 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
             if not kept:
                 del state.preempted[name]
         else:
+            if name in issued.unsent and _rematch(state, name, group, grid):
+                in_flight.add(name)
             continue
         if name not in issued.unsent:
             _keep_refused(state, name, value, until, _same(name, grid))
@@ -760,6 +783,33 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
             frozenset(name for name in in_flight if pending.copies_of(name) == 1),
         )
     return _settle(state)
+
+
+def _rematch(state: HeadWriteState, name: str, group: int, grid: Grid) -> bool:
+    """A refusal proves its call never sent this field, and a report took the call's copy of it
+    (``group``): that report showed another copy of the value, one sent before the report. The
+    match moves to the oldest such copy the record keeps (displaced first, then the write in
+    flight's, the order a report takes them in), which can then no longer land. A match moved to
+    a displaced copy is kept for that copy's group; one moved to the write in flight's is not
+    (no other copy sent before the report is left). With no such copy, nothing changes. Whether
+    the copy is the write in flight's."""
+    kept = state.matched.get(name, [])
+    index = next((i for i, (_value, of, _before) in enumerate(kept) if of == group), None)
+    if index is None:
+        return False
+    value, _group, before = kept.pop(index)
+    if not kept:
+        del state.matched[name]
+    same = _same(name, grid)
+    entry = _take(state.preempted, name, value, same, lambda entry: entry[2] <= before)
+    if entry is not None:
+        _matched(state, name, value, entry[2], before)
+        return False
+    pending = state.pending
+    return (
+        pending is not None and name in pending.unconfirmed and pending.group_of(name) <= before
+        and same(value, pending.written[name])
+    )
 
 
 def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool) -> str:
@@ -774,7 +824,7 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
         owed.discard(HEAD_WRITE_FAN)
         state.refused.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO
-    if moved and _take(state.refused, HEAD_WRITE_FAN, value, operator.eq):
+    if moved and _take(state.refused, HEAD_WRITE_FAN, value, operator.eq) is not None:
         state.refused.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO
     if value == state.fan.last:
@@ -854,8 +904,9 @@ def classify_report(
         same = _same(name, grid)
         last = confirmed.get(name)
         before = pending.baseline.get(name) if pending is not None else None
-        if moved and _take(state.preempted, name, value, same):
+        if moved and (entry := _take(state.preempted, name, value, same)) is not None:
             actor = MXZ_ECHO
+            _matched(state, name, entry[0], entry[2])
         elif (
             moved and pending is not None and name in pending.unconfirmed
             and same(value, pending.written[name])
@@ -866,7 +917,7 @@ def classify_report(
                 _keep(state.preempted, name, pending.written[name], pending.deadline, pending.group_of(name))
         elif pending is None and last is not None and same(value, last):
             actor = NO_CHANGE
-        elif moved and _take(state.refused, name, value, same):
+        elif moved and _take(state.refused, name, value, same) is not None:
             actor = MXZ_ECHO
         elif pending is not None and (
             (
