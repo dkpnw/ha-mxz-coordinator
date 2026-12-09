@@ -975,11 +975,11 @@ def test_a_cleanup_off_whose_copy_the_repeat_refused_after_its_landing_counts_no
     assert a_persons_heat_then_off(state, at=3.0) == EXTERNAL
 
 
-def test_a_repeat_refused_before_the_cleanup_off_lands_takes_the_copy_that_ends_first() -> None:
+def test_a_repeat_refused_before_the_cleanup_off_lands_takes_its_own_copy() -> None:
     """The repeat's call is refused before the cleanup's off shows. Its group holds the repeat's
     displaced copy, which can land until 60, and the cleanup's, until 61.5: the refusal takes
-    the one that ends first, so the cleanup's off still holds the gate and is MXZ's when it
-    lands. The cleanup refused after that finds its group empty."""
+    the repeat's own, so the cleanup's off still holds the gate and is MXZ's when it lands. The
+    cleanup refused after that finds its group empty."""
     state, repeat, cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=1.5)
     assert not refuse_write(state, repeat, PLAIN, now=1.5)
     assert state.preempted == {} and state.refused == {"hvac_mode": [("off", ECHO_TIMEOUT)]}
@@ -1310,10 +1310,10 @@ def test_outside_the_lock_a_refused_call_takes_its_own_copy_of_its_group() -> No
     assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
 
 
-def test_outside_the_lock_a_refused_call_takes_its_groups_copy_that_ends_first_not_a_newer_one() -> None:
+def test_outside_the_lock_a_refused_call_takes_its_own_copy_not_a_newer_one() -> None:
     """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15, joins its
-    group and is displaced by another, all while the t=10 call is out (which the head's lock never lets happen); then the t=10
-    call raises. Of the group's copies, the one that ends first can land until 70, and is taken
+    group and is displaced by another, all while the t=10 call is out (which the head's lock
+    never lets happen); then the t=10 call raises. Its own copy can land until 70, and is taken
     as a refused value; the t=15 heat still can until 75, and is kept."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
@@ -1329,8 +1329,8 @@ def test_outside_the_lock_a_refused_call_takes_its_groups_copy_that_ends_first_n
 def test_outside_the_lock_a_refused_call_displaced_before_its_value_went_out_again_leaves_the_new_write() -> None:
     """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15, joins its
     group and is the write in flight, both while the t=10 call is out (which the head's lock never lets happen); then the t=10
-    call raises. The group's copy that ends first is the displaced one (70): the t=15 heat still
-    holds the gate until 75."""
+    call raises. Its own copy is the displaced one (70): the t=15 heat still holds the gate
+    until 75."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     first = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
@@ -1435,8 +1435,8 @@ def test_outside_the_lock_a_refused_esphome_setpoint_takes_the_copy_left_of_its_
     out (which the head's lock never lets happen); the second run's copies join the first's
     groups. The head shows 66: the record matches the oldest copy, the first run's. The first
     run's call raises: its 66 never went out, so the copy that showed was the second run's, and
-    the refusal takes the group's copy left, so no 66 of MXZ's can still land. The heat that
-    ends first (the first run's), which may have gone out, is a refused value. A 66 then is
+    the refusal takes the group's copy left, so no 66 of MXZ's can still land. The first run's
+    own heat, which may have gone out, is a refused value. A 66 then is
     what MXZ last saw, the head not yet at the stop's off."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     target = {"hvac_mode": "heat", "temperature": 66.0}
@@ -1558,8 +1558,9 @@ def test_outside_the_lock_refused_esphome_setpoints_leave_the_third_runs_heat_wa
 def test_outside_the_lock_a_refused_call_whose_copy_a_report_took_takes_the_next_copy() -> None:
     """66 goes out at t=0, 5 and 10, each displaced by a stop, all while the t=0 call is out
     (which the head's lock never lets happen): all three are one copy group. The head shows 66
-    at t=11, matched to the oldest copy. Then the t=0 call raises: it takes the copy left that
-    ends first as a refused value (65), and the t=10 copy can still land until 70."""
+    at t=11, matched to the oldest copy, the t=0 call's. Then the t=0 call raises: its own copy
+    was taken, so it takes the copy left that ends first as a refused value (65), and the t=10
+    copy can still land until 70."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     first = issue(state, {"temperature": 66.0}, shown, at=0.0)
