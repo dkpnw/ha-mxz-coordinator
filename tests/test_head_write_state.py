@@ -855,6 +855,109 @@ def test_a_call_out_under_a_cleanup_off_refused_before_or_after_two_reports(refu
     assert seen.field_actors["hvac_mode"] == EXTERNAL
 
 
+def a_repeated_off_out_when_its_first_copy_showed(cleanup_at: float) -> tuple[HeadWriteState, Any, Any]:
+    """Under the head's lock: a head left in fan_only at 64. A stop's off goes out, and the same
+    off again (one copy group), whose call is still out when the first off shows; its copy stays
+    a displaced write of that group. A person presses fan_only, and a retiring coordinator's
+    cleanup off goes out at ``cleanup_at``: no report can tell it from the repeat's copy, so it
+    joins that group. Returns the record, the repeat's call and the cleanup's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="fan_only", temperature=64.0))
+    issue(state, {"hvac_mode": "off"}, shows("fan_only", 64.0), at=0.0)
+    repeat = issue(state, {"hvac_mode": "off"}, shows("fan_only", 64.0), at=0.0)
+    assert report(state, shows("off", 64.0), at=0.5, previous=shows("fan_only", 64.0)).confirmed_now
+    assert displaced(state) == {"hvac_mode": [("off", ECHO_TIMEOUT)]}
+    person = report(state, shows("fan_only", 64.0), at=1.0, previous=shows("off", 64.0))
+    assert person.field_actors["hvac_mode"] == EXTERNAL
+    cleanup = issue(state, {"hvac_mode": "off"}, shows("fan_only", 64.0), at=cleanup_at, kind="vane_kick")
+    assert dict(cleanup.groups) == dict(repeat.groups)
+    pending = state.pending
+    assert pending is not None and pending.deadline == cleanup_at + ECHO_TIMEOUT
+    return state, repeat, cleanup
+
+
+def a_persons_heat_then_off(state: HeadWriteState, at: float) -> str:
+    """A person turns the head to heat, which is adopted, and then off: what the off reads as."""
+    heat = report(state, shows("heat", 64.0), at=at, previous=shows("off", 64.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), shows("heat", 64.0), PLAIN)
+    return report(state, shows("off", 64.0), at=at + 0.5, previous=shows("heat", 64.0)).field_actors["hvac_mode"]
+
+
+def test_a_cleanup_off_whose_copy_the_repeat_refused_after_its_landing_counts_no_copy() -> None:
+    """The cleanup's off shows, and the report takes the group's oldest copy, the repeat's. Then
+    the repeat's call is refused: the cleanup's copy is the group's last, so it is taken back as
+    a refused value. Three offs were sent and two showed; once a person's change is adopted, a
+    person's off is the person's."""
+    state, repeat, _cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=1.5)
+    seen = report(state, shows("off", 64.0), at=2.0, previous=shows("fan_only", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.preempted == {}
+    assert not refuse_write(state, repeat, PLAIN)
+    assert state.pending is None and state.preempted == {}
+    assert state.refused == {"hvac_mode": [("off", 1.5 + ECHO_TIMEOUT)]}
+    assert a_persons_heat_then_off(state, at=3.0) == EXTERNAL
+
+
+def test_a_repeat_refused_before_the_cleanup_off_lands_takes_the_copy_that_ends_first() -> None:
+    """The repeat's call is refused before the cleanup's off shows. Its group holds the repeat's
+    displaced copy, which can land until 60, and the cleanup's, until 61.5: the refusal takes
+    the one that ends first, so the cleanup's off still holds the gate and is MXZ's when it
+    lands. The cleanup refused after that finds its group empty."""
+    state, repeat, cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=1.5)
+    assert not refuse_write(state, repeat, PLAIN)
+    assert state.preempted == {} and state.refused == {"hvac_mode": [("off", ECHO_TIMEOUT)]}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+    assert report(state, shows("off", 64.0), at=2.0, previous=shows("fan_only", 64.0)).confirmed_now
+    assert state.refused == {}
+    assert not refuse_write(state, cleanup, PLAIN)
+    assert state.pending is None and state.preempted == {} and state.refused == {}
+    assert a_persons_heat_then_off(state, at=3.0) == EXTERNAL
+
+
+def test_a_cleanup_off_that_outlives_the_refused_repeats_copy_is_still_mxzs() -> None:
+    """The cleanup's off goes out at t=40, the repeat's call is refused, and a person's heat is
+    adopted (which ends the refused off). The repeat's copy could land only until 60; the
+    cleanup's off shows at t=65, within its own echo wait, and is MXZ's."""
+    state, repeat, _cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=40.0)
+    refuse_write(state, repeat, PLAIN)
+    assert state.refused == {"hvac_mode": [("off", ECHO_TIMEOUT)]}
+    heat = report(state, shows("heat", 64.0), at=41.0, previous=shows("fan_only", 64.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), shows("heat", 64.0), PLAIN)
+    assert state.refused == {}
+    seen = report(state, shows("off", 64.0), at=65.0, previous=shows("heat", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO and seen.confirmed_now
+
+
+def test_a_cleanup_off_refused_too_leaves_one_refused_off() -> None:
+    """The cleanup's off shows and both calls are refused after it: the first refusal takes the
+    group's last copy, the second finds the group empty. The repeat's off may still have gone
+    out, so an off before 61.5 is MXZ's; once a person's change is adopted it is the person's."""
+    state, repeat, cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=1.5)
+    assert report(state, shows("off", 64.0), at=2.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == MXZ_ECHO
+    refuse_write(state, repeat, PLAIN)
+    refuse_write(state, cleanup, PLAIN)
+    assert state.pending is None and state.preempted == {}
+    assert state.refused == {"hvac_mode": [("off", 1.5 + ECHO_TIMEOUT)]}
+    fan_only = report(state, shows("fan_only", 64.0), at=2.5, previous=shows("off", 64.0))
+    assert fan_only.field_actors["hvac_mode"] == EXTERNAL
+    assert report(state, shows("off", 64.0), at=3.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == MXZ_ECHO
+    assert a_persons_heat_then_off(state, at=4.0) == EXTERNAL
+
+
+def test_a_cleanup_off_that_shows_after_the_repeats_copy_ended_is_mxzs() -> None:
+    """The cleanup's off goes out at t=40 and shows at t=65, after the repeat's displaced copy
+    could no longer land (60): it is the cleanup's own echo, and the repeat's refusal after it
+    finds nothing to take back."""
+    state, repeat, _cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=40.0)
+    seen = report(state, shows("off", 64.0), at=65.0, previous=shows("fan_only", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO and seen.confirmed_now
+    assert not refuse_write(state, repeat, PLAIN)
+    assert state.pending is None and state.preempted == {} and state.refused == {}
+    assert a_persons_heat_then_off(state, at=66.0) == EXTERNAL
+
+
 def test_a_refused_call_displaced_while_it_was_out_takes_back_its_displaced_copy() -> None:
     """An ESPHome head: a plan write goes out, a stop is sent over it while its call is still
     out, and then the plan's call raises. Its displaced copies are taken back: the setpoint

@@ -652,6 +652,44 @@ TWO_CALLS_OUT_REFUSED_AFTER_A_REPORT = [
     ("stop", "fan_only", False, False), ("land",), ("floor", 66.0, LATER, False), (CLEANUP, LATER, True),
     ("land",), ("refuse", 1), ("refuse", 0), ("press_written", "hvac_mode", 1, False),
 ]
+# Review 6's sequence and the next steps of its chain. A head left in fan_only: a stop's off
+# goes out, and the same off again, whose call is still out when the first off shows. A person
+# presses fan_only, and a retiring coordinator's cleanup off goes out over the repeat's call.
+# The cleanup's off is a copy no report can tell from the repeat's.
+A_REPEATED_OFF_OUT = [
+    ("stop", "fan_only", False, False), ("land",), ("stop", "off", False, False), ("stop", "off", LATER, False),
+    ("land",), ("press_written", "hvac_mode", 3, False),
+]
+# The cleanup's off shows, then the repeat is refused: three offs went out or were refused and
+# two showed, so once a person's heat is adopted, a person's off is the person's.
+A_CLEANUP_OFF_SHOWN_BEFORE_THE_REPEATS_REFUSAL = [
+    *A_REPEATED_OFF_OUT, (CLEANUP, False, False), ("land",), ("refuse", 0),
+    ("press_written", "hvac_mode", 1, True), ("press_written", "hvac_mode", 2, False),
+]
+# The repeat is refused before the cleanup's off shows.
+A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_REFUSAL = [
+    *A_REPEATED_OFF_OUT, (CLEANUP, False, False), ("refuse", 0), ("land",),
+    ("press_written", "hvac_mode", 1, True), ("press_written", "hvac_mode", 2, False),
+]
+# The cleanup is refused as well, after its off showed. The repeat's off may still have gone
+# out: a person's off after a person's fan_only is what MXZ last saw, and once a person's heat
+# is adopted, a person's off is the person's.
+A_CLEANUP_OFF_REFUSED_TOO = [
+    *A_REPEATED_OFF_OUT, (CLEANUP, LATER, True), ("land",), ("refuse", 0), ("refuse", 0),
+    ("press_written", "hvac_mode", 3, False), ("press_written", "hvac_mode", 2, False),
+    ("press_written", "hvac_mode", 1, True), ("press_written", "hvac_mode", 2, False),
+]
+# The cleanup goes out at t=40 and the repeat is refused; a person's heat is adopted. The
+# cleanup's off shows at t=60, after the repeat's copy could land, but within its own echo wait.
+A_CLEANUP_OFF_THAT_OUTLIVES_THE_REPEATS_COPY = [
+    *A_REPEATED_OFF_OUT, ("wait", 20.0), ("wait", 20.0), (CLEANUP, False, False), ("refuse", 0),
+    ("press_written", "hvac_mode", 1, True), ("wait", 20.0), ("land",),
+]
+# The same, with the cleanup's off shown at t=60 before the repeat is refused.
+A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_COPY_ENDED = [
+    *A_REPEATED_OFF_OUT, ("wait", 20.0), ("wait", 20.0), (CLEANUP, False, False), ("wait", 20.0), ("land",),
+    ("refuse", 0), ("press_written", "hvac_mode", 1, True), ("press_written", "hvac_mode", 2, False),
+]
 
 
 @PURE
@@ -671,6 +709,12 @@ TWO_CALLS_OUT_REFUSED_AFTER_A_REPORT = [
 @example(esphome=False, steps=CALLS_WHILE_A_MODE_IS_OUT)
 @example(esphome=False, steps=A_CLEANUP_OVER_A_CALL_OUT)
 @example(esphome=False, steps=TWO_CALLS_OUT_REFUSED_AFTER_A_REPORT)
+@example(esphome=False, steps=A_CLEANUP_OFF_SHOWN_BEFORE_THE_REPEATS_REFUSAL)
+@example(esphome=True, steps=A_CLEANUP_OFF_SHOWN_BEFORE_THE_REPEATS_REFUSAL)
+@example(esphome=False, steps=A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_REFUSAL)
+@example(esphome=False, steps=A_CLEANUP_OFF_REFUSED_TOO)
+@example(esphome=False, steps=A_CLEANUP_OFF_THAT_OUTLIVES_THE_REPEATS_COPY)
+@example(esphome=False, steps=A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_COPY_ENDED)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
