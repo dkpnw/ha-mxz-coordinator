@@ -1375,6 +1375,60 @@ def test_outside_the_lock_a_refusal_after_its_copy_showed_leaves_a_later_write_o
     assert state.preempted == {} and state.refused == {}
 
 
+def test_outside_the_lock_a_refused_stop_takes_a_second_cleanups_copy_sent_after_the_report() -> None:
+    """A head left in fan_only: a stop's off goes out with its call still out, and a cleanup off
+    joins its group. The head shows off, which takes the stop's copy; a person's fan_only is not
+    adopted. At t=40 a second cleanup off goes out over the stop still out, which the head's lock
+    never lets happen (only a coordinator that woke the head before the stop took the lock can
+    send a cleanup then, once). The stop is refused at t=60, after the first cleanup's copy ended:
+    its own copy was taken, so the refusal takes the copy left, the second cleanup's, sent after
+    the report, as a refused value. Once a person's heat is adopted, that cleanup's own off reads
+    as a person's when it lands."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="fan_only", temperature=64.0))
+    fan_only, off, heat = shows("fan_only", 64.0), shows("off", 64.0), shows("heat", 64.0)
+    stop = issue(state, {"hvac_mode": "off"}, fan_only, at=0.0)
+    first = issue(state, {"hvac_mode": "off"}, fan_only, at=0.0, kind="vane_kick")
+    assert report(state, off, at=0.0, previous=fan_only).field_actors["hvac_mode"] == MXZ_ECHO
+    group = stop.groups["hvac_mode"]
+    assert state.taken == {"hvac_mode": [(group, stop.call)]}
+    assert state.preempted == {"hvac_mode": [("off", ECHO_TIMEOUT, group, first.call)]}
+    assert report(state, fan_only, at=0.0, previous=off).field_actors["hvac_mode"] == EXTERNAL
+    second = issue(state, {"hvac_mode": "off"}, fan_only, at=40.0, kind="vane_kick")
+    assert dict(second.groups) == {"hvac_mode": group}
+    assert not refuse_write(state, stop, PLAIN, now=60.0)
+    assert state.pending is None and state.preempted == {} and state.taken == {}
+    assert state.refused == {"hvac_mode": [("off", 40.0 + ECHO_TIMEOUT)]}
+    assert report(state, heat, at=60.0, previous=fan_only).field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), heat, PLAIN)
+    assert report(state, off, at=60.0, previous=heat).field_actors["hvac_mode"] == EXTERNAL
+
+
+def test_outside_the_lock_a_refused_stop_whose_take_a_fifth_take_forgot_takes_nothing() -> None:
+    """A head left in fan_only: a stop's off goes out with its call still out, and five cleanup
+    offs go out over it, which the head's lock never lets happen. Each shows and takes a copy of
+    the group, the stop's first, and a person's fan_only follows each. The fifth take forgets
+    the stop's, the oldest of the newest four kept. The stop is refused: neither its copy nor its
+    take is left, so the refusal takes nothing, and the fifth cleanup's copy stays MXZ's until
+    60. A person's off after an adopted heat then reads as MXZ's."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="fan_only", temperature=64.0))
+    fan_only, off, heat = shows("fan_only", 64.0), shows("off", 64.0), shows("heat", 64.0)
+    stop = issue(state, {"hvac_mode": "off"}, fan_only, at=0.0)
+    group = stop.groups["hvac_mode"]
+    cleanups = []
+    for _ in range(5):
+        cleanups.append(issue(state, {"hvac_mode": "off"}, fan_only, at=0.0, kind="vane_kick"))
+        assert report(state, off, at=0.0, previous=fan_only).field_actors["hvac_mode"] == MXZ_ECHO
+        report(state, fan_only, at=0.0, previous=off)
+    assert state.taken == {"hvac_mode": [(group, issued.call) for issued in cleanups[:4]]}
+    assert state.preempted == {"hvac_mode": [("off", ECHO_TIMEOUT, group, cleanups[4].call)]}
+    assert not refuse_write(state, stop, PLAIN, now=0.0)
+    assert state.refused == {}
+    assert state.preempted == {"hvac_mode": [("off", ECHO_TIMEOUT, group, cleanups[4].call)]}
+    assert report(state, heat, at=0.0, previous=fan_only).field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), heat, PLAIN)
+    assert report(state, off, at=0.0, previous=heat).field_actors["hvac_mode"] == MXZ_ECHO
+
+
 def two_floor_runs_with_a_stop_between(*, unsent: frozenset[str]) -> tuple[HeadWriteState, Any]:
     """A head showing off at 64: a floor run's heat 66 goes out (its call still out), a stop is
     sent over it, and a second floor run sends heat 66 again: both are registered while the
