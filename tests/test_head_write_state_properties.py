@@ -690,6 +690,16 @@ A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_COPY_ENDED = [
     *A_REPEATED_OFF_OUT, ("wait", 20.0), ("wait", 20.0), (CLEANUP, False, False), ("wait", 20.0), ("land",),
     ("refuse", 0), ("press_written", "hvac_mode", 1, True), ("press_written", "hvac_mode", 2, False),
 ]
+# Review 6's second sequence: a floor run's heat 66 is on the wire when a person presses heat,
+# which reads as MXZ's and takes that run's copy. Half a second later a person's off is
+# adopted, a stop goes out, and a second floor run sends heat 68. The first run's heat lands
+# and takes the second run's copy; the second run's heat, sent after the press and never
+# refused, then reads as a person's.
+A_PRESS_READ_AS_MXZS_SHIFTS_LATER_LANDINGS = [
+    ("floor", 66.0, False, False), ("press_written", "hvac_mode", 1, False), ("wait", 0.5),
+    ("press_written", "hvac_mode", 2, True), ("stop", "fan_only", False, False), ("floor", 68.0, False, False),
+    ("land",), ("land",), ("land",),
+]
 
 
 @PURE
@@ -715,6 +725,8 @@ A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_COPY_ENDED = [
 @example(esphome=False, steps=A_CLEANUP_OFF_REFUSED_TOO)
 @example(esphome=False, steps=A_CLEANUP_OFF_THAT_OUTLIVES_THE_REPEATS_COPY)
 @example(esphome=False, steps=A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_COPY_ENDED)
+@example(esphome=False, steps=A_PRESS_READ_AS_MXZS_SHIFTS_LATER_LANDINGS)
+@example(esphome=True, steps=A_PRESS_READ_AS_MXZS_SHIFTS_LATER_LANDINGS)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
