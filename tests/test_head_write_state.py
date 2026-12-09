@@ -817,6 +817,25 @@ def test_a_refused_repeat_of_the_write_in_flight_takes_back_its_copy() -> None:
     assert heat.field_actors["hvac_mode"] == EXTERNAL
 
 
+def test_a_refused_repeat_leaves_the_write_only_until_its_first_copys_deadline() -> None:
+    """A floor run's target goes out at t=0 and again at t=10, and the repeat is refused. The
+    write's deadline stays where the repeat put it (70), but its fields wait only on the first
+    call's copies: the record wakes at 60, and the write is gone then."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=55.0))
+    target = {"hvac_mode": "heat", "temperature": 60.0}
+    issue(state, target, shows("off", 55.0), at=0.0, kind="floor_safety")
+    repeat = issue(state, target, shows("off", 55.0), at=10.0, kind="floor_safety")
+    state.desired_deferred = True
+    assert not refuse_write(state, repeat, PLAIN, now=10.0)
+    pending = state.pending
+    assert pending is not None and pending.deadline == 10.0 + ECHO_TIMEOUT
+    assert next_deadline(state) == ECHO_TIMEOUT
+    assert not expire_write(state, now=ECHO_TIMEOUT - 0.5).changed
+    expiry = expire_write(state, now=ECHO_TIMEOUT)
+    assert expiry.changed and expiry.dropped == pending and expiry.refresh
+    assert state.pending is None and state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)], "temperature": [(60.0, 10.0 + ECHO_TIMEOUT)]}
+
+
 def test_a_refused_repeat_whose_first_copy_showed_while_it_was_out_takes_back_its_copy() -> None:
     """The same floor run as above, but the head shows the target while the repeat's call is
     still out, and only then does the call raise. The echo moved the repeat's copy out of the
