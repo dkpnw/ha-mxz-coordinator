@@ -1033,6 +1033,24 @@ def test_a_cleanup_off_that_shows_after_the_repeats_copy_ended_is_mxzs() -> None
     assert a_persons_heat_then_off(state, at=66.0) == EXTERNAL
 
 
+def test_a_repeat_refused_after_its_copy_ended_leaves_the_cleanup_off_in_flight() -> None:
+    """The cleanup's off goes out at t=40, and the record is brought to t=60, when the repeat's
+    displaced copy can no longer land. Only then is the repeat's call refused: its copy ended
+    with its own echo wait, so the refusal takes nothing. The cleanup's off still holds the
+    gate, and after a person's heat is adopted it is MXZ's when it shows."""
+    state, repeat, _cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=40.0)
+    assert expire_write(state, now=ECHO_TIMEOUT).changed and state.preempted == {}
+    assert not refuse_write(state, repeat, PLAIN)
+    assert state.refused == {}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == 40.0 + ECHO_TIMEOUT
+    heat = report(state, shows("heat", 64.0), at=61.0, previous=shows("fan_only", 64.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), shows("heat", 64.0), PLAIN)
+    seen = report(state, shows("off", 64.0), at=62.0, previous=shows("heat", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO and seen.confirmed_now
+
+
 def test_a_refused_call_displaced_while_it_was_out_takes_back_its_displaced_copy() -> None:
     """An ESPHome head: a plan write goes out, a stop is sent over it while its call is still
     out, and then the plan's call raises. Its displaced copies are taken back: the setpoint

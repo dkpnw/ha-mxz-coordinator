@@ -767,6 +767,15 @@ A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES = [
     ("floor", 68.0, False, False), ("parked", 70.0, False, False), ("stop", "fan_only", False, False),
     ("restart", "kept"), ("wait", 5.0), ("parked", 70.0, True, False), ("land",),
 ]
+# The repeated off's chain once more: the cleanup goes out at t=40, the record is brought to
+# t=60, when the repeat's displaced copy ends, and only then is the repeat refused. Its copy
+# ended with its echo wait, so the refusal takes nothing, and once a person's heat is adopted the
+# cleanup's off is still MXZ's when it lands. The same without the record brought to t=60 first.
+A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED = [
+    *A_REPEATED_OFF_OUT, ("wait", 20.0), ("wait", 20.0), (CLEANUP, False, False), ("wait", 20.0), ("expire",),
+    ("refuse", 0), ("press_written", "hvac_mode", 1, True), ("land",),
+]
+A_REPEAT_REFUSED_WHEN_ITS_COPY_ENDS = [step for step in A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED if step != ("expire",)]
 A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS = [
     *A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES[:-1], ("press", "temperature", True), ("land",),
 ]
@@ -807,6 +816,9 @@ A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS = [
 @example(esphome=True, steps=A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES)
 @example(esphome=False, steps=A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS)
 @example(esphome=True, steps=A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS)
+@example(esphome=False, steps=A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED)
+@example(esphome=True, steps=A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED)
+@example(esphome=False, steps=A_REPEAT_REFUSED_WHEN_ITS_COPY_ENDS)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
