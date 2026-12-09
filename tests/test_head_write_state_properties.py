@@ -15,14 +15,18 @@ The oracles are the model's own facts (which packet landed and when it was sent,
 pressed, what the head ever showed), never a second copy of the core's rules:
 
 * a packet MXZ sent that lands within ECHO_TIMEOUT of being sent is never read as a person's
-  (OwnWriteNeverAdopted), with the plan's two costs of a call that may have gone out though the
-  head refused it: such a call counts no copy, so once any write of MXZ's of the field shows
-  (and is read as MXZ's) or a person's change of it is adopted after the refusal, it can read
-  as a person's
-  (RefusedLeavesNoCopy, RefusedPressIsAPerson); and a report is matched by value, so a packet
-  that landed unprotected (refused, or after its deadline) or that the head refused after it
-  landed may have stood in for a later write of the same value, whose own echo then can read
-  as a person's;
+  (OwnWriteNeverAdopted), with these costs. A call that may have gone out though the head
+  refused it counts no copy, so once any write of MXZ's of the field shows (and is read as
+  MXZ's) or a person's change of it is adopted after the refusal, it can read as a person's
+  (RefusedLeavesNoCopy, RefusedPressIsAPerson). A report is matched by value, so a value that
+  reads as MXZ's uses up a copy whether or not it was that copy landing. A packet that landed
+  unprotected (refused, or after its deadline) or that the head refused after it landed may
+  have stood in for a later write of the same value, whose own echo then can read as a
+  person's. A person's press of a value MXZ has on the wire that reads as MXZ's needs no
+  refusal, loss or expiry: each landing of that value after it takes the next copy along, so
+  one landing of that value can read as a person's, even of a packet sent after the press and
+  never refused. Each such press excuses one landing, until no packet of that value is on the
+  wire (``World.pressed_as_mxz``);
 * a value a person pressed is always read as a person's, or as a first fan reading while MXZ
   has never written the fan (RefusedPressIsAPerson, GivenUpPressIsAPerson: such a value can be
   nothing of MXZ's);
@@ -167,9 +171,12 @@ class World:
     # every write it restores its own).
     last_sent: float = 0.0
     last_start: float = 0.0
-    # (time, field, value) of each press of a value MXZ writes that read as MXZ's: it used up the
-    # entry of a copy still on the wire, so that copy's own landing can read as a person's.
-    pressed_as_mxz: list[tuple[float, str, Any]] = field(default_factory=list)
+    # For each (field, value), the presses of it that read as MXZ's while a packet of MXZ's of
+    # that value was on the wire. Each used up a copy that a landing of that value would have
+    # taken, so each later landing takes the next copy along, and one landing of the value, even
+    # of a packet sent after the press, can find none left and read as a person's. Each press
+    # excuses one such landing, and is dropped once no packet of the value is on the wire.
+    pressed_as_mxz: dict[tuple[str, Any], int] = field(default_factory=dict)
     # Calls still out that the head will refuse, oldest first, with what each put in flight: a
     # report can be handled before the refusal comes back.
     out: list[tuple[Packet, Issued]] = field(default_factory=list)
@@ -353,13 +360,13 @@ def _land(world: World) -> None:
     for name, value in moved.items():
         stood_in = any(
             seen == name and old == value and sent <= packet.sent for sent, seen, old in world.unprotected
-        ) or any(
-            seen == name and old == value and at >= packet.sent for at, seen, old in world.pressed_as_mxz
         )
         no_copy = packet.refused_at is not None and world.passed.get(name, -1) > packet.refused_at
         disowned = name == "fan" and packet.fan_disowned
-        if protected and not stood_in and not no_copy and not disowned:
-            assert actors[name] != EXTERNAL, (name, packet, world.state)
+        if protected and not stood_in and not no_copy and not disowned and actors[name] == EXTERNAL:
+            pressed = world.pressed_as_mxz.get((name, value), 0)
+            assert pressed, (name, packet, world.state)
+            world.pressed_as_mxz[(name, value)] = pressed - 1
         if packet.refused or not protected:
             world.unprotected.append((packet.sent, name, value))
         # Read as a person's, the landing is a change the record saw no write of MXZ's in (it
@@ -416,7 +423,8 @@ def _press_written(world: World, name: str, value: Any, adopt: bool) -> None:
     actor = _report(world, {name: value})[name]
     if actor == MXZ_ECHO:
         assert _can_still_land(world, name, value), (name, value, world.state)
-        world.pressed_as_mxz.append((world.now, name, value))
+        if any(packet.values.get(name) == value for packet in world.wire):
+            world.pressed_as_mxz[(name, value)] = world.pressed_as_mxz.get((name, value), 0) + 1
         _pass(world, name)
     elif actor == EXTERNAL and adopt:
         mark_pressed(world.state, (name,), world.reading(), GRID)
@@ -537,7 +545,18 @@ def _run(world: World, steps: list[tuple[Any, ...]]) -> None:
                     assert world.state.pending == before[1]
             case ("restart", fan_record):
                 _restart(world, fan_record)
+        _forget_presses(world)
         _check(world)
+
+
+def _forget_presses(world: World) -> None:
+    """A press read as MXZ's excuses a landing of its value only while a packet of MXZ's of that
+    value is on the wire: once none is, the record's copies of it are no fewer than the packets
+    of it that can still land, and a packet sent later brings its own copy."""
+    on_wire = {(name, value) for packet in world.wire for name, value in packet.values.items()}
+    world.pressed_as_mxz = {
+        key: count for key, count in world.pressed_as_mxz.items() if count and key in on_wire
+    }
 
 
 # A floor run's target sent again and refused on an ESPHome head: only one heat went out, so
@@ -700,6 +719,30 @@ A_PRESS_READ_AS_MXZS_SHIFTS_LATER_LANDINGS = [
     ("press_written", "hvac_mode", 2, True), ("stop", "fan_only", False, False), ("floor", 68.0, False, False),
     ("land",), ("land",), ("land",),
 ]
+# A floor run's heat 66 sent twice and displaced by a stop: two copies of each. The first
+# shows, a person's change is adopted, and the second copy is still MXZ's when it lands.
+A_REPEAT_LANDING_AFTER_AN_ADOPTED_PRESS = [
+    ("floor", 66.0, False, False), ("floor", 66.0, False, False), ("stop", "fan_only", False, False), ("land",),
+    ("press", "hvac_mode", True), ("land",),
+]
+# The same without the stop: the first copy shows while the write is in flight, and the second
+# is still MXZ's when it lands after a person's adopted change.
+A_REPEAT_SHOWN_THEN_AN_ADOPTED_PRESS = [
+    ("floor", 66.0, False, False), ("floor", 66.0, False, False), ("land",), ("press", "hvac_mode", True), ("land",),
+]
+# A floor run's heat is displaced by a stop and never lands: once its echo wait is over, a
+# person's heat is the person's.
+A_DISPLACED_WRITE_PAST_ITS_DEADLINE = [
+    ("floor", 66.0, False, False), ("stop", "fan_only", False, False), ("lose", 0), ("wait", 61.0),
+    ("press_written", "hvac_mode", 1, False),
+]
+# The same two copies of heat, and a person's heat read as MXZ's before either lands: it used up
+# one copy, so one of the two landings after adopted changes can read as a person's, never both.
+A_PRESS_READ_AS_MXZS_EXCUSES_ONE_LANDING = [
+    ("floor", 66.0, False, False), ("floor", 66.0, False, False), ("stop", "fan_only", False, False),
+    ("press_written", "hvac_mode", 1, False), ("press", "hvac_mode", True), ("land",), ("press", "hvac_mode", True),
+    ("land",),
+]
 
 
 @PURE
@@ -727,6 +770,10 @@ A_PRESS_READ_AS_MXZS_SHIFTS_LATER_LANDINGS = [
 @example(esphome=False, steps=A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_COPY_ENDED)
 @example(esphome=False, steps=A_PRESS_READ_AS_MXZS_SHIFTS_LATER_LANDINGS)
 @example(esphome=True, steps=A_PRESS_READ_AS_MXZS_SHIFTS_LATER_LANDINGS)
+@example(esphome=False, steps=A_REPEAT_LANDING_AFTER_AN_ADOPTED_PRESS)
+@example(esphome=False, steps=A_PRESS_READ_AS_MXZS_EXCUSES_ONE_LANDING)
+@example(esphome=False, steps=A_REPEAT_SHOWN_THEN_AN_ADOPTED_PRESS)
+@example(esphome=False, steps=A_DISPLACED_WRITE_PAST_ITS_DEADLINE)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
