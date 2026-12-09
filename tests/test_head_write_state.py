@@ -947,6 +947,26 @@ def test_a_cleanup_off_refused_too_leaves_one_refused_off() -> None:
     assert a_persons_heat_then_off(state, at=4.0) == EXTERNAL
 
 
+def test_a_refused_off_whose_copy_showed_leaves_a_cleanup_off_sent_after_it() -> None:
+    """Under the head's lock: a stop's off goes out and shows while its call is still out, a
+    person presses fan_only, and a retiring coordinator's cleanup off goes out. No copy of off
+    could still land when it went out, so it opens a group of its own. The stop's call is then
+    refused: its group is empty, and the cleanup's off stays in flight and is MXZ's when it
+    shows. A refusal that matched by value would have taken the cleanup's copy."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="fan_only", temperature=64.0))
+    stop = issue(state, {"hvac_mode": "off"}, shows("fan_only", 64.0), at=0.0)
+    assert report(state, shows("off", 64.0), at=0.5, previous=shows("fan_only", 64.0)).confirmed_now
+    assert report(state, shows("fan_only", 64.0), at=1.0, previous=shows("off", 64.0)).field_actors["hvac_mode"] == EXTERNAL
+    cleanup = issue(state, {"hvac_mode": "off"}, shows("fan_only", 64.0), at=1.5, kind="vane_kick")
+    assert dict(cleanup.groups) != dict(stop.groups)
+    assert not refuse_write(state, stop, PLAIN)
+    assert state.refused == {} and state.preempted == {}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
+    seen = report(state, shows("off", 64.0), at=2.0, previous=shows("fan_only", 64.0))
+    assert seen.field_actors["hvac_mode"] == MXZ_ECHO and seen.confirmed_now
+
+
 def test_a_cleanup_off_over_a_delivery_that_sends_a_setpoint_and_then_off_joins_the_offs_group() -> None:
     """One delivery sends 66 and then off, and its off call is still out when a retiring
     coordinator's cleanup off goes out: the cleanup displaces the delivery's write and joins
