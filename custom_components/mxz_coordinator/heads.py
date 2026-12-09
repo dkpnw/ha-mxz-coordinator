@@ -67,7 +67,14 @@ from .grid import (
     parked_setpoint,
     parked_setpoint_call,
 )
-from .head_writes import HEAD_WRITE_MODE
+from .head_writes import (
+    HEAD_WRITE_MODE,
+    CloudWindowState,
+    cloud_batch_sent,
+    head_reading,
+    shadow_step,
+    write_states_of,
+)
 from .host import ControllerHost, Effect
 from .leave_alone import Ineligible, LeaveAloneGuard, StopReason, Trip, ineligible
 from .logic import as_float, bounded
@@ -523,7 +530,9 @@ class LocalDriver:
             return
         self._parked.sent(climate_id, value, host.clock(), shown)
         try:
-            await host.deliveries.async_send(climate_id, call.service, call.data, best_effort=True)
+            await host.deliveries.async_send(
+                climate_id, call.service, call.data, best_effort=True, kind="parked_setpoint",
+            )
         except HomeAssistantError as err:
             if self._parked.stop(climate_id):
                 _LOGGER.warning(
@@ -541,6 +550,10 @@ class CloudDriver:
 
     ``record`` is what MXZ last sent the head and what it is waiting to see
     (see cloud.CloudHead). ``wake`` re-arms the one wakeup the cloud heads share.
+
+    The head's one-write record (``head_writes.write_states_of``) keeps a confirm window of
+    its own, in read-only shadow mode: opened from ``record``'s, and moved at the same batch,
+    refusal and confirmation (:meth:`_window`), each a ``head_writes.shadow_step``.
     """
 
     def __init__(
@@ -561,6 +574,19 @@ class CloudDriver:
         self._grid = grid
         self._started = started
         self._wake = wake
+        with shadow_step(host, self.climate_id, "cloud window"):
+            self._window()
+
+    def _window(self) -> CloudWindowState:
+        """The confirm window of the head's one-write record, opened from the cloud record's
+        own the first time it is asked for."""
+        state = write_states_of(self._host)[self.climate_id]
+        if state.cloud is None:
+            record = self.record
+            state.cloud = CloudWindowState(
+                window_until=record.window_until, confirm_wait=record.confirm_wait, startup=record.startup,
+            )
+        return state.cloud
 
     def setpoint(self, act: str, engage: str | None, low: float, high: float) -> float:
         """The one setpoint a cloud head gets for heat or cool.
@@ -759,6 +785,9 @@ class CloudDriver:
             if not cloud.pending(clock) and not cloud.confirmed:
                 cloud.confirmed = True
                 cloud.confirmed_at = dt_util.utcnow().isoformat()
+                with shadow_step(host, climate_id, "cloud confirmation"):
+                    window = self._window()
+                    window.confirmed, window.confirmed_at = True, cloud.confirmed_at
                 host.publish_delivery(climate_id)
             return
         if (wait := cloud.wait_for_slot(clock)) > 0:
@@ -773,6 +802,8 @@ class CloudDriver:
             shown_fan if isinstance(shown_fan, str) else None,
             as_float(state.attributes.get("temperature")),
         )
+        with shadow_step(host, climate_id, "cloud batch"):
+            cloud_batch_sent(self._window(), clock, (act, setpoint, fan), head_reading(cur_mode, state.attributes))
         if fan is not None:
             if conditioning(act, engage):
                 cloud.fan_at = clock
@@ -787,6 +818,8 @@ class CloudDriver:
         except HomeAssistantError:
             now = host.clock()
             cloud.refused(now)
+            with shadow_step(host, climate_id, "cloud refusal"):
+                self._window().intent = None
             # Nothing waits on a refused batch, so nothing else may wake the
             # plan for the next: wake it when the write interval lets that one
             # out, or now if the refusal itself took longer than the interval.

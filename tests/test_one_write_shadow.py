@@ -2,7 +2,10 @@
 
 Unit tests call ``head_writes.compare_shadow`` directly: what the legacy ledgers say of a
 report's fields against what the record says, and the structural reason a known difference
-has; and the tally and guard around each shadow step. Each expectation is worked by hand from
+has. Integration tests drive a real Home Assistant rig and check that every write, refusal,
+report, press, start and cloud batch reaches the record, that the legacy ledgers stay in
+charge, and that a shadow step that raises stops nothing. The last test runs the suite's own
+watch (``tests/conftest.py``) on invented tests. Each expectation is worked by hand from
 invented values on invented heads.
 """
 
@@ -10,10 +13,25 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
+import subprocess
+import sys
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
+from custom_components.mxz_coordinator import coordinator
+from custom_components.mxz_coordinator.const import (
+    ADOPT_DELAY,
+    HEAD_TYPE_CLOUD,
+    ZONE_HEAD_TYPE,
+)
 from custom_components.mxz_coordinator.grid import Grid
 from custom_components.mxz_coordinator.head_writes import (
     CLOUD_STALE,
@@ -22,6 +40,7 @@ from custom_components.mxz_coordinator.head_writes import (
     SHADOW_DIRECT_MUTATION,
     SHADOW_ERROR,
     SHADOW_LOCAL_EXPIRY,
+    SHADOW_LOGGER,
     SHADOW_MULTI_WRITE,
     SHADOW_UNEXPECTED,
     STALE_BASELINE,
@@ -36,8 +55,23 @@ from custom_components.mxz_coordinator.head_writes import (
     shadow_mismatch,
     shadow_step,
     shadow_tally_of,
+    write_state_record,
+    write_states_of,
 )
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
+from tests.cloud_heads import (
+    COMFORT,
+    SENSORS,
+    ComfortHead,
+    past_startup,
+    recompute,
+    register,
+    set_room,
+    setup_rooms,
+)
+from tests.peek import armed, cloud_record, debug_view
+from tests.property_rig import TARGET, Rig, open_rig
+from tests.test_drive import _set_target
 
 F = "°F"
 PLAIN = Grid(system_unit=F, target_step=1.0, clamp_min=59.0, clamp_max=88.0)
@@ -365,3 +399,330 @@ def test_a_step_lets_a_cancellation_through() -> None:
     """Only an error of the step is kept from its caller; a task's cancellation is not one."""
     with pytest.raises(asyncio.CancelledError), shadow_step(_Host(), "climate.invented_a", "issue"):
         raise asyncio.CancelledError
+
+
+# On a real Home Assistant: every call, refusal, report, press, start and batch reaches the
+# record, and the legacy ledgers still decide. The rig's first room is hot, so its head cools.
+HOT = TARGET + 5
+HELD = ADOPT_DELAY + 1
+
+
+async def _hot(hass: HomeAssistant, freezer: Any) -> Rig:
+    rig = await open_rig(hass, freezer, temps=(HOT, TARGET))
+    assert rig.heads[0].mode == "cool"
+    return rig
+
+
+def _record(rig: Rig) -> HeadWriteState:
+    return write_states_of(rig.coord)[rig.heads[0].entity_id]
+
+
+def _target(rig: Rig) -> float:
+    return float(rig.hass.states.get(rig.eid("_primary_target")).state)
+
+
+@pytest.fixture
+def shadow_log() -> Iterator[list[ShadowMismatch]]:
+    """Each mismatch the record logs during the test."""
+    found: list[ShadowMismatch] = []
+
+    class _Found(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if (mismatch := getattr(record, "mxz_shadow", None)) is not None:
+                found.append(mismatch)
+
+    handler = _Found(logging.DEBUG)
+    SHADOW_LOGGER.addHandler(handler)
+    yield found
+    SHADOW_LOGGER.removeHandler(handler)
+
+
+async def test_a_call_waits_in_the_record_until_the_head_shows_it(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await open_rig(hass, freezer)
+    head = rig.heads[0]
+    head.lags_commands = True
+    try:
+        await rig.temp(0, HOT)
+
+        pending = _record(rig).pending
+        assert pending is not None
+        assert {name: pending.written[name] for name in pending.unconfirmed} == {
+            "hvac_mode": "cool", "target_temp_low": TARGET - 2, "target_temp_high": TARGET,
+        }
+        assert head.mode == "fan_only"
+
+        while await rig.report_next_command():
+            pass
+
+        record = _record(rig)
+        assert record.pending is None
+        assert (record.confirmed.hvac_mode, record.confirmed.target_temp_low, record.confirmed.target_temp_high) == (
+            "cool", TARGET - 2, TARGET,
+        )
+    finally:
+        await rig.close()
+
+
+async def test_a_refused_call_is_kept_as_refused_in_the_record(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await open_rig(hass, freezer)
+    head = rig.heads[0]
+
+    async def refuse(**kwargs: Any) -> None:
+        raise HomeAssistantError("invented refusal")
+
+    head.async_set_temperature = refuse  # type: ignore[method-assign]
+    try:
+        await rig.temp(0, HOT)
+
+        record = _record(rig)
+        assert head.mode == "fan_only"
+        assert record.pending is None
+        assert {name: [kept[0] for kept in entries] for name, entries in record.refused.items()} == {
+            "hvac_mode": ["cool"], "target_temp_low": [TARGET - 2], "target_temp_high": [TARGET],
+        }
+    finally:
+        await rig.close()
+
+
+async def test_a_change_the_adopt_hold_takes_is_pressed_into_the_record(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record takes a person's change once the hold adopts it, not when it is first seen. The
+    room cools, so the hold adopts the head's high setpoint alone."""
+    rig = await _hot(hass, freezer)
+    pressed: list[tuple[tuple[str, ...], tuple[Any, Any], tuple[Any, Any]]] = []
+    real = coordinator.mark_pressed
+
+    def mark_pressed(state: HeadWriteState, names: Any, reading: Any, grid: Any) -> bool:
+        before = (state.confirmed.target_temp_low, state.confirmed.target_temp_high)
+        changed = real(state, names, reading, grid)
+        pressed.append((tuple(sorted(names)), before, (state.confirmed.target_temp_low, state.confirmed.target_temp_high)))
+        return changed
+
+    monkeypatch.setattr(coordinator, "mark_pressed", mark_pressed)
+    try:
+        rig.heads[0].person_setpoint(low=60.0, high=78.0)
+        await hass.async_block_till_done()
+        await rig.settle()
+        assert pressed == []
+        assert (_record(rig).confirmed.target_temp_low, _record(rig).confirmed.target_temp_high) == (TARGET - 2, TARGET)
+
+        await rig.later(HELD)
+
+        assert _target(rig) == 78.0
+        assert pressed == [(("target_temp_high",), (TARGET - 2, TARGET), (TARGET - 2, 78.0))]
+    finally:
+        await rig.close()
+
+
+async def test_a_restart_takes_the_call_in_flight_back_into_the_record(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await open_rig(hass, freezer)
+    head = rig.heads[0]
+    head.lags_commands = True
+    try:
+        await rig.temp(0, HOT)
+        assert _record(rig).pending is not None
+        freezer.tick(timedelta(seconds=20))
+
+        await rig.restart()
+
+        pending = _record(rig).pending
+        assert pending is not None
+        assert pending.from_restart is True
+        assert {name: pending.written[name] for name in pending.unconfirmed} == {
+            "hvac_mode": "cool", "target_temp_low": TARGET - 2, "target_temp_high": TARGET,
+        }
+    finally:
+        await rig.close()
+
+
+async def test_a_restart_with_nothing_in_flight_starts_a_record_with_nothing_in_flight(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    rig = await _hot(hass, freezer)
+    try:
+        await rig.restart()
+
+        record = _record(rig)
+        assert record.pending is None
+        assert (record.confirmed.hvac_mode, record.confirmed.target_temp_low, record.confirmed.target_temp_high) == (
+            "cool", TARGET - 2, TARGET,
+        )
+    finally:
+        await rig.close()
+
+
+async def test_a_cloud_batch_moves_the_records_confirm_window_with_the_legacy_one(hass: HomeAssistant) -> None:
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    head = ComfortHead("a")
+    await register(hass, {COMFORT: [head]})
+    entry = await setup_rooms(hass, [(head, {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD})], temps=(70.0,))
+    coord = entry.runtime_data
+    window = write_states_of(coord)[head.entity_id].cloud
+    assert window is not None
+    assert window.startup is True
+    started = window.window_until
+
+    await past_startup(hass, entry)
+    await set_room(hass, SENSORS[0], 75.0)
+    await recompute(hass, entry)
+
+    sent = [call for call in head.received if call[0] == "set_hvac_mode"]
+    assert sent
+    window = write_states_of(coord)[head.entity_id].cloud
+    legacy = cloud_record(coord, head.entity_id)
+    assert window is not None
+    assert window.startup is False
+    assert window.window_until > started
+    assert window.window_until == legacy.window_until
+    assert window.intent is not None
+    assert window.intent[0] == sent[-1][1]["hvac_mode"]
+    assert shadow_tally_of(coord) == {}
+    assert await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_the_diagnostics_show_each_heads_record_and_its_mismatches(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await _hot(hass, freezer)
+    try:
+        view = await debug_view(hass, rig.entry)
+
+        shown = view["rooms"]["primary"]["holds"]["head_write_state"]
+        assert shown == {"record": write_state_record(_record(rig)), "shadow_mismatches": {}}
+        assert shown["record"]["confirmed"]["hvac_mode"] == "cool"
+    finally:
+        await rig.close()
+
+
+async def test_the_legacy_ledgers_decide_a_report_the_record_reads_apart(
+    hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch],
+) -> None:
+    """Four setpoint changes on a lagging head: the record keeps one in flight and the ones it
+    displaced, the legacy ledgers keep every copy. When the head shows the oldest, the record
+    takes it for a person's change and the legacy ledgers do not, and the room's target stays."""
+    rig = await _hot(hass, freezer)
+    head = rig.heads[0]
+    head.lags_commands = True
+    try:
+        for target in (71.0, 72.0, 73.0, 74.0):
+            await _set_target(hass, rig.eid("_primary_target"), target)
+            await rig.settle()
+            await rig.later(HELD)
+        assert shadow_log == []
+
+        await rig.report_next_command()
+        await rig.later(HELD)
+
+        assert shadow_log
+        assert {(m.actor, m.legacy_person, m.tag) for m in shadow_log} == {(EXTERNAL, False, SHADOW_MULTI_WRITE)}
+        assert _target(rig) == 74.0
+        assert not armed(rig.coord, "heal", (head.entity_id, "adopt"))
+        assert shadow_tally_of(rig.coord)[head.entity_id] == {SHADOW_MULTI_WRITE: len(shadow_log)}
+    finally:
+        await rig.close()
+
+
+async def _cool_then_press(hass: HomeAssistant, freezer: Any) -> tuple[list[str], Any, float, int]:
+    """A hot room's head cools, then a person sets 60-78 °F at it and the hold adopts that:
+    the head's mode writes and setpoints, the room's target, and the shadow steps that raised."""
+    rig = await _hot(hass, freezer)
+    head = rig.heads[0]
+    try:
+        head.person_setpoint(low=60.0, high=78.0)
+        await hass.async_block_till_done()
+        await rig.settle()
+        await rig.later(HELD)
+        setpoints = (head.target_temperature_low, head.target_temperature_high)
+        raised = shadow_tally_of(rig.coord)[head.entity_id][SHADOW_ERROR]
+        return [str(mode) for mode in head.mode_writes], setpoints, _target(rig), raised
+    finally:
+        await rig.close()
+
+
+@pytest.mark.shadow_fault
+@pytest.mark.parametrize("step", ["issue_or_extend_pending", "compare_shadow", "mark_pressed"])
+async def test_a_shadow_step_that_raises_changes_no_write_and_no_adoption(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, step: str,
+) -> None:
+    """The same run with and without a fault in one step of the record: the head is sent the same
+    writes and the room adopts the same target."""
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("invented shadow fault")
+
+    writes, setpoints, target, raised = await _cool_then_press(hass, freezer)
+    assert target == 78.0
+    assert raised == 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coordinator, step, broken)
+        faulted = await _cool_then_press(hass, freezer)
+
+    assert faulted[:3] == (writes, setpoints, target)
+    assert faulted[3] >= 1
+
+
+# The suite's watch (tests/conftest.py), run on invented tests in a child pytest.
+_WATCHED = """
+import pytest
+
+from custom_components.mxz_coordinator.head_writes import (
+    EXTERNAL, SHADOW_MULTI_WRITE, SHADOW_UNEXPECTED, ShadowMismatch, shadow_mismatch, shadow_step,
+)
+
+
+class Host:
+    pass
+
+
+def report(tag):
+    shadow_mismatch(Host(), "climate.invented_head", ShadowMismatch("hvac_mode", "cool", False, EXTERNAL, tag))
+
+
+def raise_in_step():
+    with shadow_step(Host(), "climate.invented_head", "issue"):
+        raise RuntimeError("invented fault")
+
+
+def test_unexpected_mismatch():
+    report(SHADOW_UNEXPECTED)
+
+
+def test_expected_mismatch():
+    report(SHADOW_MULTI_WRITE)
+
+
+def test_step_raised():
+    raise_in_step()
+
+
+@pytest.mark.shadow_fault
+def test_step_raised_on_purpose():
+    raise_in_step()
+
+
+def test_nothing():
+    pass
+"""
+
+
+def test_the_suite_fails_a_test_on_an_unexpected_mismatch_or_a_raising_step(tmp_path: Path) -> None:
+    root = Path(__file__).parents[1]
+    (tmp_path / "conftest.py").write_bytes((root / "tests/conftest.py").read_bytes())
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "test_watched.py").write_text(_WATCHED)
+    env = {
+        "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC",
+        "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONPATH": str(root),
+    }
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "test_watched.py", "-q", "-rA", "-p", "no:cacheprovider"],
+        cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+        timeout=120,
+    )
+    lines = result.stdout.splitlines()
+    errored = sorted(line.split("::")[1].split()[0] for line in lines if line.startswith("ERROR test_watched.py::"))
+    passed = sorted(line.split("::")[1].split()[0] for line in lines if line.startswith("PASSED test_watched.py::"))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert errored == ["test_step_raised", "test_unexpected_mismatch"], result.stdout
+    assert set(passed) >= {"test_expected_mismatch", "test_nothing", "test_step_raised_on_purpose"}, result.stdout
