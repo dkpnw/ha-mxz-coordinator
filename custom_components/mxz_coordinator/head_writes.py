@@ -308,8 +308,8 @@ class PendingWrite:
     that went out more than once, and how often: a call that sends a field again with the value
     it waits on adds one copy of that field only, and a refusal of that call takes it back. Each
     copy beyond the first can still land after the first is shown. ``groups``: the copy group of
-    each field (:class:`HeadWriteState`), in memory only; a field not in it is in group 0, one no
-    call can name. ``delivery_id``: the delivery whose calls extend it, in memory only.
+    each field (:class:`HeadWriteState`), in memory only; a field not in it is in group 0.
+    ``delivery_id``: the delivery whose calls extend it, in memory only.
     """
 
     written: Mapping[str, Any]
@@ -386,10 +386,15 @@ class HeadWriteState:
 
     A copy group is the copies of one value of one field that went out one after another and
     that no report can tell apart. Every call that sends anything takes the next number
-    (``last_group``, in memory); a field it sends anew opens a group with that number, and one
-    it sends with the value the write in flight waits on adds a copy to that field's group. A
+    (``last_group``, in memory). A field it sends with a value of which a copy of MXZ's can
+    still land, the write in flight's or a displaced one, adds a copy to that copy's group
+    (:func:`_copy_group`); a field it sends anew opens a group with the call's number. So a
+    group stays open while any copy of it can land, and a new group of a value opens only once
+    none can; the one exception is a start, which restores the write in flight's fields in
+    groups of their own beside its other copies in group 0 (:func:`_numbered`), and a report
+    takes a value's displaced copies, the older group's first, before the write in flight's. A
     field carried into the next write keeps its group, and a displaced or further copy takes it
-    along, so a refusal finds its call's copy wherever it is.
+    along, so a refusal finds its call's group wherever it is.
 
     The record relies on the head's lock (``delivery.DeliveryQueue``): a call is registered
     (:func:`issue_or_extend_pending`) and sent while it holds the lock, and its refusal
@@ -582,13 +587,23 @@ def _displace(state: HeadWriteState, pending: PendingWrite, name: str) -> None:
         _keep(state.preempted, name, pending.written[name], pending.deadline, pending.group_of(name))
 
 
+def _copy_group(state: HeadWriteState, name: str, value: Any, grid: Grid, group: int) -> int:
+    """The copy group a call's copy of this value of the field goes into, when the write in
+    flight does not wait on that value: the group of a displaced copy of the same value that can
+    still land (the newest one's), which no report can tell it from; else the call's new
+    ``group``."""
+    same = _same(name, grid)
+    return next((of for kept, _until, of in reversed(state.preempted.get(name, [])) if same(value, kept)), group)
+
+
 def _sent_again(
     state: HeadWriteState, pending: PendingWrite, changed: Mapping[str, Any], grid: Grid, group: int,
 ) -> PendingWrite:
     """The write in flight with one more call's fields in it. A field it waits on, sent again
     with that value, is one more copy of that field, in its group; sent with another value, its
     copies are displaced (a fan speed's earlier one stays in the fan memory) and the new value
-    goes out once, in the call's new ``group``. Any other field joins it the same way."""
+    goes out once, in its copy group (:func:`_copy_group`). Any other field joins it the same
+    way."""
     written = dict(pending.written)
     copies = dict(pending.copies)
     groups = dict(pending.groups)
@@ -601,7 +616,7 @@ def _sent_again(
                 _displace(state, pending, name)
         written[name] = value
         copies.pop(name, None)
-        groups[name] = group
+        groups[name] = _copy_group(state, name, value, grid, group)
     return replace(
         pending, written=written, copies=copies, groups=groups, unconfirmed=pending.unconfirmed | changed.keys(),
     )
@@ -651,7 +666,9 @@ def issue_or_extend_pending(
     deadline, once per copy of it that went out, and a fan speed still unconfirmed goes on in
     the new write unless the call sends one. On a cloud head, a batch after a batch leaves the
     earlier one's superseded values to the confirm wait (:func:`cloud_batch_sent`) and its
-    still-wanted ones in flight. A fan speed MXZ sends rolls the fan memory. The returned
+    still-wanted ones in flight. A field sent with a value of which a displaced copy can still
+    land joins that copy's group (:func:`_copy_group`). A fan speed MXZ sends rolls the fan
+    memory. The returned
     :class:`Issued` names every field the call sent, its own deadline and the fields a refusal
     would prove unsent, so a refusal takes back exactly its copy, wherever it is kept by then.
 
@@ -721,7 +738,7 @@ def issue_or_extend_pending(
             copies={name: count for name, count in pending.copies.items() if name in carried} if pending else {},
             groups={
                 **({name: pending.group_of(name) for name in carried} if pending is not None else {}),
-                **dict.fromkeys(changed, group),
+                **{name: _copy_group(state, name, value, grid, group) for name, value in changed.items()},
             },
             delivery_id=delivery_id,
         )
@@ -734,18 +751,15 @@ def issue_or_extend_pending(
 def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
     """The head refused the call that put ``issued`` in flight: its copy of each field it sent
     is taken back from the copy group it went into (``issued.groups``), wherever that group is
-    by now: the write in flight while it still waits on the field; once a report showed the
-    field or a later call displaced it, a displaced write (``preempted``). A report cannot tell
-    the copies of one group apart, so any of them is the call's. A field of the write in flight
-    with no copy left leaves it (and no longer holds the gate). A group with no copy left (each
-    one shown, or its deadline come) changes nothing, and a copy of the same value in another
-    group is another call's. Under the head's lock (:class:`HeadWriteState`) a report that took
-    the group's last copy before the refusal came back showed a copy of that group, so nothing
-    is left to take: the only call that can follow the refused one is a cleanup ``off``, which
-    joins the write in flight's group when that write waits on no other mode or setpoint, and
-    otherwise sends a value the call did not. That holds while no delivery sends a mode or
-    setpoint and then ``off`` (an off is a ``set_hvac_mode`` alone, ``grid.local_calls``); one
-    that did could leave the cleanup's ``off`` waiting until its deadline.
+    by now: the write in flight while it still waits on the field, and a displaced write
+    (``preempted``) once a later call displaced it or a report showed an earlier copy. A report
+    cannot tell the copies of one group apart, so any of them may be the call's: the refusal
+    takes the one whose deadline comes first (the write in flight's on a tie), and every other
+    copy of the group stays MXZ's until its own deadline. A field of the write in flight with no
+    copy left leaves it (and no longer holds the gate). A group with no copy left (each one
+    shown, or its deadline come) changes nothing: a copy of the same value in another group
+    went out after this one was empty (or, after a start, in an older group, which reports
+    empty first), so no report that emptied this group can have shown it.
 
     A field the call never sent (``issued.unsent``) leaves no trace. Any other may still have
     gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
@@ -755,8 +769,13 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
     in_flight: set[str] = set()
     for name, group in sorted(issued.groups.items()):
         kept = state.preempted.get(name, [])
-        index = next((i for i, (_value, _until, of) in enumerate(kept) if of == group), None)
-        if pending is not None and name in pending.unconfirmed and pending.group_of(name) == group:
+        index = min(
+            (i for i, (_value, _until, of) in enumerate(kept) if of == group), key=lambda i: kept[i][1], default=None,
+        )
+        if (
+            pending is not None and name in pending.unconfirmed and pending.group_of(name) == group
+            and (index is None or pending.deadline <= kept[index][1])
+        ):
             in_flight.add(name)
             value, until = pending.written[name], pending.deadline
         elif index is not None:
@@ -1143,7 +1162,8 @@ def _values(data: Any, allowed: Collection[str]) -> dict[str, list[Any]]:
 def _numbered(pending: PendingWrite) -> PendingWrite:
     """A write a start restored or built, with a copy group of its own for each field (1, 2,
     ...), so a call of this run that sends a field of it again adds to that field's group. What
-    else the start keeps (displaced and refused writes) is in group 0, which no call names."""
+    else the start keeps displaced is in group 0, which a call of this run joins only by sending
+    one of those values while the write in flight does not wait on it (:func:`_copy_group`)."""
     return replace(pending, groups={name: number for number, name in enumerate(sorted(pending.written), 1)})
 
 

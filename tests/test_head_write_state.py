@@ -933,7 +933,8 @@ def test_a_cleanup_off_that_outlives_the_refused_repeats_copy_is_still_mxzs() ->
 def test_a_cleanup_off_refused_too_leaves_one_refused_off() -> None:
     """The cleanup's off shows and both calls are refused after it: the first refusal takes the
     group's last copy, the second finds the group empty. The repeat's off may still have gone
-    out, so an off before 61.5 is MXZ's; once a person's change is adopted it is the person's."""
+    out: it is a refused value until 61.5. MXZ last saw off, so a person's off after a fan_only
+    that was not adopted is no change; once a person's heat is adopted, an off is the person's."""
     state, repeat, cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=1.5)
     assert report(state, shows("off", 64.0), at=2.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == MXZ_ECHO
     refuse_write(state, repeat, PLAIN)
@@ -942,7 +943,7 @@ def test_a_cleanup_off_refused_too_leaves_one_refused_off() -> None:
     assert state.refused == {"hvac_mode": [("off", 1.5 + ECHO_TIMEOUT)]}
     fan_only = report(state, shows("fan_only", 64.0), at=2.5, previous=shows("off", 64.0))
     assert fan_only.field_actors["hvac_mode"] == EXTERNAL
-    assert report(state, shows("off", 64.0), at=3.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == MXZ_ECHO
+    assert report(state, shows("off", 64.0), at=3.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == NO_CHANGE
     assert a_persons_heat_then_off(state, at=4.0) == EXTERNAL
 
 
@@ -976,29 +977,60 @@ def test_a_refused_call_displaced_while_it_was_out_takes_back_its_displaced_copy
     assert seen.field_actors["temperature"] == EXTERNAL
 
 
-def test_a_refused_call_takes_back_its_own_copy_not_an_older_one_of_the_same_value() -> None:
-    """Heat goes out at t=0 and is displaced by a stop; heat goes out again at t=10 and is
-    displaced by a stop; then the t=10 call raises. Its copy is the one that can land until 70;
-    the t=0 heat still can until 60, and is kept."""
+def test_a_refused_call_sent_while_an_older_copy_of_its_value_can_land_shares_its_group() -> None:
+    """Under the head's lock: heat goes out at t=0 and is displaced by a stop; heat goes out
+    again at t=10, and no report can tell it from the t=0 copy, so it joins that copy's group.
+    The t=10 call raises: the refusal takes the group's copy that ends first (60), so the t=10
+    write still holds the gate until 70. Either copy that lands is MXZ's, and once one has, a
+    person's heat after an adopted change is the person's."""
+    state = cooling_at(70.0)
+    shown = shows("cool", 70.0)
+    first = issue(state, {"hvac_mode": "heat"}, shown, at=0.0)
+    issue(state, {"hvac_mode": "off"}, shown, at=5.0)
+    again = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
+    assert dict(again.groups) == dict(first.groups) == {"hvac_mode": 1}
+    assert not refuse_write(state, again, PLAIN)
+    assert displaced(state) == {"hvac_mode": [("off", 5.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == 10.0 + ECHO_TIMEOUT
+    assert report(state, shows("heat", 70.0), at=11.0, previous=shown).confirmed_now
+    assert state.refused == {}
+    off = report(state, shows("off", 70.0), at=12.0, previous=shows("heat", 70.0))
+    assert off.field_actors["hvac_mode"] == MXZ_ECHO
+    dry = report(state, shows("dry", 70.0), at=13.0, previous=shows("off", 70.0))
+    assert dry.field_actors["hvac_mode"] == EXTERNAL
+    mark_pressed(state, ("hvac_mode",), shows("dry", 70.0), PLAIN)
+    heat = report(state, shows("heat", 70.0), at=14.0, previous=shows("dry", 70.0))
+    assert heat.field_actors["hvac_mode"] == EXTERNAL
+
+
+def test_outside_the_lock_a_refused_call_takes_the_copy_of_its_group_that_ends_first() -> None:
+    """Heat goes out at t=0 and is displaced by a stop; heat goes out again at t=10 and joins
+    the t=0 copy's group; a stop is sent while the t=10 call is out (which the head's lock never
+    lets happen), and then that call raises. The record cannot tell which copy of the group was
+    the call's: it takes the one that ends first (60) as the refused value, and keeps the one
+    that can land until 70."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     issue(state, {"hvac_mode": "heat"}, shown, at=0.0)
     issue(state, {"hvac_mode": "off"}, shown, at=5.0)
     again = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
     issue(state, {"hvac_mode": "fan_only"}, shown, at=12.0)
-    assert dict(again.groups) == {"hvac_mode": 3}
+    assert dict(again.groups) == {"hvac_mode": 1}
     assert state.preempted == {"hvac_mode": [
-        ("heat", ECHO_TIMEOUT, 1), ("off", 5.0 + ECHO_TIMEOUT, 2), ("heat", 10.0 + ECHO_TIMEOUT, 3),
+        ("heat", ECHO_TIMEOUT, 1), ("off", 5.0 + ECHO_TIMEOUT, 2), ("heat", 10.0 + ECHO_TIMEOUT, 1),
     ]}
     refuse_write(state, again, PLAIN)
-    assert displaced(state) == {"hvac_mode": [("heat", ECHO_TIMEOUT), ("off", 5.0 + ECHO_TIMEOUT)]}
-    assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
+    assert displaced(state) == {"hvac_mode": [("off", 5.0 + ECHO_TIMEOUT), ("heat", 10.0 + ECHO_TIMEOUT)]}
+    assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
 
 
-def test_a_refused_call_takes_back_its_own_copy_not_a_newer_one_of_the_same_value() -> None:
-    """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15 and is
-    displaced by another; then the t=10 call raises. Its copy is the one that can land until
-    70; the t=15 heat still can until 75, and is kept."""
+def test_outside_the_lock_a_refused_call_takes_its_groups_copy_that_ends_first_not_a_newer_one() -> None:
+    """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15, joins its
+    group and is displaced by another, all while the t=10 call is out (which the head's lock never lets happen); then the t=10
+    call raises. Of the group's copies, the one that ends first can land until 70, and is taken
+    as a refused value; the t=15 heat still can until 75, and is kept."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     first = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
@@ -1010,10 +1042,11 @@ def test_a_refused_call_takes_back_its_own_copy_not_a_newer_one_of_the_same_valu
     assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
 
 
-def test_a_refused_call_displaced_before_its_value_went_out_again_leaves_the_new_write() -> None:
-    """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15 and is the
-    write in flight; then the t=10 call raises. Its copy is the displaced one: the t=15 heat
-    still holds the gate until 75."""
+def test_outside_the_lock_a_refused_call_displaced_before_its_value_went_out_again_leaves_the_new_write() -> None:
+    """Heat goes out at t=10 and is displaced by a stop; heat goes out again at t=15, joins its
+    group and is the write in flight, both while the t=10 call is out (which the head's lock never lets happen); then the t=10
+    call raises. The group's copy that ends first is the displaced one (70): the t=15 heat still
+    holds the gate until 75."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     first = issue(state, {"hvac_mode": "heat"}, shown, at=10.0)
@@ -1027,9 +1060,9 @@ def test_a_refused_call_displaced_before_its_value_went_out_again_leaves_the_new
     assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
 
 
-def test_a_refusal_that_comes_back_after_its_write_expired_leaves_a_new_write_of_the_value() -> None:
+def test_outside_the_lock_a_refusal_after_its_write_expired_leaves_a_new_write_of_the_value() -> None:
     """72 goes out at t=0 and never shows; its write's wait ends at 60. At t=61 a new write of
-    72 goes out, and only then does the t=0 call raise. Its copy is gone with its write: the new
+    72 goes out while the t=0 call is still out (which the head's lock never lets happen), and only then does the t=0 call raise. Its copy is gone with its write: the new
     72 stays in flight, and no refused value is kept."""
     state = cooling_at(70.0)
     first = issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
@@ -1041,9 +1074,11 @@ def test_a_refusal_that_comes_back_after_its_write_expired_leaves_a_new_write_of
     assert state.preempted == {} and state.refused == {}
 
 
-def test_a_refusal_after_its_copy_showed_leaves_a_later_write_of_the_same_value() -> None:
+def test_outside_the_lock_a_refusal_after_its_copy_showed_leaves_a_later_write_of_the_same_value() -> None:
     """72 goes out at t=0 and shows at t=1. A person's 80 is adopted, and MXZ sends 72 again
-    at t=3. Then the t=0 call raises: its one copy showed, so the new 72 stays in flight."""
+    at t=3, while the t=0 call is still out (which the head's lock never lets happen). Then the t=0 call raises: its one copy
+    showed and no copy of 72 was left, so the new 72 is a group of its own and stays in
+    flight."""
     state = cooling_at(70.0)
     first = issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
     assert report(state, shows("cool", 72.0), at=1.0, previous=shows("cool", 70.0)).confirmed_now
@@ -1059,9 +1094,10 @@ def test_a_refusal_after_its_copy_showed_leaves_a_later_write_of_the_same_value(
 def two_floor_runs_with_a_stop_between(*, unsent: frozenset[str]) -> tuple[HeadWriteState, Any]:
     """A head showing off at 64: a floor run's heat 66 goes out (its call still out), a stop is
     sent over it, and a second floor run sends heat 66 again: both are registered while the
-    first call is out, which the head's lock never lets happen. The head then shows heat 66,
-    which the record matches to the first run's displaced copies. Returns the record and the
-    first run's call."""
+    first call is out, which the head's lock never lets happen. The second run's copies join
+    the first run's groups, which no report can tell apart. The head then shows heat 66, which
+    the record matches to the oldest copies, the first run's displaced ones. Returns the record
+    and the first run's call."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     target = {"hvac_mode": "heat", "temperature": 66.0}
     first = issue(state, target, shows("off", 64.0), at=0.0, kind="floor_safety", unsent=unsent)
@@ -1075,49 +1111,49 @@ def two_floor_runs_with_a_stop_between(*, unsent: frozenset[str]) -> tuple[HeadW
     return state, first
 
 
-def test_outside_the_lock_a_refused_esphome_setpoint_whose_copy_a_report_took_leaves_the_other_waiting() -> None:
+def test_outside_the_lock_a_refused_esphome_setpoint_whose_copy_a_report_took_takes_the_other_runs() -> None:
     """The record relies on the head's lock. Without it, an ESPHome head refuses the first run's
-    call only now: its 66 never went out, so the 66 the head showed was the second run's, but
-    the report took the first run's copies, so the refusal finds nothing of its own and the
-    second run's write still waits on heat and 66 until its deadline. A person's 66 before then
-    reads as MXZ's echo. The cost is a person's value read as MXZ's, never the reverse."""
+    call only now: its 66 never went out, so the 66 the head showed was the second run's. The
+    refusal takes the groups' copies left, the second run's: the setpoint leaves no trace, the
+    heat (which may have gone out) is a refused value, and nothing holds the gate. A 66 after a
+    person's 80 that was not adopted is what MXZ last saw."""
     state, first = two_floor_runs_with_a_stop_between(unsent=ESPHOME_TEMP)
     assert not refuse_write(state, first, PLAIN)
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
-    assert pending.deadline == 1.0 + ECHO_TIMEOUT
+    assert state.pending is None
     assert displaced(state) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT)]}
-    assert state.refused == {}
+    assert state.refused == {"hvac_mode": [("heat", 1.0 + ECHO_TIMEOUT)]}
     assert report(state, shows("heat", 80.0), at=3.0, previous=shows("heat", 66.0)).field_actors["temperature"] == EXTERNAL
     seen = report(state, shows("heat", 66.0), at=4.0, previous=shows("heat", 80.0))
-    assert seen.field_actors["temperature"] == MXZ_ECHO
+    assert seen.field_actors["temperature"] == NO_CHANGE
 
 
-def test_outside_the_lock_a_refused_call_whose_copy_a_report_took_leaves_the_other_waiting() -> None:
-    """The same on a head where the refused call may have gone out: the refusal finds nothing
-    of its own and keeps no refused value, and the second run's write still waits on heat and
-    66 until its deadline, even after a person's change of the setpoint is adopted. A 66 before
-    then reads as MXZ's echo."""
+def test_outside_the_lock_a_refused_call_whose_copy_a_report_took_takes_the_other_runs() -> None:
+    """The same on a head where the refused call may have gone out: the refusal takes the
+    second run's copies as refused values, and nothing holds the gate. Once a person's change
+    of the setpoint is adopted, a 66 is the person's. Had the first run's copy been the one
+    that showed, the second run's 66 would read as a person's when it lands: the plan's cost of
+    a refused value standing in for a later write, reached here only outside the lock."""
     state, first = two_floor_runs_with_a_stop_between(unsent=frozenset())
     assert not refuse_write(state, first, PLAIN)
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
-    assert state.refused == {}
+    assert state.pending is None
+    assert state.refused == {"hvac_mode": [("heat", 1.0 + ECHO_TIMEOUT)], "temperature": [(66.0, 1.0 + ECHO_TIMEOUT)]}
     assert displaced(state) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT)]}
     assert report(state, shows("heat", 80.0), at=3.0, previous=shows("heat", 66.0)).field_actors["temperature"] == EXTERNAL
     mark_pressed(state, ("temperature",), shows("heat", 80.0), PLAIN)
+    assert state.refused == {"hvac_mode": [("heat", 1.0 + ECHO_TIMEOUT)]}
     seen = report(state, shows("heat", 66.0), at=4.0, previous=shows("heat", 80.0))
-    assert seen.field_actors["temperature"] == MXZ_ECHO
-    assert expire_write(state, now=1.0 + ECHO_TIMEOUT).dropped is not None and state.pending is None
+    assert seen.field_actors["temperature"] == EXTERNAL
+    assert expire_write(state, now=1.0 + ECHO_TIMEOUT).changed and state.refused == {}
 
 
-def test_outside_the_lock_a_refused_esphome_setpoint_leaves_the_displaced_copy_that_showed() -> None:
+def test_outside_the_lock_a_refused_esphome_setpoint_takes_the_copy_left_of_its_group() -> None:
     """Two floor runs of heat 66, each displaced by a stop, all while the first run's call is
-    out (which the head's lock never lets happen), and the head shows 66: the record matches the
-    first run's copy. The first run's call raises: its 66 never went out, so the copy that showed
-    was the second run's, but the record keeps that copy as one that can still land until its
-    deadline, and a person's 66 before then reads as MXZ's. The first run's heat, which may have
-    gone out, is a refused value."""
+    out (which the head's lock never lets happen); the second run's copies join the first's
+    groups. The head shows 66: the record matches the oldest copy, the first run's. The first
+    run's call raises: its 66 never went out, so the copy that showed was the second run's, and
+    the refusal takes the group's copy left, so no 66 of MXZ's can still land. The heat that
+    ends first (the first run's), which may have gone out, is a refused value. A 66 then is
+    what MXZ last saw, the head not yet at the stop's off."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     target = {"hvac_mode": "heat", "temperature": 66.0}
     shown = shows("off", 64.0)
@@ -1129,17 +1165,17 @@ def test_outside_the_lock_a_refused_esphome_setpoint_leaves_the_displaced_copy_t
     report(state, shows("off", 66.0), at=2.0, previous=shown)
     assert displaced(state)["temperature"] == [(66.0, 1.0 + ECHO_TIMEOUT)]
     refuse_write(state, first, PLAIN)
-    assert displaced(state)["temperature"] == [(66.0, 1.0 + ECHO_TIMEOUT)]
+    assert "temperature" not in state.preempted
     assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
     seen = report(state, shows("off", 66.0), at=4.0, previous=shows("off", 80.0))
-    assert seen.field_actors["temperature"] == MXZ_ECHO
+    assert seen.field_actors["temperature"] == STALE_BASELINE
 
 
-def test_a_refused_esphome_setpoint_never_takes_a_copy_sent_after_the_report() -> None:
+def test_outside_the_lock_a_refused_esphome_setpoint_never_takes_a_copy_sent_after_the_report() -> None:
     """A floor run's 66 is displaced by a stop and the head shows 66, which the record matches
-    to that copy. A new write of 66 goes out after that report, and only then does the floor
-    run's call raise. The new 66 cannot be what showed: it stays in flight, and its echo is
-    MXZ's."""
+    to that copy. A new write of 66 goes out after that report, while the floor run's call is
+    still out (which the head's lock never lets happen), and only then does that call raise. No copy of 66 was left when the new
+    one went out, so it is a group of its own: it stays in flight, and its echo is MXZ's."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     first = issue(
         state, {"hvac_mode": "heat", "temperature": 66.0}, shows("off", 64.0), at=0.0, kind="floor_safety",
@@ -1156,9 +1192,9 @@ def test_a_refused_esphome_setpoint_never_takes_a_copy_sent_after_the_report() -
     assert seen.field_actors["temperature"] == MXZ_ECHO
 
 
-def test_an_esphome_refusal_after_its_write_expired_leaves_a_new_write_of_the_value() -> None:
-    """An ESPHome head: 72 goes out at t=0 and never shows, a new 72 goes out at t=61, and only
-    then does the t=0 call raise. No report took its copy, so the new 72 stays in flight."""
+def test_outside_the_lock_an_esphome_refusal_after_its_write_expired_leaves_a_new_write_of_the_value() -> None:
+    """An ESPHome head: 72 goes out at t=0 and never shows, a new 72 goes out at t=61 while the
+    t=0 call is still out (which the head's lock never lets happen), and only then does the t=0 call raise. No report took its copy, so the new 72 stays in flight."""
     state = cooling_at(70.0)
     first = issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0, unsent=ESPHOME_TEMP)
     issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=61.0, unsent=ESPHOME_TEMP)
@@ -1169,12 +1205,14 @@ def test_an_esphome_refusal_after_its_write_expired_leaves_a_new_write_of_the_va
     assert state.preempted == {} and state.refused == {}
 
 
-def test_outside_the_lock_refusals_whose_copies_reports_took_change_nothing() -> None:
+def test_outside_the_lock_a_refusal_takes_a_later_runs_copy_and_one_whose_copies_showed_nothing() -> None:
     """An ESPHome head, with calls registered while others are out (which the head's lock never
     lets happen): a write of 65 is displaced by a stop and the head shows 65, matched to that
-    displaced copy. Then the two floor runs of heat 66 go out and the head shows heat 66,
-    matched to the first run's copies. The first run's call raises, then the 65 call: each
-    finds nothing of its own, and the second run's write still waits on heat and 66."""
+    displaced copy. Then the two floor runs of heat 66 go out (the second joins the first's
+    groups, and the stop between them joins the first stop's) and the head shows heat 66,
+    matched to the first run's copies. The first run's call raises: it takes the second run's
+    copies left, a refused heat and no trace of the 66. Then the 65 call raises: its copy
+    showed, and it changes nothing."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     earlier = issue(state, {"temperature": 65.0}, shows("off", 64.0), at=0.0, unsent=ESPHOME_TEMP)
     issue(state, {"hvac_mode": "fan_only"}, shows("off", 64.0), at=0.0, unsent=ESPHOME_TEMP)
@@ -1185,14 +1223,14 @@ def test_outside_the_lock_refusals_whose_copies_reports_took_change_nothing() ->
     issue(state, {"hvac_mode": "fan_only"}, shows("off", 65.0), at=1.0, unsent=ESPHOME_TEMP)
     issue(state, target, shows("off", 65.0), at=2.0, kind="floor_safety", unsent=ESPHOME_TEMP)
     report(state, shows("heat", 66.0), at=3.0, previous=shows("off", 65.0))
-    before = replace(state, preempted={name: list(kept) for name, kept in state.preempted.items()})
     assert not refuse_write(state, first, PLAIN)
-    pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
-    assert pending.deadline == 2.0 + ECHO_TIMEOUT and state.refused == {}
+    assert state.pending is None
+    assert state.refused == {"hvac_mode": [("heat", 2.0 + ECHO_TIMEOUT)]}
+    before = replace(state, preempted={name: list(kept) for name, kept in state.preempted.items()})
+    assert displaced(before) == {"hvac_mode": [("fan_only", ECHO_TIMEOUT), ("fan_only", 1.0 + ECHO_TIMEOUT)]}
     assert not refuse_write(state, earlier, PLAIN)
-    assert state.pending == before.pending and state.preempted == before.preempted
-    assert state.refused == {}
+    assert state.pending is None and state.preempted == before.preempted
+    assert state.refused == before.refused
     assert state.confirmed == HeadSnapshot(hvac_mode="heat", temperature=66.0)
 
 
@@ -1206,11 +1244,12 @@ def floor_run_then_stop(state: HeadWriteState, at: float, stop: str = "fan_only"
     return run
 
 
-def test_outside_the_lock_refused_esphome_setpoints_leave_the_third_run_waiting() -> None:
+def test_outside_the_lock_refused_esphome_setpoints_leave_the_third_runs_heat_waiting() -> None:
     """Two floor runs of heat 66, each displaced by a stop, and a third in flight, all while the
-    first run's call is out (which the head's lock never lets happen); the head shows 66,
-    matched to the first run's copy. The first run's call raises: its heat, still displaced, is
-    taken back as a refused value, and the second run's 66 stays displaced."""
+    first run's call is out (which the head's lock never lets happen); the second and third
+    runs join the first's groups. The head shows 66, matched to the oldest copy, the first
+    run's. The first run's call raises: it takes the heat and the 66 of its groups that end
+    first (the first run's heat, a refused value, and the second run's 66)."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     first = floor_run_then_stop(state, 0.0)
     second = floor_run_then_stop(state, 1.0, stop="off")
@@ -1218,24 +1257,25 @@ def test_outside_the_lock_refused_esphome_setpoints_leave_the_third_run_waiting(
     report(state, shows("off", 66.0), at=3.0, previous=shows("off", 64.0))
     assert displaced(state)["temperature"] == [(66.0, 1.0 + ECHO_TIMEOUT)]
     refuse_write(state, first, PLAIN)
-    assert displaced(state)["temperature"] == [(66.0, 1.0 + ECHO_TIMEOUT)]
+    assert "temperature" not in state.preempted
     assert state.refused == {"hvac_mode": [("heat", ECHO_TIMEOUT)]}
     pending = state.pending
     assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
     # The second run's call raises too: neither run's 66 went out, so the 66 that showed was the
-    # third run's, but the record cannot tell, and it still waits on it until its deadline.
+    # third run's. The refusal takes the group's last 66 from the write in flight, which still
+    # waits on the third run's heat.
     refuse_write(state, second, PLAIN)
     assert "temperature" not in state.preempted
     assert state.refused == {"hvac_mode": [("heat", 1.0 + ECHO_TIMEOUT)]}
     pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"}
 
 
-def test_outside_the_lock_a_refused_call_whose_copy_a_report_took_leaves_every_later_copy() -> None:
+def test_outside_the_lock_a_refused_call_whose_copy_a_report_took_takes_the_next_copy() -> None:
     """66 goes out at t=0, 5 and 10, each displaced by a stop, all while the t=0 call is out
-    (which the head's lock never lets happen), and the head shows 66 at t=11, matched to the
-    t=0 copy. Then the t=0 call raises: it finds nothing of its own, keeps no refused value, and
-    the t=5 and t=10 copies can still land until 65 and 70."""
+    (which the head's lock never lets happen): all three are one copy group. The head shows 66
+    at t=11, matched to the oldest copy. Then the t=0 call raises: it takes the copy left that
+    ends first as a refused value (65), and the t=10 copy can still land until 70."""
     state = cooling_at(70.0)
     shown = shows("cool", 70.0)
     first = issue(state, {"temperature": 66.0}, shown, at=0.0)
@@ -1246,32 +1286,58 @@ def test_outside_the_lock_a_refused_call_whose_copy_a_report_took_leaves_every_l
     assert displaced(state)["temperature"] == [(66.0, 60.0), (66.0, 65.0), (66.0, 70.0)]
     report(state, shows("off", 66.0), at=11.0, previous=shown)
     refuse_write(state, first, PLAIN)
-    assert displaced(state)["temperature"] == [(66.0, 65.0), (66.0, 70.0)]
-    assert state.refused == {}
+    assert displaced(state)["temperature"] == [(66.0, 70.0)]
+    assert state.refused == {"temperature": [(66.0, 65.0)]}
 
 
-def test_a_match_moved_to_a_displaced_copy_keeps_the_first_report_as_its_bound() -> None:
-    """Two floor runs of heat 66, each displaced by a stop; the head shows 66, matched to the first
-    run's copy. Then a new 66 goes out and is displaced in turn. The first run's call raises (the
-    match moves to the second run's copy), then the second run's: the new 66 went out after the
-    report, so it cannot be what showed, and it stays MXZ's."""
+def test_outside_the_lock_a_value_no_write_of_mxzs_explains_stands_in_for_a_later_copy() -> None:
+    """Two ESPHome floor runs of heat 66, each displaced by a stop, and a new 66 sent and
+    displaced in turn, all while the first run's call is out (which the head's lock never lets
+    happen). The head shows 66 before the new one goes out, matched to the first run's copy, and
+    the new 66 joins that group. Both runs raise: neither 66 went out, so the 66 that showed was
+    no write of MXZ's, and it used up a copy the way a person's press of a value in flight does.
+    The two refusals take the group's two copies left, and the new 66 reads as a person's when
+    it shows. Under the lock the new 66 waits for both refusals, and goes out in a group of its
+    own."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     first = floor_run_then_stop(state, 0.0)
     second = floor_run_then_stop(state, 1.0, stop="off")
     report(state, shows("fan_only", 66.0), at=2.0, previous=shows("off", 64.0))
-    issue(state, {"temperature": 66.0}, shows("off", 80.0), at=3.0, unsent=ESPHOME_TEMP)
+    assert displaced(state)["temperature"] == [(66.0, 1.0 + ECHO_TIMEOUT)]
+    late = issue(state, {"temperature": 66.0}, shows("off", 80.0), at=3.0, unsent=ESPHOME_TEMP)
+    assert dict(late.groups) == {"temperature": first.groups["temperature"]}
     issue(state, {"hvac_mode": "fan_only"}, shows("off", 80.0), at=3.0, unsent=ESPHOME_TEMP)
     refuse_write(state, first, PLAIN)
     refuse_write(state, second, PLAIN)
+    assert "temperature" not in state.preempted
+    seen = report(state, shows("off", 66.0), at=4.0, previous=shows("off", 80.0))
+    assert seen.field_actors["temperature"] == EXTERNAL
+
+
+def test_a_value_sent_after_every_copy_of_it_was_refused_is_a_group_of_its_own() -> None:
+    """The same under the head's lock: each floor run's call raises before the next call goes
+    out, so the head shows 66 with no 66 of MXZ's that can still land, and the new 66 opens a
+    group of its own. It stays MXZ's when it shows."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
+    for at, stop in ((0.0, "fan_only"), (1.0, "off")):
+        run = issue(state, FLOOR_66, shows("off", 64.0), at=at, kind="floor_safety", unsent=ESPHOME_TEMP)
+        refuse_write(state, run, PLAIN)
+        issue(state, {"hvac_mode": stop}, shows("off", 64.0), at=at, unsent=ESPHOME_TEMP)
+    assert "temperature" not in state.preempted and "temperature" not in state.refused
+    seen = report(state, shows("fan_only", 66.0), at=2.0, previous=shows("off", 64.0))
+    assert seen.field_actors["temperature"] == EXTERNAL
+    late = issue(state, {"temperature": 66.0}, shows("off", 80.0), at=3.0, unsent=ESPHOME_TEMP)
+    assert dict(late.groups) == {"temperature": state.last_group}
+    issue(state, {"hvac_mode": "fan_only"}, shows("off", 80.0), at=3.0, unsent=ESPHOME_TEMP)
     assert displaced(state)["temperature"] == [(66.0, 3.0 + ECHO_TIMEOUT)]
     seen = report(state, shows("off", 66.0), at=4.0, previous=shows("off", 80.0))
     assert seen.field_actors["temperature"] == MXZ_ECHO
 
 
-def test_a_refused_esphome_setpoint_never_moves_its_match_to_another_value_in_flight() -> None:
-    """A floor run's 66 is displaced by a plan write of 68, and the head shows 66, matched to the
-    floor run's copy. The floor run's call raises: the 68 in flight is another value, and it
-    stays in flight."""
+def test_outside_the_lock_a_refused_esphome_setpoint_leaves_another_value_in_flight() -> None:
+    """A floor run's 66 is displaced by a plan write of 68 while the floor run's call is still
+    out (which the head's lock never lets happen), and the head shows 66, matched to the floor run's copy. The floor run's call
+    raises: the 68 in flight is another value, in another group, and it stays in flight."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     first = issue(state, FLOOR_66, shows("off", 64.0), at=0.0, kind="floor_safety", unsent=ESPHOME_TEMP)
     issue(state, {"temperature": 68.0}, shows("off", 64.0), at=1.0, unsent=ESPHOME_TEMP)
@@ -1282,10 +1348,11 @@ def test_a_refused_esphome_setpoint_never_moves_its_match_to_another_value_in_fl
     assert report(state, shows("off", 68.0), at=3.0, previous=shows("off", 66.0)).confirmed_now
 
 
-def test_a_refused_esphome_setpoint_never_takes_a_displaced_copy_sent_after_the_report() -> None:
+def test_outside_the_lock_a_refused_esphome_setpoint_never_takes_a_displaced_copy_sent_after_the_report() -> None:
     """A floor run's 66 is displaced by a stop and the head shows 66, matched to that copy. A new
-    66 goes out after that report and is displaced in turn, and only then does the floor run's
-    call raise. The new 66 cannot be what showed: it stays MXZ's."""
+    66 goes out after that report and is displaced in turn, while the floor run's call is still
+    out (which the head's lock never lets happen), and only then does that call raise. No copy of 66 was left when the new one
+    went out, so it is a group of its own: it stays MXZ's."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=64.0))
     first = floor_run_then_stop(state, 0.0)
     report(state, shows("off", 66.0), at=1.0, previous=shows("off", 64.0))
@@ -1314,8 +1381,8 @@ def test_displaced_setpoints_each_shown_leave_nothing_displaced() -> None:
 
 def test_a_start_gives_each_field_of_the_write_it_restores_a_copy_group_of_its_own() -> None:
     """A call of this run that sends a restored field again adds to that field's group; what
-    else the start keeps is in group 0, which no call names, and the next new call opens a
-    group after the restored ones."""
+    else the start keeps displaced is in group 0, and the next new call opens a group after the
+    restored ones."""
     record = {
         "v": 1, "confirmed": {"hvac_mode": "off", "temperature": 70.0},
         "pending": {"written": {"hvac_mode": "heat", "temperature": 72.0}, "unconfirmed": ["hvac_mode", "temperature"],
@@ -1338,6 +1405,76 @@ def test_a_start_gives_each_field_of_the_write_it_restores_a_copy_group_of_its_o
     assert built.preempted == {"temperature": [(70.0, 60.0, 0)]}
 
 
+def test_a_call_of_one_delivery_that_sends_again_a_value_still_displaced_joins_its_group() -> None:
+    """One delivery sends heat, then heat and 70 (two copies of heat), and heat shows: the
+    second copy is displaced and can land until 60.1. A third call of the delivery sends heat
+    again: it joins that copy's group. The head refuses it at once: the refusal takes the
+    group's copy that ends first, the displaced one, so the write still waits on heat until 62
+    (and on 70)."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=66.0))
+    first = issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=7)
+    issue(state, {"hvac_mode": "heat", "temperature": 70.0}, shows("off", 66.0), at=0.1, delivery=7)
+    assert report(state, shows("heat", 66.0), at=1.0, previous=shows("off", 66.0)).field_actors["hvac_mode"] == MXZ_ECHO
+    assert displaced(state) == {"hvac_mode": [("heat", 0.1 + ECHO_TIMEOUT)]}
+    third = issue(state, {"hvac_mode": "heat"}, shows("heat", 66.0), at=2.0, delivery=7)
+    assert dict(third.groups) == dict(first.groups) == {"hvac_mode": 1}
+    assert not refuse_write(state, third, PLAIN)
+    assert state.preempted == {} and state.refused == {"hvac_mode": [("heat", 0.1 + ECHO_TIMEOUT)]}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
+    assert pending.deadline == 2.0 + ECHO_TIMEOUT
+
+
+def test_a_call_joins_the_newest_group_of_a_value_a_start_left_in_two() -> None:
+    """A start keeps a displaced 72 (group 0) and a write in flight of 72 (its own group 1).
+    A stop displaces the write; then a call sends 72, and joins the newest group of 72, the
+    restored write's. A report of 72 takes the oldest copy (group 0); the head then refuses the
+    call: its group's copy that ends first is the restored write's (60), so the new 72 holds the
+    gate until 70."""
+    record = {
+        "v": 1, "confirmed": {"hvac_mode": "heat", "temperature": 70.0},
+        "pending": {"written": {"temperature": 72.0}, "unconfirmed": ["temperature"], "kind": "delivery",
+                    "sent_wall": WALL},
+        "preempted": {"temperature": [72.0]},
+    }
+    state = write_state_restored(record, now=0.0, deadline=60.0)
+    assert state is not None and state.pending is not None and dict(state.pending.groups) == {"temperature": 1}
+    issue(state, {"hvac_mode": "off"}, shows("heat", 70.0), at=5.0)
+    assert state.preempted == {"temperature": [(72.0, 60.0, 0), (72.0, 60.0, 1)]}
+    sent = issue(state, {"temperature": 72.0}, shows("off", 70.0), at=10.0)
+    assert dict(sent.groups) == {"temperature": 1}
+    assert report(state, shows("off", 72.0), at=11.0, previous=shows("off", 70.0)).field_actors["temperature"] == MXZ_ECHO
+    assert state.preempted["temperature"] == [(72.0, 60.0, 1)]
+    refuse_write(state, sent, PLAIN)
+    assert "temperature" not in state.preempted and state.refused == {"temperature": [(72.0, 60.0)]}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"temperature"} and pending.deadline == 10.0 + ECHO_TIMEOUT
+
+
+def test_a_call_that_sends_a_value_a_start_kept_displaced_joins_group_0() -> None:
+    """A start keeps a displaced 72 (group 0, until 60) and a heat in flight. At t=5 a call
+    sends 72: no report can tell it from the start's copy, so it joins group 0. The head
+    refuses it at once: the refusal takes the group's copy that ends first, the start's, and
+    the new 72 holds the gate until 65 and is MXZ's when it shows."""
+    record = {
+        "v": 1, "confirmed": {"hvac_mode": "off", "temperature": 70.0},
+        "pending": {"written": {"hvac_mode": "heat"}, "unconfirmed": ["hvac_mode"], "kind": "delivery",
+                    "sent_wall": WALL},
+        "preempted": {"temperature": [72.0]},
+    }
+    state = write_state_restored(record, now=0.0, deadline=60.0)
+    assert state is not None
+    sent = issue(state, {"temperature": 72.0}, shows("off", 70.0), at=5.0)
+    assert dict(sent.groups) == {"temperature": 0}
+    assert not refuse_write(state, sent, PLAIN)
+    assert state.refused == {"temperature": [(72.0, 60.0)]}
+    assert displaced(state) == {"hvac_mode": [("heat", 60.0)]}
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"temperature"} and pending.deadline == 5.0 + ECHO_TIMEOUT
+    assert report(state, shows("off", 72.0), at=6.0, previous=shows("off", 70.0)).confirmed_now
+    assert state.refused == {}
+
+
 def test_a_refused_fan_call_takes_back_the_speed_a_stop_carried_on() -> None:
     """High goes out; a stop is sent while its call is out and carries high on in its own
     write; then the fan call raises. The carried high was that call's copy: it leaves the
@@ -1353,9 +1490,9 @@ def test_a_refused_fan_call_takes_back_the_speed_a_stop_carried_on() -> None:
     assert state.refused == {"fan": [("high", 1.0 + ECHO_TIMEOUT)]}
 
 
-def test_a_refused_first_call_of_one_delivery_takes_back_the_value_the_second_displaced() -> None:
-    """One delivery sends heat and then cool; the first call raises after the second went out.
-    Its heat is the displaced write, not the cool in flight."""
+def test_outside_the_lock_a_refused_first_call_of_one_delivery_takes_back_the_value_the_second_displaced() -> None:
+    """One delivery sends heat and then cool; the first call raises after the second went out
+    (which the head's lock never lets happen). Its heat is the displaced write, not the cool in flight."""
     state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="off", temperature=66.0))
     first = issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=4)
     issue(state, {"hvac_mode": "cool"}, shows("off", 66.0), at=0.1, delivery=4)
