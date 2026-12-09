@@ -853,11 +853,12 @@ def classify_report(
     The record is first brought to ``now`` (:func:`expire_write`), so a report at a write's
     deadline reads as if that write had never been sent. A report of an unavailable head reads
     as nothing and forgets nothing. For each field the head shows, in order: a write MXZ
-    displaced, the write in flight (a field it still waits on), then (with nothing in flight)
-    what MXZ last saw it show, a value the head refused, then (with a write in flight) the
-    value before it or what MXZ last saw; anything else is a person's. Only a field the report
-    moved shows a write landing: one it did not move shows nothing new, so it takes no copy of
-    a write that can still land.
+    displaced, the write in flight (a field it still waits on), a value the head refused, then
+    what MXZ last saw it show (with a write in flight, the value before it as well); anything
+    else is a person's. Only a field the report moved shows a write landing: one it did not
+    move shows nothing new, so it takes no copy of a write that can still land. One it moved
+    takes a copy that explains it even when it moved back to what MXZ last saw, so a refused
+    value whose own packet lands there ends.
 
     A write of MXZ's that lands becomes what MXZ last saw; a person's change never does here:
     the adopt hold commits it (:func:`mark_pressed`). The write in flight is confirmed once
@@ -897,10 +898,10 @@ def classify_report(
             owed.discard(name)
             for _copy in range(pending.copies_of(name) - 1):
                 _keep(state.preempted, name, pending.written[name], pending.deadline, pending.group_of(name))
-        elif pending is None and last is not None and same(value, last):
-            actor = NO_CHANGE
         elif moved and _take(state.refused, name, value, same) is not None:
             actor = MXZ_ECHO
+        elif pending is None and last is not None and same(value, last):
+            actor = NO_CHANGE
         elif pending is not None and (
             (
                 name in pending.unconfirmed and name not in pending.baseline_cleared

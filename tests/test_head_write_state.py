@@ -960,8 +960,10 @@ def test_a_cleanup_off_that_outlives_the_refused_repeats_copy_is_still_mxzs() ->
 def test_a_cleanup_off_refused_too_leaves_one_refused_off() -> None:
     """The cleanup's off shows and both calls are refused after it: the first refusal takes the
     group's last copy, the second finds the group empty. The repeat's off may still have gone
-    out: it is a refused value until 61.5. MXZ last saw off, so a person's off after a fan_only
-    that was not adopted is no change; once a person's heat is adopted, an off is the person's."""
+    out: it is a refused value until 61.5. After a person's fan_only that was not adopted, an
+    off moves the head back to what MXZ last saw, and the refused off explains it: the report
+    takes it, as the repeat's packet landing would. Once a person's heat is adopted, an off is
+    the person's."""
     state, repeat, cleanup = a_repeated_off_out_when_its_first_copy_showed(cleanup_at=1.5)
     assert report(state, shows("off", 64.0), at=2.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == MXZ_ECHO
     refuse_write(state, repeat, PLAIN)
@@ -970,7 +972,8 @@ def test_a_cleanup_off_refused_too_leaves_one_refused_off() -> None:
     assert state.refused == {"hvac_mode": [("off", 1.5 + ECHO_TIMEOUT)]}
     fan_only = report(state, shows("fan_only", 64.0), at=2.5, previous=shows("off", 64.0))
     assert fan_only.field_actors["hvac_mode"] == EXTERNAL
-    assert report(state, shows("off", 64.0), at=3.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == NO_CHANGE
+    assert report(state, shows("off", 64.0), at=3.0, previous=shows("fan_only", 64.0)).field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.refused == {}
     assert a_persons_heat_then_off(state, at=4.0) == EXTERNAL
 
 

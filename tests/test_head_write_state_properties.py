@@ -691,8 +691,8 @@ A_CLEANUP_OFF_SHOWN_AFTER_THE_REPEATS_REFUSAL = [
     ("press_written", "hvac_mode", 1, True), ("press_written", "hvac_mode", 2, False),
 ]
 # The cleanup is refused as well, after its off showed. The repeat's off may still have gone
-# out: a person's off after a person's fan_only is what MXZ last saw, and once a person's heat
-# is adopted, a person's off is the person's.
+# out: a person's off after a person's fan_only takes that refused off, and once a person's
+# heat is adopted, a person's off is the person's.
 A_CLEANUP_OFF_REFUSED_TOO = [
     *A_REPEATED_OFF_OUT, (CLEANUP, LATER, True), ("land",), ("refuse", 0), ("refuse", 0),
     ("press_written", "hvac_mode", 3, False), ("press_written", "hvac_mode", 2, False),
