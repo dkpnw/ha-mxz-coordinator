@@ -419,7 +419,7 @@ class HeadWriteState:
 
     Every copy keeps its own call's deadline and number, and a report takes the copy of the
     value that ends first. ``taken``: each copy a report took, as (copy group, call number),
-    while a copy of that group can still land (in memory only). A report cannot tell which copy
+    while a copy of that group can still land, the newest four of each field (in memory only). A report cannot tell which copy
     of a group it showed, so the refusal of a call whose copy a report took takes another copy
     of the group instead, and the take passes to that copy's call (:func:`refuse_write`).
 
@@ -571,7 +571,8 @@ def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | Non
             dropped = pending if state.pending is None else None
     displaced = _prune(state.preempted, now)
     refused = _prune(state.refused, now)
-    return state.pending != pending or displaced or refused or _forget_taken(state), dropped
+    forgot = _forget_taken(state)
+    return state.pending != pending or displaced or refused or forgot, dropped
 
 
 def _forget_taken(state: HeadWriteState) -> bool:
