@@ -307,20 +307,21 @@ class PendingWrite:
     """The one write of MXZ's to a head still waiting on its echo.
 
     ``written``: each field it changed (never one the head already showed). ``unconfirmed``: the
-    ones not yet shown. ``baseline``: what the head showed as it went out; a report of that value
-    of a field still unconfirmed is the head not there yet, until a person's change the adopt
-    hold took clears it for that field (``baseline_cleared``). ``deadline``: no copy of it can
-    land after it (monotonic clock); a field's copies can end sooner (``copies``). ``unsent_fields``: fields of its calls that a refusal
-    proves never went out (an ESPHome head's setpoint), kept with the write in the record a
-    store keeps; a refusal reads its own call's (``Issued.unsent``). ``from_restart``:
-    restored at a start, which lets the same fan speed be sent once more. ``copies``: each copy
-    of a field that went out (:class:`Copy`: its own call's deadline and number), the one that
-    ends first first; a field not in it went out once, at a start, and can land until
-    ``deadline``. A call that sends a field again with the value it waits on adds one copy of
-    that field only, and a refusal of that call takes it back. Each copy beyond the first can
-    still land after the first is shown, until its own deadline, and a copy whose deadline has
-    come is no longer counted (:func:`expire_write`). ``groups``: the copy group of
-    each field (:class:`HeadWriteState`), in memory only; a field not in it is in group 0.
+    ones not yet shown. ``baseline``: what the head showed as it went out; a report of that
+    value of a field still unconfirmed is the head not there yet, until a person's change the
+    adopt hold took clears it for that field (``baseline_cleared``). ``deadline``: no copy of it
+    can land after it (monotonic clock); a field's copies can end sooner (``copies``).
+    ``unsent_fields``: fields of its calls that a refusal proves never went out (an ESPHome
+    head's setpoint), kept with the write in the record a store keeps; a refusal reads its own
+    call's (``Issued.unsent``). ``from_restart``: restored at a start, which lets the same fan
+    speed be sent once more. ``copies``: each copy of a field that went out (:class:`Copy`: its
+    own call's deadline and number), the one that ends first first; a field not in it went out
+    once, at a start, and can land until ``deadline``. A call that sends a field again with the
+    value it waits on adds one copy of that field only, and a refusal of that call takes it
+    back. Each copy beyond the first can still land after the first is shown, until its own
+    deadline, and a copy whose deadline has come is no longer counted (:func:`expire_write`).
+    ``groups``: the copy group of each field (:class:`HeadWriteState`), in memory only; a field
+    not in it is in group 0.
     ``delivery_id``: the delivery whose calls extend it, in memory only.
     """
 
@@ -402,8 +403,9 @@ class HeadWriteState:
     in flight, or a further copy of the write in flight once its first copy showed), as (value,
     deadline, copy group, call number), oldest first, each sent copy its own entry.
     ``refused``: values of calls the head refused that may still have gone out, as (value,
-    deadline), each once. A report of either before its deadline is MXZ's. ``desired_deferred``: the plan wanted a write
-    while ``pending`` held the gate, so the gate opening owes it a refresh.
+    deadline), each once. A report of either before its deadline is MXZ's.
+    ``desired_deferred``: the plan wanted a write while ``pending`` held the gate, so the gate
+    opening owes it a refresh.
 
     A copy group is the copies of one value of one field that went out one after another and
     that no report can tell apart. Every call that sends anything takes the next number
@@ -417,11 +419,12 @@ class HeadWriteState:
     flight's. A field carried into the next write keeps its group, and a displaced or further
     copy takes it along, so a refusal finds its call's group wherever it is.
 
-    Every copy keeps its own call's deadline and number, and a report takes the copy of the
-    value that ends first. ``taken``: each copy a report took, as (copy group, call number),
-    while a copy of that group can still land, the newest four of each field (in memory only). A report cannot tell which copy
-    of a group it showed, so the refusal of a call whose copy a report took takes another copy
-    of the group instead, and the take passes to that copy's call (:func:`refuse_write`).
+    Every copy keeps its own call's deadline and number. A report takes the oldest displaced
+    copy of the value, or else the write in flight's copy that ends first. ``taken``: each copy
+    a report took, as (copy group, call number), while a copy of that group can still land,
+    the newest four of each field (in memory only). A report cannot tell which copy of a group
+    it showed, so the refusal of a call whose copy a report took takes another copy of the
+    group instead, and the take passes to that copy's call (:func:`refuse_write`).
 
     The record relies on the head's lock (``delivery.DeliveryQueue``): a call is registered
     (:func:`issue_or_extend_pending`) and sent while it holds the lock, and its refusal
@@ -841,8 +844,8 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid, *, now: floa
     taken instead (the write in flight's on a tie), the report's take passes to that copy's
     call, and every other copy stays MXZ's until its own deadline. If neither, the call's copy
     ended with its own deadline unshown, or an earlier refusal took it, and nothing is taken:
-    every copy left in the group is another call's. A field of the write in flight with no copy left leaves it (and no longer holds the
-    gate).
+    every copy left in the group is another call's. A field of the write in flight with no copy
+    left leaves it (and no longer holds the gate).
 
     A field the call never sent (``issued.unsent``) leaves no trace. Any other may still have
     gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
