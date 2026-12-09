@@ -743,6 +743,22 @@ A_PRESS_READ_AS_MXZS_EXCUSES_ONE_LANDING = [
     ("press_written", "hvac_mode", 1, False), ("press", "hvac_mode", True), ("land",), ("press", "hvac_mode", True),
     ("land",),
 ]
+# A person's heat is adopted, a stop's off goes out, and the same off again, whose call is still
+# out. The first off shows, a person presses cool (not adopted), and the repeat is refused: its
+# off is a refused value. The repeat's packet then lands and moves the head back to off, what
+# MXZ last saw: it takes the refused off. Once a floor run's heat is in flight, a person's off is
+# no echo of MXZ's, since both offs MXZ sent have shown.
+A_REFUSED_PACKET_LANDING_ON_WHAT_MXZ_LAST_SAW = [
+    ("press_written", "hvac_mode", 1, True), ("stop", "off", False, False), ("stop", "off", LATER, True),
+    ("land",), ("press_written", "hvac_mode", 0, False), ("refuse", 0), ("land",), ("floor", 66.0, False, False),
+    ("press_written", "hvac_mode", 3, False), ("press_written", "hvac_mode", 2, False),
+]
+# The same with a parked setpoint sent twice on a head that may send a refused setpoint.
+A_REFUSED_SETPOINT_LANDING_ON_WHAT_MXZ_LAST_SAW = [
+    ("parked", 70.0, False, False), ("parked", 70.0, LATER, True), ("land",),
+    ("press_written", "temperature", 0, False), ("refuse", 0), ("land",), ("floor", 68.0, False, False),
+    ("press_written", "temperature", 3, False), ("press_written", "temperature", 2, False),
+]
 
 
 @PURE
@@ -774,6 +790,9 @@ A_PRESS_READ_AS_MXZS_EXCUSES_ONE_LANDING = [
 @example(esphome=False, steps=A_PRESS_READ_AS_MXZS_EXCUSES_ONE_LANDING)
 @example(esphome=False, steps=A_REPEAT_SHOWN_THEN_AN_ADOPTED_PRESS)
 @example(esphome=False, steps=A_DISPLACED_WRITE_PAST_ITS_DEADLINE)
+@example(esphome=False, steps=A_REFUSED_PACKET_LANDING_ON_WHAT_MXZ_LAST_SAW)
+@example(esphome=True, steps=A_REFUSED_PACKET_LANDING_ON_WHAT_MXZ_LAST_SAW)
+@example(esphome=False, steps=A_REFUSED_SETPOINT_LANDING_ON_WHAT_MXZ_LAST_SAW)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 

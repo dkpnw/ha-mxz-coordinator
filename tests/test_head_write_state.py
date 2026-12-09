@@ -827,6 +827,33 @@ def test_a_refused_call_whose_only_copy_showed_while_it_was_out_changes_nothing(
     assert state.confirmed == HeadSnapshot(hvac_mode="cool", temperature=72.0)
 
 
+def test_a_refused_calls_packet_that_moves_the_head_back_to_what_mxz_last_saw_ends_its_refused_value() -> None:
+    """Under the head's lock: a person set the head to heat at 64. A stop's off goes out, and
+    the same off again, whose call is still out when the first off shows. A person presses
+    cool, which is not adopted, and the repeat's call is refused: its off may have gone out, so
+    it is a refused value. Then the repeat's packet lands and moves the head from cool back to
+    off, what MXZ last saw. A copy of MXZ's explains that report, so it takes the refused off,
+    as a report that a displaced copy explains does. Once a floor run's heat is in flight, a
+    person's off is the head back at what MXZ last saw, never an echo of MXZ's: both offs
+    MXZ sent have shown."""
+    state = HeadWriteState(confirmed=HeadSnapshot(hvac_mode="heat", temperature=64.0))
+    issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=0.0)
+    repeat = issue(state, {"hvac_mode": "off"}, shows("heat", 64.0), at=0.0)
+    assert report(state, shows("off", 64.0), at=0.5, previous=shows("heat", 64.0)).confirmed_now
+    cool = report(state, shows("cool", 64.0), at=1.0, previous=shows("off", 64.0))
+    assert cool.field_actors["hvac_mode"] == EXTERNAL
+    assert not refuse_write(state, repeat, PLAIN)
+    assert state.refused == {"hvac_mode": [("off", ECHO_TIMEOUT)]}
+    landed = report(state, shows("off", 64.0), at=2.0, previous=shows("cool", 64.0))
+    assert landed.field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.refused == {} and state.pending is None and state.preempted == {}
+    issue(state, FLOOR_66, shows("off", 64.0), at=3.0, kind="floor_safety")
+    fan_only = report(state, shows("fan_only", 64.0), at=4.0, previous=shows("off", 64.0))
+    assert fan_only.field_actors["hvac_mode"] == EXTERNAL
+    off = report(state, shows("off", 64.0), at=5.0, previous=shows("fan_only", 64.0))
+    assert off.field_actors["hvac_mode"] == STALE_BASELINE
+
+
 @pytest.mark.parametrize("refused_first", [False, True])
 def test_a_call_out_under_a_cleanup_off_refused_before_or_after_two_reports(refused_first: bool) -> None:
     """Under the head's lock, the one call that can follow a call still out is a retiring
