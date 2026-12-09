@@ -425,11 +425,13 @@ class HeadWriteState:
 @dataclass(frozen=True, slots=True)
 class Issued:
     """What one call put in flight (:func:`issue_or_extend_pending`): the fields a refusal takes
-    back (:func:`refuse_write`), and whether a plan the gate held back is owed a refresh now.
-    ``groups``: the copy group the call's copy of each field went into. ``unsent``: the fields
-    a refusal of this call proves never went out."""
+    back (:func:`refuse_write`), when the call's own copy can no longer land (``deadline``,
+    monotonic clock), and whether a plan the gate held back is owed a refresh now. ``groups``:
+    the copy group the call's copy of each field went into. ``unsent``: the fields a refusal of
+    this call proves never went out."""
 
     fields: Mapping[str, Any]
+    deadline: float
     refresh: bool = False
     groups: Mapping[str, int] = field(default_factory=dict)
     unsent: frozenset[str] = frozenset()
@@ -669,9 +671,9 @@ def issue_or_extend_pending(
     earlier one's superseded values to the confirm wait (:func:`cloud_batch_sent`) and its
     still-wanted ones in flight. A field sent with a value of which a displaced copy can still
     land joins that copy's group (:func:`_copy_group`). A fan speed MXZ sends rolls the fan
-    memory. The returned
-    :class:`Issued` names every field the call sent, its own deadline and the fields a refusal
-    would prove unsent, so a refusal takes back exactly its copy, wherever it is kept by then.
+    memory. The returned :class:`Issued` names every field the call sent, its copy groups, its
+    own deadline and the fields a refusal would prove unsent, so a refusal takes back one copy
+    of each of its groups while its own copy can still land, wherever the group is kept by then.
 
     ``manual``: a person's call, whose fan speed is never MXZ's: it takes any fan speed of
     MXZ's out of the write in flight, and the fan memory stays. ``unsent_fields``: fields a
@@ -702,9 +704,9 @@ def issue_or_extend_pending(
         ):
             continue
         changed[name] = value
-    if not changed:
-        return Issued({}, refresh)
     deadline = _call_deadline(state, now)
+    if not changed:
+        return Issued({}, deadline, refresh)
     state.last_group += 1
     group = state.last_group
     if pending is not None and delivery_id is not None and pending.delivery_id == delivery_id:
@@ -746,13 +748,16 @@ def issue_or_extend_pending(
     if HEAD_WRITE_FAN in changed:
         state.fan = _fan_wrote(state.fan, changed[HEAD_WRITE_FAN])
     groups = {name: state.pending.group_of(name) for name in changed}
-    return Issued(changed, refresh, groups, unsent_fields & changed.keys())
+    return Issued(changed, deadline, refresh, groups, unsent_fields & changed.keys())
 
 
-def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
-    """The head refused the call that put ``issued`` in flight: its copy of each field it sent
-    is taken back from the copy group it went into (``issued.groups``), wherever that group is
-    by now: the write in flight while it still waits on the field, and a displaced write
+def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid, *, now: float) -> bool:
+    """The head refused the call that put ``issued`` in flight, and says so at ``now``. The
+    record is first brought to ``now`` (:func:`expire_write`). A refusal at or after the call's
+    own deadline (``issued.deadline``) takes nothing back: its copy could land only until then,
+    so any copy of its group still kept is another call's. Before it, the call's copy of each
+    field it sent is taken back from the copy group it went into (``issued.groups``), wherever
+    that group is by now: the write in flight while it still waits on the field, and a displaced write
     (``preempted``) once a later call displaced it or a report showed an earlier copy. A report
     cannot tell the copies of one group apart, so any of them may be the call's: the refusal
     takes the one whose deadline comes first (the write in flight's on a tie), and every other
@@ -766,6 +771,9 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid) -> bool:
     gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
     of MXZ's of the field shows or a person's change of it is adopted first: a refused value
     counts no copy. Returns whether a plan the gate held back is owed a refresh now."""
+    _expire(state, now)
+    if now >= issued.deadline:
+        return _settle(state)
     pending = state.pending
     in_flight: set[str] = set()
     for name, group in sorted(issued.groups.items()):

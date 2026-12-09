@@ -298,7 +298,7 @@ def _refuse(world: World, index: int) -> None:
     if not world.out:
         return
     packet, issued = world.out.pop(index % len(world.out))
-    refuse_write(world.state, issued, GRID)
+    refuse_write(world.state, issued, GRID, now=world.now)
     packet.refused_at = next(world.events)
     if world.esphome:
         packet.values = {name: value for name, value in packet.values.items() if name != "temperature"}
