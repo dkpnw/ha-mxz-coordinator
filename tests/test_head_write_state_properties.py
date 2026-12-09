@@ -779,6 +779,34 @@ A_REPEAT_REFUSED_WHEN_ITS_COPY_ENDS = [step for step in A_REPEAT_REFUSED_AFTER_I
 A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS = [
     *A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES[:-1], ("press", "temperature", True), ("land",),
 ]
+# A stop's off goes out with its call still out, and a cleanup off at t=20 goes on in the same
+# write: each copy keeps its own call's deadline (60 and 80). Only the cleanup's packet is on the
+# wire, and it shows at t=65, after the stop's copy ended. The stop is refused then: its copy
+# ended unshown, so the refusal takes nothing, and once a person's heat is adopted a person's
+# off is the person's.
+A_STOP_REFUSED_AFTER_A_CLEANUP_LANDED = [
+    ("press_written", "hvac_mode", 0, False), ("stop", "off", LATER, False), ("wait", 20.0),
+    (CLEANUP, False, False), ("wait", 45.0), ("land",), ("refuse", 0), ("press_written", "hvac_mode", 1, True),
+    ("press_written", "hvac_mode", 2, False),
+]
+# A stop's off with its call still out, and at t=40 a cleanup off that the head refuses at once:
+# its refusal takes its own copy (a refused value until 100), never the stop's, which ends first.
+# The stop is refused at t=60, when its copy ends, and takes nothing; after a person's adopted
+# heat, a person's off is the person's.
+A_CLEANUP_REFUSED_OVER_A_STOP_STILL_OUT = [
+    ("stop", "fan_only", False, False), ("land",), ("stop", "off", LATER, False), ("wait", 20.0), ("wait", 20.0),
+    (CLEANUP, True, False), ("wait", 20.0), ("refuse", 0), ("press_written", "hvac_mode", 1, True),
+    ("press_written", "hvac_mode", 2, False),
+]
+# A stop's off with its call still out, and at t=40 a cleanup off whose packet shows at once: the
+# report takes the stop's copy, which ends first, and the cleanup's stays MXZ's until 100. The
+# stop is refused at t=60: its copy was taken, so the refusal takes the cleanup's instead as a
+# refused value, and after a person's adopted heat, a person's off is the person's.
+A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP = [
+    ("press_written", "hvac_mode", 1, True), ("stop", "off", LATER, False), ("wait", 20.0), ("wait", 20.0),
+    (CLEANUP, False, False), ("land",), ("wait", 20.0), ("refuse", 0), ("press_written", "hvac_mode", 1, True),
+    ("press_written", "hvac_mode", 2, False),
+]
 
 
 @PURE
@@ -819,6 +847,12 @@ A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS = [
 @example(esphome=False, steps=A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED)
 @example(esphome=True, steps=A_REPEAT_REFUSED_AFTER_ITS_COPY_ENDED)
 @example(esphome=False, steps=A_REPEAT_REFUSED_WHEN_ITS_COPY_ENDS)
+@example(esphome=False, steps=A_STOP_REFUSED_AFTER_A_CLEANUP_LANDED)
+@example(esphome=True, steps=A_STOP_REFUSED_AFTER_A_CLEANUP_LANDED)
+@example(esphome=False, steps=A_CLEANUP_REFUSED_OVER_A_STOP_STILL_OUT)
+@example(esphome=True, steps=A_CLEANUP_REFUSED_OVER_A_STOP_STILL_OUT)
+@example(esphome=False, steps=A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP)
+@example(esphome=True, steps=A_STOP_REFUSED_AFTER_ITS_COPY_SHOWED_FOR_A_CLEANUP)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 
