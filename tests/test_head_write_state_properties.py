@@ -759,6 +759,17 @@ A_REFUSED_SETPOINT_LANDING_ON_WHAT_MXZ_LAST_SAW = [
     ("press_written", "temperature", 0, False), ("refuse", 0), ("land",), ("floor", 68.0, False, False),
     ("press_written", "temperature", 3, False), ("press_written", "temperature", 2, False),
 ]
+# A floor run's 68 and a parked 70 are displaced by a stop, and HA restarts with all three on the
+# wire. At t=5 a parked 70 goes out and the head refuses it: its refusal takes back a copy of
+# 70, never the 68, which is MXZ's when it lands (on a plain head, after a person's adopted
+# setpoint too, since the refused value is then forgotten).
+A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES = [
+    ("floor", 68.0, False, False), ("parked", 70.0, False, False), ("stop", "fan_only", False, False),
+    ("restart", "kept"), ("wait", 5.0), ("parked", 70.0, True, False), ("land",),
+]
+A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS = [
+    *A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES[:-1], ("press", "temperature", True), ("land",),
+]
 
 
 @PURE
@@ -793,6 +804,9 @@ A_REFUSED_SETPOINT_LANDING_ON_WHAT_MXZ_LAST_SAW = [
 @example(esphome=False, steps=A_REFUSED_PACKET_LANDING_ON_WHAT_MXZ_LAST_SAW)
 @example(esphome=True, steps=A_REFUSED_PACKET_LANDING_ON_WHAT_MXZ_LAST_SAW)
 @example(esphome=False, steps=A_REFUSED_SETPOINT_LANDING_ON_WHAT_MXZ_LAST_SAW)
+@example(esphome=True, steps=A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES)
+@example(esphome=False, steps=A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS)
+@example(esphome=True, steps=A_REFUSAL_AFTER_A_START_WITH_TWO_DISPLACED_VALUES_AND_A_PRESS)
 def test_mxzs_own_writes_and_a_persons_presses_are_told_apart(esphome: bool, steps: list[tuple[Any, ...]]) -> None:
     _run(World(esphome=esphome), steps)
 

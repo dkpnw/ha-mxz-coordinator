@@ -1549,6 +1549,37 @@ def test_a_call_that_sends_a_value_a_start_kept_displaced_joins_group_0() -> Non
     assert state.refused == {}
 
 
+@pytest.mark.parametrize("unsent", [frozenset(), ESPHOME_TEMP])
+def test_a_call_refused_after_a_start_takes_back_only_a_copy_of_the_value_it_sent(unsent: frozenset[str]) -> None:
+    """A start keeps two displaced setpoints, 68 and 70 (each until 60), and a fan_only in
+    flight. At t=5 a parked 70 goes out, joins the start's copies of 70 and is refused at once:
+    the refusal takes the start's 70, which ends first, and never the 68. The new 70 holds the
+    gate until 65. On a head that may send a refused setpoint the 70 taken is a refused value;
+    on an ESPHome head it leaves no trace. After a person's adopted 80, the 68 is still MXZ's
+    when it shows, and so is the 70."""
+    record = {
+        "v": 1, "confirmed": {"hvac_mode": "heat", "temperature": 64.0},
+        "pending": {"written": {"hvac_mode": "fan_only"}, "unconfirmed": ["hvac_mode"], "kind": "delivery",
+                    "sent_wall": WALL},
+        "preempted": {"temperature": [68.0, 70.0]},
+    }
+    state = write_state_restored(record, now=0.0, deadline=60.0)
+    assert state is not None
+    parked = issue(state, {"temperature": 70.0}, shows("fan_only", 64.0), at=5.0, kind="parked_setpoint", unsent=unsent)
+    assert not refuse_write(state, parked, PLAIN)
+    assert displaced(state)["temperature"] == [(68.0, 60.0)]
+    assert state.refused == ({} if unsent else {"temperature": [(70.0, 60.0)]})
+    pending = state.pending
+    assert pending is not None and pending.unconfirmed == {"temperature"} and pending.deadline == 5.0 + ECHO_TIMEOUT
+    person = report(state, shows("fan_only", 80.0), at=5.5, previous=shows("fan_only", 64.0))
+    assert person.field_actors["temperature"] == EXTERNAL
+    mark_pressed(state, ("temperature",), shows("fan_only", 80.0), PLAIN)
+    seen = report(state, shows("fan_only", 68.0), at=6.0, previous=shows("fan_only", 80.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO
+    seen = report(state, shows("fan_only", 70.0), at=7.0, previous=shows("fan_only", 68.0))
+    assert seen.field_actors["temperature"] == MXZ_ECHO and seen.confirmed_now
+
+
 def test_a_refused_fan_call_takes_back_the_speed_a_stop_carried_on() -> None:
     """High goes out; a stop is sent while its call is out and carries high on in its own
     write; then the fan call raises. The carried high was that call's copy: it leaves the
