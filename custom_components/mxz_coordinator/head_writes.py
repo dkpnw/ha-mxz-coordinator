@@ -390,9 +390,10 @@ class HeadWriteState:
     still land, the write in flight's or a displaced one, adds a copy to that copy's group
     (:func:`_copy_group`); a field it sends anew opens a group with the call's number. So a
     group stays open while any copy of it can land, and a new group of a value opens only once
-    none can; the one exception is a start, which restores the write in flight's fields in
-    groups of their own beside its other copies in group 0 (:func:`_numbered`), and a report
-    takes a value's displaced copies, the older group's first, before the write in flight's. A
+    none can; the one exception is a start, which restores each field of the write in flight in
+    a group of its own beside a group for each value it keeps displaced (:func:`_numbered`), and
+    a report takes a value's displaced copies, the older group's first, before the write in
+    flight's. A
     field carried into the next write keeps its group, and a displaced or further copy takes it
     along, so a refusal finds its call's group wherever it is.
 
@@ -1160,12 +1161,24 @@ def _values(data: Any, allowed: Collection[str]) -> dict[str, list[Any]]:
     return entries
 
 
-def _numbered(pending: PendingWrite) -> PendingWrite:
-    """A write a start restored or built, with a copy group of its own for each field (1, 2,
-    ...), so a call of this run that sends a field of it again adds to that field's group. What
-    else the start keeps displaced is in group 0, which a call of this run joins only by sending
-    one of those values while the write in flight does not wait on it (:func:`_copy_group`)."""
-    return replace(pending, groups={name: number for number, name in enumerate(sorted(pending.written), 1)})
+def _numbered(state: HeadWriteState) -> HeadWriteState:
+    """A record a start restored or built, with its copy groups numbered (1, 2, ...): each field
+    of the write in flight is a group of its own, and so is each value of a field the start
+    keeps displaced, so a group holds one value. A call of this run that sends one of those
+    values again adds to its group (:func:`_sent_again`, :func:`_copy_group`)."""
+    state.last_group = 0
+    if state.pending is not None:
+        names = sorted(state.pending.written)
+        state.pending = replace(state.pending, groups={name: number for number, name in enumerate(names, 1)})
+        state.last_group = len(names)
+    for name, kept in sorted(state.preempted.items()):
+        groups: dict[Any, int] = {}
+        for value, _until, _group in kept:
+            if value not in groups:
+                state.last_group += 1
+                groups[value] = state.last_group
+        state.preempted[name] = [(value, until, groups[value]) for value, until, _group in kept]
+    return state
 
 
 def write_state_restored(
@@ -1201,12 +1214,9 @@ def write_state_restored(
         if pending is not None:
             fan_only = _without(pending, frozenset(HEAD_WRITE_FIELDS))
             pending = None if fan_only is None else replace(fan_only, baseline=HeadSnapshot())
-    if pending is not None:
-        pending = _numbered(pending)
-    return HeadWriteState(
-        confirmed=confirmed, pending=pending, preempted=preempted, refused=refused,
-        last_confirmed_wall=wall, last_group=len(pending.written) if pending is not None else 0,
-    )
+    return _numbered(HeadWriteState(
+        confirmed=confirmed, pending=pending, preempted=preempted, refused=refused, last_confirmed_wall=wall,
+    ))
 
 
 def write_state_from_legacy(
@@ -1249,9 +1259,8 @@ def write_state_from_legacy(
     if fan_behind and state.fan.last is not None:
         written[HEAD_WRITE_FAN] = state.fan.last
     if written:
-        state.pending = _numbered(PendingWrite(
+        state.pending = PendingWrite(
             written, state.confirmed, frozenset(written), now, now_wall, deadline, "delivery",
             unsent_fields=unsent_fields & written.keys(), from_restart=True,
-        ))
-        state.last_group = len(written)
-    return state
+        )
+    return _numbered(state)

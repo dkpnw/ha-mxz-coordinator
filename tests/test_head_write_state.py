@@ -1454,29 +1454,30 @@ def test_displaced_setpoints_each_shown_leave_nothing_displaced() -> None:
 
 
 def test_a_start_gives_each_field_of_the_write_it_restores_a_copy_group_of_its_own() -> None:
-    """A call of this run that sends a restored field again adds to that field's group; what
-    else the start keeps displaced is in group 0, and the next new call opens a group after the
-    restored ones."""
+    """A call of this run that sends a restored field again adds to that field's group; each
+    value the start keeps displaced is a group of its own after those, so a group holds one
+    value, and the next new call opens a group after the restored ones."""
     record = {
         "v": 1, "confirmed": {"hvac_mode": "off", "temperature": 70.0},
         "pending": {"written": {"hvac_mode": "heat", "temperature": 72.0}, "unconfirmed": ["hvac_mode", "temperature"],
                     "kind": "delivery", "sent_wall": WALL},
-        "preempted": {"temperature": [72.0]},
+        "preempted": {"temperature": [72.0, 68.0, 72.0]},
     }
     state = write_state_restored(record, now=0.0, deadline=60.0)
     assert state is not None and state.pending is not None
     assert dict(state.pending.groups) == {"hvac_mode": 1, "temperature": 2}
-    assert state.preempted == {"temperature": [(72.0, 60.0, 0)]} and state.last_group == 2
+    assert state.preempted == {"temperature": [(72.0, 60.0, 3), (68.0, 60.0, 4), (72.0, 60.0, 3)]}
+    assert state.last_group == 4
     repeat = issue(state, {"hvac_mode": "heat", "temperature": 72.0}, shows("off", 70.0), at=5.0)
     assert dict(repeat.groups) == {"hvac_mode": 1, "temperature": 2}
-    # Every call that sends anything takes the next number: the repeat took 3.
+    # Every call that sends anything takes the next number: the repeat took 5.
     new = issue(state, {"hvac_mode": "off"}, shows("off", 68.0), at=6.0)
-    assert dict(new.groups) == {"hvac_mode": 4}
+    assert dict(new.groups) == {"hvac_mode": 6}
 
-    built = legacy({"temperature": [[68.0, 0], [70.0, 1], [72.0, 1]], "hvac_mode": [["off", 0], ["heat", 1]]})
+    built = legacy({"temperature": [[68.0, 0], [70.0, 1], [69.0, 2], [72.0, 1]], "hvac_mode": [["off", 0], ["heat", 1]]})
     assert built.pending is not None
-    assert dict(built.pending.groups) == {"hvac_mode": 1, "temperature": 2} and built.last_group == 2
-    assert built.preempted == {"temperature": [(70.0, 60.0, 0)]}
+    assert dict(built.pending.groups) == {"hvac_mode": 1, "temperature": 2} and built.last_group == 4
+    assert built.preempted == {"temperature": [(70.0, 60.0, 3), (69.0, 60.0, 4), (69.0, 60.0, 4)]}
 
 
 def test_a_call_of_one_delivery_that_sends_again_a_value_still_displaced_joins_its_group() -> None:
@@ -1500,9 +1501,9 @@ def test_a_call_of_one_delivery_that_sends_again_a_value_still_displaced_joins_i
 
 
 def test_a_call_joins_the_newest_group_of_a_value_a_start_left_in_two() -> None:
-    """A start keeps a displaced 72 (group 0) and a write in flight of 72 (its own group 1).
+    """A start keeps a displaced 72 (group 2) and a write in flight of 72 (its own group 1).
     A stop displaces the write; then a call sends 72, and joins the newest group of 72, the
-    restored write's. A report of 72 takes the oldest copy (group 0); the head then refuses the
+    restored write's. A report of 72 takes the oldest copy (group 2); the head then refuses the
     call: its group's copy that ends first is the restored write's (60), so the new 72 holds the
     gate until 70."""
     record = {
@@ -1514,7 +1515,7 @@ def test_a_call_joins_the_newest_group_of_a_value_a_start_left_in_two() -> None:
     state = write_state_restored(record, now=0.0, deadline=60.0)
     assert state is not None and state.pending is not None and dict(state.pending.groups) == {"temperature": 1}
     issue(state, {"hvac_mode": "off"}, shows("heat", 70.0), at=5.0)
-    assert state.preempted == {"temperature": [(72.0, 60.0, 0), (72.0, 60.0, 1)]}
+    assert state.preempted == {"temperature": [(72.0, 60.0, 2), (72.0, 60.0, 1)]}
     sent = issue(state, {"temperature": 72.0}, shows("off", 70.0), at=10.0)
     assert dict(sent.groups) == {"temperature": 1}
     assert report(state, shows("off", 72.0), at=11.0, previous=shows("off", 70.0)).field_actors["temperature"] == MXZ_ECHO
@@ -1525,9 +1526,9 @@ def test_a_call_joins_the_newest_group_of_a_value_a_start_left_in_two() -> None:
     assert pending is not None and pending.unconfirmed == {"temperature"} and pending.deadline == 10.0 + ECHO_TIMEOUT
 
 
-def test_a_call_that_sends_a_value_a_start_kept_displaced_joins_group_0() -> None:
-    """A start keeps a displaced 72 (group 0, until 60) and a heat in flight. At t=5 a call
-    sends 72: no report can tell it from the start's copy, so it joins group 0. The head
+def test_a_call_that_sends_a_value_a_start_kept_displaced_joins_its_group() -> None:
+    """A start keeps a displaced 72 (group 2, until 60) and a heat in flight (group 1). At t=5
+    a call sends 72: no report can tell it from the start's copy, so it joins group 2. The head
     refuses it at once: the refusal takes the group's copy that ends first, the start's, and
     the new 72 holds the gate until 65 and is MXZ's when it shows."""
     record = {
@@ -1539,7 +1540,7 @@ def test_a_call_that_sends_a_value_a_start_kept_displaced_joins_group_0() -> Non
     state = write_state_restored(record, now=0.0, deadline=60.0)
     assert state is not None
     sent = issue(state, {"temperature": 72.0}, shows("off", 70.0), at=5.0)
-    assert dict(sent.groups) == {"temperature": 0}
+    assert dict(sent.groups) == {"temperature": 2}
     assert not refuse_write(state, sent, PLAIN)
     assert state.refused == {"temperature": [(72.0, 60.0)]}
     assert displaced(state) == {"hvac_mode": [("heat", 60.0)]}
