@@ -580,7 +580,9 @@ def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | Non
 
 def _forget_taken(state: HeadWriteState) -> bool:
     """Forget each copy a report took whose group has no copy left that can land: no refusal
-    can take another copy of it. Whether any was."""
+    can take another copy of it. Whether any was. The newest four of a field are kept: under
+    the head's lock a call still out has at most one take newer than its own, a cleanup's, so
+    the cap never forgets a take whose call can still be refused."""
     changed = False
     pending = state.pending
     for name in list(state.taken):
