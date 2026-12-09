@@ -1,0 +1,367 @@
+"""The one-write record in read-only shadow mode (one-write PR 3).
+
+Unit tests call ``head_writes.compare_shadow`` directly: what the legacy ledgers say of a
+report's fields against what the record says, and the structural reason a known difference
+has; and the tally and guard around each shadow step. Each expectation is worked by hand from
+invented values on invented heads.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+from typing import Any
+
+import pytest
+
+from custom_components.mxz_coordinator.grid import Grid
+from custom_components.mxz_coordinator.head_writes import (
+    CLOUD_STALE,
+    EXTERNAL,
+    MXZ_ECHO,
+    SHADOW_DIRECT_MUTATION,
+    SHADOW_ERROR,
+    SHADOW_LOCAL_EXPIRY,
+    SHADOW_MULTI_WRITE,
+    SHADOW_UNEXPECTED,
+    STALE_BASELINE,
+    CloudWindowState,
+    FanEchoState,
+    HeadWriteState,
+    LegacyVerdict,
+    ShadowMismatch,
+    classify_report,
+    compare_shadow,
+    issue_or_extend_pending,
+    shadow_mismatch,
+    shadow_step,
+    shadow_tally_of,
+)
+from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
+
+F = "°F"
+PLAIN = Grid(system_unit=F, target_step=1.0, clamp_min=59.0, clamp_max=88.0)
+WALL = 1_800_000_000.0
+PERSON = LegacyVerdict(person=True)
+MXZ = LegacyVerdict(person=False)
+
+
+def shows(
+    mode: str | None = None, temperature: float | None = None, *,
+    low: float | None = None, high: float | None = None, fan: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "hvac_mode": mode, "temperature": temperature,
+        "target_temp_low": low, "target_temp_high": high, "fan": fan,
+    }
+
+
+def issue(state: HeadWriteState, payload: dict[str, Any], shown: dict[str, Any], *, at: float = 0.0) -> None:
+    issue_or_extend_pending(
+        state, payload, shown=shown, grid=PLAIN, kind="delivery", now=at, now_wall=WALL + at,
+    )
+
+
+def compare(
+    state: HeadWriteState, reading: dict[str, Any], legacy: dict[str, LegacyVerdict], *, at: float,
+    previous: dict[str, Any] | None = None,
+):
+    """compare_shadow with a legacy confirm window that is the record's own, as in a real run."""
+    return compare_shadow(
+        state, reading, legacy, previous=previous, grid=PLAIN, now=at, now_wall=WALL + at,
+        window=copy.deepcopy(state.cloud),
+    )
+
+
+# -- compare_shadow ---------------------------------------------------------------------------
+
+
+def test_a_report_both_read_alike_is_no_mismatch() -> None:
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0))
+
+    classification, mismatches = compare(
+        state, shows("cool", 72.0), {"temperature": MXZ}, at=1.0, previous=shows("cool", 70.0),
+    )
+
+    assert classification.field_actors["temperature"] == MXZ_ECHO
+    assert mismatches == ()
+
+
+def test_the_classification_is_classify_reports_and_so_is_the_record_it_leaves() -> None:
+    """compare_shadow classifies the report exactly once, as classify_report would."""
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "heat", "temperature": 68.0}, shows("cool", 72.0))
+    twin = copy.deepcopy(state)
+    reading, previous = shows("heat", 72.0), shows("cool", 72.0)
+
+    classification, _ = compare(
+        state, reading, {"hvac_mode": MXZ, "temperature": MXZ}, at=2.0, previous=previous,
+    )
+    expected = classify_report(twin, reading, previous=previous, grid=PLAIN, now=2.0, now_wall=WALL + 2.0)
+
+    assert classification == expected
+    assert state == twin
+
+
+def test_a_field_the_legacy_ledgers_do_not_read_is_not_compared() -> None:
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0))
+
+    _, mismatches = compare(state, shows("cool", 68.0), {}, at=1.0, previous=shows("cool", 70.0))
+
+    assert mismatches == ()
+
+
+def test_a_field_the_head_does_not_show_is_not_compared() -> None:
+    state = HeadWriteState()
+
+    _, mismatches = compare(state, shows("cool", 70.0), {"target_temp_low": MXZ}, at=1.0)
+
+    assert mismatches == ()
+
+
+def test_a_difference_with_no_structural_reason_is_unexpected() -> None:
+    """One write, landed and confirmed; the head then shows a value no write of MXZ's
+    explains: the record reads a person, and a legacy reading of MXZ's has no reason."""
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0))
+    compare(state, shows("cool", 72.0), {}, at=1.0, previous=shows("cool", 70.0))
+
+    classification, mismatches = compare(
+        state, shows("cool", 66.0), {"temperature": MXZ}, at=2.0, previous=shows("cool", 72.0),
+    )
+
+    assert classification.field_actors["temperature"] == EXTERNAL
+    assert mismatches == (ShadowMismatch("temperature", 66.0, False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_a_person_the_record_reads_as_mxzs_with_no_reason_is_unexpected() -> None:
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0))
+
+    _, mismatches = compare(
+        state, shows("cool", 72.0), {"temperature": PERSON}, at=1.0, previous=shows("cool", 70.0),
+    )
+
+    assert mismatches == (ShadowMismatch("temperature", 72.0, True, MXZ_ECHO, SHADOW_UNEXPECTED),)
+
+
+def test_two_writes_the_legacy_ledger_waits_on_are_a_multi_write_difference() -> None:
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0))
+    compare(state, shows("cool", 72.0), {}, at=1.0, previous=shows("cool", 70.0))
+
+    _, mismatches = compare(
+        state, shows("cool", 66.0), {"temperature": LegacyVerdict(person=False, waiting=2)},
+        at=2.0, previous=shows("cool", 72.0),
+    )
+
+    assert [m.tag for m in mismatches] == [SHADOW_MULTI_WRITE]
+
+
+def test_a_write_landing_behind_the_one_in_flight_is_a_multi_write_difference() -> None:
+    """72 goes out, then 74 while 72 is still on its way: 72 lands, and the head shows 70 again.
+    The legacy ledger has passed 70 (a person); the record still reads it as the head not yet
+    at 74 (the value it showed when 74 went out). Two writes in flight made the difference."""
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    issue(state, {"temperature": 74.0}, shows("cool", 70.0), at=0.5)
+    compare(state, shows("cool", 72.0), {}, at=1.0, previous=shows("cool", 70.0))
+
+    classification, mismatches = compare(
+        state, shows("cool", 70.0), {"temperature": PERSON}, at=2.0, previous=shows("cool", 72.0),
+    )
+
+    assert classification.field_actors["temperature"] == STALE_BASELINE
+    assert mismatches == (ShadowMismatch("temperature", 70.0, True, STALE_BASELINE, SHADOW_MULTI_WRITE),)
+
+
+def test_a_displaced_write_the_record_keeps_is_a_multi_write_difference() -> None:
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    issue(state, {"temperature": 74.0}, shows("cool", 70.0), at=0.5)
+
+    _, mismatches = compare(
+        state, shows("cool", 72.0), {"temperature": PERSON}, at=1.0, previous=shows("cool", 70.0),
+    )
+
+    assert [m.tag for m in mismatches] == [SHADOW_MULTI_WRITE]
+
+
+def test_a_local_write_past_its_echo_wait_is_a_local_expiry_difference() -> None:
+    """A local head's mode write the head shows only after ECHO_TIMEOUT: the record has
+    dropped it (a person's), the legacy ledger never times a mode (MXZ's)."""
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "heat"}, shows("off"))
+
+    classification, mismatches = compare(
+        state, shows("heat"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
+    )
+
+    assert classification.expired
+    assert mismatches == (ShadowMismatch("hvac_mode", "heat", False, EXTERNAL, SHADOW_LOCAL_EXPIRY),)
+
+
+def test_a_write_still_in_its_echo_wait_is_no_local_expiry() -> None:
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "heat"}, shows("off"))
+    issue(state, {"hvac_mode": "cool"}, shows("off"), at=1.0)
+
+    _, mismatches = compare(
+        state, shows("fan_only"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT - 1.0, previous=shows("off"),
+    )
+
+    assert [m.tag for m in mismatches] == [SHADOW_MULTI_WRITE]
+
+
+def test_a_cloud_heads_write_past_its_wait_is_no_local_expiry() -> None:
+    state = HeadWriteState(cloud=CloudWindowState(window_until=0.0, confirm_wait=30.0, startup=False))
+    issue(state, {"hvac_mode": "heat"}, shows("off"))
+
+    _, mismatches = compare(
+        state, shows("heat"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
+    )
+
+    assert [m.tag for m in mismatches] == [SHADOW_UNEXPECTED]
+
+
+def test_a_legacy_memory_the_record_never_heard_of_is_a_direct_mutation_difference() -> None:
+    state = HeadWriteState()
+
+    _, mismatches = compare(state, shows("cool", 72.0), {"temperature": MXZ}, at=1.0, previous=shows("cool", 70.0))
+
+    assert mismatches == (ShadowMismatch("temperature", 72.0, False, EXTERNAL, SHADOW_DIRECT_MUTATION),)
+
+
+def test_a_record_write_the_legacy_memory_lost_is_a_direct_mutation_difference() -> None:
+    """A test cleared the legacy memory: the record still reads its own write landing."""
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "off"}, shows("cool", 72.0))
+
+    _, mismatches = compare(
+        state, shows("off"), {"hvac_mode": LegacyVerdict(person=True, known=False)},
+        at=1.0, previous=shows("cool", 72.0),
+    )
+
+    assert mismatches == (ShadowMismatch("hvac_mode", "off", True, MXZ_ECHO, SHADOW_DIRECT_MUTATION),)
+
+
+def test_no_legacy_memory_either_is_no_direct_mutation() -> None:
+    state = HeadWriteState()
+
+    _, mismatches = compare(
+        state, shows("cool", 72.0), {"temperature": LegacyVerdict(person=False, known=False)},
+        at=1.0, previous=shows("cool", 70.0),
+    )
+
+    assert [m.tag for m in mismatches] == [SHADOW_UNEXPECTED]
+
+
+def test_a_fan_speed_the_record_remembers_is_no_direct_mutation() -> None:
+    state = HeadWriteState(fan=FanEchoState("low", "medium"))
+
+    _, mismatches = compare(
+        state, shows("cool", 72.0, fan="high"), {"fan": MXZ}, at=1.0, previous=shows("cool", 72.0, fan="low"),
+    )
+
+    assert mismatches == (ShadowMismatch("fan", "high", False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_a_legacy_confirm_window_the_record_never_saw_is_a_direct_mutation_difference() -> None:
+    """A test sent the legacy cloud record a batch directly: its window holds a fan speed as
+    stale that the record's window, which saw no batch, does not."""
+    window = CloudWindowState(window_until=100.0, confirm_wait=90.0, startup=False)
+    legacy_window = CloudWindowState(
+        window_until=100.0, confirm_wait=90.0, startup=False, intent=("heat", 72.0, "high"),
+        older_modes={"heat"}, older_fans={"low"}, last_fan="high",
+    )
+    state = HeadWriteState(fan=FanEchoState("high", "medium"), cloud=window)
+
+    _, mismatches = compare_shadow(
+        state, shows("heat", fan="low"), {"fan": MXZ}, previous=shows("heat", fan="high"),
+        grid=PLAIN, now=10.0, now_wall=WALL + 10.0, window=legacy_window,
+    )
+
+    assert mismatches == (ShadowMismatch("fan", "low", False, EXTERNAL, SHADOW_DIRECT_MUTATION),)
+
+
+def test_the_same_confirm_window_is_no_direct_mutation() -> None:
+    window = CloudWindowState(window_until=100.0, confirm_wait=90.0, startup=False)
+    state = HeadWriteState(fan=FanEchoState("high", "medium"), cloud=window)
+
+    _, mismatches = compare_shadow(
+        state, shows("heat", fan="low"), {"fan": MXZ}, previous=shows("heat", fan="high"),
+        grid=PLAIN, now=10.0, now_wall=WALL + 10.0,
+        window=CloudWindowState(window_until=100.0, confirm_wait=90.0, startup=False),
+    )
+
+    assert [m.tag for m in mismatches] == [SHADOW_UNEXPECTED]
+
+
+def test_a_stale_cloud_poll_both_read_as_no_person_is_no_mismatch() -> None:
+    state = HeadWriteState(cloud=CloudWindowState(window_until=100.0, confirm_wait=90.0, startup=True))
+
+    classification, mismatches = compare(
+        state, shows("heat", 68.0), {"hvac_mode": MXZ, "temperature": MXZ}, at=10.0,
+        previous=shows("cool", 72.0),
+    )
+
+    assert classification.field_actors == {"hvac_mode": CLOUD_STALE, "temperature": CLOUD_STALE}
+    assert mismatches == ()
+
+
+@pytest.mark.parametrize("tag", [SHADOW_MULTI_WRITE, SHADOW_LOCAL_EXPIRY, SHADOW_DIRECT_MUTATION])
+def test_each_expected_tag_is_named_apart_from_unexpected(tag: str) -> None:
+    assert tag != SHADOW_UNEXPECTED
+    assert tag.startswith("expected_")
+
+
+# The record's shadow bookkeeping: what a mismatch and a raising step leave behind.
+
+
+class _Host:
+    """Anything a record and its tally hang off, as the coordinator is."""
+
+
+def test_a_mismatch_is_counted_by_head_and_reason() -> None:
+    host = _Host()
+    mismatch = ShadowMismatch("hvac_mode", "cool", False, EXTERNAL, SHADOW_MULTI_WRITE)
+
+    shadow_mismatch(host, "climate.invented_a", mismatch)
+    shadow_mismatch(host, "climate.invented_a", mismatch)
+    shadow_mismatch(host, "climate.invented_b", ShadowMismatch("fan", "low", True, MXZ_ECHO, SHADOW_LOCAL_EXPIRY))
+
+    assert shadow_tally_of(host) == {
+        "climate.invented_a": {SHADOW_MULTI_WRITE: 2},
+        "climate.invented_b": {SHADOW_LOCAL_EXPIRY: 1},
+    }
+
+
+@pytest.mark.shadow_fault
+def test_a_step_that_raises_is_counted_and_goes_no_further() -> None:
+    host = _Host()
+    reached: list[str] = []
+
+    with shadow_step(host, "climate.invented_a", "issue"):
+        reached.append("before")
+        raise RuntimeError("invented fault")
+    reached.append("after")
+
+    assert reached == ["before", "after"]
+    assert shadow_tally_of(host) == {"climate.invented_a": {SHADOW_ERROR: 1}}
+
+
+def test_a_step_that_returns_counts_nothing() -> None:
+    host = _Host()
+
+    with shadow_step(host, "climate.invented_a", "issue"):
+        pass
+
+    assert shadow_tally_of(host) == {}
+
+
+def test_a_step_lets_a_cancellation_through() -> None:
+    """Only an error of the step is kept from its caller; a task's cancellation is not one."""
+    with pytest.raises(asyncio.CancelledError), shadow_step(_Host(), "climate.invented_a", "issue"):
+        raise asyncio.CancelledError

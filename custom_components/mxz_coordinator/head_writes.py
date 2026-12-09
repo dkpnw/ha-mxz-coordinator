@@ -19,15 +19,23 @@ Below those, the one-write record that is to replace them (:class:`HeadWriteStat
 head): what the head last showed, at most one write of MXZ's still waiting on its echo, the
 writes that one displaced and the calls the head refused while either can still land, the last
 two fan speeds MXZ commanded, and a cloud head's confirm wait. It relies on the head's lock
-(:class:`HeadWriteState`). Nothing in the integration calls it yet; each function is pure and
-takes the clock it needs.
+(:class:`HeadWriteState`). Each function is pure and takes the clock it needs.
+
+For now the record runs in read-only shadow mode: the coordinator, the delivery queue and the
+head drivers move it at every call, refusal, report, press, batch and start, and nothing reads
+it. Each report is also read by the legacy ledgers above, which decide; :func:`compare_shadow`
+names why the two read a field apart, :func:`shadow_mismatch` counts and logs it, and
+:func:`shadow_step` keeps a step that raises from stopping anything.
 """
 
 from __future__ import annotations
 
+import logging
 import operator
-from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping, MutableMapping
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, NamedTuple
@@ -123,6 +131,15 @@ class RememberWrites:
 class SendCall:
     """The call goes to the head. One the head refuses never shows: the copies
     :class:`RememberWrites` counted are taken back (:func:`writes_refused`)."""
+
+
+class CallWrites(NamedTuple):
+    """What one call put in MXZ's memory of its writes, for a refusal to take back: the fields
+    the legacy memories counted a copy of (:func:`remember_writes`), and what the one-write
+    record put in flight (:class:`Issued`; None before the call is remembered)."""
+
+    counted: dict[str, Any]
+    issued: Issued | None = None
 
 
 def issue_steps(payload: Mapping[str, Any]) -> tuple[RememberWrites, SendCall]:
@@ -1044,6 +1061,159 @@ def classify_report(
             if actor != MXZ_ECHO and _cloud_stale(window, name, reading[name], grid):
                 actors[name] = CLOUD_STALE
     return ReportClassification(actors, dropped is not None, confirmed_now, _settle(state), changed)
+
+
+# Why the legacy ledgers and the record read a field of a report differently (compare_shadow).
+# The legacy ledgers send a lagging head several writes and keep each; the record keeps one in
+# flight and the ones it displaced, so two in flight can be read apart.
+SHADOW_MULTI_WRITE = "expected_multi_write_shadow"
+# A local head's write past ECHO_TIMEOUT: the record drops it, the legacy ledger times only an
+# ESPHome head's setpoint and keeps the rest until a report passes them.
+SHADOW_LOCAL_EXPIRY = "expected_local_expiry_shadow"
+# One of the two keeps something of the field and the other nothing, or a cloud head's legacy
+# confirm window is not the record's: a legacy ledger was written or cleared without a call to
+# the head (a test's setup). Every call, batch, refusal and confirmation reaches both.
+SHADOW_DIRECT_MUTATION = "expected_direct_mutation_shadow"
+SHADOW_UNEXPECTED = "unexpected_shadow_mismatch"
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyVerdict:
+    """What the legacy ledgers say of one field of a head's report, read before the report
+    passes them: whether they take it for a person's change (a value no write of MXZ's, and no
+    stale cloud poll, explains), how many writes of MXZ's of the field they still wait on, and
+    whether they keep anything of the field at all."""
+
+    person: bool
+    waiting: int = 0
+    known: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ShadowMismatch:
+    """A field of a report the legacy ledgers and the record read differently: its value,
+    whether the legacy ledgers took it for a person's, what the record took it for
+    (:func:`classify_report`), and why the two differ (``SHADOW_*``)."""
+
+    field: str
+    value: Any
+    legacy_person: bool
+    actor: str
+    tag: str
+
+
+def _kept_writes(state: HeadWriteState, name: str) -> list[tuple[Any, float]]:
+    """Each value of this field of a write of MXZ's the record keeps, with when it can no longer
+    land, whether or not that time has come: the write in flight (each copy), the displaced
+    ones and the refused ones."""
+    kept = [(entry[0], entry[1]) for entries in (state.preempted, state.refused) for entry in entries.get(name, ())]
+    pending = state.pending
+    if pending is not None and name in pending.unconfirmed:
+        kept.extend((pending.written[name], copy.until) for copy in pending.field_copies(name))
+    return kept
+
+
+def _shadow_tag(
+    state: HeadWriteState, name: str, value: Any, legacy: LegacyVerdict, grid: Grid, now: float,
+    window: CloudWindowState | None,
+) -> str:
+    """Why the two read this field differently, from the record before the report, the legacy
+    verdict and the legacy confirm window: a test's direct write of a legacy ledger, a local
+    write the record let expire, more than one write of the field in flight, or none of
+    these."""
+    kept = _kept_writes(state, name)
+    known = bool(kept) or (
+        state.fan.last is not None if name == HEAD_WRITE_FAN else state.confirmed.get(name) is not None
+    )
+    if legacy.known != known or window != state.cloud:
+        return SHADOW_DIRECT_MUTATION
+    same = _same(name, grid)
+    if state.cloud is None and any(same(value, kept_value) and now >= until for kept_value, until in kept):
+        return SHADOW_LOCAL_EXPIRY
+    pending = state.pending
+    landed_behind = (
+        pending is not None and name in pending.unconfirmed and name != HEAD_WRITE_FAN
+        and name not in pending.baseline_cleared
+        and (before := pending.baseline.get(name)) is not None
+        and (last := state.confirmed.get(name)) is not None and not same(before, last)
+    )
+    if legacy.waiting >= 2 or len(kept) >= 2 or landed_behind:
+        return SHADOW_MULTI_WRITE
+    return SHADOW_UNEXPECTED
+
+
+def compare_shadow(
+    state: HeadWriteState,
+    reading: Mapping[str, Any],
+    legacy: Mapping[str, LegacyVerdict],
+    *,
+    previous: Mapping[str, Any] | None = None,
+    grid: Grid,
+    now: float,
+    now_wall: float,
+    window: CloudWindowState | None = None,
+) -> tuple[ReportClassification, tuple[ShadowMismatch, ...]]:
+    """A head's report read by the record (:func:`classify_report`, which moves the record as it
+    always does) and compared, field by field, with what the legacy ledgers read (``legacy``,
+    for the fields they read). A field the record takes for a person's change (``EXTERNAL``)
+    and the legacy ledgers do not, or the other way round, is a :class:`ShadowMismatch`, with
+    the reason read off the record as it stood before the report. A field the head does not
+    show is not compared. ``window``: a cloud or generic head's legacy confirm window, as the
+    record keeps one (None for a local head)."""
+    compared = [name for name in legacy if reading.get(name) is not None]
+    before = deepcopy(state) if compared else state
+    classification = classify_report(state, reading, previous=previous, grid=grid, now=now, now_wall=now_wall)
+    mismatches = []
+    for name in compared:
+        actor = classification.field_actors.get(name)
+        verdict = legacy[name]
+        if actor is not None and (actor == EXTERNAL) != verdict.person:
+            tag = _shadow_tag(before, name, reading[name], verdict, grid, now, window)
+            mismatches.append(ShadowMismatch(name, reading[name], verdict.person, actor, tag))
+    return classification, tuple(mismatches)
+
+
+# A shadow step that raised (shadow_step): counted with the mismatches, by head.
+SHADOW_ERROR = "shadow_error"
+SHADOW_LOGGER = logging.getLogger(f"{__name__}.shadow")
+
+
+def shadow_tally_of(host: Any) -> defaultdict[str, Counter[str]]:
+    """``host``'s count of each head's shadow mismatches by reason (``SHADOW_*``) and of its
+    shadow steps that raised (``SHADOW_ERROR``), by climate entity id, made on first use."""
+    tally: defaultdict[str, Counter[str]] | None = getattr(host, "_shadow_tally", None)
+    if tally is None:
+        tally = defaultdict(Counter)
+        host._shadow_tally = tally
+    return tally
+
+
+def shadow_mismatch(host: Any, climate_id: str, mismatch: ShadowMismatch) -> None:
+    """Count a report field the record read apart from the legacy ledgers, and log it at debug
+    level with the mismatch attached (``mxz_shadow``)."""
+    shadow_tally_of(host)[climate_id][mismatch.tag] += 1
+    SHADOW_LOGGER.debug(
+        "MXZ: %s reported %s %r: the write record reads %s, the legacy ledgers %s (%s)",
+        climate_id, mismatch.field, mismatch.value, mismatch.actor,
+        "a person's change" if mismatch.legacy_person else "no person's change", mismatch.tag,
+        extra={"mxz_shadow": mismatch, "mxz_climate_id": climate_id},
+    )
+
+
+@contextmanager
+def shadow_step(host: Any, climate_id: str, step: str) -> Iterator[None]:
+    """One step of the record in read-only shadow mode, beside the legacy ledgers that decide.
+    Nothing reads the record yet, so a step that raises must not stop the call, report or start
+    around it: the error is counted (``SHADOW_ERROR``) and logged at debug level with its
+    traceback and the step attached (``mxz_shadow_error``), and the caller goes on."""
+    try:
+        yield
+    except Exception:
+        shadow_tally_of(host)[climate_id][SHADOW_ERROR] += 1
+        SHADOW_LOGGER.debug(
+            "MXZ: the write record's %s of %s raised; the legacy ledgers go on", step, climate_id,
+            exc_info=True, extra={"mxz_shadow_error": step, "mxz_climate_id": climate_id},
+        )
 
 
 def _mxz_value(state: HeadWriteState, name: str, value: Any, grid: Grid) -> bool:
