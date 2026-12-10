@@ -30,6 +30,7 @@ from custom_components.mxz_coordinator import coordinator
 from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
     HEAD_TYPE_CLOUD,
+    ZONE_ALLOW_DRY,
     ZONE_HEAD_TYPE,
 )
 from custom_components.mxz_coordinator.grid import Grid
@@ -68,14 +69,18 @@ from tests.cloud_heads import (
     ComfortHead,
     MelcloudHead,
     past_startup,
+    past_window,
     recompute,
     register,
     set_room,
     setup_rooms,
 )
 from tests.peek import armed, cloud_record, debug_view
+from tests.property_rig import SENSORS as RIG_SENSORS
 from tests.property_rig import TARGET, Rig, open_rig
-from tests.test_drive import _set_target
+from tests.test_drive import _eid, _set_target, _set_temp
+from tests.test_parked_setpoint import _house
+from tests.test_vane_kick import _bounded, _retire, _setup_kickable, _start_blocked_kick
 
 F = "°F"
 PLAIN = Grid(system_unit=F, target_step=1.0, clamp_min=59.0, clamp_max=88.0)
@@ -648,6 +653,253 @@ async def test_a_cloud_batch_shown_after_its_confirm_wait_is_read_apart_and_the_
     assert {m.field for m in shadow_log} >= {"hvac_mode"}
     assert not armed(coord, "heal", (head.entity_id, "adopt"))
     assert shadow_tally_of(coord)[head.entity_id] == {SHADOW_CLOUD_EXPIRY: len(shadow_log)}
+    assert await hass.config_entries.async_remove(entry.entry_id)
+
+
+def _legacy_window(coord: Any, climate_id: str) -> CloudWindowState:
+    """A cloud head's legacy confirm window (``cloud.CloudHead``), read as the record keeps one."""
+    cloud = cloud_record(coord, climate_id)
+    return CloudWindowState(
+        cloud.window_until, cloud.confirm_wait, cloud.startup, cloud.intent,
+        set(cloud.older_modes), set(cloud.older_fans), set(cloud.older_setpoints),
+        cloud.last_fan, cloud.last_setpoint, cloud.confirmed, cloud.confirmed_at,
+    )
+
+
+async def _comfort(hass: HomeAssistant) -> tuple[ComfortHead, Any]:
+    """A cloud head in a room at 70 °F, past its start's confirm wait and its first batch's, so
+    the next batch can go out at once; nothing it was sent so far is kept in ``received``."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    head = ComfortHead("a")
+    await register(hass, {COMFORT: [head]})
+    entry = await setup_rooms(hass, [(head, {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD})], temps=(70.0,))
+    await past_startup(hass, entry)
+    past_window(entry, head.entity_id)
+    await recompute(hass, entry)
+    head.received.clear()
+    return head, entry
+
+
+async def test_a_cloud_heads_confirmation_confirms_the_records_window_too(hass: HomeAssistant) -> None:
+    """The batch lands at once and the confirm wait passes: the legacy window is confirmed at
+    the next compute, and the record's window with it, at the same moment."""
+    head, entry = await _comfort(hass)
+    coord = entry.runtime_data
+    await set_room(hass, SENSORS[0], 75.0)
+    await recompute(hass, entry)
+    assert cloud_record(coord, head.entity_id).confirmed is False
+
+    past_window(entry, head.entity_id)
+    await recompute(hass, entry)
+
+    legacy = cloud_record(coord, head.entity_id)
+    assert legacy.confirmed is True
+    assert legacy.confirmed_at is not None
+    assert write_states_of(coord)[head.entity_id].cloud == _legacy_window(coord, head.entity_id)
+    assert shadow_tally_of(coord) == {}
+    assert await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_a_cloud_heads_refused_batch_leaves_the_records_window_waiting_on_nothing(
+    hass: HomeAssistant,
+) -> None:
+    """The head refuses the batch: the legacy window waits on no batch (its intent is gone, the
+    window stays open), and the record's window with it."""
+    head, entry = await _comfort(hass)
+    coord = entry.runtime_data
+
+    async def refuse(hvac_mode: Any) -> None:
+        head.received.append(("set_hvac_mode", {"hvac_mode": hvac_mode}))
+        raise HomeAssistantError("invented cloud refusal")
+
+    head.async_set_hvac_mode = refuse  # type: ignore[method-assign]
+    await set_room(hass, SENSORS[0], 75.0)
+    await recompute(hass, entry)
+
+    assert [call[0] for call in head.received] == ["set_hvac_mode"]
+    legacy = cloud_record(coord, head.entity_id)
+    assert legacy.intent is None
+    assert legacy.startup is False
+    window = write_states_of(coord)[head.entity_id].cloud
+    assert window is not None
+    assert window.intent is None
+    assert window == _legacy_window(coord, head.entity_id)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_a_write_that_landed_while_mxz_was_down_is_confirmed_by_the_start_look(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A lagging head is sent cool and its setpoints once, and shows them only while the entry
+    is unloaded. The start finds the head showing the write: the record's start look confirms
+    its mode, so the mode is no longer in flight and what MXZ last saw is cool. (The setpoints
+    come back from the legacy memory as already shown, so the start look leaves them alone.)"""
+    rig = await open_rig(hass, freezer)
+    head = rig.heads[0]
+    head.lags_commands = True
+    try:
+        await _set_temp(hass, RIG_SENSORS[0], HOT)
+        await hass.async_block_till_done()
+        assert len(head.unreported_commands) == 1
+        pending = _record(rig).pending
+        assert pending is not None
+        written = {name: pending.written[name] for name in pending.unconfirmed}
+        assert written == {"hvac_mode": "cool", "target_temp_low": TARGET - 2, "target_temp_high": TARGET}
+
+        assert await hass.config_entries.async_unload(rig.entry.entry_id)
+        await hass.async_block_till_done()
+        while head.report_next_command():
+            await hass.async_block_till_done()
+        assert await hass.config_entries.async_setup(rig.entry.entry_id)
+        await hass.async_block_till_done()
+
+        record = _record(rig)
+        assert record.confirmed.hvac_mode == "cool"
+        assert record.pending is None or "hvac_mode" not in record.pending.unconfirmed
+        assert shadow_tally_of(rig.coord) == {}
+    finally:
+        await rig.close()
+
+
+async def test_a_start_with_the_write_not_yet_shown_keeps_it_in_flight(hass: HomeAssistant, freezer: Any) -> None:
+    """The start look's negative: the head shows nothing of the write across the reload, so the
+    write is still in flight after the start."""
+    rig = await open_rig(hass, freezer)
+    head = rig.heads[0]
+    head.lags_commands = True
+    try:
+        await _set_temp(hass, RIG_SENSORS[0], HOT)
+        await hass.async_block_till_done()
+        assert len(head.unreported_commands) == 1
+        assert await hass.config_entries.async_unload(rig.entry.entry_id)
+        await hass.async_block_till_done()
+        assert await hass.config_entries.async_setup(rig.entry.entry_id)
+        await hass.async_block_till_done()
+
+        record = _record(rig)
+        assert record.confirmed.hvac_mode == "fan_only"
+        assert record.pending is not None
+        assert record.pending.from_restart is True
+        assert record.pending.written["hvac_mode"] == "cool"
+        assert "hvac_mode" in record.pending.unconfirmed
+    finally:
+        await rig.close()
+
+
+# What sent each call, as the record is told (``kind``): PR 4's gate reads it.
+
+
+@pytest.fixture
+def issued(monkeypatch: pytest.MonkeyPatch) -> list[tuple[HeadWriteState, dict[str, Any], str]]:
+    """Each call the record is told of during the test: the head's record, the call's service
+    data and its kind."""
+    calls: list[tuple[HeadWriteState, dict[str, Any], str]] = []
+    real = coordinator.issue_or_extend_pending
+
+    def spy(state: HeadWriteState, payload: Any, **kwargs: Any) -> Any:
+        calls.append((state, dict(payload), kwargs["kind"]))
+        return real(state, payload, **kwargs)
+
+    monkeypatch.setattr(coordinator, "issue_or_extend_pending", spy)
+    return calls
+
+
+def _kinds(
+    calls: list[tuple[HeadWriteState, dict[str, Any], str]], coord: Any, climate_id: str,
+) -> list[tuple[dict[str, Any], str]]:
+    """The calls to this head the record was told of, with their kind."""
+    record = write_states_of(coord)[climate_id]
+    return [(payload, kind) for state, payload, kind in calls if state is record]
+
+
+async def test_a_vane_kicks_wake_and_park_are_labeled_vane_kick(
+    hass: HomeAssistant, issued: list[tuple[HeadWriteState, dict[str, Any], str]],
+) -> None:
+    """A vane change on a head MXZ parked off: the kick runs it in fan_only and parks it off
+    again, both labeled ``vane_kick``."""
+    entry, heads, vane = await _setup_kickable(hass)
+    coord = entry.runtime_data
+    head = heads[0].entity_id
+    issued.clear()
+
+    await hass.services.async_call(
+        "climate", "set_swing_mode", {"entity_id": _eid(hass, entry, "_primary_thermostat"), "swing_mode": "—"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    assert vane.history == ["—"]
+    assert _kinds(issued, coord, head) == [({"hvac_mode": "fan_only"}, "vane_kick"), ({"hvac_mode": "off"}, "vane_kick")]
+
+
+async def test_a_retiring_coordinators_park_of_a_kicked_head_is_labeled_vane_kick(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+    issued: list[tuple[HeadWriteState, dict[str, Any], str]],
+) -> None:
+    """The coordinator is turned off while a kick holds its head in fan_only: the retiring
+    path's cleanup ``off`` (``async_send_cleanup``) is labeled ``vane_kick`` too."""
+    entry, heads, vane = await _setup_kickable(hass, inhibitable=True)
+    coord = entry.runtime_data
+    head = heads[0].entity_id
+    issued.clear()
+    harness = await _start_blocked_kick(hass, entry, heads[0], vane, "wake", monkeypatch, request)
+
+    retire = await _retire(hass, entry, "disable", monkeypatch)
+    await _bounded(harness.barrier.cancel_requested.wait(), "retirement to cancel the live kick")
+    harness.barrier.release.set()
+    await _bounded(retire, "the disable path to finish")
+
+    assert harness.at_retirement == [[("head", "fan_only"), ("head", "off")]]
+    assert _kinds(issued, coord, head) == [({"hvac_mode": "fan_only"}, "vane_kick"), ({"hvac_mode": "off"}, "vane_kick")]
+
+
+async def test_a_parked_setpoint_is_labeled_parked_setpoint(
+    hass: HomeAssistant, freezer: Any, issued: list[tuple[HeadWriteState, dict[str, Any], str]],
+) -> None:
+    """A satisfied room's head MXZ keeps off is sent the room's target alone, labeled
+    ``parked_setpoint``; the running room's head gets ``delivery`` calls."""
+    house = await _house(hass, freezer)
+
+    parked = _kinds(issued, house.coord, house.head.entity_id)
+    assert parked == [({"temperature": TARGET}, "parked_setpoint")]
+    running = _kinds(issued, house.coord, house.runner.entity_id)
+    assert running
+    assert {kind for _payload, kind in running} == {"delivery"}
+
+
+async def test_a_persons_dry_pick_is_labeled_manual_dry(
+    hass: HomeAssistant, freezer: Any, issued: list[tuple[HeadWriteState, dict[str, Any], str]],
+) -> None:
+    """A person picks Dry on a room's thermostat: the head is sent dry, labeled ``manual_dry``."""
+    house = await _house(hass, freezer, room={ZONE_ALLOW_DRY: True})
+    issued.clear()
+
+    await hass.services.async_call(
+        "climate", "set_hvac_mode", {"entity_id": house.eid("_primary_thermostat"), "hvac_mode": "dry"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    assert house.shows()[0] == "dry"
+    assert _kinds(issued, house.coord, house.head.entity_id) == [({"hvac_mode": "dry"}, "manual_dry")]
+
+
+async def test_a_cloud_heads_batch_is_labeled_cloud_batch(
+    hass: HomeAssistant, issued: list[tuple[HeadWriteState, dict[str, Any], str]],
+) -> None:
+    """Each call of a cloud head's batch is labeled ``cloud_batch``, not ``delivery``."""
+    head, entry = await _comfort(hass)
+    coord = entry.runtime_data
+    issued.clear()
+
+    await set_room(hass, SENSORS[0], 75.0)
+    await recompute(hass, entry)
+
+    sent = [{key: value for key, value in data.items() if key != "entity_id"} for _service, data in head.received]
+    calls = _kinds(issued, coord, head.entity_id)
+    assert [payload for payload, _kind in calls] == sent
+    assert calls
+    assert {kind for _payload, kind in calls} == {"cloud_batch"}
     assert await hass.config_entries.async_remove(entry.entry_id)
 
 
