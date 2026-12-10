@@ -57,6 +57,7 @@ from custom_components.mxz_coordinator.head_writes import (
     classify_report,
     compare_shadow,
     issue_or_extend_pending,
+    mark_pressed,
     refuse_write,
     shadow_mismatch,
     shadow_step,
@@ -256,6 +257,47 @@ def test_a_write_in_flight_past_its_wait_lands_nothing_behind_it() -> None:
 
     assert classification.field_actors["temperature"] == EXTERNAL
     assert mismatches == (ShadowMismatch("temperature", 70.0, False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_a_write_in_flight_whose_old_value_a_person_cleared_lands_nothing_behind_it() -> None:
+    """72 goes out, then 74 while the head shows 70, and 72 lands. A person's 68 follows, and
+    the adopt hold takes it: the record no longer reads 70 as the head not yet at 74. When the
+    head then shows 70 the record reads a person while 74 is still in its wait. Nothing lands
+    behind 74 that would show its old value, so a legacy reading of MXZ's has no structural
+    reason."""
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    issue(state, {"temperature": 74.0}, shows("cool", 70.0), at=0.5)
+    compare(state, shows("cool", 72.0), {}, at=1.0, previous=shows("cool", 70.0))
+    compare(state, shows("cool", 68.0), {"temperature": PERSON}, at=2.0, previous=shows("cool", 72.0))
+    assert mark_pressed(state, {"temperature"}, shows("cool", 68.0), PLAIN)
+    assert state.pending is not None and "temperature" in state.pending.baseline_cleared
+
+    classification, mismatches = compare(
+        state, shows("cool", 70.0), {"temperature": MXZ}, at=3.0, previous=shows("cool", 68.0),
+    )
+
+    assert "temperature" in state.pending.unconfirmed
+    assert classification.field_actors["temperature"] == EXTERNAL
+    assert mismatches == (ShadowMismatch("temperature", 70.0, False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_a_field_the_head_already_shows_lands_nothing_behind_the_rest_of_its_call() -> None:
+    """One call sends heat and 72 to a head showing cool at 70. The head shows 72 while heat is
+    still on its way, so 72 is confirmed and only the mode is in flight. When the head then
+    shows 66, no write of the setpoint is in flight to land behind, so a legacy reading of
+    MXZ's has no structural reason."""
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "heat", "temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    compare(state, shows("cool", 72.0), {}, at=1.0, previous=shows("cool", 70.0))
+    assert state.pending is not None and state.pending.unconfirmed == {"hvac_mode"}
+
+    classification, mismatches = compare(
+        state, shows("cool", 66.0), {"temperature": MXZ}, at=2.0, previous=shows("cool", 72.0),
+    )
+
+    assert classification.field_actors["temperature"] == EXTERNAL
+    assert mismatches == (ShadowMismatch("temperature", 66.0, False, EXTERNAL, SHADOW_UNEXPECTED),)
 
 
 def test_two_writes_past_their_wait_are_no_writes_in_flight() -> None:
