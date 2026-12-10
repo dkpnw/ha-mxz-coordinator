@@ -871,6 +871,9 @@ class HeadWriteMemory:
         self._size = size
         self._apart = apart
         self._entries: deque[list[Any]] = deque(maxlen=size)  # [value, copies]
+        # The entry of the value the head was last seen to show (a report, a person's value, or
+        # a restored record's first entry); None when no entry is. Only ``held`` reads it.
+        self._shown: list[Any] | None = None
 
     def keep_apart(self) -> None:
         """From now on keep what the head showed apart from MXZ's writes of it (``apart``),
@@ -933,6 +936,8 @@ class HeadWriteMemory:
             memory._entries.append([entry[0], entry[1]])
         if blank and not memory._entries[0][1]:
             return None
+        if not blank:
+            memory._shown = memory._entries[0]
         return memory
 
     def wrote(
@@ -1062,6 +1067,22 @@ class HeadWriteMemory:
         """Whether this report can be one of MXZ's writes (or the value before them)."""
         return any(same(reported, value) for value, _ in self._entries)
 
+    def held(self, reported: Any, same: Callable[[Any, Any], bool] = operator.eq) -> bool:
+        """Whether this memory holds a write of MXZ's of this report's value, not only that
+        value as what the head was last seen to show: an entry of it that counts a copy, or any
+        entry of it but the one the head showed (a write still to show, or a refused one, which
+        counts no copy). A write into an empty memory while the head showed nothing sits first
+        and is such an entry, also once a refusal took back its copy; so is a write a full
+        memory moved first. Read only to name why the one-write record reads a report apart
+        (``head_writes.write_is_held``); everywhere else the first entry still reads as the value
+        the head last showed. A record keeps no mark of which entry the head showed, so a memory
+        restored from one with no blank entry takes its first entry for shown, as main does."""
+        for entry in self._entries:
+            value, copies = entry
+            if value is not None and same(reported, value) and (copies or entry is not self._shown):
+                return True
+        return False
+
     def caught_up(
         self, reported: Any, same: Callable[[Any, Any], bool] = operator.eq, *, moved: bool = True,
         landing: Callable[[Any], bool] | None = None,
@@ -1096,6 +1117,7 @@ class HeadWriteMemory:
         del kept[: max(0, 1 + len(kept) + len(entries) - index - self._size)]
         if kept:
             self._entries = deque([[entries[index][0], 0], *kept, *entries[index:]], maxlen=self._size)
+            self._shown = self._entries[0]
             return
         passed = False
         while not same(reported, self._entries[0][0]):
@@ -1116,6 +1138,7 @@ class HeadWriteMemory:
             self._entries[0][1] -= 1
         if self._apart and self._entries[0][1]:
             self._split(written)
+        self._shown = self._entries[0]
 
     def seen(self, shown: Any) -> None:
         """The head shows a value of a person's: it replaces the last one it showed.
@@ -1126,6 +1149,7 @@ class HeadWriteMemory:
         if self._entries and (not self._entries[0][1] or len(self._entries) == self._size):
             self._entries.popleft()
         self._entries.appendleft([shown, 0])
+        self._shown = self._entries[0]
 
     def pressed(self, shown: Any, same: Callable[[Any, Any], bool] = operator.eq) -> None:
         """A person's change the hold adopted: what the head shows now replaces what it last

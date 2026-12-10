@@ -57,6 +57,7 @@ from custom_components.mxz_coordinator.head_writes import (
     classify_report,
     compare_shadow,
     issue_or_extend_pending,
+    refuse_write,
     shadow_mismatch,
     shadow_step,
     shadow_tally_of,
@@ -88,7 +89,14 @@ from tests.restart import restart, stopped
 from tests.restore_store import replace_stored_state
 from tests.test_drive import _eid, _set_target, _set_temp
 from tests.test_fan_lag_memory import _lagging_walk
-from tests.test_parked_setpoint import FailsTheNextHeatHead, _house, _memory, _wall
+from tests.test_parked_setpoint import (
+    COLD,
+    FailsTheNextHeatHead,
+    RefusesRunsWhileUnknownHead,
+    _house,
+    _memory,
+    _wall,
+)
 from tests.test_vane_kick import _bounded, _retire, _setup_kickable, _start_blocked_kick
 
 F = "°F"
@@ -232,6 +240,40 @@ def test_a_write_landing_behind_the_one_in_flight_is_a_multi_write_difference() 
     assert mismatches == (ShadowMismatch("temperature", 70.0, True, STALE_BASELINE, SHADOW_MULTI_WRITE),)
 
 
+def test_a_write_in_flight_past_its_wait_lands_nothing_behind_it() -> None:
+    """72 goes out, then 74 while 72 is on its way, and 72 lands. 74 is never shown, and once
+    its wait is over the head shows 70: the record has nothing in flight and reads a person.
+    A write that can no longer land is no second write in flight, so a legacy reading of MXZ's
+    has no structural reason."""
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    issue(state, {"temperature": 74.0}, shows("cool", 70.0), at=0.5)
+    compare(state, shows("cool", 72.0), {}, at=1.0, previous=shows("cool", 70.0))
+
+    classification, mismatches = compare(
+        state, shows("cool", 70.0), {"temperature": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("cool", 72.0),
+    )
+
+    assert classification.field_actors["temperature"] == EXTERNAL
+    assert mismatches == (ShadowMismatch("temperature", 70.0, False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_two_writes_past_their_wait_are_no_writes_in_flight() -> None:
+    """72 goes out, then 74 while 72 is on its way; neither shows. Once both waits are over the
+    record keeps neither as a write that can land, so a person's 66 the legacy ledger reads as
+    MXZ's, holding no write of it, has no structural reason."""
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
+    issue(state, {"temperature": 74.0}, shows("cool", 70.0), at=0.5)
+    assert [entry[0] for entry in state.preempted["temperature"]] == [72.0]
+
+    _, mismatches = compare(
+        state, shows("cool", 66.0), {"temperature": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("cool", 70.0),
+    )
+
+    assert mismatches == (ShadowMismatch("temperature", 66.0, False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
 def test_a_displaced_write_the_record_keeps_is_a_multi_write_difference() -> None:
     state = HeadWriteState()
     issue(state, {"temperature": 72.0}, shows("cool", 70.0), at=0.0)
@@ -299,6 +341,93 @@ def test_a_legacy_memory_holds_a_write_of_a_value_only_as_a_write(record: list[l
     assert write_is_held({}, "hvac_mode", "heat", PLAIN) is False
 
 
+def _refused_into_nothing(memory: HeadWriteMemory) -> None:
+    """Heat written while the head shows nothing, refused."""
+    memory.wrote("heat", None)
+    memory.refused("heat")
+
+
+def _refused_into_nothing_then_off(memory: HeadWriteMemory) -> None:
+    """Heat and then off written while the head shows nothing, each refused."""
+    _refused_into_nothing(memory)
+    memory.wrote("off", None)
+    memory.refused("off")
+
+
+def _refused_into_nothing_then_shown(memory: HeadWriteMemory) -> None:
+    """Heat written while the head shows nothing and refused; the head then shows heat."""
+    _refused_into_nothing(memory)
+    memory.caught_up("heat")
+
+
+def _written_and_shown(memory: HeadWriteMemory) -> None:
+    """MXZ writes cool to a head showing heat, which shows it; then heat, which it shows."""
+    memory.wrote("cool", "heat")
+    memory.caught_up("cool")
+    memory.wrote("heat", "cool")
+    memory.caught_up("heat")
+
+
+def _first_shown_dropped(memory: HeadWriteMemory) -> None:
+    """The head shows off; four writes of MXZ's go out while it does, and a full memory drops
+    off, so the oldest write, cool, sits first; its call is refused."""
+    for value in ("cool", "fan_only", "dry", "heat"):
+        memory.wrote(value, "off")
+    memory.refused("cool")
+
+
+def _written_while_shown(memory: HeadWriteMemory) -> None:
+    """MXZ writes heat to a head showing cool."""
+    memory.wrote("heat", "cool")
+
+
+def _a_person_over_a_write_into_nothing(memory: HeadWriteMemory) -> None:
+    """Heat written while the head shows nothing; a person's cool at the head."""
+    memory.wrote("heat", None)
+    memory.seen("cool")
+
+
+def _shown_ahead_of_a_write_that_can_land(memory: HeadWriteMemory) -> None:
+    """Cool and then heat written to a head showing off. It shows heat while cool can still
+    land, so heat goes first as what it showed, ahead of cool (``caught_up`` ``landing``);
+    MXZ's heat is refused and given up."""
+    memory.wrote("cool", "off")
+    memory.wrote("heat", "off")
+    memory.caught_up("heat", landing=lambda _value: True)
+    memory.refused("heat")
+    memory.abandoned("heat")
+
+
+@pytest.mark.parametrize(
+    ("steps", "record", "value", "held"),
+    [
+        # First and counting no copy, but a write the head never showed.
+        (_refused_into_nothing, [["heat", 0]], "heat", True),
+        (_refused_into_nothing_then_off, [["heat", 0], ["off", 0]], "heat", True),
+        (_first_shown_dropped, [["cool", 0], ["fan_only", 1], ["dry", 1], ["heat", 1]], "cool", True),
+        # What the head last showed.
+        (_refused_into_nothing_then_shown, [["heat", 0]], "heat", False),
+        (_written_and_shown, [["heat", 0]], "heat", False),
+        (_written_while_shown, [["cool", 0], ["heat", 1]], "cool", False),
+        (_a_person_over_a_write_into_nothing, [["cool", 0], ["heat", 1]], "cool", False),
+        (_shown_ahead_of_a_write_that_can_land, [["heat", 0], ["cool", 1]], "heat", False),
+    ],
+)
+def test_a_legacy_memory_holds_a_value_as_a_write_unless_it_is_what_the_head_showed(
+    steps: Any, record: list[list[Any]], value: str, held: bool,
+) -> None:
+    """A write into an empty memory while the head shows nothing sits first, as a write
+    (``HeadWriteMemory``), and so does a write a full memory moved first. A refusal takes back
+    its copy, and the record left looks like what the head last showed; the memory still holds
+    it as a write the head never showed. The entry a report or a person's value put first does
+    not hold a write."""
+    memory = HeadWriteMemory(4)
+    steps(memory)
+
+    assert memory.record() == record
+    assert write_is_held({"hvac_mode": memory}, "hvac_mode", value, PLAIN) is held
+
+
 def test_a_write_still_in_its_echo_wait_is_no_local_expiry() -> None:
     state = HeadWriteState()
     issue(state, {"hvac_mode": "heat"}, shows("off"))
@@ -349,6 +478,87 @@ def test_a_local_heads_write_past_its_wait_is_no_cloud_expiry() -> None:
     )
 
     assert [m.tag for m in mismatches] == [SHADOW_LOCAL_EXPIRY]
+
+
+def test_one_write_the_legacy_ledger_waits_on_is_no_multi_write_difference() -> None:
+    """72 lands and is confirmed. The head then shows 66, which the legacy ledger holds as its
+    one write still to show and the record never sent. One write that one of the two missed is
+    not two in flight: no structural reason."""
+    state = HeadWriteState()
+    issue(state, {"temperature": 72.0}, shows("cool", 70.0))
+    compare(state, shows("cool", 72.0), {}, at=1.0, previous=shows("cool", 70.0))
+
+    _, mismatches = compare(
+        state, shows("cool", 66.0), {"temperature": MXZ_HELD}, at=2.0, previous=shows("cool", 72.0),
+    )
+
+    assert mismatches == (ShadowMismatch("temperature", 66.0, False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_a_write_the_record_still_keeps_is_no_local_expiry_where_the_legacy_ledger_holds_it() -> None:
+    """compare_shadow compares every field the legacy ledgers read, moved or not. A report that
+    did not move the mode shows no write landing, so the record reads heat as no echo of its
+    write of heat, which is still inside its wait; the legacy ledger holds that write. The
+    record let no write of heat expire, so the expiry tag does not apply."""
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "heat"}, shows("off"))
+
+    _, mismatches = compare(state, shows("heat"), {"hvac_mode": MXZ_HELD}, at=1.0, previous=shows("heat"))
+
+    assert mismatches == (ShadowMismatch("hvac_mode", "heat", False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_an_expired_write_of_another_value_is_no_local_expiry() -> None:
+    """The record let MXZ's heat expire. The head shows cool, which the legacy ledger holds as
+    a write and the record never sent: the write that expired does not explain it."""
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "heat"}, shows("off"))
+
+    _, mismatches = compare(
+        state, shows("cool"), {"hvac_mode": MXZ_HELD}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
+    )
+
+    assert mismatches == (ShadowMismatch("hvac_mode", "cool", False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_refused_calls_are_no_writes_in_flight() -> None:
+    """Heat and then heat again, each refused: the record keeps heat as a refused call until its
+    latest deadline. A refused call counts no copy, on either side, so a person's heat the record
+    reads as that call landing is no multi-write difference."""
+    state = HeadWriteState()
+    for at in (0.0, 1.0):
+        issued = issue_or_extend_pending(
+            state, {"hvac_mode": "heat"}, shown=shows("off"), grid=PLAIN, kind="delivery", now=at,
+            now_wall=WALL + at,
+        )
+        refuse_write(state, issued, PLAIN, now=at)
+    issued = issue_or_extend_pending(
+        state, {"hvac_mode": "cool"}, shown=shows("off"), grid=PLAIN, kind="delivery", now=2.0, now_wall=WALL + 2.0,
+    )
+    refuse_write(state, issued, PLAIN, now=2.0)
+    assert state.pending is None
+    assert sorted(value for value, _until in state.refused["hvac_mode"]) == ["cool", "heat"]
+
+    _, mismatches = compare(state, shows("heat"), {"hvac_mode": PERSON}, at=3.0, previous=shows("off"))
+
+    assert mismatches == (ShadowMismatch("hvac_mode", "heat", True, MXZ_ECHO, SHADOW_UNEXPECTED),)
+
+
+def test_refused_calls_past_their_wait_are_no_writes_in_flight() -> None:
+    """Heat and then cool, each refused, both past their wait: the record keeps neither as a
+    write that can land. With no legacy write held either, the two read heat apart for no
+    structural reason."""
+    state = HeadWriteState()
+    for at, mode in ((0.0, "heat"), (1.0, "cool")):
+        issued = issue_or_extend_pending(
+            state, {"hvac_mode": mode}, shown=shows("off"), grid=PLAIN, kind="delivery", now=at, now_wall=WALL + at,
+        )
+        refuse_write(state, issued, PLAIN, now=at)
+    assert len(state.refused["hvac_mode"]) == 2
+
+    _, mismatches = compare(state, shows("heat"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT + 2.0, previous=shows("off"))
+
+    assert mismatches == (ShadowMismatch("hvac_mode", "heat", False, EXTERNAL, SHADOW_UNEXPECTED),)
 
 
 def test_a_legacy_memory_the_record_never_heard_of_is_a_direct_mutation_difference() -> None:
@@ -879,6 +1089,84 @@ async def test_a_missed_start_look_is_no_expiry_once_the_legacy_ledger_has_the_w
 
     setpoint = [(m.value, m.legacy_person, m.actor, m.tag) for m in found if m.field == "temperature"]
     assert setpoint == ([] if look else [(69.8, False, EXTERNAL, SHADOW_UNEXPECTED)])
+
+
+@pytest.mark.parametrize(
+    ("off_too", "legacy_mode"),
+    [(False, [["heat", 0]]), (True, [["heat", 0], ["off", 0]])],
+    ids=["heat_refused", "heat_then_off_refused"],
+)
+async def test_a_call_refused_while_the_head_shows_nothing_and_shown_past_its_wait_is_a_local_expiry(
+    hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch], off_too: bool, legacy_mode: list[list[Any]],
+) -> None:
+    """A head that shows ``unknown`` refuses MXZ's heat (and, once its room's target drops, the
+    off after it and that off's retry) and shows heat a minute later. MXZ never saw the head show a mode, so its
+    heat sits first in the legacy memory as a write; the refusal took back its copy, and the
+    legacy ledger still holds that write. The record let it expire with its echo wait: a local
+    expiry, also with off refused behind it, where nothing is in flight on either side."""
+    head = RefusesRunsWhileUnknownHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.later(ECHO_TIMEOUT + 5)
+    head._attr_hvac_mode = None
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    sent = len(head.received)
+    await set_room(hass, SENSORS[0], COLD)
+    await house.recompute()
+    if off_too:
+        await _set_target(hass, house.eid("_primary_target"), 64.0)
+        await house.recompute()
+    calls = [data.get("hvac_mode") for _name, data in head.received[sent:]]
+    assert list(dict.fromkeys(calls)) == (["heat", "off"] if off_too else ["heat"])  # retries aside
+    assert head.refused == len(calls)
+    await house.later(ECHO_TIMEOUT + 5)
+    assert house.coord._head_writes_record()[head.entity_id]["hvac_mode"] == legacy_mode
+    shadow_log.clear()
+
+    head._attr_hvac_mode = HVACMode.HEAT
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+
+    assert [(m.field, m.value, m.legacy_person, m.actor, m.tag) for m in shadow_log] == [
+        ("hvac_mode", "heat", False, EXTERNAL, SHADOW_LOCAL_EXPIRY),
+    ]
+
+
+async def test_a_fan_speed_read_apart_with_one_legacy_fan_write_has_no_structural_reason(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MXZ has sent the head its fan speeds with no older write behind the last two, and the
+    head showed them. A person picks another speed, and the legacy fan check is made to read
+    it as a stale cloud poll, a step the record does not take: the legacy ledgers read no
+    person's pick, the record reads one. The legacy fan memory waits on one write, not two, so
+    the difference has no structural reason. This test collects what the record logs itself,
+    so the suite's watch does not fail it for the unexpected row it provokes."""
+    found: list[ShadowMismatch] = []
+    monkeypatch.setattr(coordinator, "shadow_mismatch", lambda _host, _head, mismatch: found.append(mismatch))
+    rig = await _hot(hass, freezer)
+    try:
+        climate_id = rig.heads[0].entity_id
+        fan = rig.coord.fan
+        last, prior = fan.command_memory(climate_id)
+        assert last is not None
+        assert fan.older_commands(climate_id) == []
+        ladder = fan.ladder(climate_id)
+        pick = next(
+            token for token in rig.heads[0]._attr_fan_modes
+            if token != "auto" and ladder.reading(token) not in (last, prior)
+        )
+        monkeypatch.setattr(
+            rig.coord.heads, "stale_report",
+            lambda _climate_id, *, mode=None, fan=None, setpoint=None: fan is not None,
+        )
+
+        await rig.person_fan(pick)
+
+        assert [(m.field, m.value, m.legacy_person, m.actor, m.tag) for m in found] == [
+            ("fan", pick, False, EXTERNAL, SHADOW_UNEXPECTED),
+        ]
+    finally:
+        await rig.close()
 
 
 # What a start takes back into the record, read at its start look (``reconcile_startup``): the

@@ -236,18 +236,13 @@ def write_is_own(
 def write_is_held(
     memories: Mapping[str, HeadWriteMemory], name: str, shown: Any, grid: Grid
 ) -> bool:
-    """Whether MXZ's own writes of this field hold a write of what the head shows: an entry of
-    that value after what the head last showed (one still to show, or a refused one, which
-    counts no copy), or a first entry that still counts a copy. A value MXZ's writes explain only
-    as what the head last showed is not held."""
+    """Whether MXZ's own writes of this field hold a write of what the head shows
+    (``HeadWriteMemory.held``): an entry of that value that counts a copy, or any but the one of
+    what the head was last seen to show (a write still to show, or a refused one, which counts
+    no copy, also a refused write into a memory of nothing shown). A value MXZ's writes explain
+    only as what the head last showed is not held."""
     memory = memories.get(name)
-    if memory is None:
-        return False
-    same = same_as(name, grid)
-    return any(
-        value is not None and same(shown, value) and (index or copies)
-        for index, (value, copies) in enumerate(memory.record())
-    )
+    return memory is not None and memory.held(shown, same_as(name, grid))
 
 
 # The one-write record ------------------------------------------------------------------------
@@ -1140,14 +1135,26 @@ def _kept_writes(state: HeadWriteState, name: str) -> list[tuple[Any, float]]:
     return kept
 
 
+def _in_flight(state: HeadWriteState, name: str, now: float) -> int:
+    """How many copies of MXZ's writes of this field can still land at ``now``: the write in
+    flight's and the displaced ones. A refused call counts no copy, as in the legacy ledgers."""
+    pending = state.pending
+    copies = [copy.until for copy in pending.field_copies(name)] if (
+        pending is not None and name in pending.unconfirmed
+    ) else []
+    copies.extend(entry[1] for entry in state.preempted.get(name, ()))
+    return sum(1 for until in copies if now < until)
+
+
 def _shadow_tag(
     state: HeadWriteState, name: str, value: Any, legacy: LegacyVerdict, grid: Grid, now: float,
     window: CloudWindowState | None,
 ) -> str:
     """Why the two read this field differently, from the record before the report, the legacy
     verdict and the legacy confirm window: a test's direct write of a legacy ledger, a local
-    or a cloud head's write the record let expire and the legacy ledger still holds, more than
-    one write of the field in flight, or none of these."""
+    or a cloud head's write of the value reported that the record let expire and the legacy
+    ledger still holds, more than one write of the field that can still land, on either side,
+    or none of these."""
     kept = _kept_writes(state, name)
     known = bool(kept) or (
         state.fan.last is not None if name == HEAD_WRITE_FAN else state.confirmed.get(name) is not None
@@ -1160,11 +1167,12 @@ def _shadow_tag(
     pending = state.pending
     landed_behind = (
         pending is not None and name in pending.unconfirmed and name != HEAD_WRITE_FAN
+        and any(now < copy.until for copy in pending.field_copies(name))
         and name not in pending.baseline_cleared
         and (before := pending.baseline.get(name)) is not None
         and (last := state.confirmed.get(name)) is not None and not same(before, last)
     )
-    if legacy.waiting >= 2 or len(kept) >= 2 or landed_behind:
+    if legacy.waiting >= 2 or _in_flight(state, name, now) >= 2 or landed_behind:
         return SHADOW_MULTI_WRITE
     return SHADOW_UNEXPECTED
 
