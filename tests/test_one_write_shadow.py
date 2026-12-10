@@ -22,8 +22,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from homeassistant.core import HomeAssistant
+from homeassistant.components.climate import HVACMode
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import restore_state as rs
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator import coordinator
@@ -63,6 +66,7 @@ from custom_components.mxz_coordinator.head_writes import (
 )
 from custom_components.mxz_coordinator.logic import HeadWriteMemory
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
+from custom_components.mxz_coordinator.switch import FanHoldRestoreData
 from tests.clocks import pass_time
 from tests.cloud_heads import (
     COMFORT,
@@ -80,8 +84,11 @@ from tests.cloud_heads import (
 from tests.peek import armed, cloud_record, debug_view
 from tests.property_rig import SENSORS as RIG_SENSORS
 from tests.property_rig import TARGET, Rig, open_rig
+from tests.restart import restart, stopped
+from tests.restore_store import replace_stored_state
 from tests.test_drive import _eid, _set_target, _set_temp
-from tests.test_parked_setpoint import _house
+from tests.test_fan_lag_memory import _lagging_walk
+from tests.test_parked_setpoint import FailsTheNextHeatHead, _house, _memory, _wall
 from tests.test_vane_kick import _bounded, _retire, _setup_kickable, _start_blocked_kick
 
 F = "°F"
@@ -831,6 +838,185 @@ async def test_a_start_with_the_write_not_yet_shown_keeps_it_in_flight(hass: Hom
         await rig.close()
 
 
+@pytest.mark.parametrize("look", [True, False], ids=["with_the_start_look", "without_it"])
+async def test_a_missed_start_look_is_no_expiry_once_the_legacy_ledger_has_the_write_as_shown(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, look: bool,
+) -> None:
+    """MXZ's heat at 70 °F goes to a head showing no setpoint and is lost; the head shows it
+    (21.0 °C, 69.8 °F) only while MXZ reloads, and the start parks the head off, blank. A minute
+    later the legacy memory has 70 only as what the head showed (``[[70.0, 0]]``), so it holds
+    no write of it, and a person's 21.0 °C at the wall is no person's change to it.
+
+    With the start look, the record took 70 as shown too and reads the same. Without it, the
+    record still has 70 in flight past its echo wait and reads a person's change: a missed
+    step, which the expiry tag must not explain, since the legacy ledger does not hold the write
+    (``LegacyVerdict.holds``, filled from the legacy memory). This test collects what the record
+    logs itself, so the suite's watch does not fail it for the unexpected row it provokes."""
+    found: list[ShadowMismatch] = []
+    monkeypatch.setattr(coordinator, "shadow_mismatch", lambda _host, _head, mismatch: found.append(mismatch))
+    if not look:
+        monkeypatch.setattr(coordinator, "reconcile_startup", lambda *_args, **_kwargs: False)
+    head = FailsTheNextHeatHead("a")
+    house = await _house(hass, freezer, head=head)
+    head.fail_next = "lose"
+    await set_room(hass, SENSORS[0], 68.5)
+    await house.recompute()
+    assert _memory(house)[-1] == [70.0, 1]
+    assert await hass.config_entries.async_unload(house.entry.entry_id)
+    await hass.async_block_till_done()
+    head._attr_hvac_mode = HVACMode.HEAT
+    head._attr_native_target_temperature = 21.0
+    head.async_write_ha_state()
+    await set_room(hass, SENSORS[0], 70.5)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(house.entry.entry_id)
+    await hass.async_block_till_done()
+    assert house.shows() == ("off", None)
+    await house.later(ECHO_TIMEOUT + 5)
+    assert _memory(house) == [[70.0, 0]]
+
+    await _wall(house, 21.0)
+
+    setpoint = [(m.value, m.legacy_person, m.actor, m.tag) for m in found if m.field == "temperature"]
+    assert setpoint == ([] if look else [(69.8, False, EXTERNAL, SHADOW_UNEXPECTED)])
+
+
+# What a start takes back into the record, read at its start look (``reconcile_startup``): the
+# record the store rebuilt (``resumed_write_state``), whether the fan hold holds the fan, and
+# what the look left. PR 4 makes these decide.
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[HeadWriteState, bool, Any, Any]]:
+    """Each start look of the test: the head's record, whether the fan was held, and its write in
+    flight before and after the look."""
+    looks: list[tuple[HeadWriteState, bool, Any, Any]] = []
+    real = coordinator.reconcile_startup
+
+    def spy(state: HeadWriteState, reading: Any, grid: Any, *, held: bool) -> bool:
+        before = state.pending
+        changed = real(state, reading, grid, held=held)
+        looks.append((state, held, before, state.pending))
+        return changed
+
+    monkeypatch.setattr(coordinator, "reconcile_startup", spy)
+    return looks
+
+
+def _look(looks: list[tuple[HeadWriteState, bool, Any, Any]], coord: Any, climate_id: str) -> tuple[bool, Any, Any]:
+    """The one start look of this head's record: whether its fan was held, and its write in
+    flight before and after."""
+    record = write_states_of(coord)[climate_id]
+    (found,) = [(held, before, after) for state, held, before, after in looks if state is record]
+    return found
+
+
+async def test_a_start_keeps_a_fan_speed_in_flight_while_fan_auto_drives_the_fan(
+    hass: HomeAssistant, freezer: Any, started: list[tuple[HeadWriteState, bool, Any, Any]],
+) -> None:
+    """A lagging head shows high with medium and low written after it, and MXZ restarts. The fan
+    record kept the speeds still to show, so the record restored low in flight, from the fan
+    record's last speed. Fan auto is on, so the start look keeps it in flight; a local head's
+    restored write can land for ECHO_TIMEOUT."""
+    rig = await _lagging_walk(hass, freezer)
+    head = rig.heads[0]
+    try:
+        started.clear()
+        await rig.restart()
+
+        held, before, after = _look(started, rig.coord, head.entity_id)
+        assert held is False
+        assert before is not None
+        assert (dict(before.written), before.from_restart) == ({"fan": "low"}, True)
+        assert before.deadline - before.sent_at == ECHO_TIMEOUT
+        assert after is not None
+        assert (dict(after.written), set(after.unconfirmed)) == ({"fan": "low"}, {"fan"})
+    finally:
+        await rig.close()
+
+
+async def test_a_start_drops_a_fan_speed_in_flight_while_a_person_holds_the_fan(
+    hass: HomeAssistant, freezer: Any, started: list[tuple[HeadWriteState, bool, Any, Any]],
+) -> None:
+    """The same lagging head, but the Fan auto switch's restore record is newer than the store
+    and holds the fan (as one an earlier release's run saves after a rollback does). The
+    record still restores low in flight from the store's fan record; the fan hold holds the
+    fan at the start look, so MXZ has no fan speed of its own in flight any more."""
+    rig = await _lagging_walk(hass, freezer)
+    head = rig.heads[0]
+    switch = rig.eid("_primary_fan_auto")
+    try:
+        started.clear()
+        async with stopped(hass, rig.entry):
+            freezer.tick(timedelta(seconds=1))
+            when = dt_util.utcnow()
+            replace_stored_state(hass, switch, rs.StoredState(
+                State(switch, "off", last_changed=when, last_updated=when),
+                rs.RestoredExtraData(FanHoldRestoreData(True, "low", "medium").as_dict()), when,
+            ))
+        await rig.settle()
+
+        assert rig.fan_held() is True
+        held, before, after = _look(started, rig.coord, head.entity_id)
+        assert held is True
+        assert before is not None
+        assert dict(before.written) == {"fan": "low"}
+        assert after is None
+    finally:
+        await rig.close()
+
+
+async def test_a_cloud_heads_write_restored_at_a_start_can_land_until_its_confirm_wait_ends(
+    hass: HomeAssistant, started: list[tuple[HeadWriteState, bool, Any, Any]],
+) -> None:
+    """A cloud head that reports only when polled is sent heat at 22 °C and shows none of it
+    when MXZ restarts. The record restores the batch in flight until the head's confirm wait
+    ends, longer than a local head's ECHO_TIMEOUT. A refusal of a cloud head's call proves
+    nothing about what went out, so no field of it is unsent."""
+    hass.config.units = METRIC_SYSTEM
+    head = MelcloudHead("a", mode="fan_only")
+    await register(hass, {MELCLOUD: [head]})
+    entry = await setup_rooms(hass, [(head, {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD})], temps=(18.0,))
+    await past_startup(hass, entry)
+    assert hass.states.get(head.entity_id).state == "fan_only"
+    started.clear()
+
+    await restart(hass, entry)
+
+    coord = entry.runtime_data
+    wait = cloud_record(coord, head.entity_id).confirm_wait
+    assert wait > ECHO_TIMEOUT
+    _held, before, _after = _look(started, coord, head.entity_id)
+    assert before is not None
+    assert (dict(before.written), before.from_restart) == ({"hvac_mode": "heat", "temperature": 22.0}, True)
+    assert before.deadline - before.sent_at == wait
+    assert before.unsent_fields == frozenset()
+    assert await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_an_esphome_heads_setpoint_in_flight_at_a_start_is_one_a_refusal_proves_unsent(
+    hass: HomeAssistant, freezer: Any, started: list[tuple[HeadWriteState, bool, Any, Any]],
+) -> None:
+    """MXZ's heat at 70 °F is lost by an ESPHome head showing no setpoint, and MXZ reloads. The
+    record restores the call in flight. That integration raises only before it sends, so a
+    refusal proves the setpoint never went out (``HeadDrivers.unsent``); the mode is not such a
+    field. The cloud test above is the negative for another kind of head."""
+    head = FailsTheNextHeatHead("a")
+    house = await _house(hass, freezer, head=head)
+    head.fail_next = "lose"
+    await set_room(hass, SENSORS[0], 68.5)
+    await house.recompute()
+    assert _memory(house)[-1] == [70.0, 1]
+    started.clear()
+
+    await house.reload()
+
+    _held, before, _after = _look(started, house.coord, head.entity_id)
+    assert before is not None
+    assert dict(before.written) == {"hvac_mode": "heat", "temperature": 70.0}
+    assert set(before.unsent_fields) == {"temperature"}
+
+
 # What sent each call, as the record is told (``kind``): PR 4's gate reads it.
 
 
@@ -960,30 +1146,77 @@ async def test_the_diagnostics_show_each_heads_record_and_its_mismatches(hass: H
         await rig.close()
 
 
+async def _four_setpoints_shown_late(hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch]) -> Rig:
+    """Four setpoint changes on a lagging head, then the head shows the oldest: the record keeps
+    one in flight and the ones it displaced, the legacy ledgers keep every copy."""
+    rig = await _hot(hass, freezer)
+    rig.heads[0].lags_commands = True
+    for target in (71.0, 72.0, 73.0, 74.0):
+        await _set_target(hass, rig.eid("_primary_target"), target)
+        await rig.settle()
+        await rig.later(HELD)
+    assert shadow_log == []
+    await rig.report_next_command()
+    await rig.later(HELD)
+    return rig
+
+
 async def test_the_legacy_ledgers_decide_a_report_the_record_reads_apart(
     hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch],
 ) -> None:
     """Four setpoint changes on a lagging head: the record keeps one in flight and the ones it
     displaced, the legacy ledgers keep every copy. When the head shows the oldest, the record
     takes it for a person's change and the legacy ledgers do not, and the room's target stays."""
-    rig = await _hot(hass, freezer)
+    rig = await _four_setpoints_shown_late(hass, freezer, shadow_log)
     head = rig.heads[0]
-    head.lags_commands = True
     try:
-        for target in (71.0, 72.0, 73.0, 74.0):
-            await _set_target(hass, rig.eid("_primary_target"), target)
-            await rig.settle()
-            await rig.later(HELD)
-        assert shadow_log == []
-
-        await rig.report_next_command()
-        await rig.later(HELD)
-
         assert shadow_log
         assert {(m.actor, m.legacy_person, m.tag) for m in shadow_log} == {(EXTERNAL, False, SHADOW_MULTI_WRITE)}
         assert _target(rig) == 74.0
         assert not armed(rig.coord, "heal", (head.entity_id, "adopt"))
         assert shadow_tally_of(rig.coord)[head.entity_id] == {SHADOW_MULTI_WRITE: len(shadow_log)}
+    finally:
+        await rig.close()
+
+
+async def test_the_diagnostics_count_each_mismatch_the_record_logged(
+    hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch],
+) -> None:
+    """The report above, read apart from the legacy ledgers: the room's diagnostics count each
+    mismatch by its reason, as many as were logged, and the other room's count nothing."""
+    rig = await _four_setpoints_shown_late(hass, freezer, shadow_log)
+    try:
+        view = await debug_view(hass, rig.entry)
+
+        assert shadow_log
+        assert view["rooms"]["primary"]["holds"]["head_write_state"]["shadow_mismatches"] == {
+            SHADOW_MULTI_WRITE: len(shadow_log),
+        }
+        assert view["rooms"]["secondary"]["holds"]["head_write_state"]["shadow_mismatches"] == {}
+    finally:
+        await rig.close()
+
+
+@pytest.mark.shadow_fault
+async def test_the_diagnostics_count_each_shadow_step_that_raised(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every report's comparison raises: the room's diagnostics count each one."""
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("invented shadow fault")
+
+    rig = await _hot(hass, freezer)
+    try:
+        monkeypatch.setattr(coordinator, "compare_shadow", broken)
+        rig.heads[0].person_setpoint(low=60.0, high=78.0)
+        await hass.async_block_till_done()
+        raised = shadow_tally_of(rig.coord)[rig.heads[0].entity_id][SHADOW_ERROR]
+
+        view = await debug_view(hass, rig.entry)
+
+        assert raised >= 1
+        assert view["rooms"]["primary"]["holds"]["head_write_state"]["shadow_mismatches"] == {SHADOW_ERROR: raised}
     finally:
         await rig.close()
 
