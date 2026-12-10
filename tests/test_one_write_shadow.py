@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator import coordinator
 from custom_components.mxz_coordinator.const import (
@@ -37,6 +37,7 @@ from custom_components.mxz_coordinator.head_writes import (
     CLOUD_STALE,
     EXTERNAL,
     MXZ_ECHO,
+    SHADOW_CLOUD_EXPIRY,
     SHADOW_DIRECT_MUTATION,
     SHADOW_ERROR,
     SHADOW_LOCAL_EXPIRY,
@@ -59,10 +60,13 @@ from custom_components.mxz_coordinator.head_writes import (
     write_states_of,
 )
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
+from tests.clocks import pass_time
 from tests.cloud_heads import (
     COMFORT,
+    MELCLOUD,
     SENSORS,
     ComfortHead,
+    MelcloudHead,
     past_startup,
     recompute,
     register,
@@ -90,10 +94,11 @@ def shows(
     }
 
 
-def issue(state: HeadWriteState, payload: dict[str, Any], shown: dict[str, Any], *, at: float = 0.0) -> None:
-    issue_or_extend_pending(
-        state, payload, shown=shown, grid=PLAIN, kind="delivery", now=at, now_wall=WALL + at,
-    )
+def issue(
+    state: HeadWriteState, payload: dict[str, Any], shown: dict[str, Any], *, at: float = 0.0,
+    kind: str = "delivery",
+) -> None:
+    issue_or_extend_pending(state, payload, shown=shown, grid=PLAIN, kind=kind, now=at, now_wall=WALL + at)
 
 
 def compare(
@@ -249,15 +254,44 @@ def test_a_write_still_in_its_echo_wait_is_no_local_expiry() -> None:
     assert [m.tag for m in mismatches] == [SHADOW_MULTI_WRITE]
 
 
-def test_a_cloud_heads_write_past_its_wait_is_no_local_expiry() -> None:
-    state = HeadWriteState(cloud=CloudWindowState(window_until=0.0, confirm_wait=30.0, startup=False))
+def test_a_cloud_heads_write_past_its_wait_is_a_cloud_expiry_difference() -> None:
+    """A cloud head's batch the head shows only after its confirm wait (90 s here, so its
+    deadline is 90 s): the record has dropped it (a person's), the legacy write memory keeps a
+    cloud head's write until a report passes it (MXZ's). Named apart from a local head's
+    expiry, which the approved plan expects; this one it does not name."""
+    state = HeadWriteState(cloud=CloudWindowState(window_until=0.0, confirm_wait=90.0, startup=False))
+    issue(state, {"hvac_mode": "heat"}, shows("off"), kind="cloud_batch")
+
+    classification, mismatches = compare(
+        state, shows("heat"), {"hvac_mode": MXZ}, at=91.0, previous=shows("off"),
+    )
+
+    assert classification.expired
+    assert mismatches == (ShadowMismatch("hvac_mode", "heat", False, EXTERNAL, SHADOW_CLOUD_EXPIRY),)
+
+
+def test_a_cloud_heads_write_in_its_wait_is_no_cloud_expiry() -> None:
+    """Past ECHO_TIMEOUT but inside the batch's 90 s confirm wait, the record still holds the
+    write and reads MXZ's echo: a legacy reading of a person has no structural reason."""
+    state = HeadWriteState(cloud=CloudWindowState(window_until=0.0, confirm_wait=90.0, startup=False))
+    issue(state, {"hvac_mode": "heat"}, shows("off"), kind="cloud_batch")
+
+    _, mismatches = compare(
+        state, shows("heat"), {"hvac_mode": PERSON}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
+    )
+
+    assert mismatches == (ShadowMismatch("hvac_mode", "heat", True, MXZ_ECHO, SHADOW_UNEXPECTED),)
+
+
+def test_a_local_heads_write_past_its_wait_is_no_cloud_expiry() -> None:
+    state = HeadWriteState()
     issue(state, {"hvac_mode": "heat"}, shows("off"))
 
     _, mismatches = compare(
         state, shows("heat"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
     )
 
-    assert [m.tag for m in mismatches] == [SHADOW_UNEXPECTED]
+    assert [m.tag for m in mismatches] == [SHADOW_LOCAL_EXPIRY]
 
 
 def test_a_legacy_memory_the_record_never_heard_of_is_a_direct_mutation_difference() -> None:
@@ -345,10 +379,17 @@ def test_a_stale_cloud_poll_both_read_as_no_person_is_no_mismatch() -> None:
     assert mismatches == ()
 
 
-@pytest.mark.parametrize("tag", [SHADOW_MULTI_WRITE, SHADOW_LOCAL_EXPIRY, SHADOW_DIRECT_MUTATION])
+EXPECTED_TAGS = (SHADOW_MULTI_WRITE, SHADOW_LOCAL_EXPIRY, SHADOW_CLOUD_EXPIRY, SHADOW_DIRECT_MUTATION)
+
+
+@pytest.mark.parametrize("tag", EXPECTED_TAGS)
 def test_each_expected_tag_is_named_apart_from_unexpected(tag: str) -> None:
     assert tag != SHADOW_UNEXPECTED
     assert tag.startswith("expected_")
+
+
+def test_the_expected_tags_are_four_names() -> None:
+    assert len(set(EXPECTED_TAGS)) == len(EXPECTED_TAGS)
 
 
 # The record's shadow bookkeeping: what a mismatch and a raising step leave behind.
@@ -578,6 +619,35 @@ async def test_a_cloud_batch_moves_the_records_confirm_window_with_the_legacy_on
     assert window.intent is not None
     assert window.intent[0] == sent[-1][1]["hvac_mode"]
     assert shadow_tally_of(coord) == {}
+    assert await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_a_cloud_batch_shown_after_its_confirm_wait_is_read_apart_and_the_legacy_ledgers_decide(
+    hass: HomeAssistant, shadow_log: list[ShadowMismatch],
+) -> None:
+    """A head that reports only when polled shows MXZ's heat batch only once the batch's confirm
+    wait has passed (as a cloud head silent for a while does): the record has let the write go
+    and reads a person's change, the legacy write memory still holds it and reads MXZ's. The
+    difference is a cloud expiry, and the legacy ledgers decide: nothing is adopted."""
+    hass.config.units = METRIC_SYSTEM
+    head = MelcloudHead("a", mode="fan_only")
+    await register(hass, {MELCLOUD: [head]})
+    entry = await setup_rooms(hass, [(head, {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD})], temps=(18.0,))
+    coord = entry.runtime_data
+    await past_startup(hass, entry)
+    assert head.device["mode"] == "heat"
+    assert hass.states.get(head.entity_id).state == "fan_only"
+    assert shadow_log == []
+
+    pass_time(coord, cloud_record(coord, head.entity_id).confirm_wait + 1.0)
+    head.poll()
+    await hass.async_block_till_done()
+
+    assert shadow_log
+    assert {(m.actor, m.legacy_person, m.tag) for m in shadow_log} == {(EXTERNAL, False, SHADOW_CLOUD_EXPIRY)}
+    assert {m.field for m in shadow_log} >= {"hvac_mode"}
+    assert not armed(coord, "heal", (head.entity_id, "adopt"))
+    assert shadow_tally_of(coord)[head.entity_id] == {SHADOW_CLOUD_EXPIRY: len(shadow_log)}
     assert await hass.config_entries.async_remove(entry.entry_id)
 
 

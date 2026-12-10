@@ -1070,6 +1070,11 @@ SHADOW_MULTI_WRITE = "expected_multi_write_shadow"
 # A local head's write past ECHO_TIMEOUT: the record drops it, the legacy ledger times only an
 # ESPHome head's setpoint and keeps the rest until a report passes them.
 SHADOW_LOCAL_EXPIRY = "expected_local_expiry_shadow"
+# A cloud or generic head's batch the head shows only after the record's deadline for it (its
+# confirm wait, or ECHO_TIMEOUT if longer): the record drops it, the legacy write memory keeps
+# a cloud head's write until a report passes it. Named apart from a local head's expiry: the
+# approved plan expects that one and not this, so the cutover has to decide it.
+SHADOW_CLOUD_EXPIRY = "expected_cloud_expiry_shadow"
 # One of the two keeps something of the field and the other nothing, or a cloud head's legacy
 # confirm window is not the record's: a legacy ledger was written or cleared without a call to
 # the head (a test's setup). Every call, batch, refusal and confirmation reaches both.
@@ -1119,8 +1124,8 @@ def _shadow_tag(
 ) -> str:
     """Why the two read this field differently, from the record before the report, the legacy
     verdict and the legacy confirm window: a test's direct write of a legacy ledger, a local
-    write the record let expire, more than one write of the field in flight, or none of
-    these."""
+    or a cloud head's write the record let expire, more than one write of the field in flight,
+    or none of these."""
     kept = _kept_writes(state, name)
     known = bool(kept) or (
         state.fan.last is not None if name == HEAD_WRITE_FAN else state.confirmed.get(name) is not None
@@ -1128,8 +1133,8 @@ def _shadow_tag(
     if legacy.known != known or window != state.cloud:
         return SHADOW_DIRECT_MUTATION
     same = _same(name, grid)
-    if state.cloud is None and any(same(value, kept_value) and now >= until for kept_value, until in kept):
-        return SHADOW_LOCAL_EXPIRY
+    if any(same(value, kept_value) and now >= until for kept_value, until in kept):
+        return SHADOW_LOCAL_EXPIRY if state.cloud is None else SHADOW_CLOUD_EXPIRY
     pending = state.pending
     landed_behind = (
         pending is not None and name in pending.unconfirmed and name != HEAD_WRITE_FAN
