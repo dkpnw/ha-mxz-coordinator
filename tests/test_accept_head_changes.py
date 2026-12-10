@@ -595,6 +595,7 @@ async def test_a_plan_parked_off_head_is_no_request(hass: HomeAssistant, freezer
     await rig.close()
 
 
+@pytest.mark.shadow_direct_mutation
 async def test_the_plans_off_is_no_request_even_with_the_memory_lost(hass: HomeAssistant, freezer: Any) -> None:
     """A restart loses the memory, but the plan wants that off, so it counts for nothing."""
     rig = await _cooling(hass, freezer, data={CONF_IDLE_ACTION: IDLE_ACTION_OFF})

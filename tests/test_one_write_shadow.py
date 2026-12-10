@@ -57,9 +57,11 @@ from custom_components.mxz_coordinator.head_writes import (
     shadow_mismatch,
     shadow_step,
     shadow_tally_of,
+    write_is_held,
     write_state_record,
     write_states_of,
 )
+from custom_components.mxz_coordinator.logic import HeadWriteMemory
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
 from tests.clocks import pass_time
 from tests.cloud_heads import (
@@ -87,6 +89,8 @@ PLAIN = Grid(system_unit=F, target_step=1.0, clamp_min=59.0, clamp_max=88.0)
 WALL = 1_800_000_000.0
 PERSON = LegacyVerdict(person=True)
 MXZ = LegacyVerdict(person=False)
+# MXZ's, the legacy ledger holding a write of the value reported.
+MXZ_HELD = LegacyVerdict(person=False, waiting=1, holds=True)
 
 
 def shows(
@@ -235,16 +239,57 @@ def test_a_displaced_write_the_record_keeps_is_a_multi_write_difference() -> Non
 
 def test_a_local_write_past_its_echo_wait_is_a_local_expiry_difference() -> None:
     """A local head's mode write the head shows only after ECHO_TIMEOUT: the record has
-    dropped it (a person's), the legacy ledger never times a mode (MXZ's)."""
+    dropped it (a person's), the legacy ledger never times a mode and still holds it (MXZ's)."""
     state = HeadWriteState()
     issue(state, {"hvac_mode": "heat"}, shows("off"))
 
     classification, mismatches = compare(
-        state, shows("heat"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
+        state, shows("heat"), {"hvac_mode": MXZ_HELD}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
     )
 
     assert classification.expired
     assert mismatches == (ShadowMismatch("hvac_mode", "heat", False, EXTERNAL, SHADOW_LOCAL_EXPIRY),)
+
+
+def test_a_local_write_past_its_echo_wait_the_legacy_ledger_no_longer_holds_is_unexpected() -> None:
+    """The record let the write expire, but the legacy ledger reads MXZ's without holding a
+    write of the value: it has taken the value as shown, so the expiry is no reason (as when
+    the record missed the start look that confirmed the write)."""
+    state = HeadWriteState()
+    issue(state, {"hvac_mode": "heat"}, shows("off"))
+
+    _, mismatches = compare(
+        state, shows("heat"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
+    )
+
+    assert mismatches == (ShadowMismatch("hvac_mode", "heat", False, EXTERNAL, SHADOW_UNEXPECTED),)
+
+
+def test_a_cloud_write_past_its_wait_the_legacy_ledger_no_longer_holds_is_unexpected() -> None:
+    state = HeadWriteState(cloud=CloudWindowState(window_until=0.0, confirm_wait=90.0, startup=False))
+    issue(state, {"hvac_mode": "heat"}, shows("off"), kind="cloud_batch")
+
+    _, mismatches = compare(state, shows("heat"), {"hvac_mode": MXZ}, at=91.0, previous=shows("off"))
+
+    assert [m.tag for m in mismatches] == [SHADOW_UNEXPECTED]
+
+
+@pytest.mark.parametrize(
+    ("record", "held"),
+    [
+        ([["off", 0], ["heat", 1]], True),  # a write still to show
+        ([["off", 0], ["heat", 0]], True),  # a refused write, kept as MXZ's
+        ([["heat", 2]], True),  # what the head showed, with writes of it still to come
+        ([["heat", 0]], False),  # only what the head last showed
+        ([["off", 0], ["cool", 1]], False),  # no write of this value
+    ],
+)
+def test_a_legacy_memory_holds_a_write_of_a_value_only_as_a_write(record: list[list[Any]], held: bool) -> None:
+    memory = HeadWriteMemory.restored(4, record)
+    assert memory is not None
+
+    assert write_is_held({"hvac_mode": memory}, "hvac_mode", "heat", PLAIN) is held
+    assert write_is_held({}, "hvac_mode", "heat", PLAIN) is False
 
 
 def test_a_write_still_in_its_echo_wait_is_no_local_expiry() -> None:
@@ -268,7 +313,7 @@ def test_a_cloud_heads_write_past_its_wait_is_a_cloud_expiry_difference() -> Non
     issue(state, {"hvac_mode": "heat"}, shows("off"), kind="cloud_batch")
 
     classification, mismatches = compare(
-        state, shows("heat"), {"hvac_mode": MXZ}, at=91.0, previous=shows("off"),
+        state, shows("heat"), {"hvac_mode": MXZ_HELD}, at=91.0, previous=shows("off"),
     )
 
     assert classification.expired
@@ -293,7 +338,7 @@ def test_a_local_heads_write_past_its_wait_is_no_cloud_expiry() -> None:
     issue(state, {"hvac_mode": "heat"}, shows("off"))
 
     _, mismatches = compare(
-        state, shows("heat"), {"hvac_mode": MXZ}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
+        state, shows("heat"), {"hvac_mode": MXZ_HELD}, at=ECHO_TIMEOUT + 1.0, previous=shows("off"),
     )
 
     assert [m.tag for m in mismatches] == [SHADOW_LOCAL_EXPIRY]
@@ -988,7 +1033,8 @@ _WATCHED = """
 import pytest
 
 from custom_components.mxz_coordinator.head_writes import (
-    EXTERNAL, SHADOW_MULTI_WRITE, SHADOW_UNEXPECTED, ShadowMismatch, shadow_mismatch, shadow_step,
+    EXTERNAL, SHADOW_DIRECT_MUTATION, SHADOW_MULTI_WRITE, SHADOW_UNEXPECTED, ShadowMismatch,
+    shadow_mismatch, shadow_step,
 )
 
 
@@ -1024,10 +1070,34 @@ def test_step_raised_on_purpose():
 
 def test_nothing():
     pass
+
+
+def test_direct_mutation_unmarked():
+    report(SHADOW_DIRECT_MUTATION)
+
+
+@pytest.mark.shadow_direct_mutation
+def test_direct_mutation_marked():
+    report(SHADOW_DIRECT_MUTATION)
+
+
+@pytest.mark.shadow_fault
+def test_direct_mutation_after_a_raising_step():
+    raise_in_step()
+    report(SHADOW_DIRECT_MUTATION)
+
+
+@pytest.mark.shadow_direct_mutation
+def test_unexpected_mismatch_marked_direct():
+    report(SHADOW_UNEXPECTED)
 """
 
 
 def test_the_suite_fails_a_test_on_an_unexpected_mismatch_or_a_raising_step(tmp_path: Path) -> None:
+    """An unexpected mismatch fails any test. A direct-mutation one fails a test unless it says
+    it writes a legacy ledger directly (``shadow_direct_mutation``) or breaks a shadow step on
+    purpose (``shadow_fault``): every call reaches both memories, so in any other test it is a
+    shadow step that was missed. A raising step fails a test not marked ``shadow_fault``."""
     root = Path(__file__).parents[1]
     (tmp_path / "conftest.py").write_bytes((root / "tests/conftest.py").read_bytes())
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
@@ -1046,5 +1116,11 @@ def test_the_suite_fails_a_test_on_an_unexpected_mismatch_or_a_raising_step(tmp_
     passed = sorted(line.split("::")[1].split()[0] for line in lines if line.startswith("PASSED test_watched.py::"))
 
     assert result.returncode == 1, result.stdout + result.stderr
-    assert errored == ["test_step_raised", "test_unexpected_mismatch"], result.stdout
-    assert set(passed) >= {"test_expected_mismatch", "test_nothing", "test_step_raised_on_purpose"}, result.stdout
+    assert errored == [
+        "test_direct_mutation_unmarked", "test_step_raised", "test_unexpected_mismatch",
+        "test_unexpected_mismatch_marked_direct",
+    ], result.stdout
+    assert set(passed) >= {
+        "test_direct_mutation_after_a_raising_step", "test_direct_mutation_marked", "test_expected_mismatch",
+        "test_nothing", "test_step_raised_on_purpose",
+    }, result.stdout

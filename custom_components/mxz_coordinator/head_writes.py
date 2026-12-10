@@ -233,6 +233,23 @@ def write_is_own(
     return memory is not None and memory.own(shown, same_as(name, grid))
 
 
+def write_is_held(
+    memories: Mapping[str, HeadWriteMemory], name: str, shown: Any, grid: Grid
+) -> bool:
+    """Whether MXZ's own writes of this field hold a write of what the head shows: an entry of
+    that value after what the head last showed (one still to show, or a refused one, which
+    counts no copy), or a first entry that still counts a copy. A value MXZ's writes explain only
+    as what the head last showed is not held."""
+    memory = memories.get(name)
+    if memory is None:
+        return False
+    same = same_as(name, grid)
+    return any(
+        value is not None and same(shown, value) and (index or copies)
+        for index, (value, copies) in enumerate(memory.record())
+    )
+
+
 # The one-write record ------------------------------------------------------------------------
 
 HEAD_WRITE_FAN = "fan"
@@ -1068,12 +1085,14 @@ def classify_report(
 # flight and the ones it displaced, so two in flight can be read apart.
 SHADOW_MULTI_WRITE = "expected_multi_write_shadow"
 # A local head's write past ECHO_TIMEOUT: the record drops it, the legacy ledger times only an
-# ESPHome head's setpoint and keeps the rest until a report passes them.
+# ESPHome head's setpoint and keeps the rest until a report passes them, so it still holds that
+# write (LegacyVerdict.holds).
 SHADOW_LOCAL_EXPIRY = "expected_local_expiry_shadow"
 # A cloud or generic head's batch the head shows only after the record's deadline for it (its
 # confirm wait, or ECHO_TIMEOUT if longer): the record drops it, the legacy write memory keeps
-# a cloud head's write until a report passes it. Named apart from a local head's expiry: the
-# approved plan expects that one and not this, so the cutover has to decide it.
+# a cloud head's write until a report passes it, so it still holds that write.
+# Named apart from a local head's expiry: the approved plan expects that one and not this, so
+# the cutover has to decide it.
 SHADOW_CLOUD_EXPIRY = "expected_cloud_expiry_shadow"
 # One of the two keeps something of the field and the other nothing, or a cloud head's legacy
 # confirm window is not the record's: a legacy ledger was written or cleared without a call to
@@ -1086,12 +1105,15 @@ SHADOW_UNEXPECTED = "unexpected_shadow_mismatch"
 class LegacyVerdict:
     """What the legacy ledgers say of one field of a head's report, read before the report
     passes them: whether they take it for a person's change (a value no write of MXZ's, and no
-    stale cloud poll, explains), how many writes of MXZ's of the field they still wait on, and
-    whether they keep anything of the field at all."""
+    stale cloud poll, explains), how many writes of MXZ's of the field they still wait on,
+    whether they keep anything of the field at all, and whether they hold a write of MXZ's of
+    the value reported (:func:`write_is_held`), not only that value as what the head last
+    showed."""
 
     person: bool
     waiting: int = 0
     known: bool = True
+    holds: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1124,8 +1146,8 @@ def _shadow_tag(
 ) -> str:
     """Why the two read this field differently, from the record before the report, the legacy
     verdict and the legacy confirm window: a test's direct write of a legacy ledger, a local
-    or a cloud head's write the record let expire, more than one write of the field in flight,
-    or none of these."""
+    or a cloud head's write the record let expire and the legacy ledger still holds, more than
+    one write of the field in flight, or none of these."""
     kept = _kept_writes(state, name)
     known = bool(kept) or (
         state.fan.last is not None if name == HEAD_WRITE_FAN else state.confirmed.get(name) is not None
@@ -1133,7 +1155,7 @@ def _shadow_tag(
     if legacy.known != known or window != state.cloud:
         return SHADOW_DIRECT_MUTATION
     same = _same(name, grid)
-    if any(same(value, kept_value) and now >= until for kept_value, until in kept):
+    if legacy.holds and any(same(value, kept_value) and now >= until for kept_value, until in kept):
         return SHADOW_LOCAL_EXPIRY if state.cloud is None else SHADOW_CLOUD_EXPIRY
     pending = state.pending
     landed_behind = (

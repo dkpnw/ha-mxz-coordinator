@@ -209,6 +209,7 @@ from .head_writes import (
     shadow_mismatch,
     shadow_step,
     shadow_tally_of,
+    write_is_held,
     write_is_own,
     write_state_record,
     write_states_of,
@@ -3344,6 +3345,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     and not self.heads.stale_report(climate_id, fan=value),
                     waiting=0 if last is None else 1 + len(older),
                     known=last is not None,
+                    holds=last is not None and observed in (last, prior, *older),
                 )
                 continue
             stale = (
@@ -3355,6 +3357,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 person=not stale and not write_is_own(memories, name, value, grid),
                 waiting=0 if memory is None else sum(copies for _value, copies in memory.record()),
                 known=memory is not None,
+                holds=write_is_held(memories, name, value, grid),
             )
         cloud = self.heads.cloud(climate_id)
         _classification, mismatches = compare_shadow(
