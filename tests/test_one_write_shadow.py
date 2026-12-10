@@ -1107,6 +1107,13 @@ async def test_a_call_refused_while_the_head_shows_nothing_and_shown_past_its_wa
     head = RefusesRunsWhileUnknownHead("a")
     house = await _house(hass, freezer, head=head)
     await house.later(ECHO_TIMEOUT + 5)
+    # The jump may or may not have run out Home Assistant's request cooldown. Out of it, the
+    # report of ``unknown`` would compute at once, while the room is satisfied, and send off
+    # (refused) before heat, so heat would not go into an empty memory. A request now starts
+    # the cooldown either way, and the plan computed next is the cold room's.
+    await house.coord.async_request_refresh()
+    await hass.async_block_till_done()
+    assert house.coord._debounced_refresh._timer_task is not None
     head._attr_hvac_mode = None
     head.async_write_ha_state()
     await hass.async_block_till_done()
