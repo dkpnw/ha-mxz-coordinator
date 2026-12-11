@@ -308,6 +308,9 @@ class MxzRow:
         self._computing = False
         self._dispatch: list[tm.Refresh] | None = None
         self._holds: list[tuple[Room, deque[object]]] = []
+        # Hold ends writing to their room: a compute asked for meanwhile waits for the end's
+        # own (``MXZCoordinator._adopt_writes``).
+        self._adopt_writes = 0
 
     # -- the clock -------------------------------------------------------------------------
     @property
@@ -383,6 +386,9 @@ class MxzRow:
         self._asked: list[tm.Refresh] = []
         self._dispatch: list[tm.Refresh] | None = None
         self._holds: list[tuple[Room, deque[object]]] = []
+        # Hold ends writing to their room: a compute asked for meanwhile waits for the end's
+        # own (``MXZCoordinator._adopt_writes``).
+        self._adopt_writes = 0
         switches = {KEY_COORDINATOR_ENABLE: False, KEY_ECO_IDLE: False, KEY_HEAT_LOCKOUT: False,
                     KEY_COOL_LOCKOUT: False}
         resumed = rs.resume(
@@ -552,7 +558,7 @@ class MxzRow:
             self._settle(self._step(arm))
 
     def _ask(self, refresh: tm.Refresh | None) -> None:
-        if refresh is None:
+        if refresh is None or refresh is tm.Refresh.REQUEST and self._adopt_writes:
             return
         if self._computing:
             self._asked.append(refresh)
@@ -1032,14 +1038,15 @@ class MxzRow:
             dual=False,
         )
         left: deque[object] = deque(end.steps)
-        if end.refresh is not None:
-            left.append(end.refresh)
         self._holds.append((room, left))
+        self._adopt_writes += 1
         try:
             while left:
                 self._perform(room, left.popleft())
         finally:
+            self._adopt_writes -= 1
             self._holds.pop()
+        self._ask(end.refresh)
 
     def _go_on(self) -> None:
         """The row's one ordering rule of its own: a hold end whose write to its room started a
