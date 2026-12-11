@@ -37,7 +37,7 @@ from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
 from tests.left_on import TARGET, house
-from tests.never_off_house import Park, close_house, open_house, run_steps
+from tests.never_off_house import SETTLE, Park, close_house, open_house, run_steps
 
 # The guard's own tests make it refuse parks on purpose; every other test fails on a refusal
 # (tests/conftest.py NeverOffWatch). The sequences below assert none themselves.
@@ -453,7 +453,9 @@ async def test_198_an_off_at_the_head_and_on_again_six_seconds_later_is_left_on(
 ) -> None:
     """#198: off at the head; MXZ mirrors it by disabling the room after the adopt delay; the
     head is on again in heat 6 s after the off, which enables the room. No off follows."""
-    home, _ = await run_steps(hass, freezer, caplog, [("head_off", 6), ("wait", 600)])
+    home, _ = await run_steps(
+        hass, freezer, caplog, [("head", "off"), ("wait", 6), ("head", "heat"), ("wait", 600)],
+    )
     assert home.shows()[0] == "heat"
     assert home.row()["left_alone"] == "heat"
     assert hass.states.get(home.eid("_primary_enable")).state == "on"
@@ -463,7 +465,9 @@ async def test_198_an_off_at_the_head_and_on_again_six_seconds_later_is_left_on(
 async def test_198_an_off_at_the_head_and_on_again_300_seconds_later_is_left_on(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    home, _ = await run_steps(hass, freezer, caplog, [("head_off", 300), ("wait", 600)])
+    home, _ = await run_steps(
+        hass, freezer, caplog, [("head", "off"), ("wait", 300), ("head", "heat"), ("wait", 600)],
+    )
     assert home.shows()[0] == "heat"
     assert home.row()["left_alone"] == "heat"
     await close_house(hass, home)
@@ -475,7 +479,10 @@ async def test_199_a_13_second_node_reboot_leaves_the_head_on(
 ) -> None:
     """#199: the node reboots, its sensor is unknown for 13 s; the room, at its target or below
     it and calling, keeps its head on."""
-    home, _ = await run_steps(hass, freezer, caplog, [("temp", temp), ("reboot", 13), ("wait", 600)])
+    home, _ = await run_steps(hass, freezer, caplog, [
+        ("temp", temp), ("wait", SETTLE),
+        ("node", "down"), ("wait", 4), ("node", "up"), ("wait", 9), ("sensor", "back"), ("wait", 600),
+    ])
     assert home.shows()[0] == "heat"
     assert home.row()["leave_alone_reason"] is None
     await close_house(hass, home)
@@ -486,7 +493,7 @@ async def test_a_dropout_past_the_hold_parks_and_the_oracle_lets_it(
 ) -> None:
     """Not vacuous: a dropout past the hold does park the head (the safety rule acts), and the
     oracle saw that park and allowed it."""
-    home, world = await run_steps(hass, freezer, caplog, [("drop", 120)])
+    home, world = await run_steps(hass, freezer, caplog, [("sensor", "lost"), ("wait", 120), ("sensor", "back")])
     assert home.shows()[0] == "off"
     assert [(p.mode, p.shows, p.allowed) for p in world.parks] == [("off", "heat", True)]
     assert world.parks[0].lost_for == pytest.approx(SENSOR_DROPOUT_HOLD, abs=REFRESH_COOLDOWN + 1)

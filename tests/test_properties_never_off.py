@@ -1,12 +1,14 @@
 """Leave the head on at target never parks a running head unless a person asked or a safety
 rule acts (#198, #199): Hypothesis event sequences on the real integration.
 
-The house, its steps and the oracle are ``tests/never_off_house.py``'s: sensor dropouts and node
-reboots around the 90 s hold, a person's off and on at the head at delays up to and past 300 s,
-a person's enable flips with and without a context, reloads and restarts, the room's reading and
-time passing. After every step no park reached a running head of a room left on, none went out
-for a reason that had already cleared, and the guard refused nothing. The sequences reported
-in #198 and #199 are tests/test_never_off.py's.
+The house, its events and the oracle are ``tests/never_off_house.py``'s. Each event is one
+thing (a sensor lost or back, a node down or up, a person's off or heat at the head, a person's
+enable off or on with or without a context, a reload or a restart, the room's reading), and
+waits from 1 s to 600 s fall between them, so a dropout spans the 90 s hold or not, an off at the
+head and its turn-on are 6 s or 300 s apart, and a start can fall between the two. After every
+event no park reached a running head of a room left on, none went out for a reason that had
+already cleared, and the guard refused nothing. The sequences reported in #198 and #199 are
+tests/test_never_off.py's.
 
 Seeded from each test's name (``tests/property_rig.py``); ``SEQUENCES`` bounds the examples.
 """

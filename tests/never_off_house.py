@@ -4,29 +4,27 @@ running head unless a person asked or a safety rule acts.
 
 ``open_house`` builds a fresh entry for one example (``tests/left_on.py``: a °C home, room 1
 with the option and room 2 plain, idle action off after dry, Accept changes made at the head
-on) and leaves room 1's head on in heat at its target. ``drive`` runs one step of what happens
-in a house:
+on) and leaves room 1's head on in heat at its target. ``drive`` runs one event of what happens
+in a house. Each event is one thing, so any other can fall between the two halves of a pair (an
+off at the head, a restart, then the head on again):
 
-* ``("drop", s)``: the room's sensor drops out for ``s`` seconds (well under, around and well
-  past the 90 s hold);
-* ``("reboot", s)``: the head's node reboots: the head is unavailable for up to 4 s and the
-  sensor, which reads the head, is unknown for ``s`` seconds (#199's 13 s);
-* ``("head_off", s)``: a person turns the head off at the wall and on again ``s`` seconds later
-  (#198's 6 s, and around 300 s);
-* ``("enable", context, s)``: a person turns the room's enable off and on ``s`` seconds later,
-  with a person's context or as a bare call (#198's calls had none);
-* ``("start", "reload" | "restart")``: the entry reloads, or Home Assistant restarts;
-* ``("temp", t)``: the room reads ``t`` (calling, or at its target); ``("wait", s)``: time passes.
+* ``("sensor", "lost")``: the room's sensor reads unavailable; ``("sensor", "back")``: its
+  reading is back. With waits between them a dropout is well under, around or well past the
+  90 s hold;
+* ``("node", "down")``: the head's node reboots: the head is unavailable and the sensor, which
+  reads the head, is unknown; ``("node", "up")``: the head is back (the sensor comes back with
+  ``("sensor", "back")``, as #199's did 13 s after the node went down);
+* ``("head", "off")`` and ``("head", "heat")``: a person turns the head off, or on in heat, at
+  the wall (#198: on again 6 s, or about 300 s, after the off);
+* ``("enable", on, context)``: a person turns the room's enable off or on, with a person's
+  context or as a bare call (#198's calls had none);
+* ``("start", "reload" | "restart")``: the entry reloads, or Home Assistant restarts (its
+  startup quiet window is then open for ``STARTUP_RECOVER_DELAY``);
+* ``("temp", t)``: the room reads ``t`` (calling, or at its target);
+* ``("wait", s)``: time passes, timer by timer.
 
-The oracle is the world this module keeps, not MXZ's own state. Every call that would park
-room 1's head (``off`` or ``fan_only``) is seen as it goes out, with the head's state at that
-moment (:class:`World`), and judged (:attr:`Park.allowed`): it may go out only while the head
-is not running heat or cool, while the person has the room's enable off, or while the room's
-sensor has been unreadable for the 90 s hold or more. ``run_steps`` checks after every step that
-(1) no park reached a running head of a room left on, and (2) none went out for a reason that
-had already cleared (a reading that came back, an enable turned on again); the never-off guard
-refused nothing either (its WARNING is the evidence), so the plan itself is right and the guard
-is only the backstop.
+An event changes the house and lets what it starts settle; only a wait moves the clock.
+``run_steps`` ends every sequence with a wait long enough for any compute it asked for.
 
 All rooms, heads, sensors and values are invented.
 """
@@ -50,7 +48,7 @@ from custom_components.mxz_coordinator.const import ADOPT_DELAY, SENSOR_DROPOUT_
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
-from tests.cloud_heads import SENSORS, set_room
+from tests.cloud_heads import SENSORS
 from tests.left_on import COLD, TARGET, House, LeftOnHead, house
 from tests.restart import restart
 from tests.restore_store import set_stored_states
@@ -92,7 +90,22 @@ class World:
     head: str
     person_off: bool = False
     lost_at: datetime | None = None
+    # The room's reading, for ``("sensor", "back")``: its state and attributes.
+    reading: tuple[str, Any] = ("", {})
     parks: list[Park] = field(default_factory=list)
+
+    def lose(self, state: str) -> None:
+        """The room's sensor reads ``state`` (no reading) from now, unless it was lost already."""
+        if self.lost_at is None:
+            self.lost_at = dt_util.utcnow()
+        self.hass.states.async_set(SENSORS[0], state)
+
+    def read(self, state: str | None = None) -> None:
+        """The room's sensor reads ``state`` (None: the reading it last had) from now."""
+        if state is not None:
+            self.reading = (state, self.reading[1])
+        self.hass.states.async_set(SENSORS[0], *self.reading)
+        self.lost_at = None
 
     @callback
     def seen(self, event: Event) -> None:
@@ -132,7 +145,8 @@ async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
             head.async_write_ha_state()
     home = await house(hass, freezer, heads=heads)
     await home.left_on("heat")
-    world = World(hass, heads[0].entity_id)
+    reading = hass.states.get(SENSORS[0])
+    world = World(hass, heads[0].entity_id, reading=(reading.state, dict(reading.attributes)))
     hass.data[f"{_HEADS}_unsub"] = hass.bus.async_listen(EVENT_CALL_SERVICE, world.seen)
     return home, world
 
@@ -151,70 +165,48 @@ async def _person(hass: HomeAssistant) -> Context:
     return Context(user_id=user.id)
 
 
-async def settle(home: House) -> None:
-    await pass_time(home.hass, home.freezer, max(ADOPT_DELAY, REFRESH_COOLDOWN) + 1)
+# Long enough for anything an event asks for: an adopt hold and a refresh after it.
+SETTLE = max(ADOPT_DELAY, REFRESH_COOLDOWN) + 1
 
 
 async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
-    """One step of the house (module docstring)."""
+    """One event of the house (module docstring)."""
     hass, freezer = home.hass, home.freezer
     head = home.heads[0]
     match step:
         case ("wait", seconds):
             await pass_time(hass, freezer, seconds)
         case ("temp", value):
-            await set_room(hass, SENSORS[0], value)
-            await settle(home)
-        case ("drop", seconds):
-            reading = hass.states.get(SENSORS[0])
-            world.lost_at = dt_util.utcnow()
-            hass.states.async_set(SENSORS[0], "unavailable")
-            await pass_time(hass, freezer, seconds)
-            hass.states.async_set(SENSORS[0], reading.state, reading.attributes)
-            world.lost_at = None
-            await settle(home)
-        case ("reboot", seconds):
-            reading = hass.states.get(SENSORS[0])
-            world.lost_at = dt_util.utcnow()
+            world.read(str(value))
+        case ("sensor", "lost"):
+            world.lose("unavailable")
+        case ("sensor", "back"):
+            world.read()
+        case ("node", "down"):
             head._attr_available = False
             head.async_write_ha_state()
-            hass.states.async_set(SENSORS[0], "unknown")
-            down = min(4, seconds)
-            await pass_time(hass, freezer, down)
+            world.lose("unknown")
+        case ("node", "up"):
             head._attr_available = True
             head.async_write_ha_state()
-            await pass_time(hass, freezer, seconds - down)
-            hass.states.async_set(SENSORS[0], reading.state, reading.attributes)
-            world.lost_at = None
-            await settle(home)
-        case ("head_off", delay):
+        case ("head", "off"):
             head.person(mode=HVACMode.OFF)
-            await hass.async_block_till_done()
-            await pass_time(hass, freezer, delay)
+        case ("head", "heat"):
             head.person(mode=HVACMode.HEAT)
-            await hass.async_block_till_done()
-            await settle(home)
-        case ("enable", with_context, gap):
+        case ("enable", on, with_context):
             context = await _person(hass) if with_context else None
-            world.person_off = True
+            world.person_off = not on
             await hass.services.async_call(
-                "switch", "turn_off", {"entity_id": home.eid("_primary_enable")}, blocking=True, context=context,
+                "switch", "turn_on" if on else "turn_off", {"entity_id": home.eid("_primary_enable")},
+                blocking=True, context=context,
             )
-            await pass_time(hass, freezer, gap)
-            world.person_off = False
-            await hass.services.async_call(
-                "switch", "turn_on", {"entity_id": home.eid("_primary_enable")}, blocking=True, context=context,
-            )
-            await settle(home)
         case ("start", "reload"):
             assert await hass.config_entries.async_reload(home.entry.entry_id)
-            await hass.async_block_till_done()
-            await settle(home)
         case ("start", "restart"):
             await restart(hass, home.entry)
-            await settle(home)
         case _:
             raise AssertionError(f"no such step: {step!r}")
+    await hass.async_block_till_done()
 
 
 def refusals(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -230,7 +222,7 @@ async def run_steps(
     home, world = await open_house(hass, freezer)
     try:
         with caplog.at_level(logging.WARNING):
-            for number, step in enumerate(steps):
+            for number, step in enumerate([*steps, ("wait", SETTLE)]):
                 seen = len(world.parks)
                 await drive(home, world, step)
                 broken = [park for park in world.parks[seen:] if not park.allowed]
@@ -243,11 +235,11 @@ async def run_steps(
 
 
 STEPS = st.one_of(
-    st.tuples(st.just("wait"), st.sampled_from((1, 30, 120, 600))),
+    st.tuples(st.just("wait"), st.sampled_from((1, 4, 6, 13, 30, 60, 85, 90, 120, 290, 300, 600))),
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
-    st.tuples(st.just("drop"), st.sampled_from((5, 13, 60, 85, 89, 90, 91, 95, 120, 400))),
-    st.tuples(st.just("reboot"), st.sampled_from((4, 13, 60, 120))),
-    st.tuples(st.just("head_off"), st.sampled_from((2, 6, 30, 120, 290, 300, 310, 900))),
-    st.tuples(st.just("enable"), st.booleans(), st.sampled_from((1, 10, 120))),
+    st.tuples(st.just("sensor"), st.sampled_from(("lost", "back"))),
+    st.tuples(st.just("node"), st.sampled_from(("down", "up"))),
+    st.tuples(st.just("head"), st.sampled_from(("off", "heat"))),
+    st.tuples(st.just("enable"), st.booleans(), st.booleans()),
     st.tuples(st.just("start"), st.sampled_from(("reload", "restart"))),
 )
