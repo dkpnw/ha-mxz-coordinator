@@ -1265,7 +1265,7 @@ async def test_a_start_keeps_a_fan_speed_in_flight_while_fan_auto_drives_the_fan
         assert held is False
         assert before is not None
         assert (dict(before.written), before.from_restart) == ({"fan": "low"}, True)
-        assert before.deadline - before.sent_at == ECHO_TIMEOUT
+        assert before.deadline == before.sent_at + ECHO_TIMEOUT
         assert after is not None
         assert (dict(after.written), set(after.unconfirmed)) == ({"fan": "low"}, {"fan"})
     finally:
@@ -1326,7 +1326,7 @@ async def test_a_cloud_heads_write_restored_at_a_start_can_land_until_its_confir
     _held, before, _after = _look(started, coord, head.entity_id)
     assert before is not None
     assert (dict(before.written), before.from_restart) == ({"hvac_mode": "heat", "temperature": 22.0}, True)
-    assert before.deadline - before.sent_at == wait
+    assert before.deadline == before.sent_at + wait
     assert before.unsent_fields == frozenset()
     assert await hass.config_entries.async_remove(entry.entry_id)
 
