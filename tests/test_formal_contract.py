@@ -340,10 +340,12 @@ def test_every_rule_has_a_broken_copy_that_breaks_it() -> None:
 
 def test_the_left_alone_rules_are_checked_in_the_ci_spec() -> None:
     """Leave the head on at target's rules are in a config of the spec CI runs, each with a broken
-    copy that breaks it (review 2 of Ask 1 PR 2, finding 1). The stamp of a votes-only flip
-    (ReversalStamped) stays in verification/modehold/, as this spec has no hands-off votes."""
-    leave = {"AloneInSharedMode", "AloneHasNoCall", "NoWakeToIdle"}
+    copy that breaks it (review 2 of Ask 1 PR 2, finding 1). The never-off rule of #198 and #199
+    is in ci-leave. The stamp of a votes-only flip (ReversalStamped) stays in
+    verification/modehold/, as this spec has no hands-off votes."""
+    leave = {"AloneInSharedMode", "AloneHasNoCall", "NoWakeToIdle", "NoOffWhileLeftOn"}
     assert leave <= all_rules(), leave - all_rules()
+    assert "NoOffWhileLeftOn" in config_rules("ci-leave")
     assert leave <= {rule for *_rest, rule in formal_tlc.MUTANTS.values()}
 
 
