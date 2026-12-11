@@ -282,8 +282,9 @@ choose a **Freshness evidence** basis.
 **When a reading goes bad**
 
 - A reading that goes invalid (missing, unknown, unavailable or not a number) after a valid
-  one is held for up to 90 seconds: the room keeps its last reading, `sensor_health` reads
-  `holding_last_reading`, and `control_reasons` says until when. The hold never runs past
+  one is held for up to 90 seconds: the room keeps its last reading, on its plan row and its
+  room thermostat, `sensor_health` reads `holding_last_reading`, and `control_reasons` says
+  until when. The hold never runs past
   the time the held reading would go stale. Still invalid after that, the room steps aside
   as below. A reading invalid at startup, or after a stale one, gets no hold. The freeze
   floor does not use the hold.

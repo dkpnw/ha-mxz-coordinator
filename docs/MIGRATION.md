@@ -7,7 +7,8 @@ writes anything. What changes is how MXZ acts in three cases (#198, #199):
 
 - **A room sensor that goes bad for a moment.** A reading that turns missing, unknown,
   unavailable or non-numeric right after a valid one is held for up to 90 seconds. The room
-  keeps its last reading for its calls and its shown `temp`, `sensor_health` reads
+  keeps its last reading for its calls, its shown `temp` and its room thermostat's current
+  temperature, `sensor_health` reads
   `holding_last_reading`, and `control_reasons` says until when. If no valid reading comes
   by then, the room is `invalid` and parks by the idle action, as it did at once before. The
   hold never outlasts the held reading's maximum age, a reading bad at startup gets none,
