@@ -38,6 +38,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_REPORT_INTERVAL,
 )
 from custom_components.mxz_coordinator.logic import sample_evidence
+from tests.clocks import time_approx
 from tests.peek import armed
 
 from .test_drive import SENSOR_B, _eid, _recompute, _user_set_fan
@@ -99,7 +100,7 @@ async def test_cached_valid_return_cannot_close_invalid_episode(
             "demand": c.data.room("primary").demand,
             "head": hass.states.get(head).state,
             "marker": c._sample_marker["primary"],
-            "evidence_unchanged": c._evidence_ts["primary"] == evidence,
+            "evidence_unchanged": c._evidence_ts["primary"] == time_approx(evidence),
             "recovery": [
                 r.message for r in caplog.records if "reporting again" in r.message
             ],
@@ -152,7 +153,7 @@ async def test_sequence_advance_uses_event_receipt_before_cached_rewrite(
     observed.update(at_true_deadline=_health(c), head=hass.states.get(head).state)
     assert c._sample_marker["primary"] == 44
     assert observed["evidence_at"] == advance_at, observed
-    assert observed["deadline"] == advance_at + 180, observed
+    assert observed["deadline"] == time_approx(advance_at + 180), observed
 
 
 async def test_future_rejected_write_does_not_recover_without_new_report(
@@ -637,7 +638,7 @@ async def test_reload_existing_sample_or_sequence_mid_episode(
     c = entry.runtime_data
     assert c is not old and old.clock.retired and not armed(old, "fresh")
     if basis == "time":
-        assert _health(c) == "healthy" and c._evidence_ts["primary"] == evidence
+        assert _health(c) == "healthy" and c._evidence_ts["primary"] == time_approx(evidence)
     else:
         assert _health(c) == "awaiting_report" and "primary" not in c._evidence_ts
     await _exact(hass, freezer, timedelta(seconds=190))
@@ -714,7 +715,7 @@ async def test_restored_attribute_does_not_select_an_evidence_basis(
             hass, freezer, timedelta(seconds=first - dt_util.utcnow().timestamp())
         )
         await _settle(hass, freezer)
-        assert _health(c) == "healthy" and c._fresh_deadline["primary"] == report_time + 180
+        assert _health(c) == "healthy" and c._fresh_deadline["primary"] == time_approx(report_time + 180)
         await _exact(
             hass,
             freezer,

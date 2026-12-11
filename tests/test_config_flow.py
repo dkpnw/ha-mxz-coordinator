@@ -67,6 +67,7 @@ from custom_components.mxz_coordinator.const import (
     unit_profile,
 )
 from custom_components.mxz_coordinator.settings import tunable_errors
+from tests.clocks import time_approx
 from tests.flow_pages import (
     SECTION_FIELDS,
     fields,
@@ -2085,9 +2086,8 @@ async def test_options_flow_displayed_minutes_reach_coordinator_deadline(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     coordinator = MXZCoordinator(hass, entry)
     assert coordinator._freshness["primary"] == (180.0 * 60.0, 90.0 * 60.0)
-    assert (
-        coordinator._fresh_deadline["primary"] - sample.timestamp()
-        == 180.0 * 60.0
+    assert coordinator._fresh_deadline["primary"] == time_approx(
+        sample.timestamp() + 180.0 * 60.0
     )
 
 

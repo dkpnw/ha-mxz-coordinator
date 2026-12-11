@@ -60,7 +60,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_VANE_VERTICAL,
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
-from tests.clocks import pass_time
+from tests.clocks import pass_time, time_approx
 from tests.cloud_heads import record as record_calls
 from tests.cloud_heads import register
 from tests.cloud_heads import writes as head_writes
@@ -416,7 +416,7 @@ async def test_a_paused_room_cannot_flip_the_mode_inside_the_hold(
     plan = rig.plan()
     assert plan.state == MODE_COOL
     assert plan.attributes["mode_change_allowed"] is False
-    assert coord._last_mode_change_ts == stamp
+    assert coord._last_mode_change_ts == time_approx(stamp)
     expire_dwell(coord)
     await rig.recompute()
     assert rig.plan().state == MODE_HEAT  # the flip waited for the hold, nothing else
@@ -438,7 +438,7 @@ async def test_a_resume_waits_out_the_hold_like_any_room(hass: HomeAssistant, fr
     assert plan.state == MODE_HEAT  # held, as any hold loser is
     assert plan.attributes["mode_change_allowed"] is False
     assert rig.head(0) == "fan_only"  # parked by the plan, not by the pause
-    assert rig.coord._last_mode_change_ts == stamp
+    assert rig.coord._last_mode_change_ts == time_approx(stamp)
     expire_dwell(rig.coord)
     await rig.recompute()
     assert (rig.plan().state, rig.head(0)) == (MODE_COOL, MODE_COOL)

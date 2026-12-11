@@ -44,6 +44,7 @@ from custom_components.mxz_coordinator.head_writes import (
     write_states_of,
 )
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
+from tests.clocks import time_approx
 
 F = "°F"
 PLAIN = Grid(system_unit=F, target_step=1.0, clamp_min=59.0, clamp_max=88.0)
@@ -184,7 +185,7 @@ def test_an_esphome_write_waits_only_on_the_setpoint_it_changes() -> None:
     assert dict(pending.written) == {"temperature": 72.0}
     assert pending.unconfirmed == {"temperature"}
     assert pending.baseline == HeadSnapshot(hvac_mode="cool", temperature=70.0)
-    assert pending.deadline == 5.0 + ECHO_TIMEOUT
+    assert pending.deadline == time_approx(5.0 + ECHO_TIMEOUT)
     assert pending.unsent_fields == ESPHOME_TEMP
     assert dict(issued.fields) == {"temperature": 72.0}
     assert not state.mode_owed()
@@ -231,7 +232,7 @@ def test_the_calls_of_one_delivery_make_one_write() -> None:
     pending = state.pending
     assert pending is not None
     assert dict(pending.written) == {"hvac_mode": "heat", "temperature": 70.0}
-    assert pending.deadline == 0.2 + ECHO_TIMEOUT
+    assert pending.deadline == time_approx(0.2 + ECHO_TIMEOUT)
     assert state.preempted == {}
     assert state.mode_owed()
 
@@ -450,7 +451,7 @@ def test_a_restart_lets_the_same_speed_be_sent_once_more() -> None:
     pending = state.pending
     assert pending is not None
     assert not pending.from_restart
-    assert pending.deadline == 30.0 + ECHO_TIMEOUT
+    assert pending.deadline == time_approx(30.0 + ECHO_TIMEOUT)
     assert pending.delivery_id == 4
     assert state.fan == FanEchoState(last="auto", prior="high")
     assert dict(issued.fields) == {"fan": "auto"}
@@ -594,8 +595,8 @@ def test_the_same_floor_target_again_refreshes_the_write_in_flight() -> None:
     issued = issue(state, target, shown, at=30.0, kind="floor_safety", delivery=9)
     pending = state.pending
     assert pending is not None
-    assert pending.deadline == 30.0 + ECHO_TIMEOUT
-    assert pending.sent_at == 30.0 and pending.delivery_id == 9
+    assert pending.deadline == time_approx(30.0 + ECHO_TIMEOUT)
+    assert pending.sent_at == time_approx(30.0) and pending.delivery_id == 9
     both = (Copy(ECHO_TIMEOUT, 1), Copy(90.0, 2))
     assert pending.copies == {"hvac_mode": both, "target_temp_low": both, "target_temp_high": both}
     assert state.preempted == {}
@@ -642,7 +643,7 @@ def test_known_cost_a_write_no_report_can_show_waits_out_its_deadline() -> None:
     assert not seen.confirmed_now
     pending = state.pending
     assert pending is not None and pending.unconfirmed == {"hvac_mode", "temperature"}
-    assert pending.deadline == 10.0 + ECHO_TIMEOUT
+    assert pending.deadline == time_approx(10.0 + ECHO_TIMEOUT)
     assert expire_write(state, now=10.0 + ECHO_TIMEOUT).dropped is not None
 
 
@@ -770,7 +771,7 @@ def test_a_parked_setpoint_sent_again_is_never_a_refresh() -> None:
     issue(state, {"temperature": 70.0}, shows("off", 68.0), at=0.0, kind="parked_setpoint")
     issue(state, {"temperature": 70.0}, shows("off", 68.0), at=30.0, kind="parked_setpoint")
     assert displaced(state) == {"temperature": [(70.0, ECHO_TIMEOUT)]}
-    assert state.pending is not None and state.pending.deadline == 30.0 + ECHO_TIMEOUT
+    assert state.pending is not None and state.pending.deadline == time_approx(30.0 + ECHO_TIMEOUT)
 
 
 # Refusal ----------------------------------------------------------------------------------
@@ -828,7 +829,7 @@ def test_a_refused_repeat_leaves_the_write_only_until_its_first_copys_deadline()
     state.desired_deferred = True
     assert not refuse_write(state, repeat, PLAIN, now=10.0)
     pending = state.pending
-    assert pending is not None and pending.deadline == 10.0 + ECHO_TIMEOUT
+    assert pending is not None and pending.deadline == time_approx(10.0 + ECHO_TIMEOUT)
     assert next_deadline(state) == ECHO_TIMEOUT
     assert not expire_write(state, now=ECHO_TIMEOUT - 0.5).changed
     expiry = expire_write(state, now=ECHO_TIMEOUT)
@@ -948,7 +949,7 @@ def a_repeated_off_out_when_its_first_copy_showed(cleanup_at: float) -> tuple[He
     cleanup = issue(state, {"hvac_mode": "off"}, shows("fan_only", 64.0), at=cleanup_at, kind="vane_kick")
     assert dict(cleanup.groups) == dict(repeat.groups)
     pending = state.pending
-    assert pending is not None and pending.deadline == cleanup_at + ECHO_TIMEOUT
+    assert pending is not None and pending.deadline == time_approx(cleanup_at + ECHO_TIMEOUT)
     return state, repeat, cleanup
 
 
@@ -1097,7 +1098,7 @@ def test_a_repeat_refused_after_its_copy_ended_leaves_the_cleanup_off_in_flight(
     assert not refuse_write(state, repeat, PLAIN, now=ECHO_TIMEOUT)
     assert state.preempted == {} and state.refused == {}
     pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == 40.0 + ECHO_TIMEOUT
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == time_approx(40.0 + ECHO_TIMEOUT)
     heat = report(state, shows("heat", 64.0), at=61.0, previous=shows("fan_only", 64.0))
     assert heat.field_actors["hvac_mode"] == EXTERNAL
     mark_pressed(state, ("hvac_mode",), shows("heat", 64.0), PLAIN)
@@ -1113,7 +1114,7 @@ def test_a_repeat_refused_just_before_its_copy_ends_takes_that_copy() -> None:
     assert not refuse_write(state, repeat, PLAIN, now=59.5)
     assert state.preempted == {} and state.refused == {"hvac_mode": [("off", ECHO_TIMEOUT)]}
     pending = state.pending
-    assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == 40.0 + ECHO_TIMEOUT
+    assert pending is not None and pending.unconfirmed == {"hvac_mode"} and pending.deadline == time_approx(40.0 + ECHO_TIMEOUT)
 
 
 def a_stop_off_out_and_a_cleanup_off(cleanup_at: float, *, refused: bool) -> tuple[HeadWriteState, Any]:
@@ -1260,7 +1261,7 @@ def test_a_field_whose_copies_all_ended_leaves_the_write_before_its_deadline() -
     issue(state, {"hvac_mode": "heat"}, shows("off", 66.0), at=0.0, delivery=3)
     issue(state, {"temperature": 70.0}, shows("off", 66.0), at=30.0, delivery=3)
     pending = state.pending
-    assert pending is not None and pending.deadline == 30.0 + ECHO_TIMEOUT
+    assert pending is not None and pending.deadline == time_approx(30.0 + ECHO_TIMEOUT)
     assert next_deadline(state) == ECHO_TIMEOUT
     expiry = expire_write(state, now=ECHO_TIMEOUT)
     assert expiry.changed and expiry.dropped is None
@@ -1375,7 +1376,7 @@ def test_outside_the_lock_a_refused_call_displaced_before_its_value_went_out_aga
     refuse_write(state, first, PLAIN, now=15.0)
     pending = state.pending
     assert pending is not None and pending.unconfirmed == {"hvac_mode"}
-    assert pending.deadline == 15.0 + ECHO_TIMEOUT
+    assert pending.deadline == time_approx(15.0 + ECHO_TIMEOUT)
     assert displaced(state) == {"hvac_mode": [("off", 12.0 + ECHO_TIMEOUT)]}
     assert state.refused == {"hvac_mode": [("heat", 10.0 + ECHO_TIMEOUT)]}
 
@@ -1390,7 +1391,7 @@ def test_outside_the_lock_a_refusal_after_its_write_expired_leaves_a_new_write_o
     assert not refuse_write(state, first, PLAIN, now=61.0)
     pending = state.pending
     assert pending is not None and pending.unconfirmed == {"temperature"}
-    assert pending.deadline == 61.0 + ECHO_TIMEOUT
+    assert pending.deadline == time_approx(61.0 + ECHO_TIMEOUT)
     assert state.preempted == {} and state.refused == {}
 
 
@@ -1575,7 +1576,7 @@ def test_outside_the_lock_an_esphome_refusal_after_its_write_expired_leaves_a_ne
     assert not refuse_write(state, first, PLAIN, now=61.0)
     pending = state.pending
     assert pending is not None and pending.unconfirmed == {"temperature"}
-    assert pending.deadline == 61.0 + ECHO_TIMEOUT
+    assert pending.deadline == time_approx(61.0 + ECHO_TIMEOUT)
     assert state.preempted == {} and state.refused == {}
 
 
@@ -2147,7 +2148,7 @@ def test_a_cloud_write_waits_out_the_whole_confirm_wait() -> None:
     cloud_batch_sent(state.cloud, 10.0, ("cool", 72.0, "medium"), shown)
     issue(state, {"hvac_mode": "cool"}, shown, at=10.0, kind="cloud_batch", delivery=1)
     pending = state.pending
-    assert pending is not None and pending.deadline == 610.0
+    assert pending is not None and pending.deadline == time_approx(610.0)
     # A slow vendor cloud shows it after five minutes: still MXZ's.
     seen = report(state, shows("cool", 68.0, fan="low"), at=310.0)
     assert seen.field_actors["hvac_mode"] == MXZ_ECHO
@@ -2164,7 +2165,7 @@ def test_an_optimistic_cloud_echo_leaves_the_window_open() -> None:
     # The integration's own cache shows the batch at once.
     assert report(state, shows("cool", 72.0, fan="low"), at=0.1).confirmed_now
     assert state.pending is None
-    assert window.window_until == 90.0 and not window.confirmed
+    assert window.window_until == time_approx(90.0) and not window.confirmed
     # A late poll from before the batch is stale, and takes nothing.
     late = report(state, shows("heat", 68.0, fan="low"), at=20.0)
     assert late.field_actors["hvac_mode"] == CLOUD_STALE
@@ -2204,7 +2205,7 @@ def test_a_cloud_batch_superseding_another_leaves_its_values_to_the_window() -> 
     # one MXZ wants, so it stays in flight with the new speed.
     assert state.preempted == {}
     assert dict(pending.written) == {"temperature": 70.0, "fan": "high"}
-    assert pending.deadline == 900.0
+    assert pending.deadline == time_approx(900.0)
     assert window.older_fans == {"low", "medium"}
     assert window.older_setpoints == {68.0}
     late = report(state, shows("heat", 68.0, fan="medium"), at=320.0)
@@ -2249,7 +2250,7 @@ def test_a_cloud_batch_after_a_confirmed_one_starts_a_fresh_window() -> None:
     assert window.older_modes == {"heat"}
     assert window.older_setpoints == {70.0}
     assert window.older_fans == set()
-    assert window.window_until == 290.0 and not window.confirmed and not window.startup
+    assert window.window_until == time_approx(290.0) and not window.confirmed and not window.startup
 
 
 def test_a_cloud_deadline_is_never_before_the_window_closes() -> None:
@@ -2258,10 +2259,10 @@ def test_a_cloud_deadline_is_never_before_the_window_closes() -> None:
     assert window is not None
     window.window_until = 500.0
     issue(state, {"hvac_mode": "dry"}, shows("heat", 68.0), at=10.0, kind="manual_dry")
-    assert state.pending is not None and state.pending.deadline == 500.0
+    assert state.pending is not None and state.pending.deadline == time_approx(500.0)
     window.window_until = 0.0
     issue(state, {"hvac_mode": "cool"}, shows("heat", 68.0), at=10.0, kind="manual_dry")
-    assert state.pending is not None and state.pending.deadline == 10.0 + ECHO_TIMEOUT
+    assert state.pending is not None and state.pending.deadline == time_approx(10.0 + ECHO_TIMEOUT)
 
 
 # Restart -----------------------------------------------------------------------------------
@@ -2511,7 +2512,7 @@ def assert_waits_on_72_alone(state: HeadWriteState, fan_memory: FanEchoState) ->
     assert pending is not None
     assert dict(pending.written) == {"temperature": 72.0} and pending.unconfirmed == {"temperature"}
     assert pending.copies == {} and set(pending.groups) == {"temperature"}
-    assert pending.from_restart and pending.deadline == 160.0
+    assert pending.from_restart and pending.deadline == time_approx(160.0)
     assert state.fan == fan_memory
     assert "fan" not in write_state_record(state)["pending"]["written"]
     seen = report(state, shows("cool", 72.0, fan="high"), at=101.0, previous=STARTING_AT_HIGH)
@@ -2600,7 +2601,7 @@ def test_a_legacy_write_of_the_shown_value_is_still_in_flight() -> None:
     pending = state.pending
     assert pending is not None
     assert dict(pending.written) == {"hvac_mode": "cool", "temperature": 70.0}
-    assert pending.deadline == 60.0 and pending.from_restart
+    assert pending.deadline == time_approx(60.0) and pending.from_restart
     assert pending.baseline == state.confirmed
     assert state.mode_owed()
 

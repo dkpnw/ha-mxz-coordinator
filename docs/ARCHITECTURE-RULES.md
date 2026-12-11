@@ -57,4 +57,24 @@ does not bound `tests/` or `tools/`.
 `tests/test_raw_timers.py` runs it in the same jobs as the import check. To run it alone:
 `python3 tools/raw_timers.py`.
 
+## The timing equality check
+
+`tools/timing_equality.py` fails when `==` or `!=` compares a timing value in the integration
+or in `tests/`. A timing value is a clock read (`coord.clock()`, `loop.time()`,
+`time.monotonic()`, `.timestamp()`), a name or attribute that holds one by MXZ's naming
+(`deadline`, `sent_at`, `hold_until` and the other suffixes listed in the tool), an item of a
+container so named, or arithmetic with one of these in it. These are floats, and two built by
+different arithmetic need not be equal: `(sent_at + wait) - sent_at` is not `wait` once
+`sent_at` is large, which is how an assert that passed on every lane failed in the coverage job
+(PR #197). Compare with a stated tolerance instead: `pytest.approx(x, abs=...)`, the suite's
+`time_approx(x)` from `tests/clocks.py`, or `math.isclose`. A comparison with text, None or a
+bool is not refused, and datetimes are exact and are not timing values here.
+
+A comparison that must stay exact says why in a comment on its line:
+`# timing-eq-ok: <reason>`. A marker with no reason, or on a line where nothing is refused,
+is itself a violation, so a marker is removed when what it allowed goes away.
+
+`tests/test_timing_equality.py` runs it in the same jobs as the import check. To run it alone:
+`python3 tools/timing_equality.py`.
+
 Rules 1 and 2 are not checked by a machine; review holds them.

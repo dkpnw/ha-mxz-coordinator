@@ -39,6 +39,17 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.mxz_coordinator import clock as mxz_clock
 
+# How near two times must be for an assert to take them as the same (s). Times are floats, and two
+# built by different sums need not be equal (tools/timing_equality.py); a microsecond is far below
+# anything MXZ times, and far above a float's rounding at any clock reading a test reaches.
+TIME_TOLERANCE = 1e-6
+
+
+def time_approx(value: float) -> Any:
+    """``value`` as a time an assert compares with ``==``: within TIME_TOLERANCE either way, with no
+    relative tolerance, which would grow with the clock's reading."""
+    return pytest.approx(value, rel=0, abs=TIME_TOLERANCE)
+
 
 class Time:
     """The seconds a test has made pass, for every coordinator it sets up."""

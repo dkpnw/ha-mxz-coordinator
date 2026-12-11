@@ -757,8 +757,8 @@ async def test_button_restores_last_pressed_time_without_owning_drift(hass: Home
     _a, _b, entry = await _setup(hass)
     await _press_follow_global(hass, entry)
     button = _eid(hass, entry, FOLLOW)
-    pressed_at = hass.states.get(button).state
-    assert "T" in pressed_at
+    pressed_state = hass.states.get(button).state
+    assert "T" in pressed_state
     await _set_drift(hass, entry, 4.0)
     owner = hass.data["entity_components"]["number"].get_entity(_eid(hass, entry, DRIFT))
     # Seed a fresh process from the states saved while both entities were live.
@@ -772,6 +772,6 @@ async def test_button_restores_last_pressed_time_without_owning_drift(hass: Home
     mock_restore_cache_with_extra_data(hass, saved)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get(button).state == pressed_at
+    assert hass.states.get(button).state == pressed_state
     assert entry.runtime_data.zones[0].drift == 4.0
     assert _drift_state(hass, entry).attributes["override"] is True

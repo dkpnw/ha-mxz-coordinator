@@ -1397,13 +1397,13 @@ def test_each_speed_shows_the_same_states(tree: Path) -> None:
                           capture_output=True, text=True, check=True)
     out = json.loads(done.stdout)
     assert set(out["right"]) == {"mixed", "standoff"}
-    for name, runs_at in out["right"].items():
-        assert len(runs_at) == 6
-        first = next(iter(runs_at.values()))
+    for name, by_speed in out["right"].items():
+        assert len(by_speed) == 6
+        first = next(iter(by_speed.values()))
         assert len(first) == 120 and len(set(first)) == 120, name  # every view differs from the last
-        assert [label for label, seen in runs_at.items() if seen != first] == [], name
-    for name, runs_at in out["broken"].items():  # negative: a world whose states depend on the frame
-        assert runs_at["1x"] != runs_at["25x"], name
+        assert [label for label, seen in by_speed.items() if seen != first] == [], name
+    for name, by_speed in out["broken"].items():  # negative: a world whose states depend on the frame
+        assert by_speed["1x"] != by_speed["25x"], name
 
 
 # What a reader must not be told: it is a simulation, so its rooms and heads need no disclaimer.

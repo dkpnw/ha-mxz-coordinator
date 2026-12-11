@@ -42,6 +42,7 @@ from custom_components.mxz_coordinator.logic import (
     Demand,
     arbitrate,
 )
+from tests.clocks import time_approx
 
 COOL, HEAT = MODE_COOL, MODE_HEAT
 MODES = (COOL, HEAT)
@@ -297,7 +298,7 @@ async def test_a_start_reads_the_record_or_holds_the_full_window(
         hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": data}
         got = await async_load_last_mode_change(hass, entry_id)
         if want == "now":
-            assert got == NOW.timestamp(), (data, got)
+            assert got == time_approx(NOW.timestamp()), (data, got)
         else:
             expect = float(data["last_mode_change"]) if want == "same" else want
             assert type(got) is float and got == expect, (data, got)

@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from custom_components.mxz_coordinator.clock import Clock as MXZClock
-from tests.clocks import Clock, Time
+from tests.clocks import Clock, Time, time_approx
 from tests.ha_test import async_fire_time_changed
 
 
@@ -144,4 +144,4 @@ async def test_only_a_wait_asked_to_is_cancelled_at_shutdown(hass: HomeAssistant
 async def test_it_reads_the_monotonic_clock(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
     clock = MXZClock(hass)
     monkeypatch.setattr(time, "monotonic", lambda: 1234.5)
-    assert clock() == 1234.5
+    assert clock() == time_approx(1234.5)
