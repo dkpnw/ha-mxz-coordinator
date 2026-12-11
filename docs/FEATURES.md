@@ -431,7 +431,7 @@ head** in Configure → Comfort. A change at a head is then written over, as it 
 | --- | --- |
 | A new setpoint | The room's target follows it: the high edge in cool, the low edge in heat, or the one setpoint of a single-setpoint head. In a [dual setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room, Cool to in cool and Heat to in heat, pushing the other at the minimum gap. |
 | Off | The room is disabled, and stays off. A room with [Let its own remote run it](#run-one-room-from-its-own-remote) on is then its remote's, as when it is disabled anywhere else. |
-| On, to heat or cool | The room is enabled, with the new setpoint if it has one. |
+| On, to heat or cool | The room is enabled, with the new setpoint if it has one. MXZ acts on the room once both are in place, so it never turns the head off in between. |
 | Heat instead of cool, or cool instead of heat | Never adopted. MXZ still picks the shared mode, so the head goes back on the plan's mode: at the next update, or with the new target once it is adopted if the change came with a setpoint. |
 | `heat_cool`, `auto`, or `dry` | Never adopted. Put back after about 20 seconds, unless [Allow Dry mode](#allow-dry-mode) leaves `dry` alone. |
 | `fan_only` | Never adopted. Put back at the next update. |

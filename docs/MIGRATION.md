@@ -3,7 +3,7 @@
 ## Short sensor dropouts are held, and a re-enabled room reads its head (unreleased)
 
 **Nothing to do.** No setting, default or config-entry version changes, and no migration
-writes anything. What changes is how MXZ acts in three cases (#198, #199):
+writes anything. What changes is how MXZ acts in four cases (#198, #199):
 
 - **A room sensor that goes bad for a moment.** A reading that turns missing, unknown,
   unavailable or non-numeric right after a valid one is held for up to 90 seconds. The room
@@ -20,6 +20,11 @@ writes anything. What changes is how MXZ acts in three cases (#198, #199):
   is on in the mode the house is in, at the room's target, is now left on. Before, it was
   parked again. A room you switch off still parks its head at once, and switching it back on
   leaves that head parked until its next run. Rooms without the option are unchanged.
+- **A turn-on at a disabled room's head with a new setpoint.** With Accept changes made at the
+  head on, MXZ now acts on the room once, after both the new target and the enable are in
+  place, in every room. Before, it could act on the new target while the room was still
+  disabled: it turned the head off, then back on once the enable landed, or, with Leave the
+  head on at target, left it off.
 - **Public state.** With Leave the head on at target, `leave_alone_reason` names why a room is
   `parked` (it was always `null` there; values in
   [What the plan shows](FEATURES.md#leave-the-head-on-at-target-beta)). A room's
