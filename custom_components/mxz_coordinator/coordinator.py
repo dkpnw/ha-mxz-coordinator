@@ -433,6 +433,12 @@ class _SensorJudgement:
     grace_until: float | None
 
 
+def _without_readings(rooms: dict[str, Any]) -> dict[str, Any]:
+    """The rooms record without each room's last good reading: the part whose change moves the
+    store's ``saved_at`` (``RoomStateStore.track``). A reading has no restore data to weigh."""
+    return {cid: {k: v for k, v in room.items() if k != "reading"} for cid, room in rooms.items()}
+
+
 def _read_temp(
     state: Any, fallback: float, system_unit: str
 ) -> tuple[bool, float]:
@@ -1203,7 +1209,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.room_state = RoomStateStore(
             hass, entry.entry_id, self.temp_unit, writable=saved.readable
         )
-        self.room_state.track(SECTION_ROOMS, self._rooms_record)
+        self.room_state.track(SECTION_ROOMS, self._rooms_record, stamped=_without_readings)
         self.room_state.track(SECTION_SWITCHES, self._switches_record)
         self.room_state.track(SECTION_FAN, self._fan_record)
         self.room_state.track(SECTION_FLOOR, self._floor_record)
@@ -1245,9 +1251,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._fresh_deadline: dict[str, float] = {}
         self._unhealthy_logged: set[str] = set()
         # A short dropout mid-run (logic.dropout_hold): each room's last good reading, and the
-        # end of a hold of it under way.
+        # end of a hold of it under way. The room state store keeps the last good reading, so
+        # a room with no usable reading at a reload or restart, whose head is running, holds it
+        # from the start (``_start_holds``, by room: when that hold ends) until a usable reading
+        # comes; ``_resume`` takes them from the store.
         self._last_good: dict[str, float] = {}
         self._held_until: dict[str, float] = {}
+        self._start_holds: dict[str, float] = {}
         # Set up before HA is running, a room sensor can be missing, unavailable
         # or unknown only because its integration is still loading. The room is
         # out of demand at once, as always; only its "no usable reading"
@@ -2211,6 +2221,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             else None
         )
         grace_until = self._grace_until.get(zone.slug)
+        head = self.hass.states.get(zone.climate_id)
         held = None if valid else dropout_hold(
             previous=self._health.get(zone.slug) if zone.slug in self._last_good else None,
             until=self._held_until.get(zone.slug),
@@ -2218,6 +2229,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             fresh_until=self._fresh_deadline.get(zone.slug),
             hold=SENSOR_DROPOUT_HOLD,
             now=now,
+            # The start's hold is for a head the start finds running.
+            started=(
+                self._start_holds.get(zone.slug)
+                if head is not None and head.state in (MODE_COOL, MODE_HEAT) else None
+            ),
         )
         health = sensor_health(
             valid=valid,
@@ -2253,6 +2269,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._held_until.pop(zone.slug, None)
         else:
             self._held_until[zone.slug] = held
+        if valid:
+            # A usable reading: the start's hold is over (a later dropout is one mid-run).
+            self._start_holds.pop(zone.slug, None)
         if health != HEALTH_AWAITING:
             self._grace_until.pop(zone.slug, None)  # one grace per incarnation
         self._log_health(zone, health, write_age, evidence_age)
@@ -4171,6 +4190,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 zone.drift = room.drift
             if room.enable is not None:
                 self.restore_room_enable(zone, room.enable, room.enable_record)
+            if room.reading is not None and zone.slug not in self._last_good:
+                # No usable reading at this start (the seed compute kept none): the last good
+                # one from before it is held from the start, as a dropout's is, for a head the
+                # start finds running (logic.dropout_hold); never past the startup grace of a
+                # sensor with a maximum age, which a held reading must not stretch.
+                self._last_good[zone.slug] = room.reading
+                until = self._started_ts + SENSOR_DROPOUT_HOLD
+                if (window := self._freshness.get(zone.slug)) is not None:
+                    until = min(until, self._started_ts + window[1])
+                self._start_holds[zone.slug] = until
             if room.fan is not None:
                 self.fan.restore_record(zone.climate_id, room.fan)
             apart = self._head_writes_apart(zone.climate_id)
@@ -4236,11 +4265,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def restore_room_enable(self, zone: Zone, on: bool, saved: dict[str, Any]) -> None:
         """A start resumed a room's enable, and a disabled room's release and floor.
 
-        ``saved`` holds ``hands_off_released`` and the floor record
-        (``FloorGuard.record``). An enabled room resumes a run its head
-        shows; a disabled one has no run. A disabled hands-off room is released
-        only if its off had landed, and a disabled room's floor run or yield
-        comes back only for a floor it still sets.
+        ``saved`` holds ``hands_off_released``, the floor record
+        (``FloorGuard.record``) and, when set, ``disabled_at_head``. An enabled room
+        resumes a run its head shows; a disabled one has no run. A disabled hands-off
+        room is released only if its off had landed, and a disabled room's floor run or
+        yield comes back only for a floor it still sets. A disable that was MXZ's mirror
+        of an off at the head stays MXZ's (``resume.resumed_enable``).
         """
         zone.enable = on
         seed = resumed_enable(
@@ -4249,6 +4279,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._engage_latch, self._startup_resume = seed.latch, seed.startup
         self.set_hands_off_released(zone.slug, seed.released)
         self.floor.restore(zone.slug, seed.floor)
+        if seed.at_head:
+            self._disabled_at_head.add(zone.slug)
+        else:
+            self._disabled_at_head.discard(zone.slug)
 
     def set_room_enable(self, zone: Zone, on: bool) -> None:
         """A person enabled or disabled a room.
@@ -4280,6 +4314,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 "drift": zone.drift,
                 "enable": zone.enable,
                 "hands_off_released": zone.slug in self._hands_off_released,
+                # Stored only while set or held, so a room with neither stores what it did.
+                **({"disabled_at_head": True} if zone.slug in self._disabled_at_head else {}),
+                **({"reading": reading} if (reading := self._last_good.get(zone.slug)) is not None else {}),
             }
             for zone in self.zones
         }
@@ -4310,6 +4347,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def hands_off_released(self, slug: str) -> bool:
         """Whether this room's park landed (what the enable switch persists)."""
         return slug in self._hands_off_released
+
+    def disabled_at_head(self, slug: str) -> bool:
+        """Whether this room's disable is MXZ's mirror of an off at its head (what the enable
+        switch persists beside the release)."""
+        return slug in self._disabled_at_head
 
     def set_hands_off_released(self, slug: str, released: bool) -> None:
         """A floor run takes a released room's head (not released) or gives

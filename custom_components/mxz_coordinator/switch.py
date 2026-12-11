@@ -167,14 +167,24 @@ class ZoneEnableRestoreData(ExtraStoredData):
     ``floor``: a disabled room's floor run and/or hands-off yield, as
     :meth:`floor.FloorGuard.record` gives it. Stored only while one
     exists, so a room with no floor stores exactly what it stored before.
+
+    ``disabled_at_head``: the room's disable is MXZ's own mirror of an off
+    pressed at its head (Accept changes made at the head), so after a restart
+    the never-off guard still tells it from a person's disable. Stored only
+    while set, as ``floor`` is.
     """
 
     hands_off_released: bool = False
     floor: dict[str, Any] | None = None
+    disabled_at_head: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize for the restore store."""
-        return {"hands_off_released": self.hands_off_released, **(self.floor or {})}
+        return {
+            "hands_off_released": self.hands_off_released,
+            **(self.floor or {}),
+            **({"disabled_at_head": True} if self.disabled_at_head else {}),
+        }
 
 
 class MXZZoneEnableSwitch(MXZBaseSwitch):
@@ -199,18 +209,20 @@ class MXZZoneEnableSwitch(MXZBaseSwitch):
         return self._zone.enable
 
     async def _async_restore(self, last: State | None) -> None:
-        """Restore the room's enable, then a hands-off room's landed park and a
-        disabled room's floor run.
+        """Restore the room's enable, then a hands-off room's landed park, a
+        disabled room's floor run, and whether a Leave the head on at target
+        room's disable was MXZ's mirror of an off at its head.
 
         Only for a room restored disabled from THIS entry (#7), still opted in
-        (hands-off) or still setting that floor: anything else parks, as a
-        newly disabled room does, and its floor decides afresh.
+        (hands-off or Leave the head on at target) or still setting that floor:
+        anything else parks, as a newly disabled room does, and its floor
+        decides afresh.
         """
         data: dict[str, Any] = {}
         floor = self._zone.floor_low is not None or self._zone.floor_high is not None
         if (
             not self._attr_is_on
-            and (self._zone.hands_off or floor)
+            and (self._zone.hands_off or floor or self._zone.leave_alone)
             and last is not None
             and not self._restored_state_is_stale(last)
             and last.state == "off"
@@ -225,6 +237,7 @@ class MXZZoneEnableSwitch(MXZBaseSwitch):
         return ZoneEnableRestoreData(
             self.coordinator.hands_off_released(self._zone.slug),
             self.coordinator.floor.record(self._zone.slug) or None,
+            self.coordinator.disabled_at_head(self._zone.slug),
         )
 
     def _set_value(self, on: bool) -> None:

@@ -433,25 +433,32 @@ def dropout_hold(
     fresh_until: float | None,
     hold: float,
     now: float,
+    started: float | None = None,
 ) -> float | None:
     """When the hold of a room's last good reading ends, for a reading that is not valid
     now; None for no hold. Pure.
 
     ``previous`` is the room's health at its last compute (None when it had no last good
     reading) and ``until`` the end of a hold already under way (None for none). A hold starts
-    only for a room that was eligible (``healthy`` or ``cadence_unknown``): a reading that went
-    bad mid-run, never one bad at the start, stale, or awaiting its first report. It lasts
-    ``hold`` seconds from ``lost_at``, when the reading went bad, and never past ``fresh_until``,
-    when the held reading would have gone stale by its maximum age (None for no cutoff), so a
-    hold never stretches a maximum age. From then on the room is ``invalid``, as it was at
-    once before the hold existed.
+    for a room that was eligible (``healthy`` or ``cadence_unknown``): a reading that went bad
+    mid-run, never one stale or awaiting its first report. It lasts ``hold`` seconds from
+    ``lost_at``, when the reading went bad, and never past ``fresh_until``, when the held
+    reading would have gone stale by its maximum age (None for no cutoff), so a hold never
+    stretches a maximum age. A start is the other case (``started``, None for none): a room
+    whose head a reload or restart finds running, with a last good reading kept from before
+    it and no usable reading now, holds that reading until ``started``, the same hold measured
+    from the start (the coordinator's ``_start_holds``). From the hold's end the room is
+    ``invalid``, as it was at once before the hold existed.
     """
     if until is None:
-        if previous not in HEALTH_ELIGIBLE:
+        if previous in HEALTH_ELIGIBLE:
+            until = lost_at + hold
+            if fresh_until is not None:
+                until = min(until, fresh_until)
+        elif started is not None:
+            until = started
+        else:
             return None
-        until = lost_at + hold
-        if fresh_until is not None:
-            until = min(until, fresh_until)
     return until if now < until else None
 
 

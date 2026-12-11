@@ -1,7 +1,8 @@
 """Each room's state, kept by the coordinator in one store per entry.
 
 What a reload, a restart or a crash must not change: each room's target, Heat to and Cool to,
-drift override, enable and hands-off release (``rooms``), the Coordinator, eco and lockout
+drift override, enable, hands-off release, the mark that a disable was MXZ's mirror of an off
+at the head, and last good reading (``rooms``), the Coordinator, eco and lockout
 switches (``switches``), each head's fan hold and echo memory (``fan``), a disabled room's
 floor run (``floor``), the shared mode and its last change (``mode``), each door/window
 pause (``openings``) and each head's memory of MXZ's mode and setpoint writes, which a head
@@ -11,7 +12,9 @@ reorder moves a room's slot, never its head. The file also holds when it was tak
 ``resume.SavedState``; the section names are ``resume``'s, which reads them.
 
 A change is written at once, so a crash loses only a write still on its way to disk; HA's
-``Store`` folds changes made together into one write. The mode and door/window records are
+``Store`` folds changes made together into one write. Each room's last good reading rides in
+``rooms`` too (a start with no usable reading holds it, ``logic.dropout_hold``); a change of it
+alone is written without moving ``saved_at`` (``RoomStateStore.track``). The mode and door/window records are
 written even when the rest is unchanged (``save_now``): a head is only sent what the record
 already holds. Another section is one more ``track`` call and one more read at the start.
 
@@ -105,26 +108,38 @@ class RoomStateStore:
         self._unit = unit
         self._writable = writable
         self._sections: dict[str, Callable[[], dict[str, Any] | None]] = {}
+        self._stamped: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
         self._legacy: dict[str, Store[dict[str, Any]]] = {}
         self._live = False
         self._retired = False
         self._now: set[str] = set()
         self._last: dict[str, Any] | None = None
+        self._last_stamped: dict[str, Any] | None = None
+        self._saved_at: float | None = None
 
     def track(
         self,
         name: str,
         record: Callable[[], dict[str, Any] | None],
         legacy: Store[dict[str, Any]] | None = None,
+        *,
+        stamped: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         """Keep ``record()`` as section ``name``; None leaves the section out.
 
         ``legacy`` is the section's own file from before this store, kept current
-        by ``save_now`` for one release.
+        by ``save_now`` for one release. ``stamped`` gives the part of the record
+        whose change moves ``saved_at`` (None: all of it). ``saved_at`` is what a
+        start weighs against an entity's restore data (``SavedState.outranks``), so
+        a value with no restore data of its own, like a room's last good reading,
+        is written when it changes but leaves the store as old as the values that
+        have some.
         """
         self._sections[name] = record
         if legacy is not None:
             self._legacy[name] = legacy
+        if stamped is not None:
+            self._stamped[name] = stamped
 
     def go_live(self) -> None:
         """The start is done: write what it settled, and every change from now on.
@@ -182,5 +197,12 @@ class RoomStateStore:
         if record == self._last and not force:
             return
         self._last = record
-        data = {SAVED_AT_KEY: dt_util.utcnow().timestamp(), UNIT_KEY: self._unit, **record}
+        stamped = {
+            name: self._stamped[name](value) if name in self._stamped else value
+            for name, value in record.items()
+        }
+        if force or self._saved_at is None or stamped != self._last_stamped:
+            self._saved_at = dt_util.utcnow().timestamp()
+        self._last_stamped = stamped
+        data = {SAVED_AT_KEY: self._saved_at, UNIT_KEY: self._unit, **record}
         self._store.async_delay_save(lambda: data, 0)
