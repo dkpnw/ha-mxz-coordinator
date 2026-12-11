@@ -348,6 +348,32 @@ def test_only_a_reading_that_was_usable_is_held(previous: str | None) -> None:
     ) == 100.0 + HOLD
 
 
+def test_a_start_holds_a_reading_missing_at_it_until_its_end() -> None:
+    """Owner decision B-hold: a room with no usable reading at a start (no health before it, or
+    one out of demand) holds its stored reading until ``started``, the start's hold end; not past
+    it, and not at all without one."""
+    def hold(previous: str | None, started: float | None, now: float) -> float | None:
+        return dropout_hold(
+            previous=previous, until=None, lost_at=now, fresh_until=None, hold=HOLD, now=now,
+            started=started,
+        )
+
+    assert hold(None, 190.0, 100.0) == 190.0
+    assert hold(HEALTH_INVALID, 190.0, 189.0) == 190.0
+    assert hold(None, 190.0, 190.0) is None
+    assert hold(HEALTH_INVALID, 190.0, 300.0) is None
+    assert hold(None, None, 100.0) is None
+
+
+def test_a_reading_lost_mid_run_is_held_from_its_loss_not_the_start() -> None:
+    """A room that was eligible when its reading went bad gets the dropout's own hold, from the
+    loss, whatever the start's hold says."""
+    assert dropout_hold(
+        previous=HEALTH_HEALTHY, until=None, lost_at=150.0, fresh_until=None, hold=HOLD, now=150.0,
+        started=120.0,
+    ) == 150.0 + HOLD
+
+
 def test_a_hold_under_way_keeps_its_end() -> None:
     """A later compute of the same dropout keeps the end the hold started with."""
     assert dropout_hold(

@@ -47,6 +47,8 @@ from tests.never_off_house import (
     run_steps,
 )
 from tests.restart import stopped
+from tests.restore_store import stored_state
+from tests.room_state_store import forget_room_state
 from tests.test_parked_setpoint import pass_time
 
 # The guard's own tests make it refuse parks on purpose; every other test fails on a refusal
@@ -693,6 +695,31 @@ async def test_the_mirror_of_an_off_at_the_head_survives_a_start(
         await close_house(hass, home)
 
 
+async def test_the_mirror_mark_rides_in_the_enable_switchs_restore_data(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """With no room state store (an older install's restart), the enable switch's restore data
+    still carries the mark; a room whose disable was a person's carries none, as before."""
+    home, world = await open_house(hass, freezer)
+    try:
+        for step in [("head", "off"), ("wait", _ADOPTED)]:
+            await drive(home, world, step)
+        sid = home.eid("_primary_enable")
+        async with stopped(hass, home.entry):
+            assert stored_state(hass, sid).extra_data.as_dict() == {
+                "hands_off_released": False, "disabled_at_head": True,
+            }
+            await forget_room_state(hass, home.entry)
+        assert home.coord._disabled_at_head == {"primary"}
+        await home.switch("_primary_enable", False)
+        async with stopped(hass, home.entry):
+            assert stored_state(hass, sid).extra_data.as_dict() == {"hands_off_released": False}
+            await forget_room_state(hass, home.entry)
+        assert home.coord._disabled_at_head == set()
+    finally:
+        await close_house(hass, home)
+
+
 async def test_an_off_at_the_head_then_a_restart_before_it_is_taken_and_on_again_is_left_on(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -758,6 +785,26 @@ async def test_a_dropout_past_the_hold_parks_and_the_oracle_lets_it(
     """Not vacuous: a dropout past the hold does park the head (the safety rule acts), and the
     oracle saw that park and allowed it."""
     home, world = await run_steps(hass, freezer, caplog, [("sensor", "lost"), ("wait", 120), ("sensor", "back")])
+    assert home.shows()[0] == "off"
+    assert [(p.mode, p.shows, p.allowed) for p in world.parks] == [("off", "heat", True)]
+    assert world.parks[0].lost_for == pytest.approx(SENSOR_DROPOUT_HOLD, abs=REFRESH_COOLDOWN + 1)
+    await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+async def test_a_reading_still_missing_90_s_after_a_start_parks_and_not_before(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str,
+) -> None:
+    """Owner decision B-hold, its other half: a reading lost 30 s before a reload or restart is
+    held 90 s from the start, not from the loss, and a reading still missing then parks the
+    head. The oracle counts from the start too, so a park 60 s after it would fail the run."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("sensor", "lost"), ("wait", 30), ("start", start), ("wait", 90 - SETTLE - 4),
+    ])
+    assert home.shows()[0] == "heat"
+    assert world.parks == []
+    for step in [("wait", 35), ("sensor", "back")]:
+        await drive(home, world, step)
     assert home.shows()[0] == "off"
     assert [(p.mode, p.shows, p.allowed) for p in world.parks] == [("off", "heat", True)]
     assert world.parks[0].lost_for == pytest.approx(SENSOR_DROPOUT_HOLD, abs=REFRESH_COOLDOWN + 1)

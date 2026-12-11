@@ -19,7 +19,8 @@ off at the head, a restart, then the head on again):
 * ``("enable", on, context)``: a person turns the room's enable off or on, with a person's
   context or as a bare call (#198's calls had none);
 * ``("start", "reload" | "restart")``: the entry reloads, or Home Assistant restarts (its
-  startup quiet window is then open for ``STARTUP_RECOVER_DELAY``);
+  startup quiet window is then open for ``STARTUP_RECOVER_DELAY``); a reading lost across it
+  is held from the start;
 * ``("temp", t)``: the room reads ``t`` (calling, or at its target);
 * ``("wait", s)``: time passes, timer by timer.
 
@@ -74,7 +75,9 @@ class Park:
     @property
     def allowed(self) -> bool:
         """The rule, read from the world: the head was not running, or the person had the
-        room's enable off, or the sensor had been unreadable for the hold or longer."""
+        room's enable off, or the sensor had been unreadable for the hold or longer, counted
+        from the loss or from a reload or restart while it was lost, whichever is later (the
+        hold a start keeps, owner decision B-hold)."""
         return (
             self.shows not in RUNNING
             or self.person_off
@@ -90,6 +93,8 @@ class World:
     head: str
     person_off: bool = False
     lost_at: datetime | None = None
+    # The latest reload or restart: a reading missing across one is held from it (B-hold).
+    started_at: datetime | None = None
     # The room's reading, for ``("sensor", "back")``: its state and attributes.
     reading: tuple[str, Any] = ("", {})
     parks: list[Park] = field(default_factory=list)
@@ -122,7 +127,10 @@ class World:
         now = dt_util.utcnow()
         state = self.hass.states.get(self.head)
         shows = None if state is None else state.state
-        lost_for = None if self.lost_at is None else (now - self.lost_at).total_seconds()
+        # The hold runs from the loss, or from a start while the reading was lost: a start
+        # finds no usable reading and holds the last good one from then.
+        held_from = None if self.lost_at is None else max(self.lost_at, self.started_at or self.lost_at)
+        lost_for = None if held_from is None else (now - held_from).total_seconds()
         self.parks.append(Park(now, service, mode, shows, self.person_off, lost_for))
 
 
@@ -201,8 +209,10 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
                 blocking=True, context=context,
             )
         case ("start", "reload"):
+            world.started_at = dt_util.utcnow()
             assert await hass.config_entries.async_reload(home.entry.entry_id)
         case ("start", "restart"):
+            world.started_at = dt_util.utcnow()
             await restart(hass, home.entry)
         case _:
             raise AssertionError(f"no such step: {step!r}")
