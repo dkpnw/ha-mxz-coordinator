@@ -73,7 +73,7 @@ async def _settles(home: House) -> None:
 
 async def _left_on_heat(hass: HomeAssistant, freezer: Any, *, running: bool) -> House:
     """Room 0 left on in heat at its target; with ``running`` the head's own thermostat is
-    heating it, the room just under its target (the reporter's Mat Room)."""
+    heating it, the room just under its target, as one of the reporter's rooms was."""
     home = await house(hass, freezer, rooms=(ROOM, {}))
     await home.left_on("heat")
     assert _status(home) == ("heat", "left_alone")
