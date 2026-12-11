@@ -1209,10 +1209,11 @@ PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
 # relative link to the README works from a clone and 404s on Pages, which serves only docs/.
 LIVE = "https://dkpnw.github.io/ha-mxz-coordinator/simulator/"
 BACK = "https://github.com/dkpnw/ha-mxz-coordinator#readme"
-# What the page and docs/simulator/README.md say about the row's one ordering rule of its own
-# (``MxzRow._go_on``; ``two_holds_off_then_reading`` fails without it), as words read across
-# line breaks.
-HOLD_END_RULE = "No MXZ function says so, so this page follows that order by a rule of its own"
+# What the page and docs/simulator/README.md say about the one ordering rule the row copies from
+# MXZ code that needs Home Assistant (the adopt-write gate of
+# ``MXZCoordinator.async_request_refresh``, copied in ``MxzRow._ask``;
+# ``two_holds_off_then_reading`` fails without it), as words read across line breaks.
+HOLD_END_RULE = "That rule is in MXZ code that needs Home Assistant, so this page copies it"
 
 
 # Labels the page dropped to keep it plain. The page builds none of them in lab.js either.
@@ -1293,7 +1294,7 @@ def test_the_page_check_reports_each_missing_part() -> None:
               .replace("It is not stock AUTO.", "")
               .replace("shared-mode select", "select")
               .replace("up to 10 seconds later", "later")
-              .replace("No MXZ function says so", "MXZ says so")
+              .replace("needs Home Assistant", "runs anywhere")
               .replace('integrity="sha384-', 'data-x="sha384-')
               .replace(BACK, "../../README.md")
               .replace('data-speed="10" aria-pressed="true"', 'data-speed="10"')
@@ -1463,7 +1464,7 @@ def test_the_wording_check_reports_the_old_text() -> None:
 def test_the_simulator_readme_names_the_rows_own_rule() -> None:
     readme = (PAGE / "README.md").read_text()
     assert HOLD_END_RULE in _words(readme)
-    assert HOLD_END_RULE not in _words(readme.replace("No MXZ function says so", "MXZ says so"))
+    assert HOLD_END_RULE not in _words(readme.replace("needs Home Assistant", "runs anywhere"))
 
 
 def test_the_readme_links_the_simulator_beside_the_hook() -> None:
