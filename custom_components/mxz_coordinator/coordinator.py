@@ -104,6 +104,7 @@ from .const import (
     DEFAULT_OPENING_CLOSE_DELAY,
     DEFAULT_OPENING_OPEN_DELAY,
     DEFAULT_RESTING_MODE_BIAS,
+    DEMAND_NEUTRAL,
     DOMAIN,
     DUAL_HANDOFF_KEY,
     DUAL_ZONE_ENTITY_SUFFIXES,
@@ -240,12 +241,14 @@ from .logic import (
     evidence_contract,
     finite_number,
     freshness_window,
+    room_call,
     sample_evidence,
     season_lockouts,
     sensor_health,
     shift_range,
     snapped_midpoint,
 )
+from .never_off import NeverOff, ParkFacts
 from .openings import OpeningPause, openings_store
 from .parked_setpoint import STOPPED_BECAUSE
 from .plan import Plan, RoomPlan
@@ -307,6 +310,7 @@ from .planner import (
     holds,
     holds_change,
     idle_for,
+    locked_out,
     mode_change_stamp,
     off_heal_recheck,
     off_while_enabled,
@@ -412,6 +416,20 @@ def read_room_temp(state: Any, system_unit: str) -> float | None:
     if unit != system_unit:
         value = TemperatureConverter.convert(value, unit, system_unit)
     return value if math.isfinite(value) else None
+
+
+@dataclass(frozen=True, slots=True)
+class _SensorJudgement:
+    """One room sensor's health and what it was judged from (``MXZCoordinator._judge_sensor``):
+    ``held`` is when a dropout's hold of the last good reading ends (None: no hold)."""
+
+    health: str
+    held: float | None
+    write_age: float | None
+    evidence_age: float | None
+    window: tuple[float, float] | None
+    max_age: float | None
+    grace_until: float | None
 
 
 def _read_temp(
@@ -1056,6 +1074,22 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # begins, so neither relights a head.
         self._left_alone: dict[str, str] = {}
         self._kept_fan_only: frozenset[str] = frozenset()
+        # Why the latest compute parks each room with the option (planner.Decision.parked_because,
+        # or "overrun"), for the never-off guard; no entry while a room is left alone.
+        self._park_reasons: dict[str, str] = {}
+        # Rooms disabled only by MXZ's own mirror of an off pressed at their head (Accept changes
+        # made at the head), until their enable is written again (set_room_enable).
+        self._disabled_at_head: set[str] = set()
+        # Rooms whose enable switch is being written to adopt a change made at their head
+        # (_perform_adopt_step), so set_room_enable knows the disable is MXZ's mirror.
+        self._adopting_enable: set[str] = set()
+        # The never-off guard every call to a head passes (never_off.py): MXZ turns off no
+        # running head in a room with Leave the head on at target unless a person asked or a
+        # safety rule acts.
+        self.never_off = NeverOff(
+            clock=self.clock, wall=lambda: dt_util.utcnow().isoformat(),
+            facts=self._park_facts, kept_on=self._kept_on,
+        )
         # Hands-off rooms (opted in, disabled) whose off has LANDED: the head
         # was seen off with none of our other commands still in flight. From
         # then on the coordinator leaves that head alone — nothing tells a
@@ -1595,15 +1629,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         make.
         """
         effects: list[Effect] = []
-        limits = CallLimits(
-            eco=self.eco_active(),
-            eco_cool_max=self.eco_cool_max,
-            eco_heat_min=self.eco_heat_min,
-            heat_lockout=self.heat_lockout,
-            heat_lockout_floor=self.heat_lockout_floor,
-            cool_lockout=self.cool_lockout,
-            cool_lockout_ceiling=self.cool_lockout_ceiling,
-        )
+        limits = self._call_limits()
         common = asdict(limits)
         now = dt_util.utcnow().timestamp()
         # The lost-vote clock (see logic.HeadSight); `now` above is wall-clock.
@@ -1747,6 +1773,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         waiting_until = self._track_finish_wait(decision, effects)
         self._left_alone = decision.left_alone
         self._kept_fan_only = decision.kept_fan_only
+        self._park_reasons = {**decision.parked_because, **dict.fromkeys(overran, "overrun")}
         for zone in self.zones:
             if zone.leave_alone:
                 self.heads.leave_alone_left(zone.climate_id, decision.left_alone.get(zone.slug))
@@ -1840,6 +1867,88 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             ),
             left_alone_reversed=decision.left_alone_reversed,
         ), effects
+
+    def _call_limits(self) -> CallLimits:
+        """Eco and the seasonal lockouts as every room's call reads them now."""
+        return CallLimits(
+            eco=self.eco_active(),
+            eco_cool_max=self.eco_cool_max,
+            eco_heat_min=self.eco_heat_min,
+            heat_lockout=self.heat_lockout,
+            heat_lockout_floor=self.heat_lockout_floor,
+            cool_lockout=self.cool_lockout,
+            cool_lockout_ceiling=self.cool_lockout_ceiling,
+        )
+
+    # -- the never-off guard (never_off.py) --------------------------------------
+    def _park_facts(self, climate_id: str) -> ParkFacts | None:
+        """A head's room as it reads now, for the never-off guard; None for a head in no room.
+
+        Everything is read at the call, not taken from the compute that queued it: the room's
+        switches, its reading and its call from the sensor as it is now (``_reading_now``), and
+        the plan's latest reason to park it (``_park_reasons``).
+        """
+        zone = self._zone_of(climate_id)
+        if zone is None:
+            return None
+        head = self.hass.states.get(climate_id)
+        shows = None if head is None else head.state
+        mode = arbitration_mode(self.current_shared_mode)
+        acts = self._leaves_alone(zone)
+        usable, temp = self._reading_now(zone) if acts else (True, zone.target)
+        limits = self._call_limits()
+        return ParkFacts(
+            room=zone.name,
+            acts=acts,
+            shows=shows,
+            mode=mode,
+            reason=self._park_reasons.get(zone.slug),
+            coordinator_on=self.coordinator_enable and not self.retired,
+            standby=self.parked_by_standby(),
+            enabled=zone.enable,
+            disabled_at_head=zone.slug in self._disabled_at_head,
+            reading=usable,
+            floor=self.floor.tripped(zone.slug),
+            eco=limits.eco,
+            paused=self.openings.paused(zone),
+            dry=self.dry.in_dry(zone),
+            locked_out=shows in (MODE_COOL, MODE_HEAT) and locked_out(str(shows), limits),
+            calls_other=acts and usable and self._calls_other(zone, str(shows), temp, limits),
+            accept=self.accept_head_changes,
+        )
+
+    def _reading_now(self, zone: Zone) -> tuple[bool, float]:
+        """Whether the room has a usable reading now, and the reading a compute now would act
+        on (the last good one through a dropout's hold), judged as ``_compute`` judges it but
+        changing nothing (``_judge_sensor``)."""
+        state: Any = self.hass.states.get(zone.sensor_id)
+        valid, temp = _read_temp(state, self.target_default, self.temp_unit)
+        judged = self._judge_sensor(zone, state, valid, dt_util.utcnow().timestamp())
+        if judged.held is not None:
+            valid, temp = True, self._last_good[zone.slug]
+        return valid and judged.health != HEALTH_STALE, temp
+
+    def _calls_other(self, zone: Zone, shows: str, temp: float, limits: CallLimits) -> bool:
+        """Whether the room calls, or runs, a mode other than ``shows`` now: its call from
+        ``temp`` (``logic.room_call``, as ``planner.decide`` makes it) or its latched run."""
+        (heat_drift, _), (cool_drift, _) = self.zone_drift_sides_from(zone)
+        heat_band, cool_band = demand_bands(self.demand_threshold, heat_drift, cool_drift)
+        heat_target, cool_target = self.zone_side_targets(zone)
+        demand = room_call(
+            temp=temp, target=zone.target, enabled=zone.enable, sensor_ok=True,
+            heat_target=heat_target, cool_target=cool_target, heat_band=heat_band,
+            cool_band=cool_band, neutral=DEMAND_NEUTRAL, **asdict(limits),
+        )
+        run = self._engage_latch.get(zone.slug, "")
+        return any(want in (MODE_COOL, MODE_HEAT) and want != shows for want in (demand, run))
+
+    def _kept_on(self, climate_id: str, mode: str) -> None:
+        """The never-off guard refused to park this head, which runs ``mode``: its room is left
+        on in it, as a head the plan left on is, so the plan says what the head does. The next
+        compute keeps it on, or parks it for a reason that holds then."""
+        if (zone := self._zone_of(climate_id)) is not None:
+            self._left_alone = {**self._left_alone, zone.slug: mode}
+            self._park_reasons.pop(zone.slug, None)
 
     # -- finish-first's wait clock ----------------------------------------------
     def _waited(self) -> float | None:
@@ -2085,21 +2194,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return self._last_good.get(zone.slug)
         return temp
 
-    def _sensor_health(
-        self, zone: Zone, state: Any, valid: bool, now: float
-    ) -> tuple[str, float | None]:
-        """Classify one room sensor; log its episode edges; arm its deadline.
-
-        Returns ``(health, write_age)``. ``write_age`` is a DIAGNOSTIC: how
-        long ago Home Assistant last wrote this entity's state, changed or
-        unchanged, whoever wrote it. It is published for every room, including
-        the ones no cutoff applies to — visible age is what an unknown-cadence
-        room gets instead of an invented deadline.
-
-        Evidence is the narrower thing, and what counts as evidence is the
-        sensor's declared basis (:func:`evidence_contract`), never the mere
-        existence of a duration.
-        """
+    def _judge_sensor(self, zone: Zone, state: Any, valid: bool, now: float) -> _SensorJudgement:
+        """One room sensor's health at ``now`` and what it was judged from, changing nothing:
+        :meth:`_sensor_health` stores and logs it, and the never-off guard reads it as a park
+        goes out (``_reading_now``)."""
         window = self._freshness.get(zone.slug)
         max_age = None if window is None else window[0]
         reported = None if state is None else state.last_reported.timestamp()
@@ -2120,10 +2218,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             hold=SENSOR_DROPOUT_HOLD,
             now=now,
         )
-        if held is None:
-            self._held_until.pop(zone.slug, None)
-        else:
-            self._held_until[zone.slug] = held
         health = sensor_health(
             valid=valid,
             max_age=max_age,
@@ -2131,6 +2225,33 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             in_grace=grace_until is not None and now < grace_until,
             holding=held is not None,
         )
+        return _SensorJudgement(
+            health=health, held=held, write_age=write_age, evidence_age=evidence_age,
+            window=window, max_age=max_age, grace_until=grace_until,
+        )
+
+    def _sensor_health(
+        self, zone: Zone, state: Any, valid: bool, now: float
+    ) -> tuple[str, float | None]:
+        """Classify one room sensor; log its episode edges; arm its deadline.
+
+        Returns ``(health, write_age)``. ``write_age`` is a DIAGNOSTIC: how
+        long ago Home Assistant last wrote this entity's state, changed or
+        unchanged, whoever wrote it. It is published for every room, including
+        the ones no cutoff applies to — visible age is what an unknown-cadence
+        room gets instead of an invented deadline.
+
+        Evidence is the narrower thing, and what counts as evidence is the
+        sensor's declared basis (:func:`evidence_contract`), never the mere
+        existence of a duration.
+        """
+        judged = self._judge_sensor(zone, state, valid, now)
+        window, max_age, grace_until = judged.window, judged.max_age, judged.grace_until
+        health, held, write_age, evidence_age = judged.health, judged.held, judged.write_age, judged.evidence_age
+        if held is None:
+            self._held_until.pop(zone.slug, None)
+        else:
+            self._held_until[zone.slug] = held
         if health != HEALTH_AWAITING:
             self._grace_until.pop(zone.slug, None)  # one grace per incarnation
         self._log_health(zone, health, write_age, evidence_age)
@@ -3219,6 +3340,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
         mode = new_state.state if new_state else None
+        self.never_off.observe(entity_id, old_state.state if old_state else None, mode)
         dry_allowed = self.dry.allowed(entity_id, mode)
         zone = self._zone_of(entity_id)
         woke = self.heads.observe_parked(
@@ -3304,6 +3426,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     self.floor.yield_to_person(cast("Zone", zone), dt_util.utcnow().timestamp())
                 case TakenOver():
                     self.openings.take_over(cast("Zone", zone))
+                    if new_state is not None and new_state.state in (MODE_COOL, MODE_HEAT):
+                        # A head turned on through a door/window pause is no head MXZ left on:
+                        # the plan parks it again where the room is at its target (docs:
+                        # "parked again ... during a door/window pause"), and the never-off
+                        # guard lets that park out for this stretch.
+                        self.never_off.release(entity_id)
                 case Arm():
                     self._heal(step)
                 case LastRun(run):
@@ -3711,6 +3839,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             field=None if state is None else self._head_setpoint_field(climate_id, state),
             dual=zone is not None and zone.dual,
         )
+        if (
+            adoption is not None and "mode" in moved and adoption.enable is None
+            and adoption.left_alone is None and state is not None
+            and state.state in (MODE_COOL, MODE_HEAT)
+        ):
+            # A person turned an enabled room's head on, and MXZ's rules do not take the turn-on
+            # (another mode, or a room the plan would not leave alone): parking it again is the
+            # documented answer, so the never-off guard lets that park out for this stretch.
+            self.never_off.release(climate_id)
         self._adopt_writes += 1
         try:
             for step in end.steps:
@@ -3749,9 +3886,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                         self._adopting_target.discard(zone.slug)
             case SetEnable(on):
                 if eid := self._sibling_entity("switch", f"{zone.slug}_enable"):
-                    await self.hass.services.async_call(
-                        "switch", "turn_on" if on else "turn_off", {"entity_id": eid}, blocking=True,
-                    )
+                    # The mark tells set_room_enable this write mirrors the head (never_off).
+                    self._adopting_enable.add(zone.slug)
+                    try:
+                        await self.hass.services.async_call(
+                            "switch", "turn_on" if on else "turn_off", {"entity_id": eid}, blocking=True,
+                        )
+                    finally:
+                        self._adopting_enable.discard(zone.slug)
             case OffHealRecheck():
                 # A refused adopt never gets here: the off heal stays armed, as with the
                 # option off.
@@ -4104,6 +4246,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """
         was_on = zone.enable
         zone.enable = on
+        # A disable MXZ made mirroring an off at the head lets the never-off guard park the
+        # head only while it is off; any other write of the enable is a person's.
+        if not on and zone.slug in self._adopting_enable:
+            self._disabled_at_head.add(zone.slug)
+        else:
+            self._disabled_at_head.discard(zone.slug)
         self._perform_room_steps(zone, enable_written(
             zone.climate_id, was_on=was_on, on=on, leave_alone=self._leaves_alone(zone),
         ))
@@ -4631,9 +4779,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     def _forget_left_alone(self) -> None:
         """No room is left alone, and no person's fan_only is kept, from now until a room's next
-        run ends (``planner.left_alone``)."""
+        run ends (``planner.left_alone``).
+
+        Each caller is a documented exit (docs/FEATURES.md "What still parks it": the
+        Coordinator switch turned on again, a fixed standby park), so the never-off guard lets
+        out the park that follows for each head's stretch of being on now, even when the exit
+        has ended before a compute sees it.
+        """
         self._left_alone = {}
         self._kept_fan_only = frozenset()
+        for zone in self.zones:
+            self.never_off.release(zone.climate_id)
 
     async def _evaluate_inhibit(self) -> None:
         """Re-read the inhibit entity; act only on a change of hold state.

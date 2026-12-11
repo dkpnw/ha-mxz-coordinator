@@ -684,6 +684,10 @@ LEAVE_ALONE_TRIP_WINDOW = 24 * 3600
 # This many mode changes MXZ did not make and put back, inside this window (s), do the same.
 LEAVE_ALONE_MODE_CHANGES = 3
 LEAVE_ALONE_MODE_CHANGE_WINDOW = 3600
+# The never-off guard (never_off.py): one WARNING per refused park of a head, its action and its
+# reason inside this long (s), and the newest refusals diagnostics keep.
+NEVER_OFF_LOG_SECONDS = 3600
+NEVER_OFF_KEPT = 20
 
 # Vane "kick": a vane change while a head is OFF can't physically move the
 # louvre (and the firmware forgets the position on power-up), so the

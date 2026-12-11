@@ -557,6 +557,35 @@ MUTANTS: dict[str, Mutant] = {
         '(*kept, *dict.fromkeys(eligible(token) for token in last_two)) if kept else (),',
         'tests/test_fan_lag_memory.py::test_a_head_caught_up_over_a_start_doesnt_bring_back_the_speed_it_passed',
     ),
+    # The never-off rule (never_off.py, NoOffWhileLeftOn): L4 in tools/formal_tlc.py.
+    'C76': Mutant(
+        'the never-off guard lets out a park of a head the plan leaves on (NoOffWhileLeftOn)',
+        'verdict',
+        'return Verdict(False, "left_alone" if facts.reason is None else "reason_cleared")',
+        'return Verdict(True, "left_alone")',
+        'tests/test_never_off.py::test_a_park_queued_for_a_head_left_on_is_not_sent',
+    ),
+    'C77': Mutant(
+        "a disable MXZ made for an off pressed at the head counts as a person's, so a head turned "
+        "on again is parked for it (#198)", 'set_room_enable',
+        'if not on and zone.slug in self._adopting_enable:',
+        'if False:',
+        'tests/test_never_off.py::test_a_disable_mirroring_an_off_at_the_head_parks_the_head_only_while_it_is_off',
+    ),
+    'C78': Mutant(
+        "the guard takes the room's reading from the compute that queued the park, not as it is "
+        "now (#199)", '_park_facts',
+        'reading=usable,',
+        'reading=usable and self._park_reasons.get(zone.slug) != "no_reading",',
+        'tests/test_never_off.py::test_a_queued_park_whose_reading_has_come_back_is_not_sent',
+    ),
+    'C79': Mutant(
+        "a room's last good reading is not held through a dropout, so a few seconds without a "
+        "reading park a head left on (#199)", '_judge_sensor',
+        'hold=SENSOR_DROPOUT_HOLD,',
+        'hold=0.0,',
+        'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',

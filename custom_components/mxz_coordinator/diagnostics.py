@@ -305,6 +305,8 @@ def _coordinator(coordinator: Any) -> dict[str, Any]:
             "stored_mode_by_votes": record.by_votes,
             "restored_coordinator_on": coordinator.restored_coordinator_on,
         },
+        # Parks of a running head the never-off guard refused this start (never_off.py).
+        "never_off": coordinator.never_off.diagnostics(),
     }
 
 
