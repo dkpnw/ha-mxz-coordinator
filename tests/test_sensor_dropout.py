@@ -22,10 +22,17 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import (
     EVIDENCE_HA_WRITE,
+    HEALTH_AWAITING,
+    HEALTH_CADENCE_UNKNOWN,
+    HEALTH_HEALTHY,
+    HEALTH_HOLDING,
+    HEALTH_INVALID,
+    HEALTH_STALE,
     ZONE_EVIDENCE_BASIS,
     ZONE_MAX_AGE,
 )
-from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
+from custom_components.mxz_coordinator.logic import dropout_hold
+from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN, same_reading_refresh
 from tests.cloud_heads import SENSORS, set_room
 from tests.left_on import LEAVE, TARGET, House, house
 
@@ -302,3 +309,81 @@ async def test_the_room_thermostat_shows_the_reading_the_plan_acts_on_through_a_
     await home.recompute()
     assert home.row()["temp"] == pytest.approx(BELOW)
     assert _tile_temp(home) == pytest.approx(BELOW)
+
+
+@pytest.mark.parametrize(
+    ("fresh_until", "ends"),
+    [(None, 190.0), (150.0, 150.0), (400.0, 190.0)],
+    ids=["no_max_age", "max_age_first", "hold_first"],
+)
+def test_a_hold_ends_at_90_s_or_at_the_held_readings_max_age_whichever_is_first(
+    fresh_until: float | None, ends: float,
+) -> None:
+    """A reading lost at 100 s is held to 190 s, or to when it would have gone stale by its
+    maximum age if that comes first: the hold never stretches a maximum age."""
+    def hold(now: float) -> float | None:
+        return dropout_hold(
+            previous=HEALTH_HEALTHY, until=None, lost_at=100.0, fresh_until=fresh_until,
+            hold=HOLD, now=now,
+        )
+
+    assert hold(100.0) == ends
+    assert hold(ends - 1) == ends
+    assert hold(ends) is None
+
+
+@pytest.mark.parametrize("previous", [None, HEALTH_INVALID, HEALTH_STALE, HEALTH_AWAITING])
+def test_only_a_reading_that_was_usable_is_held(previous: str | None) -> None:
+    """The negative: no last good reading, or a room that was already out of demand (no
+    reading, a stale one, or one still awaiting its first report), gets no hold."""
+    assert dropout_hold(
+        previous=previous, until=None, lost_at=100.0, fresh_until=None, hold=HOLD, now=100.0,
+    ) is None
+    assert dropout_hold(
+        previous=HEALTH_CADENCE_UNKNOWN, until=None, lost_at=100.0, fresh_until=None, hold=HOLD,
+        now=100.0,
+    ) == 100.0 + HOLD
+
+
+def test_a_hold_under_way_keeps_its_end() -> None:
+    """A later compute of the same dropout keeps the end the hold started with."""
+    assert dropout_hold(
+        previous=HEALTH_HOLDING, until=150.0, lost_at=140.0, fresh_until=None, hold=HOLD, now=149.0,
+    ) == 150.0
+    assert dropout_hold(
+        previous=HEALTH_HOLDING, until=150.0, lost_at=140.0, fresh_until=None, hold=HOLD, now=150.0,
+    ) is None
+
+
+async def test_a_reading_that_would_go_stale_first_is_held_only_to_its_max_age(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A room with a 2 min maximum age whose last report is 100 s old when the sensor drops out:
+    the reading would go stale 20 s later, so the hold ends then, not 90 s after the dropout,
+    and the room leaves automatic demand with its head parked, as without the hold."""
+    home = await house(hass, freezer, rooms=({**ROOM, ZONE_MAX_AGE: 2}, {}))
+    await home.left_on("heat")
+    await home.later(100)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "healthy"
+    home.forget()
+
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    await home.later(30)
+    await home.recompute()
+
+    row = home.row()
+    assert row["sensor_health"] == "invalid"
+    assert row["temp"] is None
+    assert _modes(home.sent()) == ["off"]
+    assert _status(home) == (None, "parked")
+
+
+def test_an_unchanged_report_during_a_hold_asks_for_nothing() -> None:
+    """During a hold the sensor shows no usable reading, so a report that changes nothing
+    repeats that and cannot end the hold: it asks for no compute. A changed reading ends the
+    hold, and the hold's own wakeup ends it otherwise."""
+    assert same_reading_refresh([HEALTH_HOLDING]) is None
+    assert same_reading_refresh([HEALTH_HOLDING, HEALTH_INVALID]) is not None
