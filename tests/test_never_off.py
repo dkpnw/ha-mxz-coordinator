@@ -36,8 +36,18 @@ from custom_components.mxz_coordinator.never_off import NeverOff, ParkFacts, ver
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
+from tests.cloud_heads import SENSORS
 from tests.left_on import TARGET, house
-from tests.never_off_house import SETTLE, Park, close_house, open_house, run_steps
+from tests.never_off_house import (
+    SETTLE,
+    Park,
+    close_house,
+    drive,
+    open_house,
+    run_steps,
+)
+from tests.restart import stopped
+from tests.test_parked_setpoint import pass_time
 
 # The guard's own tests make it refuse parks on purpose; every other test fails on a refusal
 # (tests/conftest.py NeverOffWatch). The sequences below assert none themselves.
@@ -638,6 +648,108 @@ async def test_199_a_13_second_node_reboot_leaves_the_head_on(
     assert home.shows()[0] == "heat"
     assert home.row()["leave_alone_reason"] is None
     await close_house(hass, home)
+
+
+@pytest.mark.parametrize("after", [1, 10, 38], ids=lambda s: f"{s}s")
+async def test_an_off_at_the_head_a_restart_and_on_again_while_starting_is_left_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, after: int,
+) -> None:
+    """Review 1, finding 1: off at the head, which MXZ mirrors by disabling the room; Home
+    Assistant restarts; the person turns the head on in heat ``after`` seconds later, inside
+    the startup quiet window. MXZ sends no off, and once the window is over the turn-on enables
+    the room, as one after the window does."""
+    home, _ = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", _ADOPTED),
+        ("start", "restart"), ("wait", after), ("head", "heat"), ("wait", 600),
+    ])
+    assert home.shows()[0] == "heat"
+    assert hass.states.get(home.eid("_primary_enable")).state == "on"
+    assert home.row()["left_alone"] == "heat"
+    await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+async def test_the_mirror_of_an_off_at_the_head_survives_a_start(
+    hass: HomeAssistant, freezer: Any, start: str,
+) -> None:
+    """Review 1, finding 1: a disable MXZ made mirroring an off at the head is still MXZ's
+    after a reload or a restart, so a park for it is refused once the head is on again, as it
+    is without the start; a person's own disable stays a person's."""
+    home, world = await open_house(hass, freezer)
+    try:
+        for step in [("head", "off"), ("wait", _ADOPTED), ("start", start)]:
+            await drive(home, world, step)
+        assert home.coord._disabled_at_head == {"primary"}
+        home.heads[0].person(mode="heat")
+        await hass.async_block_till_done()
+        await home.coord.deliveries.async_send(world.head, "set_hvac_mode", {"hvac_mode": "off"})
+        await hass.async_block_till_done()
+        assert world.parks == []
+        assert _refused(home)["recent"][-1]["why"] == "disabled_at_head"
+        await home.switch("_primary_enable", False)
+        await drive(home, world, ("start", start))
+        assert home.coord._disabled_at_head == set()
+    finally:
+        await close_house(hass, home)
+
+
+async def test_an_off_at_the_head_then_a_restart_before_it_is_taken_and_on_again_is_left_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Blocked class A: Home Assistant restarts inside the adopt hold of an off at the head (the
+    room stays enabled), and the person turns the head on in heat inside startup quiet. Today
+    the plan parks it and the guard refuses the park."""
+    home, _ = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("start", "restart"), ("wait", 10), ("head", "heat"), ("wait", 300),
+    ])
+    assert home.shows()[0] == "heat"
+    await close_house(hass, home)
+
+
+async def test_a_room_change_inside_the_adopt_hold_of_a_turn_on_leaves_the_head_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Blocked class A: a parked head turned on at the remote, and inside its adopt hold the
+    room's enable is written in Home Assistant (on, as it already was). The hold ends with
+    nothing adopted; today the plan parks the head and the guard refuses the park."""
+    home, _ = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 61), ("enable", True, True), ("head", "heat"), ("enable", True, False),
+    ])
+    assert home.shows()[0] == "heat"
+    await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+async def test_a_dropout_across_a_start_keeps_the_hold(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str,
+) -> None:
+    """Blocked class B: the room's sensor drops out and the entry reloads, or Home Assistant
+    restarts, 0 s into the dropout. Today the head is parked at once."""
+    home, _ = await run_steps(hass, freezer, caplog, [
+        ("sensor", "lost"), ("start", start), ("wait", 30), ("sensor", "back"), ("wait", 600),
+    ])
+    assert home.shows()[0] == "heat"
+    await close_house(hass, home)
+
+
+@pytest.mark.parametrize("loads_after", [2, 20, 60])
+async def test_a_sensor_that_loads_after_mxz_at_a_restart_leaves_the_head_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, loads_after: int,
+) -> None:
+    """Blocked class B: at a restart the room's sensor is missing until its integration loads,
+    ``loads_after`` seconds later. Today the head is parked at once."""
+    home, world = await open_house(hass, freezer)
+    try:
+        reading = hass.states.get(SENSORS[0])
+        async with stopped(hass, home.entry):
+            hass.states.async_remove(SENSORS[0])
+        await pass_time(hass, freezer, loads_after)
+        hass.states.async_set(SENSORS[0], reading.state, reading.attributes)
+        await pass_time(hass, freezer, 600)
+        assert [p for p in world.parks if not p.allowed] == []
+        assert home.shows()[0] == "heat"
+    finally:
+        await close_house(hass, home)
 
 
 async def test_a_dropout_past_the_hold_parks_and_the_oracle_lets_it(
