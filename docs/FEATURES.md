@@ -1662,8 +1662,11 @@ room's target. This needs **Accept changes made at the head** on. In any other c
 parked again, as without the option: turned on in the other mode, `fan_only`, `dry` or `auto`;
 while the room waits for the other mode; during eco/away, a standby hold or a
 door/window pause; with a stale or invalid room sensor or **Coordinator enable** off; in a
-seasonal lockout of that mode; in a disabled room, which the turn-on enables as it does without
-the option; or on a head that isn't eligible or that the per-head checks stopped. Turning the head on doesn't count as a mode change for the per-head checks, but
+seasonal lockout of that mode; or on a head that isn't eligible or that the per-head checks
+stopped. In a disabled room the turn-on enables the room, as it does without the option, and the
+enabled room then reads its head: on in the mode the house is in, at the room's target, the head
+is left on (#198). The same holds when the room was disabled by your turning the head off at the
+remote: off and back on at the remote leaves the head on. Turning the head on doesn't count as a mode change for the per-head checks, but
 an overrun after it does.
 
 **Coil drying.** MXZ runs no coil-drying step while a head idles in cool: the head is on with
@@ -1725,7 +1728,7 @@ plan sensor's `zones`; every other row is unchanged:
 | `left_alone` | `heat` or `cool` while the head is left on, otherwise `null` |
 | `kept_fan_only` | `true` while MXZ keeps a `fan_only` you set at the head |
 | `leave_alone_status` | `left_alone`, `parked`, `not_eligible` or `stopped` |
-| `leave_alone_reason` | for `not_eligible`: `not_esphome`, `range_head` or `no_hvac_action`; for `stopped`: `overrun` or `mode_changes`; otherwise `null` |
+| `leave_alone_reason` | for `not_eligible`: `not_esphome`, `range_head` or `no_hvac_action`; for `stopped`: `overrun` or `mode_changes`; for `parked`, why the head is not left on: `not_driving` (Coordinator enable off or a standby hold), `disabled`, `no_reading` (no usable room reading), `paused` (door/window), `dry`, `floor`, `eco`, `calling` (the room calls or runs), `fan_only` (a `fan_only` you set is kept), `lockout`, `other_mode` (the house is in the other mode), `overrun` (the head ran past the target) or `waiting_for_run` (parked until its next run ends, or until you turn it on at the wall); `null` while left alone |
 
 The diagnostics download has a `leave_alone` block for each such head: its overrun trips,
 the mode changes counted, and why it was stopped, if it was.

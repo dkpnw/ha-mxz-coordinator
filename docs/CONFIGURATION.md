@@ -281,7 +281,12 @@ choose a **Freshness evidence** basis.
 
 **When a reading goes bad**
 
-- An invalid reading steps aside immediately.
+- A reading that goes invalid (missing, unknown, unavailable or not a number) after a valid
+  one is held for up to 90 seconds: the room keeps its last reading, `sensor_health` reads
+  `holding_last_reading`, and `control_reasons` says until when. The hold never runs past
+  the time the held reading would go stale. Still invalid after that, the room steps aside
+  as below. A reading invalid at startup, or after a stale one, gets no hold. The freeze
+  floor does not use the hold.
 - A valid but stale room leaves automatic demand and parks by the configured idle action
   (`off` under eco), while its recognized manual fan hold stays intact.
 - Its tile keeps the valid reading; age/health in the plan explain why it is no longer

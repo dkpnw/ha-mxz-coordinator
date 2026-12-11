@@ -99,7 +99,8 @@ An enabled room's head is parked for other reasons too, so rule those out first 
 `sensor.*_plan`:
 
 - **Sensor health.** A room whose `sensor_health` is `stale` or `invalid` stops asking for
-  heat or cool, and its head parks by the idle action. A room created from 3.16.0 on goes
+  heat or cool, and its head parks by the idle action. A room whose reading went bad less
+  than 90 seconds ago reads `holding_last_reading` and still runs on its last reading. A room created from 3.16.0 on goes
   `stale` after 6 hours with no report. A sensor that reports only when its reading
   changes can do that in a room that holds steady: clear **Maximum age** on the room's
   page (Configure → Rooms → (room) → Sensor freshness), or use a sensor that reports
@@ -335,7 +336,8 @@ Usually expected:
   To see what MXZ did with a head's parked setpoints since the last start, read the room's
   `parked_setpoint` block in the plan sensor's `zones` (also on the room thermostat and in
   diagnostics): its `status` is `sent`, `shown`, `held`, `not_needed` or `stopped`, with the
-  setpoint, when it was sent and shown, and, once stopped, why
+  setpoint, when it was sent and shown, and, once stopped, why. `shown` and `not_needed` go
+  away once the head is on again
   ([fields](ENTITY-MAP.md#integration-diagnostic-surfaces-340)).
 
 The head also reads its own thermistor, which can differ from your room sensor; see
