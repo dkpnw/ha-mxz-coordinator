@@ -57,6 +57,7 @@ from custom_components.mxz_coordinator.const import (
     DOMAIN,
     IDLE_ACTION_FAN_ONLY,
     IDLE_ACTION_OFF,
+    SENSOR_DROPOUT_HOLD,
     ZONE_CLIMATE,
     ZONE_NAME,
     ZONE_SENSOR,
@@ -77,7 +78,7 @@ from tests.ha_test import (
     mock_platform,
 )
 from tests.restore_store import find_stored_state, stored_state
-from tests.room_state_store import forget_saved_fan
+from tests.room_state_store import forget_saved_fan, forget_saved_readings
 from tests.test_drive import (
     SENSOR_A,
     SENSOR_B,
@@ -91,6 +92,7 @@ from tests.test_drive import (
     _user_set_fan,
 )
 from tests.test_idle_action import _settle_requested_refreshes
+from tests.test_parked_setpoint import pass_time
 
 # Target 70 and the default drift of 1 for both rooms. "run" starts a run,
 # "inside" is inside the drift (a fresh room coasts there, a running room
@@ -1073,6 +1075,30 @@ def test_restore_record_memory_is_tolerant(record: dict, expected) -> None:
     }
 
 
+@pytest.mark.parametrize("mode", ["cool", "heat"])
+@pytest.mark.parametrize("back", [True, False], ids=["back_in_85_s", "still_missing"])
+async def test_a_start_holds_the_kept_reading_of_a_late_sensor(
+    hass: HomeAssistant, freezer: Any, mode: str, back: bool,
+) -> None:
+    """Owner decision B-hold, in a room without Leave the head on at target: a run's sensor is
+    missing when MXZ starts. The store kept its last good reading, so the run goes on, on that
+    reading, for 90 s from the start. A reading back inside that keeps the run going; one still
+    missing at its end parks the head, as a dropout past its hold does."""
+    entry, _head_a, head_b = await _setup(hass, accept_head_changes=False)
+    await _run_b(hass, entry, head_b, mode)
+    await _shutdown(hass, entry)
+    hass.states.async_set(SENSOR_B, "unavailable")
+    await hass.async_block_till_done()
+    await _startup(hass, entry)
+    assert hass.states.get(head_b).state == mode
+    await pass_time(hass, freezer, SENSOR_DROPOUT_HOLD - 5)
+    assert hass.states.get(head_b).state == mode
+    if back:
+        await _set_temp(hass, SENSOR_B, INSIDE[mode])
+    await pass_time(hass, freezer, 10)
+    assert hass.states.get(head_b).state == (mode if back else "fan_only")
+
+
 @pytest.mark.parametrize(
     ("mode", "missing"),
     [("cool", "absent-head"), ("heat", "unavailable-head"),
@@ -1085,12 +1111,17 @@ async def test_restored_run_waits_for_late_evidence(
 
     MXZ as the only writer: with Accept changes made at the head on, the manual off
     below is adopted once it has held, and disables the room.
+
+    Unknown means unknown: a missing sensor here comes with no last good reading kept in the
+    store (one written before readings were kept). With one kept, the start holds it 90 s
+    (``test_a_start_holds_the_kept_reading_of_a_late_sensor``).
     """
     entry, head_a, head_b = await _setup(hass, accept_head_changes=False)
     await _run_b(hass, entry, head_b, mode)
     await _shutdown(hass, entry)
     head = _head(hass, head_b)
     if missing == "sensor":
+        await forget_saved_readings(hass, entry)
         hass.states.async_set(SENSOR_B, "unavailable")
     elif missing == "absent-head":
         hass.states.async_remove(head_b)
@@ -1132,6 +1163,7 @@ async def test_restored_run_waits_for_late_evidence(
         # evidence. It differs from the coordinator's own fan_only park.
         await _run_b(hass, entry, head_b, mode)
         await _shutdown(hass, entry)
+        await forget_saved_readings(hass, entry)
         hass.states.async_set(SENSOR_B, "unavailable")
         await hass.async_block_till_done()
         await _startup(hass, entry)
@@ -1149,6 +1181,7 @@ async def test_restored_run_waits_for_late_evidence(
         # A changed target while waiting invalidates the pending startup run.
         await _run_b(hass, entry, head_b, mode)
         await _shutdown(hass, entry)
+        await forget_saved_readings(hass, entry)
         hass.states.async_set(SENSOR_B, "unavailable")
         await hass.async_block_till_done()
         await _startup(hass, entry)
@@ -1164,6 +1197,7 @@ async def test_restored_run_waits_for_late_evidence(
         await _set_target(hass, _eid(hass, entry, "_secondary_target"), 70)
         await _run_b(hass, entry, head_b, mode)
         await _shutdown(hass, entry)
+        await forget_saved_readings(hass, entry)
         hass.states.async_set(SENSOR_B, "unavailable")
         await hass.async_block_till_done()
         await _startup(hass, entry)

@@ -17,7 +17,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from custom_components.mxz_coordinator.resume import SECTION_FAN
+from custom_components.mxz_coordinator.resume import SECTION_FAN, SECTION_ROOMS
 from custom_components.mxz_coordinator.room_state import (
     _room_state_store,
     async_remove_room_state,
@@ -45,6 +45,19 @@ async def forget_saved_fan(hass: HomeAssistant, entry: Any, climate_ids: list[st
     fan = data[SECTION_FAN]
     for climate_id in list(fan) if climate_ids is None else climate_ids:
         fan.pop(climate_id, None)
+    await store.async_save(data)
+
+
+async def forget_saved_readings(hass: HomeAssistant, entry: Any) -> None:
+    """The store keeps no room's last good reading, as one written before it kept them: a start
+    with no usable reading then has none to hold."""
+    store = _room_state_store(hass, entry.entry_id)
+    data = await store.async_load()
+    if not isinstance(data, dict) or not isinstance(data.get(SECTION_ROOMS), dict):
+        return
+    for room in data[SECTION_ROOMS].values():
+        if isinstance(room, dict):
+            room.pop("reading", None)
     await store.async_save(data)
 
 

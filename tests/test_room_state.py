@@ -10,6 +10,7 @@ are invented.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 from custom_components.mxz_coordinator.const import ZONE_DUAL_SETPOINT, ZONE_HANDS_OFF
+from custom_components.mxz_coordinator.room_state import SAVED_AT_KEY, RoomStateStore
 from tests.ha_test import async_fire_time_changed
 from tests.property_rig import Rig, open_rig
 from tests.restart import stopped
@@ -437,3 +439,37 @@ async def test_an_older_dump_cant_make_a_later_boost_speed_a_hold(
         assert rig.heads[0].fan == "auto"  # boost still drives it
     finally:
         await rig.close()
+
+
+async def test_a_reading_alone_is_written_without_moving_saved_at(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """A room's last good reading is written when it changes, but ``saved_at``, which a start
+    weighs against each entity's restore data, moves only when a value with restore data does."""
+    rooms: dict[str, Any] = {"climate.invented": {"target": 70.0, "reading": 69.5}}
+    store = RoomStateStore(hass, "invented_entry", "°F")
+    store.track(
+        "rooms", lambda: {cid: dict(room) for cid, room in rooms.items()},
+        stamped=lambda record: {cid: {k: v for k, v in room.items() if k != "reading"} for cid, room in record.items()},
+    )
+    key = "mxz_coordinator.invented_entry.room_state"
+
+    async def written() -> dict[str, Any]:
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        return hass_storage[key]["data"]
+
+    store.go_live()
+    first = await written()
+    freezer.tick(timedelta(minutes=5))
+    rooms["climate.invented"]["reading"] = 69.0
+    store.changed()
+    reading = await written()
+    assert reading["rooms"]["climate.invented"]["reading"] == 69.0
+    assert reading[SAVED_AT_KEY] == pytest.approx(first[SAVED_AT_KEY], abs=1e-6)
+    freezer.tick(timedelta(minutes=5))
+    rooms["climate.invented"]["target"] = 72.0
+    store.changed()
+    target = await written()
+    assert target[SAVED_AT_KEY] == pytest.approx(first[SAVED_AT_KEY] + 600, abs=1e-6)
+    store.retire()
