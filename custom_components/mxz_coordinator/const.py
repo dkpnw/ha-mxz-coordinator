@@ -387,10 +387,12 @@ SENSOR_DROPOUT_HOLD = 90.0
 # run of them is ONE unhealthy episode, however the subtype changes inside it.
 HEALTH_UNHEALTHY = (HEALTH_STALE, HEALTH_INVALID)
 # The states in which an unchanged report can still change something: an
-# unhealthy or holding room recovers on one, and a provisional room replaces its startup
+# unhealthy room recovers on one, and a provisional room replaces its startup
 # grace with that report's own evidence deadline. A healthy or unknown-cadence
-# room learns nothing from one, so its writes never wake the coordinator.
-HEALTH_REPORT_SENSITIVE = (HEALTH_STALE, HEALTH_INVALID, HEALTH_AWAITING, HEALTH_HOLDING)
+# room learns nothing from one, so its writes never wake the coordinator. Nor
+# does a holding room: its sensor shows no usable reading, so an unchanged
+# report repeats that, and the hold ends on a changed reading or its own wakeup.
+HEALTH_REPORT_SENSITIVE = (HEALTH_STALE, HEALTH_INVALID, HEALTH_AWAITING)
 # The eligible states a recovery can land in: an enforcement-capable room comes
 # back to `healthy`, an unknown-basis one only to `cadence_unknown`.
 HEALTH_ELIGIBLE = (HEALTH_HEALTHY, HEALTH_CADENCE_UNKNOWN)

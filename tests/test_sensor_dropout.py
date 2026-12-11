@@ -32,7 +32,10 @@ from custom_components.mxz_coordinator.const import (
     ZONE_MAX_AGE,
 )
 from custom_components.mxz_coordinator.logic import dropout_hold
-from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN, same_reading_refresh
+from custom_components.mxz_coordinator.timing import (
+    REQUEST_COOLDOWN,
+    same_reading_refresh,
+)
 from tests.cloud_heads import SENSORS, set_room
 from tests.left_on import LEAVE, TARGET, House, house
 
