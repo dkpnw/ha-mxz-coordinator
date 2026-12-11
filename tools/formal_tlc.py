@@ -211,6 +211,10 @@ MUTANTS = {
     "L3": ("a parked head is turned on to idle in the shared mode",
            "ELSE IF head[r] = mode /\\ (latch[r] = mode \\/ resumed[r]) THEN mode",
            "ELSE IF latch[r] = mode \\/ resumed[r] THEN mode", "ci-leave", "NoWakeToIdle"),
+    # The never-off rule (never_off.py): the code's twins are C76 to C79 in tools/code_mutants.py.
+    "L4": ("a room left alone is parked at the next decision, as the forgotten memory of #198 did",
+           "THEN IF alone[r] \\in Modes THEN alone[r]",
+           "THEN IF FALSE THEN alone[r]", "ci-leave", "NoOffWhileLeftOn"),
 }
 
 def java() -> list[str]:

@@ -194,7 +194,9 @@ VARIABLES
     alone,              \* each room: the mode it is left alone in, or None (Decision.left_alone)
     resumed,            \* each room: a start's seed is read at the next Decide
     parked,             \* ghost: each room's head was parked by MXZ and no person turned it on since
-    aloneWoke           \* ghost: a Decide left alone a room whose head MXZ had parked
+    aloneWoke,          \* ghost: a Decide left alone a room whose head MXZ had parked
+    offLeftOn           \* ghost: a Decide parked a head on in the shared mode in a room that
+                        \* is left alone in it or calls or runs in it, with no pause (never_off.py)
 
 splitVars == <<phase, want, left, refused, fresh, picked, trailing, cutShort>>
 refusedVars == <<refusedKept, onlyRefused, refusedStolen>>
@@ -203,7 +205,7 @@ lateVars == <<spDue, stolen, spBlank, shownLost, refusedVars>>
 \* each step but that press sets them back to FALSE (Next), so they split no state but the one
 \* right after the press.
 pulses == <<pressedUnqueued, pressedRefused>>
-leaveVars == <<alone, resumed, parked, aloneWoke>>
+leaveVars == <<alone, resumed, parked, aloneWoke, offLeftOn>>
 adoptVars == <<target, spShown, spQueue, spMem, holding, quiet, shownKind, adopted, writeInHold,
                pressedQueued, lateVars>>
 fanVars == <<fanShown, fanSent, fanCmd, fanPrev, fanOlder, fanIdx, fanLatched, fanRestore, saved>>
@@ -487,7 +489,7 @@ TypeOK ==
     /\ refusedKept \in BOOLEAN /\ onlyRefused \subseteq Setpoints /\ refusedStolen \in BOOLEAN
     /\ pressedRefused \in BOOLEAN
     /\ alone \in [RoomIds -> {None} \cup Modes] /\ resumed \in [RoomIds -> BOOLEAN]
-    /\ parked \in [RoomIds -> BOOLEAN] /\ aloneWoke \in BOOLEAN
+    /\ parked \in [RoomIds -> BOOLEAN] /\ aloneWoke \in BOOLEAN /\ offLeftOn \in BOOLEAN
 
 Init ==
     /\ real = 0 /\ boot = 0
@@ -518,6 +520,7 @@ Init ==
     /\ refusedKept = FALSE /\ onlyRefused = {} /\ refusedStolen = FALSE /\ pressedRefused = FALSE
     /\ alone = [r \in RoomIds |-> None] /\ resumed = [r \in RoomIds |-> FALSE]
     /\ parked = [r \in RoomIds |-> TRUE] /\ aloneWoke = FALSE   \* every head starts off
+    /\ offLeftOn = FALSE
 
 (***************************************************************************)
 (* Decide: MXZCoordinator._compute then _apply.                            *)
@@ -639,6 +642,15 @@ DecideAs(cut) ==
     \* The head MXZ commands: parked unless it runs or is left alone.
     /\ parked' = IF WithLeave THEN [r \in RoomIds |-> acts[r] \notin Modes] ELSE parked
     /\ aloneWoke' = (aloneWoke \/ \E r \in RoomIds : newAl[r] # None /\ alone[r] = None /\ parked[r])
+    \* The never-off rule (never_off.verdict): this Decide parks (fan_only, or the pause's off) a
+    \* head showing the mode it decides, in a room left alone in that mode or calling or running
+    \* in it, with no pause and no call or run the other way. Nothing a person does in this model
+    \* asks for such a park, and none of its safety rules is modeled.
+    /\ offLeftOn' = (offLeftOn \/ \E r \in RoomIds :
+           /\ WithLeave /\ head[r] = state /\ acts[r] \notin Modes
+           /\ ~(r = 1 /\ isPaused)
+           /\ dem[r] \in {None, state} /\ latch[r] \in {"", state} /\ nl[r] \in {"", state}
+           /\ (alone[r] = state \/ dem[r] = state \/ nl[r] = state))
     /\ UNCHANGED <<real, boot, pos, restoredOn, saved, winRead, winChanged, restoreBroken, gesture>>
     /\ UNCHANGED <<trailing, cutShort, adoptVars>>
 
@@ -822,7 +834,7 @@ PersonMode == WithWindow /\ \E m \in {"off", "fan_only"} \cup Modes :
     /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
     \* WithLeave: a head a person turns on is not one MXZ parked. The next Decide reads the rest.
     /\ parked' = IF WithLeave /\ m \in Modes THEN [parked EXCEPT ![1] = FALSE] ELSE parked
-    /\ UNCHANGED <<alone, resumed, aloneWoke>>
+    /\ UNCHANGED <<alone, resumed, aloneWoke, offLeftOn>>
     /\ m # head[1]
     /\ head' = [head EXCEPT ![1] = m]
     /\ IF m # "off" /\ winState \in PausedStates
@@ -871,7 +883,7 @@ Start(process, crash, outage) ==
          latch' = [r \in RoomIds |-> IF head[r] \in Modes /\ ~idle[r] THEN head[r] ELSE ""]
     \* Left alone is in memory only: forgotten, and each room's seed is read at the next Decide.
     /\ alone' = [r \in RoomIds |-> None] /\ resumed' = [r \in RoomIds |-> WithLeave]
-    /\ UNCHANGED <<parked, aloneWoke>>
+    /\ UNCHANGED <<parked, aloneWoke, offLeftOn>>
     /\ mode' = newMode
     /\ stamp' = storedStamp
     /\ restoredOn' = TRUE
@@ -1245,6 +1257,12 @@ AloneHasNoCall == decided => \A r \in RoomIds : alone[r] # None => latch[r] = ""
 \* After MXZ parks a head, its room is left alone again only once its next run ends, or a start
 \* finds the head on in the shared mode: MXZ never turns a parked head on to idle it.
 NoWakeToIdle == ~aloneWoke
+
+\* MXZ never parks a head that is on in the shared mode while its room is left alone in that mode
+\* or calls or runs in it, unless a pause, a flip or a call the other way takes it out
+\* (never_off.py; #198, #199). The code also lets a park out for a person's disable, the
+\* Coordinator switch, a floor, a lost reading and the overrun check, none of which is modeled.
+NoOffWhileLeftOn == ~offLeftOn
 
 (***************************************************************************)
 (* Reachability. Each of these is expected to BREAK, in the config named   *)
