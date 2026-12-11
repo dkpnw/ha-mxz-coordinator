@@ -410,9 +410,10 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         temps={"studio": 76.0},
     ),
     # Studio and Den cool; a person turns both heads off at their remotes at one instant, so
-    # both adopt holds end together with no compute in the 10 seconds before. Each hold end is
-    # judged before the compute the first one asks for, so both rooms are turned off and
-    # neither head is sent anything.
+    # both adopt holds end together with no compute in the 10 seconds before. Studio's hold end
+    # makes its writes and then asks for one compute; Den's, due at the same instant, runs inside
+    # that compute and asks for the follow-up. Both rooms are turned off and neither head is sent
+    # anything.
     "two_holds_off": _script(
         [
             ["until", 60.5],
@@ -422,9 +423,10 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         ],
         temps={"studio": 76.0, "den": 76.0},
     ),
-    # As ``two_holds_off``, then Loft warms 5 seconds after the hold ends. Studio's hold end goes
-    # on inside the follow-up its own write's compute started, so its last ask lands there and
-    # leaves no cooldown running: Loft's reading is worked out at once, and Loft is sent cool.
+    # As ``two_holds_off``, then Loft warms 5 seconds after the hold ends. Den's hold end runs
+    # inside the compute Studio's asked for, so Den's ask lands there and starts a follow-up,
+    # which leaves no cooldown running: Loft's reading is worked out at once, and Loft is sent
+    # cool.
     "two_holds_off_then_reading": _script(
         [
             ["until", 60.5],
@@ -865,7 +867,7 @@ def _differs(real: list[dict[str, Any]], page: list[dict[str, Any]], left_out: t
 INSIDE_THE_COMPUTE = (
     "        while self.due() <= self.now:\n"
     "            self._settle(self._step(st.Tick()))\n"
-    "        self._settle(self._step(computed), ended=True)\n"
+    "        self._settle(self._step(computed))\n"
 )
 # Broken: every timer due at the compute's instant is taken off before it runs and done after,
 # so the compute reads an adopt hold due then as already over (``sim_timing``'s tick before
@@ -964,16 +966,18 @@ BREAKS = {
         "two_holds_off", TAKEN_BEFORE_THE_COMPUTE, TAKEN_BEFORE_THE_COMPUTE_BROKEN,
     ),
     "a timer due at a compute's start runs inside it": (
-        "cooldown_and_hold_off", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed), ended=True)\n",
+        "cooldown_and_hold_off", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed))\n",
     ),
     "an adopt hold due at the dwell wakeup, still on while its compute runs": (
         "dwell_and_hold", TAKEN_BEFORE_THE_COMPUTE, TAKEN_BEFORE_THE_COMPUTE_BROKEN,
     ),
-    "an adopt hold end goes on inside the compute after its own": (
-        "two_holds_off_then_reading", "            self._go_on()\n", "            pass\n",
+    "an adopt hold end's writes ask for no compute of their own": (
+        "two_holds_off_then_reading",
+        "        if refresh is None or refresh is tm.Refresh.REQUEST and self._adopt_writes:\n",
+        "        if refresh is None:\n",
     ),
     "a timer due at a compute's start runs inside it, in the standoff": (
-        "standoff_fan_call", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed), ended=True)\n",
+        "standoff_fan_call", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed))\n",
     ),
 }
 

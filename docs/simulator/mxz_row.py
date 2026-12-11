@@ -5,8 +5,9 @@ in ``custom_components/mxz_coordinator`` that imports no Home Assistant (``tools
 ``STDLIB_ONLY``): ``planner``, ``timing``, ``sim_timing``, ``grid``, ``head_writes``,
 ``fan_latch``, ``resume`` and ``logic``. This module maps the page's controls to those functions'
 inputs and performs the steps they return, each with the call its docstring names. The one order
-of its own is where an adopt hold's end goes on after its write started a compute
-(``MxzRow._go_on``).
+not in those modules is ``MXZCoordinator.async_request_refresh``'s: while an adopt hold's end
+writes to its room, a compute asked for waits for the one the end asks for after its last write
+(``MxzRow._ask``).
 It follows the per-event list in planner1118d's WRITE-SUMMARY.md, with the hold-end wakeup armed
 at a start (``MXZCoordinator.async_setup``). Where a step belongs to a feature the simulated house
 does not have (a door/window pause, Dry, a floor, a hands-off room, a head going out of sight),
@@ -26,7 +27,6 @@ Nothing here is a measurement of real equipment.
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Hashable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -307,7 +307,6 @@ class MxzRow:
         self.rooms: list[Room] = []
         self._computing = False
         self._dispatch: list[tm.Refresh] | None = None
-        self._holds: list[tuple[Room, deque[object]]] = []
         # Hold ends writing to their room: a compute asked for meanwhile waits for the end's
         # own (``MXZCoordinator._adopt_writes``).
         self._adopt_writes = 0
@@ -385,7 +384,6 @@ class MxzRow:
         self._armed: list[tm.Arm | tm.CancelAll] = []
         self._asked: list[tm.Refresh] = []
         self._dispatch: list[tm.Refresh] | None = None
-        self._holds: list[tuple[Room, deque[object]]] = []
         # Hold ends writing to their room: a compute asked for meanwhile waits for the end's
         # own (``MXZCoordinator._adopt_writes``).
         self._adopt_writes = 0
@@ -973,12 +971,11 @@ class MxzRow:
         self.timers = timers
         return did
 
-    def _settle(self, did: st.Step, *, ended: bool = False) -> None:
+    def _settle(self, did: st.Step) -> None:
         """Do what one ``sim_timing`` step handed back, in its order: the wakeup it ran, then
         the compute it started, if any. The compute runs whole; then each timer still due at
         this instant runs inside it, one ``Tick`` each; then ``Computed``, and a compute that
-        starts runs the same way (``sim_timing``'s module docstring). ``ended``: the step was a
-        ``Computed``."""
+        starts runs the same way (``sim_timing``'s module docstring)."""
         for ran in did.ran:
             if isinstance(ran, st.Fire):
                 self._fired(ran)
@@ -986,11 +983,9 @@ class MxzRow:
             return
         self.log.computes.append((self.now, str(did.compute)))
         computed = self._compute()
-        if ended:
-            self._go_on()
         while self.due() <= self.now:
             self._settle(self._step(st.Tick()))
-        self._settle(self._step(computed), ended=True)
+        self._settle(self._step(computed))
 
     def advance(self, until: float) -> bool:
         """Time passes to ``until``: each ``Tick`` runs MXZ's next timer at its due time, and
@@ -1026,7 +1021,8 @@ class MxzRow:
 
     def _hold_end(self, room: Room) -> None:
         """Event 7: the adopt hold ends (``MXZCoordinator._async_adopt_head_change``): the
-        change is judged, its steps done in order, then the compute it asks for last."""
+        change is judged, its steps done in order with no compute between them (``_ask``), then
+        the compute it asks for last."""
         moved, room.pending = room.pending, set()
         adoption = self._adoption(room, moved)
         mode = self._mode(room)
@@ -1037,34 +1033,13 @@ class MxzRow:
             ),
             dual=False,
         )
-        left: deque[object] = deque(end.steps)
-        self._holds.append((room, left))
         self._adopt_writes += 1
         try:
-            while left:
-                self._perform(room, left.popleft())
+            for step in end.steps:
+                self._perform(room, step)
         finally:
             self._adopt_writes -= 1
-            self._holds.pop()
         self._ask(end.refresh)
-
-    def _go_on(self) -> None:
-        """The row's one ordering rule of its own: a hold end whose write to its room started a
-        compute goes on with its other steps once that compute has ended, inside the compute
-        its end started.
-
-        In Home Assistant the hold end writes the room's target or enable with a blocking
-        service call, which waits on the compute the write asks for; the delivery queue starts
-        its follow-up before that wait returns (2025.11 and later). No product function returns
-        that, so the row keeps the steps each hold end has left (``_holds``) and does them here,
-        after the follow-up's own apply. Of the scripts in tests/test_simulator.py it changes
-        only those where two hold ends fall together with no compute running
-        (``two_holds_off``, ``two_holds_off_then_reading``, ``TWO_SETPOINTS``). The page and
-        docs/simulator/README.md name it.
-        """
-        for room, left in list(self._holds):
-            while left:
-                self._perform(room, left.popleft())
 
     # -- event 3: a person's write to a room, and the room's readings ----------------------
     def _room(self, key: str) -> Room:
