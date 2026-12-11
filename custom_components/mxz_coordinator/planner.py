@@ -1941,9 +1941,9 @@ class AdoptEnd:
     @property
     def steps(self) -> tuple[AdoptStep, ...]:
         """What the end writes, in order: the memory takes what the head shows, the room is
-        left alone (before a target write, so a compute that write starts keeps the head on), the
-        room's target, its enable, then the off heal is checked again against the room as it is
-        now."""
+        left alone, the room's target, its enable, then the off heal is checked again against the
+        room as it is now. The steps are one change: no compute runs between them, and the
+        compute that follows (:class:`HoldEnd`) sees the room with all of them done."""
         return (
             Pressed(self.seen),
             *((LeftAlone(self.left_alone),) if self.left_alone is not None else ()),

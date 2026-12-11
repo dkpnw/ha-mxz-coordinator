@@ -958,6 +958,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # Rooms whose target number is being written to adopt a change made at
         # their head (_perform_adopt_step), so _stamp_target records "head".
         self._adopting_target: set[str] = set()
+        # Adopt holds whose end is writing to their room (_async_adopt_head_change). Those writes
+        # are one change: a compute asked for meanwhile waits for the end's own
+        # (async_request_refresh).
+        self._adopt_writes = 0
         # The config this coordinator was built from, so a save that only
         # switches rooms to or from a dual setpoint can be told apart from
         # every other change (see async_switch_dual_in_place).
@@ -2348,7 +2352,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.hass.async_create_task(self.async_request_refresh())
 
     async def async_request_refresh(self) -> None:
-        """Retain current inputs independently of HA's debounce timer."""
+        """Retain current inputs independently of HA's debounce timer.
+
+        While an adopt hold's end is writing to its room, a compute asked for waits: the end asks
+        for one once its last write has landed (``_async_adopt_head_change``), and that compute
+        reads everything this one would have.
+        """
+        if self._adopt_writes:
+            return
         await self.deliveries.async_request()
 
     async def _async_ask(self, refresh: Refresh) -> None:
@@ -3683,7 +3694,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """A change at a head held past the delay: copy it to the room, then re-plan.
 
         Does what :func:`planner.hold_end` says, through the room's own number and switch, so
-        it follows their rules and restores like any other change. The apply this ends then
+        it follows their rules and restores like any other change. Those writes are one change:
+        a compute any of them asks for waits (``async_request_refresh``), so no compute sees the
+        room half adopted (a new target on a room still disabled), and the end asks for one
+        compute once all of them have landed. The apply this ends then
         puts the head on the plan's mode, with the new target. If a write is refused, nothing
         more is adopted and that apply overwrites the head, as it would with the option off.
         """
@@ -3697,6 +3711,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             field=None if state is None else self._head_setpoint_field(climate_id, state),
             dual=zone is not None and zone.dual,
         )
+        self._adopt_writes += 1
         try:
             for step in end.steps:
                 await self._perform_adopt_step(climate_id, cast("Zone", zone), state, step)
@@ -3705,6 +3720,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         except HomeAssistantError as err:
             _LOGGER.warning("MXZ: couldn't adopt a change made at %s: %s", climate_id, err)
         finally:
+            self._adopt_writes -= 1
             if not self.retired:
                 await self._async_ask(end.refresh)
 
