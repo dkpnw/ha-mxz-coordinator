@@ -262,6 +262,92 @@ def test_a_release_lets_the_park_of_that_stretch_out() -> None:
     assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
 
 
+@pytest.mark.parametrize("act", ["heat", "cool", None])
+def test_a_release_ends_at_the_first_plan_that_does_not_park_the_head(act: str | None) -> None:
+    """Review 1, finding 3: a release lets out the park it was given for, and no later one once
+    a compute's plan stops parking the head; the head's mode need not change."""
+    rig = _Rig(facts(reason="waiting_for_run"))
+    rig.guard.release("climate.h")
+    rig.guard.planned({"climate.h": act})
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+@pytest.mark.parametrize("act", ["off", "fan_only"])
+def test_a_release_lasts_while_the_plan_parks_the_head(act: str) -> None:
+    rig = _Rig(facts(reason="waiting_for_run"))
+    rig.guard.release("climate.h")
+    rig.guard.planned({"climate.h": act, "climate.other": "heat"})
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    # The park went out and the head has not reported it: its resend is the same decision.
+    rig.guard.planned({"climate.h": act})
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.planned({"climate.h": "heat"})
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+def test_a_repeat_ends_at_the_first_plan_that_does_not_park_the_head() -> None:
+    rig = _Rig(facts(eco=True))
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})  # lost: the head shows heat still
+    rig.guard.planned({"climate.h": "heat"})
+    rig.seen = facts(reason="waiting_for_run")
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+def test_a_head_the_plan_does_not_mention_keeps_its_release() -> None:
+    """A compute's plan names only its own rooms' heads; any other head is not this rule's."""
+    rig = _Rig(facts(reason="waiting_for_run"))
+    rig.guard.release("climate.h")
+    rig.guard.planned({"climate.other": "heat"})
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+def test_faults_while_judging_are_logged_under_the_same_limit(caplog: pytest.LogCaptureFixture) -> None:
+    """Review 1, finding 4: a guard that faults on every compute logs one ERROR, with its
+    traceback, per head and action an hour, as a refusal's WARNING is limited; every fault is
+    still refused and counted."""
+    rig = _Rig()
+
+    def broken(_climate_id: str) -> ParkFacts:
+        raise RuntimeError("invented fault")
+
+    rig.guard._facts = broken
+    with caplog.at_level(logging.WARNING):
+        for _ in range(50):
+            assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+        assert rig.guard.refused == 50
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(errors) == 1 and errors[0].exc_info is not None
+        assert len(warnings) == 1
+        rig.now += NEVER_OFF_LOG_SECONDS
+        assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(errors) == 2
+        assert len(warnings) == 2 and "(49 more refused since the last warning)" in warnings[1]
+        # Another head's fault is its own.
+        assert not rig.guard.allows("climate.g", {"hvac_mode": "off"})
+    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 3
+
+
+def test_faults_while_keeping_the_room_on_are_logged_under_the_same_limit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rig = _Rig()
+
+    def broken(_cid: str, _mode: str) -> None:
+        raise RuntimeError("invented fault")
+
+    rig.guard._kept_on = broken
+    with caplog.at_level(logging.WARNING):
+        for _ in range(50):
+            assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info is not None
+    assert "keeping climate.h on after a refused off failed" in errors[0].getMessage()
+    assert rig.guard.refused == 50
+
+
 def test_the_guard_sits_where_every_call_to_a_head_leaves_mxz() -> None:
     """The one place a climate service is called is the delivery queue's ``_async_call``, and
     the one caller of that is ``_async_issue``, which asks the guard first."""
@@ -370,6 +456,72 @@ async def test_the_coordinator_turned_on_again_parks_a_satisfied_head_as_documen
     await home.recompute()
     assert home.shows()[0] == "off"
     assert _refused(home)["refused"] == 0
+
+
+async def _left_on_after(home: Any, then: float) -> None:
+    """The room runs heat from cold and reaches its target, its head left on; ``then`` seconds
+    pass."""
+    await home.room(0, TARGET - 3)
+    assert home.row()["engage"] == "heat"
+    await home.room(0, TARGET)
+    assert home.row()["left_alone"] == "heat"
+    await home.later(then)
+    await home.recompute()
+
+
+async def test_the_coordinator_turned_off_and_on_while_the_room_calls_opens_the_guard_no_longer(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review 1, finding 3, route A: the switch turned on again releases every head for the park
+    that follows; a room that calls is run, not parked, so its release ends there. After its
+    run ends and it is left on, a park of its head an hour later is refused."""
+    home = await house(hass, freezer)
+    await home.room(0, TARGET - 3)
+    assert home.shows()[0] == "heat"
+    await home.switch("_coordinator_enable", False)
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    assert home.row()["engage"] == "heat"
+    await _left_on_after(home, 3600)
+    home.forget()
+    await home.coord.deliveries.async_send(home.heads[0].entity_id, "set_hvac_mode", {"hvac_mode": "off"})
+    assert home.sent() == []
+    assert _refused(home)["recent"][-1]["why"] == "left_alone"
+
+
+async def test_a_turn_on_the_room_runs_for_opens_the_guard_no_longer(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1, finding 3, route B: a person turns a parked head on at the remote, and the room
+    starts calling before the adopt hold ends. The plan would no longer leave that room alone,
+    so the turn-on is not taken (the release for the park that would follow), and the room is
+    run instead. After that run ends and the room is left on, a park an hour later is
+    refused."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.switch("_coordinator_enable", False)
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    assert home.shows()[0] == "off"
+    released: list[str] = []
+    release = home.coord.never_off.release
+    monkeypatch.setattr(home.coord.never_off, "release", lambda cid: (released.append(cid), release(cid)))
+    home.heads[0].person(mode="heat")
+    await hass.async_block_till_done()
+    await home.room(0, TARGET - 3)
+    await home.later(_ADOPTED)
+    await home.recompute()
+    assert released == [home.heads[0].entity_id]
+    assert home.shows()[0] == "heat"
+    assert home.row()["engage"] == "heat"  # run, not parked
+    await home.room(0, TARGET)
+    assert home.row()["left_alone"] == "heat"
+    await home.later(3600)
+    await home.recompute()
+    home.forget()
+    await home.coord.deliveries.async_send(home.heads[0].entity_id, "set_hvac_mode", {"hvac_mode": "off"})
+    assert home.sent() == []
+    assert _refused(home)["recent"][-1]["why"] == "left_alone"
 
 
 async def test_a_disable_mirroring_an_off_at_the_head_parks_the_head_only_while_it_is_off(
