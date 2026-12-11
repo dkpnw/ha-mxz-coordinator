@@ -74,7 +74,7 @@ async def test_a_head_turned_off_then_on_at_the_remote_stays_on_in_heat(
     assert _status(home) == ("heat", "left_alone")
 
 
-@pytest.mark.parametrize("pause", [3 * REQUEST_COOLDOWN, 300])
+@pytest.mark.parametrize("pause", [2 * REQUEST_COOLDOWN, 3 * REQUEST_COOLDOWN, 60, 300])
 async def test_a_head_turned_back_on_long_after_the_off_stays_on_in_heat(
     hass: HomeAssistant, freezer: Any, pause: float,
 ) -> None:
@@ -82,7 +82,8 @@ async def test_a_head_turned_back_on_long_after_the_off_stays_on_in_heat(
     lands outside the request cooldown the off's adoption started. The adoption's target write
     and its enable are one change: no compute sees the room with its new target and still
     disabled, so the head the person turned on is not sent off. Time passes in one-second steps,
-    so every wakeup and the cooldown's end fire when they fall due."""
+    so every wakeup and the cooldown's end fire when they fall due. Before the fix, 20, 60 and
+    300 s each sent the off; 30 s did not, as the target write's compute happened to wait."""
     home = await house(hass, freezer)
     await home.left_on("heat")
     home.forget()
