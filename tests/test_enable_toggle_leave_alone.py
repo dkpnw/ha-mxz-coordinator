@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import ADOPT_DELAY
 from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
-from tests.left_on import TARGET, House, house
+from tests.left_on import COLD, TARGET, House, house
 
 # The person's new setpoint at the head: one 0.5 step above the room's target, with the room at
 # the old target, so inside the heat drift (the reporter's 70.5 F target over a 70.0 F room).
@@ -147,9 +147,13 @@ async def test_a_head_mxz_runs_no_longer_reads_its_parked_setpoint_shown(
 async def test_a_head_a_person_turns_on_no_longer_reads_its_parked_setpoint_shown(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """The same for a person's turn-on at the remote, the reporter's case: the parked head is
-    turned on in heat with the room at its target, and MXZ leaves it on."""
+    """The same for a person's turn-on at the remote, the reporter's case: the other room puts
+    the house in heat, the parked head is turned on in heat with the room at its target, and MXZ
+    leaves it on."""
     home = await house(hass, freezer)
+    await home.room(1, COLD)
+    assert home.coord.data.state == "heat"
+    assert home.shows()[0] == "off"
     assert home.row()["parked_setpoint"]["status"] in ("shown", "not_needed")
     home.heads[0].person(mode="heat", setpoint=PRESSED)
     await hass.async_block_till_done()

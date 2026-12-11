@@ -1094,7 +1094,7 @@ class MxzRow:
         """A person turns the room's enable switch on or off."""
         room = self._room(key)
         was_on, room.enable = room.enable, on
-        for step in pl.enable_written(room.climate_id, was_on=was_on, on=on):
+        for step in pl.enable_written(room.climate_id, was_on=was_on, on=on, leave_alone=False):
             self._perform(room, step)
         self._ask(tm.Refresh.REQUEST)
 

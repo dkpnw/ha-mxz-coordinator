@@ -376,14 +376,21 @@ HEALTH_AWAITING = "awaiting_report"
 HEALTH_STALE = "stale"
 HEALTH_INVALID = "invalid"
 HEALTH_CADENCE_UNKNOWN = "cadence_unknown"
+# A room whose usable reading went bad mid-run keeps its last good one for a short while
+# (SENSOR_DROPOUT_HOLD, logic.dropout_hold): it stays in automatic demand on that reading.
+HEALTH_HOLDING = "holding_last_reading"
+# How long that hold lasts, in seconds. In #199 a node reboot left each room's sensor unknown
+# for about 13 s; 90 s covers that several times over and sits inside the 60-120 s the report
+# suggested, while a sensor really lost still steps aside within a minute and a half.
+SENSOR_DROPOUT_HOLD = 90.0
 # The states that make a room ineligible for automatic demand. One continuous
 # run of them is ONE unhealthy episode, however the subtype changes inside it.
 HEALTH_UNHEALTHY = (HEALTH_STALE, HEALTH_INVALID)
 # The states in which an unchanged report can still change something: an
-# unhealthy room recovers on one, and a provisional room replaces its startup
+# unhealthy or holding room recovers on one, and a provisional room replaces its startup
 # grace with that report's own evidence deadline. A healthy or unknown-cadence
 # room learns nothing from one, so its writes never wake the coordinator.
-HEALTH_REPORT_SENSITIVE = (HEALTH_STALE, HEALTH_INVALID, HEALTH_AWAITING)
+HEALTH_REPORT_SENSITIVE = (HEALTH_STALE, HEALTH_INVALID, HEALTH_AWAITING, HEALTH_HOLDING)
 # The eligible states a recovery can land in: an enforcement-capable room comes
 # back to `healthy`, an unknown-basis one only to `cadence_unknown`.
 HEALTH_ELIGIBLE = (HEALTH_HEALTHY, HEALTH_CADENCE_UNKNOWN)

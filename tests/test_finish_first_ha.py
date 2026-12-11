@@ -27,6 +27,7 @@ from custom_components.mxz_coordinator.const import (
     IDLE_ACTION_FAN_ONLY,
     MODE_COOL,
     MODE_HEAT,
+    SENSOR_DROPOUT_HOLD,
     ZONE_CLIMATE,
     ZONE_NAME,
     ZONE_SENSOR,
@@ -301,14 +302,21 @@ async def _primary_reports_again(hass: HomeAssistant, entry: MockConfigEntry) ->
     assert hass.states.get(head_a).state != MODE_COOL
 
 
-async def test_the_running_rooms_sensor_lost_mid_wait_lets_the_call_in(hass: HomeAssistant) -> None:
-    """A minute into the wait, Primary's room sensor goes unavailable. A room with no usable
-    reading has no run, so Secondary gets heat at once, well inside the cap."""
+async def test_the_running_rooms_sensor_lost_mid_wait_lets_the_call_in(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A minute into the wait, Primary's room sensor goes unavailable. Its last good reading is
+    held through a short dropout (#199), so its run goes on for that while; once the hold ends a
+    room with no usable reading has no run, so Secondary gets heat then, well inside the cap."""
     entry = await _primary_runs_then_secondary_calls(hass)
     assert _plan(hass, entry).attributes["zones"][1]["waiting_for"] == ["Primary"]
     pass_time(entry.runtime_data, 60)
     hass.states.async_set(SENSOR_A, "unavailable")
     await hass.async_block_till_done()
+    await _recompute(hass, entry)
+    assert _plan(hass, entry).attributes["zones"][1]["waiting_for"] == ["Primary"]
+    jump_wall_clock(monkeypatch, SENSOR_DROPOUT_HOLD)
+    pass_time(entry.runtime_data, SENSOR_DROPOUT_HOLD)
     await _recompute(hass, entry)
     _without_a_reading_primary_has_no_run(hass, entry)
     await _primary_reports_again(hass, entry)

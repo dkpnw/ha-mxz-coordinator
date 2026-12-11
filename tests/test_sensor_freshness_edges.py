@@ -49,6 +49,7 @@ from custom_components.mxz_coordinator.const import (
     MODE_FAN_ONLY,
     MODE_HEAT,
     MODE_OFF,
+    SENSOR_DROPOUT_HOLD,
     ZONE_EVIDENCE_BASIS,
     ZONE_MAX_AGE,
     ZONE_REPORT_INTERVAL,
@@ -263,6 +264,13 @@ async def _exact(hass: HomeAssistant, freezer: Any, delta: timedelta) -> None:
     freezer.tick(delta)
     async_fire_time_changed_exact(hass, dt_util.utcnow())
     await hass.async_block_till_done()
+
+
+async def _past_the_hold(hass: HomeAssistant, freezer: Any, entry: Any) -> None:
+    """A reading that went bad mid-run is held for SENSOR_DROPOUT_HOLD (#199); the unhealthy
+    episode these tests follow starts when that hold ends."""
+    await _exact(hass, freezer, timedelta(seconds=SENSOR_DROPOUT_HOLD))
+    await _recompute(hass, entry)
 
 
 async def _drain_startup(hass: HomeAssistant, freezer: Any) -> None:
@@ -906,6 +914,7 @@ async def test_invalid_first_episode_logs_loss_and_recovery_once(
         hass.states.async_set(SENSOR_A, "unavailable")
         await hass.async_block_till_done()
         await _recompute(hass, entry)
+        await _past_the_hold(hass, freezer, entry)
         loss = [
             r.message
             for r in caplog.records
@@ -934,6 +943,7 @@ async def test_an_unknown_cadence_room_recovers_to_cadence_unknown(
         hass.states.async_set(SENSOR_A, "unavailable")
         await hass.async_block_till_done()
         await _recompute(hass, entry)
+        await _past_the_hold(hass, freezer, entry)
         assert _health(coord) == HEALTH_INVALID
         assert hass.states.get(head).state == MODE_FAN_ONLY, "parked while unusable"
         assert sum("no usable reading" in r.message for r in caplog.records) == 1
@@ -962,6 +972,7 @@ async def test_one_episode_across_the_invalid_and_stale_subtypes(
         hass.states.async_set(SENSOR_A, "unavailable")
         await hass.async_block_till_done()
         await _recompute(hass, entry)
+        await _past_the_hold(hass, freezer, entry)
         assert _health(coord) == HEALTH_INVALID
 
         # The value comes back, but its sample marker is the one that expired:
@@ -1067,6 +1078,7 @@ async def test_a_cached_return_after_an_outage_needs_a_new_sample_on_the_ha_writ
         hass.states.async_set(SENSOR_A, "unavailable")
         await hass.async_block_till_done()
         await _settle(hass, freezer)
+        await _past_the_hold(hass, freezer, entry)
         assert _health(coord) == HEALTH_INVALID
         caplog.clear()
         await _report(hass, SENSOR_A, HOT[False])

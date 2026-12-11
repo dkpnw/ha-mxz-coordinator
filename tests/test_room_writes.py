@@ -25,6 +25,9 @@ from custom_components.mxz_coordinator.timing import Arm
 HEAD = "climate.a"
 DROP = HeadReport(pending=None, hold=Arm("heal", (HEAD, "adopt"), None), disown=False, replan=False)
 FRESH = (SeedDropped(), Latch(""))
+# A turn-on from off of a room with Leave the head on at target drops the seed and forgets the
+# latch: the next compute that can judge the room reads its head (#198).
+FORGOTTEN = (SeedDropped(), Latch(None))
 
 
 def test_a_target_write_on_a_live_enabled_room_forgets_its_latch() -> None:
@@ -46,16 +49,22 @@ def test_a_target_write_ends_the_adopt_hold_first() -> None:
 
 
 def test_turning_a_room_on_from_off_ends_its_release_and_decides_afresh() -> None:
-    assert enable_written(HEAD, was_on=False, on=True) == (ReleaseEnded(), *FRESH, DROP)
+    assert enable_written(HEAD, was_on=False, on=True, leave_alone=False) == (ReleaseEnded(), *FRESH, DROP)
+
+
+def test_turning_a_leave_alone_room_on_from_off_ends_its_release_and_forgets_its_latch() -> None:
+    assert enable_written(HEAD, was_on=False, on=True, leave_alone=True) == (ReleaseEnded(), *FORGOTTEN, DROP)
 
 
 def test_turning_an_enabled_room_on_again_only_ends_its_release() -> None:
-    assert enable_written(HEAD, was_on=True, on=True) == (ReleaseEnded(), DROP)
+    for leave_alone in (False, True):
+        assert enable_written(HEAD, was_on=True, on=True, leave_alone=leave_alone) == (ReleaseEnded(), DROP)
 
 
 def test_turning_a_room_off_decides_afresh_and_keeps_its_release() -> None:
-    assert enable_written(HEAD, was_on=True, on=False) == (*FRESH, DROP)
-    assert enable_written(HEAD, was_on=False, on=False) == (*FRESH, DROP)
+    for leave_alone in (False, True):
+        assert enable_written(HEAD, was_on=True, on=False, leave_alone=leave_alone) == (*FRESH, DROP)
+        assert enable_written(HEAD, was_on=False, on=False, leave_alone=leave_alone) == (*FRESH, DROP)
 
 
 def test_a_ranges_target_is_its_middle() -> None:

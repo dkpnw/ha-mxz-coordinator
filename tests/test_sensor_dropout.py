@@ -20,10 +20,18 @@ from typing import Any
 import pytest
 from homeassistant.core import HomeAssistant
 
+from custom_components.mxz_coordinator.const import (
+    EVIDENCE_HA_WRITE,
+    ZONE_EVIDENCE_BASIS,
+    ZONE_MAX_AGE,
+)
 from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
 from tests.cloud_heads import SENSORS, set_room
-from tests.left_on import TARGET, House, house
+from tests.left_on import LEAVE, TARGET, House, house
 
+# The reporter's rooms: Leave the head on at target, and the sensor freshness profile setup
+# stores (Maximum age 360 min, every update a new reading), so a reporting sensor is healthy.
+ROOM = {**LEAVE, ZONE_MAX_AGE: 360, ZONE_EVIDENCE_BASIS: EVIDENCE_HA_WRITE}
 # The reporter's dropouts: 13.07 s and 13.18 s.
 DROPOUT = 13.0
 # Far past a short dropout (the reporter suggested riding out 60-120 s): a lost sensor.
@@ -66,7 +74,7 @@ async def _settles(home: House) -> None:
 async def _left_on_heat(hass: HomeAssistant, freezer: Any, *, running: bool) -> House:
     """Room 0 left on in heat at its target; with ``running`` the head's own thermostat is
     heating it, the room just under its target (the reporter's Mat Room)."""
-    home = await house(hass, freezer)
+    home = await house(hass, freezer, rooms=(ROOM, {}))
     await home.left_on("heat")
     assert _status(home) == ("heat", "left_alone")
     if running:
@@ -152,8 +160,9 @@ async def test_the_hold_shows_the_last_reading_and_ends_by_itself_after_90_s(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """While the hold lasts, the room keeps its last reading and its health says so; the hold is
-    bounded and ends at 90 s with no other event (its own wakeup), and the room then parks as
-    any room with no usable reading does, saying why."""
+    bounded and ends at 90 s with no other event (its own wakeup, whose compute waits out the
+    request cooldown if one is running), and the room then parks as any room with no usable
+    reading does, saying why."""
     home = await _left_on_heat(hass, freezer, running=False)
 
     await _sensor_drops(home)
@@ -168,7 +177,7 @@ async def test_the_hold_shows_the_last_reading_and_ends_by_itself_after_90_s(
     assert home.sent() == []
     assert home.row()["sensor_health"] == "holding_last_reading"
 
-    await home.later(2)  # no compute asked for: the hold's own wakeup
+    await home.later(REQUEST_COOLDOWN + 1)  # no compute asked for: the hold's own wakeup
     row = home.row()
     assert row["sensor_health"] == "invalid"
     assert row["temp"] is None
@@ -193,10 +202,13 @@ async def test_a_room_back_from_a_lost_sensor_reads_its_head_again(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """Past the hold, the room has no usable reading and leaves left alone; its park cannot reach
-    the head, which is out at the same time (Home Assistant calls no unavailable entity). When
-    both come back, the head is still on in heat, idling at the target: the room reads its head
-    again, as after a re-enable, and leaves it on rather than sending it off."""
+    the head, which is out at the same time (Home Assistant calls no unavailable entity). The
+    reading comes back first, then the head, still on in heat and idling at the target: the room
+    reads its head again once it reports, as after a re-enable, and leaves it on rather than
+    sending it off."""
     home = await _left_on_heat(hass, freezer, running=False)
+    head = home.heads[0]
+    reached = len(head.received)
 
     _head_available(home, False)
     await hass.async_block_till_done()
@@ -206,14 +218,55 @@ async def test_a_room_back_from_a_lost_sensor_reads_its_head_again(
     await home.recompute()
     assert home.row()["sensor_health"] == "invalid"
     assert home.row()["left_alone"] is None
+    assert home.row()["leave_alone_reason"] == "no_reading"
 
+    await set_room(hass, SENSORS[0], TARGET)
+    await home.recompute()
+    home.forget()
     _head_available(home, True)
     await hass.async_block_till_done()
-    home.forget()
-    await set_room(hass, SENSORS[0], TARGET)
     await home.recompute()
     await _settles(home)
 
-    assert "off" not in _modes(home.sent())
+    # Nothing reached the head while it was out, and nothing is sent to it once it is back.
+    assert head.received[reached:] == []
+    assert home.sent() == []
     assert home.shows()[0] == "heat"
     assert _status(home) == ("heat", "left_alone")
+
+
+async def test_a_head_left_alone_that_drops_out_alone_is_sent_nothing(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The head alone drops out (its node reboots) while the room's sensor keeps reporting. A
+    head left alone is sent nothing more, and one with no state has nothing to be told: MXZ
+    makes no call while it is out, and none when it comes back as it was."""
+    home = await _left_on_heat(hass, freezer, running=True)
+
+    _head_available(home, False)
+    await hass.async_block_till_done()
+    await home.recompute()
+    await home.later(DROPOUT)
+    _head_available(home, True)
+    await hass.async_block_till_done()
+    await home.recompute()
+    await _settles(home)
+
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone")
+
+
+async def test_a_parked_head_that_drops_out_is_still_parked(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The negative: the skip is for a head left alone. A room that is parked with its head on
+    (a person's heat in another mode's house would be parked again) still gets its park when the
+    head is out, as before: here the room is disabled while the head is out."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    _head_available(home, False)
+    await hass.async_block_till_done()
+    home.forget()
+    await home.switch("_primary_enable", False)
+    await home.recompute()
+    assert "off" in _modes(home.sent())

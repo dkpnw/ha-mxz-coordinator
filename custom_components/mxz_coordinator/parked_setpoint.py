@@ -100,10 +100,10 @@ class ParkedStatus:
     (the guard waits for that only while the head stays off and MXZ does not run it, so a head
     that leaves off first is never stopped as ``ignored``, and reads ``"sent"``, or ``"held"``
     if a park held the write, until it shows the write off or the next park); ``"shown"`` once
-    the head showed it while off; ``"held"`` when a park found that write still unshown and
-    sent it no second time; ``"not_needed"`` when a park found the head already at the target,
-    sent nothing for it, and waited for no write (while a write is waited for, the record stays
-    on it); ``"stopped"`` once the head gets no more parked writes this run, for
+    the head showed it while off, until the head is on again; ``"held"`` when a park found that
+    write still unshown and sent it no second time; ``"not_needed"`` when a park found the head
+    already at the target, sent nothing for it, and waited for no write (while a write is waited
+    for, the record stays on it), until the head is on again; ``"stopped"`` once the head gets no more parked writes this run, for
     ``stopped_reason`` (:data:`STOPPED_BECAUSE`). ``value``: the setpoint the last write sent,
     or the target the head already showed; once stopped, the write the stop was for.
     ``sent_at``: when MXZ made that write's call, also for a call the head refused, which never
@@ -214,6 +214,15 @@ class _Head:
         before = self.kept[1]
         if before is None or not grid.already_at(shown, before):
             self.excused = False
+
+    def on(self) -> None:
+        """The head is on, by a person or run by MXZ: a record of what it showed while off
+        (``shown``, ``not_needed``) no longer says what it shows, so it goes, until the next park
+        writes one (#198). A write it never showed still reads as sent or held, and a stop
+        stands."""
+        self.found = None
+        if self.write is not None and self.write.status == "shown":
+            self.write = None
 
     def settle(self) -> None:
         """MXZ parks the head with a setpoint wanted and finds it at the target: whatever it
@@ -509,8 +518,7 @@ class ParkedSetpointGuard:
         head.wake_until = None
         if head.idle:
             head.leave(excused=True)
-            return False
-        if window:
+        elif window:
             reading = head.turned_on(shown, grid)
             if reading == "woke" or (reading == "doubt" and head.doubted):
                 head.stop("woke")
@@ -519,8 +527,9 @@ class ParkedSetpointGuard:
             if reading == "doubt":
                 head.doubted = True
             head.leave(excused=True)
-            return False
-        head.leave(excused=held)
+        else:
+            head.leave(excused=held)
+        head.on()
         return False
 
     def active(self, climate_id: str) -> None:
@@ -533,6 +542,7 @@ class ParkedSetpointGuard:
             self._before_run[climate_id] = replace(head)
             head.pending = head.kept = head.wake_until = None
             head.seen = head.running = head.excused = head.waking = False
+            head.on()
 
     def refused_run(self, climate_id: str) -> None:
         """The call that ran the head, the last :meth:`active`, was refused and never went out

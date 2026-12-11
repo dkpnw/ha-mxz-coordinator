@@ -14,7 +14,12 @@ from typing import Any
 
 import pytest
 
-from custom_components.mxz_coordinator.const import MODE_COOL, MODE_FAN_ONLY, MODE_HEAT, MODE_OFF
+from custom_components.mxz_coordinator.const import (
+    MODE_COOL,
+    MODE_FAN_ONLY,
+    MODE_HEAT,
+    MODE_OFF,
+)
 from custom_components.mxz_coordinator.planner import decide
 from tests.test_leave_alone_plan import LIMITS, SHARED, room
 
