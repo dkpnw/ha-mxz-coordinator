@@ -1651,6 +1651,17 @@ without the option, when:
 After any park the head stays parked until the room's next run ends. MXZ never turns a parked
 head on just to leave it idling.
 
+**A last check before a park goes out.** Every call that would turn a head off or park it in
+`fan_only` is checked again as it is sent, against the room as MXZ reads it at that moment. If
+the option acts for the head, the head is running heat or cool, and none of the cases above
+holds then, the call is not sent and the head is left on. A park queued for a reason that has
+since cleared is not sent either: a reading that came back, say. Turning the head off at the
+remote disables the room, but that disable parks the head only while it is still off: back on
+at the remote, it stays on. Each refused park is logged as a warning naming the room, the head,
+the action and the reason (once an hour for the same refusal, with a count of the repeats), and
+the coordinator's diagnostics keep the count and the last 20 under `never_off`. With everything
+working, nothing is refused; a refusal means MXZ's plan was wrong, and is worth reporting.
+
 **Turning a parked head on yourself.** If you turn a parked head on at the wall controller or
 its remote, in the mode the house is in (heat or cool), while the room is at its target, MXZ
 leaves it on, as if a run had just ended there. After about 5 seconds it takes the head as it
