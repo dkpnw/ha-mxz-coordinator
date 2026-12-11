@@ -270,3 +270,35 @@ async def test_a_parked_head_that_drops_out_is_still_parked(
     await home.switch("_primary_enable", False)
     await home.recompute()
     assert "off" in _modes(home.sent())
+
+
+def _tile_temp(home: House) -> Any:
+    """Room 0's thermostat's room temperature."""
+    return home.hass.states.get(home.eid("_primary_thermostat")).attributes.get("current_temperature")
+
+
+async def test_the_room_thermostat_shows_the_reading_the_plan_acts_on_through_a_hold(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The room thermostat shows the reading the plan acts on. While the hold lasts that is the
+    held reading, as on the plan row; once the hold is over neither shows a reading; and when the
+    sensor reports again both show the new one."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    assert _tile_temp(home) == pytest.approx(TARGET)
+
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    assert home.row()["temp"] == pytest.approx(TARGET)
+    assert _tile_temp(home) == pytest.approx(TARGET)
+
+    await home.later(HOLD + REQUEST_COOLDOWN)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "invalid"
+    assert home.row()["temp"] is None
+    assert _tile_temp(home) is None
+
+    await set_room(hass, SENSORS[0], BELOW)
+    await home.recompute()
+    assert home.row()["temp"] == pytest.approx(BELOW)
+    assert _tile_temp(home) == pytest.approx(BELOW)
