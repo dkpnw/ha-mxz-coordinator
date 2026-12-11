@@ -86,6 +86,7 @@ COORDINATOR = {
     "plan",
     "anti_flip",
     "persistence",
+    "never_off",
 }
 
 # One invented value for each kind of secret, under a spelling a stored key might use.
@@ -172,6 +173,7 @@ async def test_shape_of_a_healthy_document(hass: HomeAssistant) -> None:
 
     assert set(document) == TOP_LEVEL
     assert set(document["coordinator"]) == COORDINATOR
+    assert document["coordinator"]["never_off"] == {"refused": 0, "recent": []}
     assert set(document["rooms"]) == {"primary", "secondary"}
     for room in document["rooms"].values():
         assert set(room) == ROOM

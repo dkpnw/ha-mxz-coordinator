@@ -1,0 +1,506 @@
+"""The never-off guard (never_off.py): MXZ turns off no running head in a room with Leave the
+head on at target unless a person asked or a safety rule acts (#198, #199).
+
+The first half tests :func:`never_off.verdict` and :class:`never_off.NeverOff` alone: every
+allowed reason lets a park out, and with none of them a park is refused. The second half runs
+the real integration (``tests/left_on.py``): a park the delivery queue issues for a reason that
+no longer holds is not sent, is logged once and is kept in diagnostics; a park a person or a
+safety rule asks for still goes out; and a fault in the guard refuses the park without stopping
+the coordinator. Every room, head and value is invented.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import logging
+from pathlib import Path
+from typing import Any
+
+import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+
+from custom_components.mxz_coordinator import never_off
+from custom_components.mxz_coordinator.const import (
+    ADOPT_DELAY,
+    NEVER_OFF_KEPT,
+    NEVER_OFF_LOG_SECONDS,
+    OFF_WHILE_ENABLED_DELAY,
+    SENSOR_DROPOUT_HOLD,
+)
+from custom_components.mxz_coordinator.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+from custom_components.mxz_coordinator.never_off import NeverOff, ParkFacts, verdict
+from custom_components.mxz_coordinator.timing import (
+    REQUEST_COOLDOWN as REFRESH_COOLDOWN,
+)
+from tests.left_on import TARGET, house
+from tests.never_off_house import Park, close_house, open_house, run_steps
+
+SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / "mxz_coordinator"
+
+# A room left on in heat at its target: nothing lets a park of its head out.
+ON = ParkFacts(
+    room="Room 1", acts=True, shows="heat", mode="heat", reason=None,
+    coordinator_on=True, standby=False, enabled=True, disabled_at_head=False, reading=True,
+    floor=False, eco=False, paused=False, dry=False, locked_out=False, calls_other=False,
+    accept=True,
+)
+
+# Each reason a park may go out for, and the facts that give it.
+EXITS: dict[str, dict[str, Any]] = {
+    "coordinator_off": {"coordinator_on": False},
+    "disabled": {"enabled": False},
+    "floor": {"floor": True},
+    "no_reading": {"reading": False},
+    "overrun": {"reason": "overrun"},
+    "standby": {"standby": True},
+    "eco": {"eco": True},
+    "paused": {"paused": True},
+    "dry": {"dry": True},
+    "other_mode": {"mode": "cool"},
+    "lockout": {"locked_out": True},
+    "calling": {"calls_other": True},
+    "not_accepted": {"accept": False, "reason": "waiting_for_run"},
+}
+
+
+def facts(**change: Any) -> ParkFacts:
+    return dataclasses.replace(ON, **change)
+
+
+# -- the verdict alone -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("act", ["off", "fan_only"])
+def test_a_park_of_a_head_left_on_is_refused(act: str) -> None:
+    assert verdict(act, ON, False) == never_off.Verdict(False, "left_alone")
+
+
+@pytest.mark.parametrize("reason", ["waiting_for_run", "no_reading", "disabled", "paused", "calling"])
+def test_a_park_for_a_reason_that_no_longer_holds_is_refused(reason: str) -> None:
+    assert verdict("off", facts(reason=reason), False) == never_off.Verdict(False, "reason_cleared")
+
+
+@pytest.mark.parametrize(("why", "change"), list(EXITS.items()), ids=list(EXITS))
+@pytest.mark.parametrize("act", ["off", "fan_only"])
+def test_each_reason_that_holds_now_lets_the_park_out(act: str, why: str, change: dict[str, Any]) -> None:
+    assert verdict(act, facts(**change), False) == never_off.Verdict(True, why)
+
+
+@pytest.mark.parametrize("act", ["heat", "cool", "dry", None])
+def test_a_call_that_is_no_park_is_never_judged(act: str | None) -> None:
+    assert verdict(act, ON, False) == never_off.Verdict(True, "not_a_park")
+
+
+@pytest.mark.parametrize("shows", ["off", "fan_only", "dry", "unavailable", "unknown", None])
+def test_a_head_that_is_not_running_may_be_parked(shows: str | None) -> None:
+    assert verdict("off", facts(shows=shows), False) == never_off.Verdict(True, "not_running")
+
+
+def test_a_room_whose_option_does_not_act_is_not_this_rule() -> None:
+    assert verdict("off", facts(acts=False), False) == never_off.Verdict(True, "no_option")
+    assert verdict("off", None, False) == never_off.Verdict(True, "no_option")
+
+
+def test_a_disable_mirroring_an_off_at_the_head_parks_no_head_that_is_on_again() -> None:
+    """#198: the disable MXZ made for an off pressed at the head is no person's ask once the
+    head is on again; a safety rule still parks it."""
+    mirrored = facts(enabled=False, disabled_at_head=True, reason="disabled")
+    assert verdict("off", mirrored, False) == never_off.Verdict(False, "disabled_at_head")
+    assert verdict("off", dataclasses.replace(mirrored, floor=True), False) == never_off.Verdict(True, "floor")
+    assert verdict("off", dataclasses.replace(mirrored, shows="off"), False) == never_off.Verdict(True, "not_running")
+
+
+def test_a_repeat_park_in_the_same_stretch_goes_out_and_a_new_stretch_is_judged_afresh() -> None:
+    waiting = facts(reason="waiting_for_run")
+    assert verdict("off", waiting, True) == never_off.Verdict(True, "repeat")
+    assert verdict("off", waiting, False) == never_off.Verdict(False, "reason_cleared")
+
+
+def test_with_changes_at_the_head_not_accepted_only_a_room_the_plan_parks_may_be_parked() -> None:
+    assert verdict("off", facts(accept=False), False) == never_off.Verdict(False, "left_alone")
+    assert verdict("off", facts(accept=False, reason="waiting_for_run"), False).allowed
+
+
+def test_every_allowed_reason_is_tested() -> None:
+    """Not vacuous: the reasons above, with the four that are not a reason of the room's, are
+    exactly the guard's."""
+    assert set(EXITS) | {"not_a_park", "no_option", "not_running", "repeat"} == set(
+        never_off.Allowed.__value__.__args__,
+    )
+
+
+# -- the recorder alone ----------------------------------------------------------------------
+
+class _Rig:
+    """A NeverOff on a hand-moved clock, with what it was asked and what it kept on."""
+
+    def __init__(self, seen: ParkFacts | None = ON) -> None:
+        self.now = 1000.0
+        self.seen = seen
+        self.kept: list[tuple[str, str]] = []
+        self.guard = NeverOff(
+            clock=lambda: self.now, wall=lambda: "2026-12-01T00:00:00+00:00",
+            facts=self._facts, kept_on=lambda cid, mode: self.kept.append((cid, mode)),
+        )
+        self.asked = 0
+
+    def _facts(self, _climate_id: str) -> ParkFacts | None:
+        self.asked += 1
+        return self.seen
+
+
+def test_a_refusal_is_counted_kept_and_leaves_the_room_on(caplog: pytest.LogCaptureFixture) -> None:
+    rig = _Rig()
+    with caplog.at_level(logging.WARNING):
+        assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    assert rig.kept == [("climate.h", "heat")]
+    assert rig.guard.diagnostics() == {
+        "refused": 1,
+        "recent": [{
+            "at": "2026-12-01T00:00:00+00:00", "room": "Room 1", "head": "climate.h",
+            "action": "off", "why": "left_alone", "plan_reason": None,
+        }],
+    }
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "not sending off to climate.h (room Room 1)" in warnings[0].getMessage()
+    assert "the plan leaves the room on" in warnings[0].getMessage()
+
+
+def test_repeats_are_logged_once_an_hour_and_all_counted(caplog: pytest.LogCaptureFixture) -> None:
+    rig = _Rig()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(5):
+            rig.guard.allows("climate.h", {"hvac_mode": "off"})
+        rig.now += NEVER_OFF_LOG_SECONDS - 1
+        rig.guard.allows("climate.h", {"hvac_mode": "off"})
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        rig.now += 1
+        rig.guard.allows("climate.h", {"hvac_mode": "off"})
+        # Another action is its own warning.
+        rig.guard.allows("climate.h", {"hvac_mode": "fan_only"})
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 3
+    assert "(5 more refused since the last warning)" in warnings[1]
+    assert "fan_only" in warnings[2]
+    assert rig.guard.refused == 8
+
+
+def test_diagnostics_keep_only_the_newest_refusals() -> None:
+    rig = _Rig()
+    for i in range(NEVER_OFF_KEPT + 3):
+        rig.guard.allows(f"climate.h{i}", {"hvac_mode": "off"})
+    recent = rig.guard.diagnostics()["recent"]
+    assert len(recent) == NEVER_OFF_KEPT
+    assert recent[0]["head"] == "climate.h3"
+    assert rig.guard.refused == NEVER_OFF_KEPT + 3
+
+
+def test_a_fault_while_judging_refuses_the_park_and_never_raises(caplog: pytest.LogCaptureFixture) -> None:
+    rig = _Rig()
+
+    def broken(_climate_id: str) -> ParkFacts:
+        raise RuntimeError("invented fault")
+
+    rig.guard._facts = broken
+    with caplog.at_level(logging.WARNING):
+        assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    assert rig.guard.diagnostics()["recent"][0]["why"] == "guard_error"
+    assert rig.kept == []
+    assert any(r.exc_info and "judging a off for climate.h failed" in r.getMessage() for r in caplog.records)
+    # A call that is no park never reads the facts, so a fault cannot hold it up.
+    assert rig.guard.allows("climate.h", {"fan_mode": "auto"})
+    assert rig.guard.allows("climate.h", {"hvac_mode": "heat"})
+
+
+def test_a_fault_while_keeping_the_room_on_never_raises(caplog: pytest.LogCaptureFixture) -> None:
+    rig = _Rig()
+
+    def broken(_cid: str, _mode: str) -> None:
+        raise RuntimeError("invented fault")
+
+    rig.guard._kept_on = broken
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    assert rig.guard.refused == 1
+
+
+def test_an_allowed_park_marks_the_stretch_so_its_repeat_goes_out() -> None:
+    rig = _Rig(facts(eco=True))
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.seen = facts(reason="waiting_for_run")  # eco is off again; the head has not reported
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.observe("climate.h", "heat", "heat")  # a report with no change of mode
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.observe("climate.h", "heat", "off")  # turned off and on again since
+    rig.guard.observe("climate.h", "off", "heat")
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+def test_a_release_lets_the_park_of_that_stretch_out() -> None:
+    rig = _Rig(facts(reason="waiting_for_run"))
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.release("climate.h")
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.observe("climate.h", "heat", "cool")
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+def test_the_guard_sits_where_every_call_to_a_head_leaves_mxz() -> None:
+    """The one place a climate service is called is the delivery queue's ``_async_call``, and
+    the one caller of that is ``_async_issue``, which asks the guard first."""
+    callers: list[str] = []
+    for path in sorted(SOURCE.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "async_call" and node.args
+                and isinstance(node.args[0], ast.Constant) and node.args[0].value == "climate"
+            ):
+                callers.append(path.name)
+    assert callers == ["delivery.py"]
+    tree = ast.parse((SOURCE / "delivery.py").read_text())
+    issue = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_async_issue"
+    )
+    first = issue.body[1]  # after the docstring
+    assert isinstance(first, ast.If)
+    assert "never_off.allows" in ast.unparse(first.test)
+    calls = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "_async_call"
+    ]
+    assert len(calls) == 1
+    assert any(c is calls[0] for c in ast.walk(issue))
+
+
+# -- on the real integration -----------------------------------------------------------------
+
+# Long enough for a change at the head to be adopted, an off while enabled included.
+_ADOPTED = max(ADOPT_DELAY, OFF_WHILE_ENABLED_DELAY, REFRESH_COOLDOWN) + 1
+
+
+def _refused(home: Any) -> dict[str, Any]:
+    return home.coord.never_off.diagnostics()
+
+
+async def test_a_park_queued_for_a_head_left_on_is_not_sent(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The guard reads the room as the call goes out: a call to park a head the plan leaves on
+    (an older compute's, say) is not sent; the room stays left on, and the refusal is logged
+    once and kept in diagnostics."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.forget()
+    head = home.heads[0].entity_id
+    with caplog.at_level(logging.WARNING):
+        await home.coord.deliveries.async_send(head, "set_hvac_mode", {"hvac_mode": "off"})
+        await home.coord.deliveries.async_send(head, "set_hvac_mode", {"hvac_mode": "off"})
+    await hass.async_block_till_done()
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert home.coord.deliveries.attributes(head)["command_status"] == "refused"
+    refused = _refused(home)
+    assert refused["refused"] == 2
+    assert refused["recent"][0] == {
+        "at": refused["recent"][0]["at"], "room": "Room 1", "head": head, "action": "off",
+        "why": "left_alone", "plan_reason": None,
+    }
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "not sending" in r.getMessage()]
+    assert len(warnings) == 1
+    await home.recompute()
+    assert home.row()["left_alone"] == "heat"
+    assert home.sent() == []
+    document = await async_get_config_entry_diagnostics(hass, home.entry)
+    assert document["coordinator"]["never_off"]["refused"] == 2
+
+
+async def test_a_queued_park_whose_reading_has_come_back_is_not_sent(hass: HomeAssistant, freezer: Any) -> None:
+    """#199: a park the plan asked for while the room had no reading, issued after the reading
+    came back, is refused; the plan's own next compute leaves the head on."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.coord._park_reasons["primary"] = "no_reading"  # as the compute that queued it read
+    home.forget()
+    head = home.heads[0].entity_id
+    await home.coord.deliveries.async_send(head, "set_hvac_mode", {"hvac_mode": "off"})
+    assert home.sent() == []
+    assert _refused(home)["recent"][0]["why"] == "reason_cleared"
+    assert _refused(home)["recent"][0]["plan_reason"] == "no_reading"
+
+
+async def test_a_park_a_person_asks_for_goes_out(hass: HomeAssistant, freezer: Any) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.forget()
+    await home.switch("_primary_enable", False)
+    await home.recompute()
+    assert home.shows()[0] == "off"
+    assert _refused(home)["refused"] == 0
+
+
+async def test_the_coordinator_turned_on_again_parks_a_satisfied_head_as_documented(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """docs/FEATURES.md: Coordinator enable off leaves the heads as they are; back on parks a
+    satisfied room's head. A person asked: the guard lets it out."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.switch("_coordinator_enable", False)
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    assert home.shows()[0] == "off"
+    assert _refused(home)["refused"] == 0
+
+
+async def test_a_disable_mirroring_an_off_at_the_head_parks_the_head_only_while_it_is_off(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """#198: an off pressed at the head is adopted as the room disabled. While the head is off a
+    park of it is allowed; once a person turns it on again, a park for that disable is not."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    head = home.heads[0].entity_id
+    home.heads[0].person(mode="off")
+    await hass.async_block_till_done()
+    await home.later(_ADOPTED)
+    await home.recompute()
+    assert home.row()["enabled"] is False
+    assert home.coord._disabled_at_head == {"primary"}
+    home.forget()
+    await home.coord.deliveries.async_send(head, "set_hvac_mode", {"hvac_mode": "off"})
+    assert [c for _, c in home.sent()] == [{"hvac_mode": "off"}]
+    assert _refused(home)["refused"] == 0
+    home.heads[0].person(mode="heat")
+    await hass.async_block_till_done()
+    home.forget()
+    # Inside the adopt hold the room is still disabled by MXZ's mirror.
+    await home.coord.deliveries.async_send(head, "set_hvac_mode", {"hvac_mode": "off"})
+    assert home.sent() == []
+    assert _refused(home)["recent"][-1]["why"] == "disabled_at_head"
+    await home.later(_ADOPTED)
+    await home.recompute()
+    assert home.row()["enabled"] is True
+    assert home.shows()[0] == "heat"
+    assert home.coord._disabled_at_head == set()
+
+
+async def test_a_persons_disable_is_not_a_mirror(hass: HomeAssistant, freezer: Any) -> None:
+    home = await house(hass, freezer)
+    await home.switch("_primary_enable", False)
+    assert home.coord._disabled_at_head == set()
+
+
+async def test_a_fault_in_the_guard_refuses_the_park_and_the_coordinator_runs_on(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    head = home.heads[0].entity_id
+
+    def broken(_climate_id: str) -> Any:
+        raise RuntimeError("invented fault")
+
+    monkeypatch.setattr(home.coord.never_off, "_facts", broken)
+    home.forget()
+    await home.coord.deliveries.async_send(head, "set_hvac_mode", {"hvac_mode": "off"})
+    await home.coord.deliveries.async_send(head, "set_hvac_mode", {"hvac_mode": "heat"})
+    assert home.sent() == [("set_hvac_mode", {"hvac_mode": "heat"})]
+    assert _refused(home)["recent"][0]["why"] == "guard_error"
+    await home.room(0, TARGET + 0.5)
+    assert home.coord.last_update_success
+
+
+async def test_a_refused_park_drops_the_rest_of_its_delivery(hass: HomeAssistant, freezer: Any) -> None:
+    """A delivery whose park is refused sends none of its later steps (its fan hand-back or a
+    parked setpoint), and its head's command status says it was refused."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    head = home.heads[0].entity_id
+    home.forget()
+    task = home.coord.deliveries.queue(head, "off", TARGET, TARGET, engage="satisfied", parked_target=TARGET)
+    assert task is not None
+    await task
+    await hass.async_block_till_done()
+    assert home.sent() == []
+    assert home.coord.deliveries.attributes(head)["command_status"] == "refused"
+    assert _refused(home)["refused"] == 1
+
+
+# -- the sequences reported in #198 and #199, through tests/never_off_house.py's oracle ----------
+
+async def test_198_an_off_at_the_head_and_on_again_six_seconds_later_is_left_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#198: off at the head; MXZ mirrors it by disabling the room after the adopt delay; the
+    head is on again in heat 6 s after the off, which enables the room. No off follows."""
+    home, _ = await run_steps(hass, freezer, caplog, [("head_off", 6), ("wait", 600)])
+    assert home.shows()[0] == "heat"
+    assert home.row()["left_alone"] == "heat"
+    assert hass.states.get(home.eid("_primary_enable")).state == "on"
+    await close_house(hass, home)
+
+
+async def test_198_an_off_at_the_head_and_on_again_300_seconds_later_is_left_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, _ = await run_steps(hass, freezer, caplog, [("head_off", 300), ("wait", 600)])
+    assert home.shows()[0] == "heat"
+    assert home.row()["left_alone"] == "heat"
+    await close_house(hass, home)
+
+
+@pytest.mark.parametrize("temp", [TARGET, TARGET - 0.5], ids=["satisfied", "calling"])
+async def test_199_a_13_second_node_reboot_leaves_the_head_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, temp: float,
+) -> None:
+    """#199: the node reboots, its sensor is unknown for 13 s; the room, at its target or below
+    it and calling, keeps its head on."""
+    home, _ = await run_steps(hass, freezer, caplog, [("temp", temp), ("reboot", 13), ("wait", 600)])
+    assert home.shows()[0] == "heat"
+    assert home.row()["leave_alone_reason"] is None
+    await close_house(hass, home)
+
+
+async def test_a_dropout_past_the_hold_parks_and_the_oracle_lets_it(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not vacuous: a dropout past the hold does park the head (the safety rule acts), and the
+    oracle saw that park and allowed it."""
+    home, world = await run_steps(hass, freezer, caplog, [("drop", 120)])
+    assert home.shows()[0] == "off"
+    assert [(p.mode, p.shows, p.allowed) for p in world.parks] == [("off", "heat", True)]
+    assert world.parks[0].lost_for == pytest.approx(SENSOR_DROPOUT_HOLD, abs=REFRESH_COOLDOWN + 1)
+    await close_house(hass, home)
+
+
+async def test_the_oracle_catches_a_park_of_a_head_left_on(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not vacuous: with the guard let through, a park queued for the head left on reaches it,
+    and the oracle names it."""
+    home, world = await open_house(hass, freezer)
+    monkeypatch.setattr(home.coord.never_off, "allows", lambda *_: True)
+    await home.coord.deliveries.async_send(world.head, "set_hvac_mode", {"hvac_mode": "off"})
+    await hass.async_block_till_done()
+    assert [(p.mode, p.shows, p.allowed) for p in world.parks] == [("off", "heat", False)]
+    await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("shows", "person_off", "lost_for", "allowed"), [
+    ("heat", False, None, False),
+    ("cool", False, None, False),
+    ("off", False, None, True),
+    ("unavailable", False, None, True),
+    ("heat", True, None, True),
+    ("heat", False, SENSOR_DROPOUT_HOLD - 0.001, False),
+    ("heat", False, SENSOR_DROPOUT_HOLD, True),
+])
+def test_the_oracle_rule(shows: str, person_off: bool, lost_for: float | None, allowed: bool) -> None:
+    park = Park(dt_util.utcnow(), "set_hvac_mode", "off", shows, person_off, lost_for)
+    assert park.allowed is allowed
