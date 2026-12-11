@@ -2511,6 +2511,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """Recompute and apply one plan."""
         plan, effects = self._compute()
         self._applying_plan = plan
+        # The never-off guard's releases and repeats last only while the plan parks their head.
+        self.never_off.planned({
+            zone.climate_id: self._planned_act_for(zone.climate_id, delivery=False) for zone in self.zones
+        })
         # Before the plan's commands, as the plan being applied: a head command
         # an effect sends is published on its rooms, as theirs are, while the
         # entities still show the last plan until this one is published below.
@@ -3023,15 +3027,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         for step in steps.note(climate_id, act, at):
             self.perform_head_step(climate_id, step)
 
-    def _planned_act_for(self, entity_id: str) -> str | None:
+    def _planned_act_for(self, entity_id: str, *, delivery: bool = True) -> str | None:
         """The action owning this head's writes, else the current plan's action
-        (``planner.planned_act``).
+        (``planner.planned_act``); with ``delivery`` False, the plan's alone.
 
         Lets the off-drift self-heal tell a plan-parked off head (idle_action off, eco) from a
         genuine wall-remote off during an active call: the former must not be "healed" back
         awake.
         """
-        active = self.deliveries.current(entity_id)
+        active = self.deliveries.current(entity_id) if delivery else None
         plan, found = self._plan_room(entity_id)
         return planned_act(
             active=active.act if active else None,

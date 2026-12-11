@@ -586,6 +586,21 @@ MUTANTS: dict[str, Mutant] = {
         'hold=0.0,',
         'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
     ),
+    'C80': Mutant(
+        "a release of the never-off guard outlives the park it was given for: a head the plan "
+        "runs or leaves on keeps it, so a park of it weeks later still goes out (review 1)",
+        'planned',
+        'self._let_out -= {climate_id for climate_id, act in acts.items() if act not in PARKS}',
+        'return',
+        'tests/test_never_off.py::test_the_coordinator_turned_off_and_on_while_the_room_calls_opens_the_guard_no_longer',
+    ),
+    'C81': Mutant(
+        "a fault while judging a park is logged on every compute, outside the WARNING's limit "
+        "(review 1)", '_refuse',
+        'if fault is not None and quiet is not None:',
+        'if fault is not None:',
+        'tests/test_never_off.py::test_faults_while_judging_are_logged_under_the_same_limit',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',

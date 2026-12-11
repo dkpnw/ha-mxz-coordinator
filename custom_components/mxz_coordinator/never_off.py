@@ -25,13 +25,15 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
   lockout of the head's mode, or the room calling for the other mode.
 * The head is in the same stretch of being on that an earlier park was let out for (the head has
   not reported the park yet, or the park was lost): a repeat of a park already made, not a new
-  decision. A stretch ends when the head reports another mode (:meth:`NeverOff.observe`). The
-  documented exits that make MXZ forget which rooms it leaves alone let out the park that
-  follows for every head's stretch (``coordinator._forget_left_alone``): the Coordinator switch
+  decision. The documented exits that make MXZ forget which rooms it leaves alone let out the
+  park that follows for every head (``coordinator._forget_left_alone``): the Coordinator switch
   turned on again ("back on parks a satisfied room's head") and the start of a fixed standby
   park, even one that ends before a compute sees it. A turn-on the option does not take (an
-  adoption declined, or a head turned on through a door/window pause) lets out the park of
-  that head's stretch the same way.
+  adoption declined, or a head turned on through a door/window pause) lets out the park that
+  follows for that head the same way. Such a release, and a repeat, last only while they are
+  about the same park: they end when the head reports another mode (:meth:`NeverOff.observe`)
+  and at the first compute whose plan does not park the head (:meth:`NeverOff.planned`), so a
+  head the plan runs or leaves on is judged afresh however long it stays in one mode.
 * Accept changes made at the head is off and the plan parks the room until its next run: a head
   turned on at the wall is parked again, as documented.
 
@@ -39,7 +41,9 @@ Anything else is refused: the call is not sent, the delivery's remaining steps a
 WARNING says which room, head, action and why (repeats of the same refusal inside
 ``NEVER_OFF_LOG_SECONDS`` are counted, not logged), and diagnostics keep the count and the newest
 ``NEVER_OFF_KEPT``. The coordinator then leaves the room on in the head's mode, so the plan says
-what the head does. An error while judging refuses the park: the guard never raises.
+what the head does. An error while judging refuses the park, logged as an ERROR with its
+traceback under the same limit as the WARNING: the guard never raises, and a fault that recurs
+on every compute cannot flood the log.
 
 The guard is a backstop. With the plan right, it refuses nothing; a refusal is a bug upstream.
 """
@@ -193,8 +197,9 @@ class NeverOff:
         self._wall = wall
         self._facts = facts
         self._kept_on = kept_on
-        # The heads let out a park in the stretch they show now; a head that changes mode
-        # starts a new stretch (:meth:`observe`).
+        # The heads let out a park in the stretch they show now, while the plan parks them; a
+        # head that changes mode (:meth:`observe`) or that the plan stops parking
+        # (:meth:`planned`) is judged afresh.
         self._let_out: set[str] = set()
         self._logged: dict[tuple[str, str, str], float] = {}
         self._quiet: dict[tuple[str, str, str], int] = {}
@@ -208,9 +213,16 @@ class NeverOff:
             self._let_out.discard(climate_id)
 
     def release(self, climate_id: str) -> None:
-        """The park MXZ makes of this head in the stretch it shows now is let out: a Coordinator
-        switch turned on again parks every satisfied head (module docstring)."""
+        """The park MXZ makes of this head next is let out: a Coordinator switch turned on again
+        parks every satisfied head (module docstring). It lasts until the head reports another
+        mode or a compute's plan does not park it."""
         self._let_out.add(climate_id)
+
+    def planned(self, acts: Mapping[str, str | None]) -> None:
+        """A compute's plan wants each head in ``acts`` in its mode (None: no plan says). A head
+        it does not park loses its release and its repeat: a later park of it is a new
+        decision. A head not named keeps them."""
+        self._let_out -= {climate_id for climate_id, act in acts.items() if act not in PARKS}
 
     def allows(self, climate_id: str, payload: Mapping[str, Any]) -> bool:
         """Whether a call carrying ``payload`` may go to the head now. Never raises: a failure
@@ -219,44 +231,60 @@ class NeverOff:
         if act not in PARKS:
             return True
         facts: ParkFacts | None = None
+        fault: Exception | None = None
         try:
             facts = self._facts(climate_id)
             judged = verdict(act, facts, climate_id in self._let_out)
-        except Exception:
-            _LOGGER.exception("MXZ: judging a %s for %s failed; it is not sent", act, climate_id)
+        except Exception as err:  # noqa: BLE001 - any fault refuses the park (module docstring)
+            fault = err
             judged = Verdict(False, "guard_error")
         if judged.allowed:
             if facts is not None and facts.shows in RUNNING:
                 self._let_out.add(climate_id)
             return True
         try:
-            self._refuse(climate_id, str(act), judged.why, facts)
+            self._refuse(climate_id, str(act), judged.why, facts, fault)
         except Exception:
             _LOGGER.exception("MXZ: recording a refused %s for %s failed", act, climate_id)
         return False
 
-    def _refuse(self, climate_id: str, act: str, why: str, facts: ParkFacts | None) -> None:
-        """Record and log one refusal, then leave the room on."""
+    def _refuse(
+        self, climate_id: str, act: str, why: str, facts: ParkFacts | None, fault: Exception | None,
+    ) -> None:
+        """Record and log one refusal (``fault``: what made judging it fail), then leave the room
+        on. The log is limited per head, action and reason (:meth:`_due`)."""
         room = climate_id if facts is None else facts.room
         reason = None if facts is None else facts.reason
         self.refused += 1
         self.recent.append(Refusal(self._wall(), room, climate_id, act, why, reason))
-        key = (climate_id, act, why)
-        now = self._clock()
-        last = self._logged.get(key)
-        if last is None or now - last >= NEVER_OFF_LOG_SECONDS:
-            quiet = self._quiet.pop(key, 0)
-            self._logged[key] = now
+        quiet = self._due((climate_id, act, why))
+        if fault is not None and quiet is not None:
+            _LOGGER.error("MXZ: judging a %s for %s failed; it is not sent", act, climate_id, exc_info=fault)
+        if quiet is not None:
             _LOGGER.warning(
                 "MXZ: not sending %s to %s (room %s): Leave the head on at target keeps a running "
                 "head on unless a person asked or a safety rule acts, and %s%s",
                 act, climate_id, room, _WHY_TEXT.get(why, why),
                 f" ({quiet} more refused since the last warning)" if quiet else "",
             )
-        else:
-            self._quiet[key] = self._quiet.get(key, 0) + 1
         if facts is not None and facts.shows in RUNNING:
-            self._kept_on(climate_id, facts.shows)
+            try:
+                self._kept_on(climate_id, facts.shows)
+            except Exception:
+                if quiet is not None:
+                    _LOGGER.exception("MXZ: keeping %s on after a refused %s failed", climate_id, act)
+
+    def _due(self, key: tuple[str, str, str]) -> int | None:
+        """Whether a refusal under ``key`` (head, action, reason) is logged now: the count of
+        those refused quietly since the last log, or None while inside ``NEVER_OFF_LOG_SECONDS``
+        of it (this one is then counted)."""
+        now = self._clock()
+        last = self._logged.get(key)
+        if last is None or now - last >= NEVER_OFF_LOG_SECONDS:
+            self._logged[key] = now
+            return self._quiet.pop(key, 0)
+        self._quiet[key] = self._quiet.get(key, 0) + 1
+        return None
 
     def diagnostics(self) -> dict[str, Any]:
         """The count of refused parks this start and the newest ones."""
