@@ -1217,12 +1217,16 @@ async def test_a_reload_after_a_wall_turn_on_keeps_it_left_on(hass: HomeAssistan
     home = await _parked_in(hass, freezer, "heat")
     await _turn_on(home, "heat")
     assert _status(home) == ("heat", "left_alone", None)
+    # The plan left it on: the never-off guard had nothing to refuse (it would keep the room on
+    # too, and hide a plan that parked it).
+    assert home.coord.never_off.refused == 0
     home.forget()
     await home.reload()
     await home.recompute()
     assert home.sent() == []
     assert home.shows()[0] == "heat"
     assert _status(home) == ("heat", "left_alone", None)
+    assert home.coord.never_off.refused == 0
 
 
 # Each of these turns the head on while it is read exactly as without the option: the same

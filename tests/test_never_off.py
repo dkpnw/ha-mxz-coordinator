@@ -39,6 +39,10 @@ from custom_components.mxz_coordinator.timing import (
 from tests.left_on import TARGET, house
 from tests.never_off_house import Park, close_house, open_house, run_steps
 
+# The guard's own tests make it refuse parks on purpose; every other test fails on a refusal
+# (tests/conftest.py NeverOffWatch). The sequences below assert none themselves.
+pytestmark = pytest.mark.never_off_refusal
+
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / "mxz_coordinator"
 
 # A room left on in heat at its target: nothing lets a park of its head out.
@@ -168,6 +172,16 @@ def test_a_refusal_is_counted_kept_and_leaves_the_room_on(caplog: pytest.LogCapt
     assert len(warnings) == 1
     assert "not sending off to climate.h (room Room 1)" in warnings[0].getMessage()
     assert "the plan leaves the room on" in warnings[0].getMessage()
+
+
+def test_a_refusal_reaches_the_suites_watch() -> None:
+    """Not vacuous: the refusal WARNING is what tests/conftest.py's watch fails a test on."""
+    from tests.conftest import NEVER_OFF_WATCH
+
+    NEVER_OFF_WATCH.found.clear()
+    _Rig().guard.allows("climate.h", {"hvac_mode": "off"})
+    assert len(NEVER_OFF_WATCH.found) == 1
+    assert "not sending off to climate.h (room Room 1)" in NEVER_OFF_WATCH.found[0]
 
 
 def test_repeats_are_logged_once_an_hour_and_all_counted(caplog: pytest.LogCaptureFixture) -> None:

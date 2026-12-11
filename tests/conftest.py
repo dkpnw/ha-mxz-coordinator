@@ -15,6 +15,11 @@ fails if the record reads a head report apart from the legacy ledgers with no st
 reason, if it reads one apart because a legacy ledger was written directly and the test does
 not say it does that (``shadow_direct_mutation``), or if a shadow step raises, unless the test
 is marked ``shadow_fault``.
+
+Every test is also a check of the never-off rule (``never_off.py``): the guard is a backstop, so
+a test in which it refuses a park fails at teardown, unless the test is marked
+``never_off_refusal`` (the guard's own tests). Without this, a refusal that leaves a room on
+would hide the upstream mistake that queued the park.
 """
 
 from __future__ import annotations
@@ -105,6 +110,43 @@ class ShadowWatch(logging.Handler):
 
 SHADOW_WATCH = ShadowWatch()
 
+# The never-off guard's refusal WARNING (never_off.NeverOff._refuse), named as text so this file
+# needs nothing of the integration. tests/test_never_off.py checks that a refusal reaches it.
+NEVER_OFF_LOGGER = "custom_components.mxz_coordinator"
+NEVER_OFF_REFUSED = "MXZ: not sending "
+
+
+class NeverOffWatch(logging.Handler):
+    """Every test is also a check that the plan never queues a park the never-off guard has to
+    refuse: one refused fails the test at teardown, unless it is marked ``never_off_refusal``.
+    The handler only reads; the record still reaches the test's own log capture."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.found: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name == NEVER_OFF_LOGGER and record.getMessage().startswith(NEVER_OFF_REFUSED):
+            self.found.append(record.getMessage())
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_setup(self, item: pytest.Item) -> None:
+        self.found.clear()
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_runtest_teardown(self, item: pytest.Item) -> None:
+        found = list(self.found)
+        self.found.clear()
+        if found and item.get_closest_marker("never_off_refusal") is None:
+            pytest.fail(
+                "the never-off guard refused a park the plan queued, in a test not marked as "
+                f"making it refuse one: {found}",
+                pytrace=False,
+            )
+
+
+NEVER_OFF_WATCH = NeverOffWatch()
+
 
 def pytest_configure(config: pytest.Config) -> None:
     """Run async tests/fixtures without per-test markers (pytest-asyncio auto-mode).
@@ -120,6 +162,14 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "shadow_direct_mutation: the test writes or clears a legacy write ledger without a call to the head",
     )
+    config.addinivalue_line(
+        "markers", "never_off_refusal: the test makes the never-off guard refuse a park on purpose",
+    )
+    never_off = logging.getLogger(NEVER_OFF_LOGGER)
+    if NEVER_OFF_WATCH not in never_off.handlers:
+        never_off.addHandler(NEVER_OFF_WATCH)
+    if not config.pluginmanager.is_registered(NEVER_OFF_WATCH):
+        config.pluginmanager.register(NEVER_OFF_WATCH, "mxz_never_off_watch")
     logger = logging.getLogger(SHADOW_LOGGER)
     logger.setLevel(logging.DEBUG)
     logger.propagate = False
