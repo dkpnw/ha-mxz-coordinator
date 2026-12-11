@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import ADOPT_DELAY
@@ -72,6 +73,36 @@ async def test_a_head_turned_off_then_on_at_the_remote_stays_on_in_heat(
     assert home.shows()[:2] == ("heat", PRESSED)
     assert _status(home) == ("heat", "left_alone")
 
+
+@pytest.mark.parametrize("pause", [3 * REQUEST_COOLDOWN, 300])
+async def test_a_head_turned_back_on_long_after_the_off_stays_on_in_heat(
+    hass: HomeAssistant, freezer: Any, pause: float,
+) -> None:
+    """The same sequence with a longer pause before the head goes back on, so its adoption
+    lands outside the request cooldown the off's adoption started. The adoption's target write
+    and its enable are one change: no compute sees the room with its new target and still
+    disabled, so the head the person turned on is not sent off. Time passes in one-second steps,
+    so every wakeup and the cooldown's end fire when they fall due."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.forget()
+
+    home.heads[0].person(mode="off")
+    await hass.async_block_till_done()
+    await home.later(ADOPT_DELAY)
+    assert _enable(home) == "off"
+    for _ in range(int(pause)):
+        await home.later(1)
+    home.heads[0].person(mode="heat", setpoint=PRESSED)
+    await hass.async_block_till_done()
+    await home.later(ADOPT_DELAY)
+    assert _enable(home) == "on"
+    assert float(hass.states.get(home.eid("_primary_target")).state) == PRESSED
+    await _settles(home)
+
+    assert "off" not in _modes(home.sent())
+    assert home.shows()[:2] == ("heat", PRESSED)
+    assert _status(home) == ("heat", "left_alone")
 
 
 async def test_a_toggle_before_any_compute_acts_on_the_off_keeps_the_head_on_in_heat(
