@@ -15,6 +15,7 @@ from dataclasses import replace
 
 import pytest
 
+from custom_components.mxz_coordinator import planner
 from custom_components.mxz_coordinator.const import (
     MODE_COOL,
     MODE_DRY,
@@ -26,6 +27,7 @@ from custom_components.mxz_coordinator.planner import (
     Adoption,
     HeadChange,
     adopt_head_change,
+    adopted,
     head_moved,
     setpoint_field,
 )
@@ -214,3 +216,49 @@ def test_a_setpoint_alone_at_a_disabled_room_is_nothing() -> None:
 def test_a_mode_with_no_setpoint_carrying_the_target_is_not_adopted(mode: str) -> None:
     change = replace(PRESS, moved={"mode"}, mode=mode, mode_own=False, field=None)
     assert adopt_head_change(change) is None
+
+
+# -- a turn-on in a room left on while Home Assistant starts (owner decision A-judge) ----------
+
+# A person turned a Leave the head on at target room's head on in heat at the remote, its setpoint
+# MXZ's own.
+def _turn_on(**change: object) -> HeadChange:
+    turn_on: dict[str, object] = {
+        "moved": {"mode"}, "mode": MODE_HEAT, "mode_own": False, "field": "temperature",
+        "setpoint": 70.0, "setpoint_own": True, "target": 70.0, "current": 70.0, "leave_alone": True,
+    }
+    return replace(PRESS, **{**turn_on, **change})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_while_starting_a_turn_on_in_a_room_left_on_waits_to_be_judged(enabled: bool) -> None:
+    """Nothing is adopted while starting, but the turn-on is held, not dropped: it counts as a
+    person's change (the apply leaves the head alone) and asks nothing of the room yet."""
+    waiting = adopt_head_change(_turn_on(starting=True, enabled=enabled))
+    assert waiting == Adoption(waits=True)
+    assert adopted(waiting)
+    assert waiting.as_dict() == {}
+    assert planner.kept_turn_on(_turn_on())
+
+
+NOT_A_TURN_ON = {
+    "no_option": {"leave_alone": False},
+    "mxz_own": {"mode_own": True},
+    "setpoint_only": {"moved": {"setpoint"}},
+    "off": {"mode": MODE_OFF},
+    "fan_only": {"mode": MODE_FAN_ONLY},
+    "dry": {"mode": MODE_DRY},
+}
+GATED = {"eco": {"eco": True}, "coordinator_off": {"coordinator": False}, "paused": {"paused": True}}
+
+
+@pytest.mark.parametrize("change", [*NOT_A_TURN_ON.values(), *GATED.values()], ids=[*NOT_A_TURN_ON, *GATED])
+def test_while_starting_anything_else_is_dropped_as_before(change: dict[str, object]) -> None:
+    """The negative: a room without the option, MXZ's own late write, a setpoint, an off, a
+    park or Dry, and a change another gate drops are all dropped while starting, as before."""
+    assert adopt_head_change(_turn_on(starting=True, **change)) is None
+
+
+@pytest.mark.parametrize("change", NOT_A_TURN_ON.values(), ids=NOT_A_TURN_ON)
+def test_only_a_persons_turn_on_in_a_room_left_on_is_kept(change: dict[str, object]) -> None:
+    assert not planner.kept_turn_on(_turn_on(**change))

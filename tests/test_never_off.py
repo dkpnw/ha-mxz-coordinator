@@ -28,6 +28,7 @@ from custom_components.mxz_coordinator.const import (
     NEVER_OFF_LOG_SECONDS,
     OFF_WHILE_ENABLED_DELAY,
     SENSOR_DROPOUT_HOLD,
+    STARTUP_RECOVER_DELAY,
 )
 from custom_components.mxz_coordinator.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -668,6 +669,27 @@ async def test_an_off_at_the_head_a_restart_and_on_again_while_starting_is_left_
     assert hass.states.get(home.eid("_primary_enable")).state == "on"
     assert home.row()["left_alone"] == "heat"
     await close_house(hass, home)
+
+
+async def test_a_turn_on_while_starting_is_judged_only_once_the_start_is_over(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Owner decision A-judge: nothing is adopted during startup quiet. The turn-on 10 s after
+    the restart leaves the room disabled and the head on until the quiet ends; then it is judged
+    as a turn-on made then, and enables the room."""
+    home, world = await open_house(hass, freezer)
+    try:
+        for step in [("head", "off"), ("wait", _ADOPTED), ("start", "restart"), ("wait", 10), ("head", "heat"),
+                     ("wait", STARTUP_RECOVER_DELAY - 20)]:
+            await drive(home, world, step)
+        assert hass.states.get(home.eid("_primary_enable")).state == "off"
+        assert home.shows()[0] == "heat"
+        await drive(home, world, ("wait", 20 + ADOPT_DELAY + 1))
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        assert home.shows()[0] == "heat"
+        assert world.parks == []
+    finally:
+        await close_house(hass, home)
 
 
 @pytest.mark.parametrize("start", ["reload", "restart"])

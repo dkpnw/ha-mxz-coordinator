@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 
+from custom_components.mxz_coordinator.const import ADOPT_DELAY
 from custom_components.mxz_coordinator.planner import (
     HeadReport,
     Latch,
@@ -65,6 +66,28 @@ def test_turning_a_room_off_decides_afresh_and_keeps_its_release() -> None:
     for leave_alone in (False, True):
         assert enable_written(HEAD, was_on=True, on=False, leave_alone=leave_alone) == (*FRESH, DROP)
         assert enable_written(HEAD, was_on=False, on=False, leave_alone=leave_alone) == (*FRESH, DROP)
+
+
+# A person's turn-on of a Leave the head on at target room's head, still holding: a room change
+# in Home Assistant ends the hold for anything else, but the turn-on is still judged at the
+# hold's end (owner decision A-judge), its hold started over.
+KEPT = HeadReport(pending={"mode"}, hold=Arm("heal", (HEAD, "adopt"), ADOPT_DELAY), disown=False, replan=False)
+
+
+def test_a_target_write_keeps_a_turn_on_it_still_judges() -> None:
+    assert target_written(HEAD, startup=False, coordinator=True, enabled=True, kept={"mode"}) == (KEPT, Latch(None))
+
+
+def test_turning_a_room_on_keeps_a_turn_on_it_still_judges() -> None:
+    assert enable_written(HEAD, was_on=True, on=True, leave_alone=True, kept={"mode"}) == (ReleaseEnded(), KEPT)
+    assert enable_written(HEAD, was_on=False, on=True, leave_alone=True, kept={"mode"}) == (
+        ReleaseEnded(), *FORGOTTEN, KEPT,
+    )
+
+
+def test_turning_a_room_off_drops_a_turn_on_inside_its_hold() -> None:
+    """The negative: a person's disable in Home Assistant is the later change, and wins."""
+    assert enable_written(HEAD, was_on=True, on=False, leave_alone=True, kept={"mode"}) == (*FRESH, DROP)
 
 
 def test_a_ranges_target_is_its_middle() -> None:

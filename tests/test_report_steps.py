@@ -320,6 +320,22 @@ def test_a_change_to_the_room_drops_the_hold() -> None:
     )
 
 
+def test_a_change_to_the_room_keeps_a_turn_on_it_still_judges() -> None:
+    """Owner decision A-judge: what is kept (a Leave the head on at target room's turn-on) holds
+    on, its hold started over; nothing else moved is kept."""
+    assert head_dropped((HEAD, "adopt"), kept={"mode"}) == HeadReport(
+        pending={"mode"}, hold=Arm("heal", (HEAD, "adopt"), ADOPT_DELAY), disown=False, replan=False,
+    )
+
+
+def test_a_hold_whose_turn_on_waits_for_the_start_holds_again() -> None:
+    """A turn-on that waits for startup quiet to end writes nothing and asks no compute at its
+    hold's end: the hold is armed again with what moved, and judged once the start is over."""
+    waiting = hold_end({"mode"}, Adoption(waits=True), mode=MODE_HEAT, field="temperature", dual=False)
+    assert waiting == HoldEnd(steps=(), again=True)
+    assert hold_end({"mode"}, None, mode=MODE_HEAT, field=None, dual=False).again is False
+
+
 def test_a_hold_that_ends_with_nothing_to_adopt_only_asks_for_a_compute() -> None:
     assert hold_end({"mode"}, None, mode=MODE_HEAT, field=None, dual=False) == HoldEnd(steps=())
     assert HoldEnd(steps=()).refresh is Refresh.REQUEST
