@@ -271,6 +271,7 @@ from .planner import (
     HeadApply,
     HeadReport,
     HeadStep,
+    IdlePark,
     Landed,
     LastRun,
     Latch,
@@ -2512,8 +2513,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         plan, effects = self._compute()
         self._applying_plan = plan
         # The never-off guard's releases and repeats last only while the plan parks their head.
+        # Read only: the apply below performs the plan, in its own order.
         self.never_off.planned({
-            zone.climate_id: self._planned_act_for(zone.climate_id, delivery=False) for zone in self.zones
+            zone.climate_id: self._planned_act_for(zone.climate_id, plan_only=True) for zone in self.zones
         })
         # Before the plan's commands, as the plan being applied: a head command
         # an effect sends is published on its rooms, as theirs are, while the
@@ -3000,19 +3002,23 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
 
     # -- idle action (fan_only / off / off_after_dry) -----------------------
-    def _idle_act_for(self, climate_id: str) -> str:
-        """The terminal parking mode (fan_only|off) for a non-running head now.
-
-        :func:`planner.idle_for` decides, with the coil-dry memory rebuilt from what the head
-        shows after a restart; this performs what reading it does (``IdlePark.steps``): the
-        rebuilt memory kept, the coil-dry wakeup armed.
-        """
+    def _idle_park(self, climate_id: str) -> IdlePark:
+        """What :func:`planner.idle_for` says of this head now, changing nothing."""
         state = self.hass.states.get(climate_id)
-        park = idle_for(
+        return idle_for(
             climate_id, self.idle_action, self._last_active.get(climate_id),
             state.state if state is not None else None, self.coil_dry_seconds, self.clock(),
             dry_waiting=self.clock.waiting("dry", climate_id),
         )
+
+    def _idle_act_for(self, climate_id: str) -> str:
+        """The terminal parking mode (fan_only|off) for a non-running head now.
+
+        :func:`planner.idle_for` decides (``_idle_park``), with the coil-dry memory rebuilt from
+        what the head shows after a restart; this performs what reading it does
+        (``IdlePark.steps``): the rebuilt memory kept, the coil-dry wakeup armed.
+        """
+        park = self._idle_park(climate_id)
         for step in park.steps:
             self.perform_head_step(climate_id, step)
         return park.idle
@@ -3027,15 +3033,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         for step in steps.note(climate_id, act, at):
             self.perform_head_step(climate_id, step)
 
-    def _planned_act_for(self, entity_id: str, *, delivery: bool = True) -> str | None:
+    def _planned_act_for(self, entity_id: str, *, plan_only: bool = False) -> str | None:
         """The action owning this head's writes, else the current plan's action
-        (``planner.planned_act``); with ``delivery`` False, the plan's alone.
+        (``planner.planned_act``). With ``plan_only``, the plan's alone, read without changing
+        anything: no delivery running on the head counts, and the head's idle park is read
+        (``_idle_park``), not performed.
 
         Lets the off-drift self-heal tell a plan-parked off head (idle_action off, eco) from a
         genuine wall-remote off during an active call: the former must not be "healed" back
         awake.
         """
-        active = self.deliveries.current(entity_id) if delivery else None
+        active = None if plan_only else self.deliveries.current(entity_id)
         plan, found = self._plan_room(entity_id)
         return planned_act(
             active=active.act if active else None,
@@ -3046,7 +3054,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             engage=None if found is None else found[1].engage,
             enabled=found is not None and found[0].enable,
             eco=self.eco_active(),
-            idle=partial(self._idle_act_for, entity_id),
+            idle=(lambda: self._idle_park(entity_id).idle) if plan_only else partial(self._idle_act_for, entity_id),
             left=None if found is None else found[1].left_alone,
             kept_fan_only=found is not None and found[1].kept_fan_only,
         )
