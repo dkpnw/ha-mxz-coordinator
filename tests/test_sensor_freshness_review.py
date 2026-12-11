@@ -57,6 +57,7 @@ from .test_sensor_freshness_edges import (
     _drain_startup,
     _exact,
     _iso,
+    _past_the_hold,
     _report_marker,
     _sample_room,
     _sequence_room,
@@ -87,6 +88,7 @@ async def test_cached_valid_return_cannot_close_invalid_episode(
         hass.states.async_set(SENSOR_A, "unavailable")
         await hass.async_block_till_done()
         await _settle(hass, freezer)
+        await _past_the_hold(hass, freezer, entry)
         assert _health(c) == "invalid"
         assert hass.states.get(head).state == "fan_only"
         caplog.clear()
@@ -380,6 +382,7 @@ async def test_invalid_first_episode_logs_loss_and_recovery_once(
         hass.states.async_set(SENSOR_A, "unavailable")
         await hass.async_block_till_done()
         await _recompute(hass, entry)
+        await _past_the_hold(hass, freezer, entry)
         loss = [
             r.message
             for r in caplog.records
@@ -564,6 +567,8 @@ async def test_guards_across_unhealthy_subtypes(
         )
     await hass.async_block_till_done()
     await _settle(hass, freezer)
+    if subtype != "stale":
+        await _past_the_hold(hass, freezer, entry)
     assert _health(c) == ("stale" if subtype == "stale" else "invalid")
     assert c.data.room("primary").demand == "neutral"
     assert c.data.room("primary").temp == (HOT[False] if subtype == "stale" else None)

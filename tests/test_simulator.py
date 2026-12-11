@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.mxz_coordinator.const import (
@@ -410,9 +409,10 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         temps={"studio": 76.0},
     ),
     # Studio and Den cool; a person turns both heads off at their remotes at one instant, so
-    # both adopt holds end together with no compute in the 10 seconds before. Each hold end is
-    # judged before the compute the first one asks for, so both rooms are turned off and
-    # neither head is sent anything.
+    # both adopt holds end together with no compute in the 10 seconds before. Studio's hold end
+    # makes its writes and then asks for one compute; Den's, due at the same instant, runs inside
+    # that compute and asks for the follow-up. Both rooms are turned off and neither head is sent
+    # anything.
     "two_holds_off": _script(
         [
             ["until", 60.5],
@@ -422,9 +422,10 @@ SCRIPTS: dict[str, dict[str, Any]] = {
         ],
         temps={"studio": 76.0, "den": 76.0},
     ),
-    # As ``two_holds_off``, then Loft warms 5 seconds after the hold ends. Studio's hold end goes
-    # on inside the follow-up its own write's compute started, so its last ask lands there and
-    # leaves no cooldown running: Loft's reading is worked out at once, and Loft is sent cool.
+    # As ``two_holds_off``, then Loft warms 5 seconds after the hold ends. Den's hold end runs
+    # inside the compute Studio's asked for, so Den's ask lands there and starts a follow-up,
+    # which leaves no cooldown running: Loft's reading is worked out at once, and Loft is sent
+    # cool.
     "two_holds_off_then_reading": _script(
         [
             ["until", 60.5],
@@ -504,37 +505,14 @@ async def _both(
     return real, run_page(tree, script)
 
 
-# Where the real coordinator on Home Assistant before 2025.11 differs from the page, whose timing
-# follows 2025.11 and later: by script, the snapshot fields left out of the comparison there.
-BEFORE_2025_11: dict[str, tuple[str, ...]] = {
-    # Those releases start the delivery queue's follow-up compute from a zero-delay wait
-    # (``DeliveryQueue.legacy``), so both hold ends' closing asks land before it starts and one
-    # follow-up takes them all. Later releases start it at once, and the closing asks bring a
-    # second one. The calls, waits, plan and what each head and room show are the same.
-    "two_holds_off": ("computes",),
-    "two_holds_off_then_reading": ("computes",),
-}
-
-
-def _left_out(name: str) -> tuple[str, ...]:
-    return BEFORE_2025_11.get(name, ()) if (MAJOR_VERSION, MINOR_VERSION) < (2025, 11) else ()
-
-
-def _compared(snapshot: dict[str, Any], left_out: tuple[str, ...] = ()) -> dict[str, Any]:
-    return {key: value for key, value in modeled(snapshot).items() if key not in left_out}
-
-
 @pytest.mark.parametrize("name", sorted(SCRIPTS))
 async def test_page_row_is_the_coordinator(
     name: str, tree: Path, hass: Any, freezer: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     real, page = await _both(SCRIPTS[name], tree, hass, freezer, monkeypatch, tmp_path)
-    left_out = _left_out(name)
     assert len(page) == len(real)
     for want, got in zip(real, page, strict=True):
-        assert _compared(got, left_out) == _compared(want, left_out), want["do"]
-    if left_out:  # the difference named for this release is still there
-        assert any(modeled(got) != modeled(want) for want, got in zip(real, page, strict=True))
+        assert modeled(got) == modeled(want), want["do"]
 
 
 def _calls(snapshots: list[dict[str, Any]], head: str, *, after: str | None = None) -> list[Any]:
@@ -855,17 +833,15 @@ async def test_script_reaches_its_behavior(
     REACHES[name](await Lab(hass, freezer, monkeypatch, tmp_path).run(SCRIPTS[name]))
 
 
-def _differs(real: list[dict[str, Any]], page: list[dict[str, Any]], left_out: tuple[str, ...] = ()) -> bool:
-    return len(real) != len(page) or any(
-        _compared(a, left_out) != _compared(b, left_out) for a, b in zip(real, page, strict=False)
-    )
+def _differs(real: list[dict[str, Any]], page: list[dict[str, Any]]) -> bool:
+    return len(real) != len(page) or any(modeled(a) != modeled(b) for a, b in zip(real, page, strict=False))
 
 
 # The row runs a compute, then each timer still due at its instant inside it (``MxzRow._settle``).
 INSIDE_THE_COMPUTE = (
     "        while self.due() <= self.now:\n"
     "            self._settle(self._step(st.Tick()))\n"
-    "        self._settle(self._step(computed), ended=True)\n"
+    "        self._settle(self._step(computed))\n"
 )
 # Broken: every timer due at the compute's instant is taken off before it runs and done after,
 # so the compute reads an adopt hold due then as already over (``sim_timing``'s tick before
@@ -964,16 +940,18 @@ BREAKS = {
         "two_holds_off", TAKEN_BEFORE_THE_COMPUTE, TAKEN_BEFORE_THE_COMPUTE_BROKEN,
     ),
     "a timer due at a compute's start runs inside it": (
-        "cooldown_and_hold_off", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed), ended=True)\n",
+        "cooldown_and_hold_off", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed))\n",
     ),
     "an adopt hold due at the dwell wakeup, still on while its compute runs": (
         "dwell_and_hold", TAKEN_BEFORE_THE_COMPUTE, TAKEN_BEFORE_THE_COMPUTE_BROKEN,
     ),
-    "an adopt hold end goes on inside the compute after its own": (
-        "two_holds_off_then_reading", "            self._go_on()\n", "            pass\n",
+    "an adopt hold end's writes ask for no compute of their own": (
+        "two_holds_off_then_reading",
+        "        if refresh is None or refresh is tm.Refresh.REQUEST and self._adopt_writes:\n",
+        "        if refresh is None:\n",
     ),
     "a timer due at a compute's start runs inside it, in the standoff": (
-        "standoff_fan_call", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed), ended=True)\n",
+        "standoff_fan_call", INSIDE_THE_COMPUTE, "        self._settle(self._step(computed))\n",
     ),
 }
 
@@ -1007,7 +985,7 @@ async def test_a_broken_page_row_is_caught(
         page = run_page(broken, SCRIPTS[name])
     except AssertionError:
         return  # the broken row failed outright, which is caught too
-    assert _differs(real, page, _left_out(name)), what
+    assert _differs(real, page), what
 
 
 # A person raises the cool setpoint at Studio's and Den's remotes at one instant. On the real
@@ -1231,10 +1209,11 @@ PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
 # relative link to the README works from a clone and 404s on Pages, which serves only docs/.
 LIVE = "https://dkpnw.github.io/ha-mxz-coordinator/simulator/"
 BACK = "https://github.com/dkpnw/ha-mxz-coordinator#readme"
-# What the page and docs/simulator/README.md say about the row's one ordering rule of its own
-# (``MxzRow._go_on``; ``two_holds_off_then_reading`` fails without it), as words read across
-# line breaks.
-HOLD_END_RULE = "No MXZ function says so, so this page follows that order by a rule of its own"
+# What the page and docs/simulator/README.md say about the one ordering rule the row copies from
+# MXZ code that needs Home Assistant (the adopt-write gate of
+# ``MXZCoordinator.async_request_refresh``, copied in ``MxzRow._ask``;
+# ``two_holds_off_then_reading`` fails without it), as words read across line breaks.
+HOLD_END_RULE = "That rule is in MXZ code that needs Home Assistant, so this page copies it"
 
 
 # Labels the page dropped to keep it plain. The page builds none of them in lab.js either.
@@ -1315,7 +1294,7 @@ def test_the_page_check_reports_each_missing_part() -> None:
               .replace("It is not stock AUTO.", "")
               .replace("shared-mode select", "select")
               .replace("up to 10 seconds later", "later")
-              .replace("No MXZ function says so", "MXZ says so")
+              .replace("needs Home Assistant", "runs anywhere")
               .replace('integrity="sha384-', 'data-x="sha384-')
               .replace(BACK, "../../README.md")
               .replace('data-speed="10" aria-pressed="true"', 'data-speed="10"')
@@ -1485,7 +1464,7 @@ def test_the_wording_check_reports_the_old_text() -> None:
 def test_the_simulator_readme_names_the_rows_own_rule() -> None:
     readme = (PAGE / "README.md").read_text()
     assert HOLD_END_RULE in _words(readme)
-    assert HOLD_END_RULE not in _words(readme.replace("No MXZ function says so", "MXZ says so"))
+    assert HOLD_END_RULE not in _words(readme.replace("needs Home Assistant", "runs anywhere"))
 
 
 def test_the_readme_links_the_simulator_beside_the_hook() -> None:

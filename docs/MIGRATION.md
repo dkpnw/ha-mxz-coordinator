@@ -1,5 +1,35 @@
 # Upgrading and migrating MXZ Coordinator
 
+## Short sensor dropouts are held, and a re-enabled room reads its head (unreleased)
+
+**Nothing to do.** No setting, default or config-entry version changes, and no migration
+writes anything. What changes is how MXZ acts in four cases (#198, #199):
+
+- **A room sensor that goes bad for a moment.** A reading that turns missing, unknown,
+  unavailable or non-numeric right after a valid one is held for up to 90 seconds. The room
+  keeps its last reading for its calls, its shown `temp` and its room thermostat's current
+  temperature, `sensor_health` reads
+  `holding_last_reading`, and `control_reasons` says until when. If no valid reading comes
+  by then, the room is `invalid` and parks by the idle action, as it did at once before. The
+  hold never outlasts the held reading's maximum age, a reading bad at startup gets none,
+  and the freeze floor does not use it: a floor run still ends the moment its reading goes
+  bad. An automation that watched for `invalid` sees it up to 90 seconds later.
+- **A room with Leave the head on at target, switched on again, reads its head.** When such
+  a room's enable goes from off to on, by its switch or by a turn-on at the head that MXZ
+  adopts, MXZ reads what the head shows, as it already did after a target change. A head that
+  is on in the mode the house is in, at the room's target, is now left on. Before, it was
+  parked again. A room you switch off still parks its head at once, and switching it back on
+  leaves that head parked until its next run. Rooms without the option are unchanged.
+- **A turn-on at a disabled room's head with a new setpoint.** With Accept changes made at the
+  head on, MXZ now acts on the room once, after both the new target and the enable are in
+  place, in every room. Before, it could act on the new target while the room was still
+  disabled: it turned the head off, then back on once the enable landed, or, with Leave the
+  head on at target, left it off.
+- **Public state.** With Leave the head on at target, `leave_alone_reason` names why a room is
+  `parked` (it was always `null` there; values in
+  [What the plan shows](FEATURES.md#leave-the-head-on-at-target-beta)). A room's
+  `parked_setpoint` block goes away once its head is on again, until the next park.
+
 ## Plan sensor history leaves out the room rows (unreleased)
 
 **Nothing to do, unless you read the plan's room rows from history.** No config-entry

@@ -1,0 +1,392 @@
+"""Issue #199: a short room-sensor dropout mid-run does not park the head.
+
+The reporter's rooms (Leave the head on at target, idle action off_after_dry) each read the
+room temperature from a template over the head's own current temperature. An ESPHome update
+rebooted two heads; each room's sensor went unknown for about 13 s and came back with the same
+reading. MXZ marked each room as having no usable reading at once, and both heads were sent off
+2-8 s after the sensor had already recovered, one of them while it was heating a room below its
+target. They stayed off about 20 minutes.
+
+A sensor that is really lost still takes the room out of automatic demand and parks its head,
+with the reason shown.
+
+Every room, head, sensor and value is invented; nothing here is a hardware result.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from homeassistant.core import HomeAssistant
+
+from custom_components.mxz_coordinator.const import (
+    EVIDENCE_HA_WRITE,
+    HEALTH_AWAITING,
+    HEALTH_CADENCE_UNKNOWN,
+    HEALTH_HEALTHY,
+    HEALTH_HOLDING,
+    HEALTH_INVALID,
+    HEALTH_STALE,
+    ZONE_EVIDENCE_BASIS,
+    ZONE_MAX_AGE,
+)
+from custom_components.mxz_coordinator.logic import dropout_hold
+from custom_components.mxz_coordinator.timing import (
+    REQUEST_COOLDOWN,
+    same_reading_refresh,
+)
+from tests.cloud_heads import SENSORS, set_room
+from tests.left_on import LEAVE, TARGET, House, house
+
+# The reporter's rooms: Leave the head on at target, and the sensor freshness profile setup
+# stores (Maximum age 360 min, every update a new reading), so a reporting sensor is healthy.
+ROOM = {**LEAVE, ZONE_MAX_AGE: 360, ZONE_EVIDENCE_BASIS: EVIDENCE_HA_WRITE}
+# The reporter's dropouts: 13.07 s and 13.18 s.
+DROPOUT = 13.0
+# Far past a short dropout (the reporter suggested riding out 60-120 s): a lost sensor.
+LOST = 15 * 60
+# Below the target, inside the heat drift: the reporter's 67 F room under a 68 F target.
+BELOW = TARGET - 0.5
+# How long a room keeps its last good reading through a dropout (the reporter suggested 60-120 s).
+HOLD = 90
+
+
+def _modes(writes: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    """Every mode a head was sent, by either call."""
+    return [data["hvac_mode"] for _service, data in writes if "hvac_mode" in data]
+
+
+def _status(home: House) -> tuple[Any, Any]:
+    row = home.row()
+    return row["left_alone"], row["leave_alone_status"]
+
+
+async def _sensor_drops(home: House) -> None:
+    """Room 0's sensor goes unknown, as a template over an unavailable head renders it."""
+    home.hass.states.async_set(SENSORS[0], "unknown")
+    await home.hass.async_block_till_done()
+
+
+def _head_available(home: House, available: bool) -> None:
+    head = home.heads[0]
+    head._attr_available = available
+    head.async_write_ha_state()
+
+
+async def _settles(home: House) -> None:
+    """Time passes and MXZ computes again, more than once: nothing more may change."""
+    for _ in range(3):
+        await home.later(REQUEST_COOLDOWN + 1)
+        await home.recompute()
+
+
+async def _left_on_heat(hass: HomeAssistant, freezer: Any, *, running: bool) -> House:
+    """Room 0 left on in heat at its target; with ``running`` the head's own thermostat is
+    heating it, the room just under its target, as one of the reporter's rooms was."""
+    home = await house(hass, freezer, rooms=(ROOM, {}))
+    await home.left_on("heat")
+    assert _status(home) == ("heat", "left_alone")
+    if running:
+        home.heads[0].run(True)
+        await home.room(0, BELOW)
+        assert _status(home) == ("heat", "left_alone")
+    home.forget()
+    return home
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["idling", "heating"])
+async def test_a_13_s_sensor_dropout_leaves_the_head_on(
+    hass: HomeAssistant, freezer: Any, running: bool,
+) -> None:
+    """The sensor goes unknown for 13 s while MXZ computes (each state change asks for one),
+    then reports the same reading again. The head is never sent off and stays left alone."""
+    home = await _left_on_heat(hass, freezer, running=running)
+    reading = BELOW if running else TARGET
+
+    await _sensor_drops(home)
+    await home.recompute()
+    await home.later(DROPOUT)
+    await set_room(hass, SENSORS[0], reading)
+    await home.recompute()
+    await _settles(home)
+
+    assert "off" not in _modes(home.sent())
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone")
+    assert home.row()["sensor_health"] == "healthy"
+
+
+async def test_a_dropout_cleared_before_anything_lands_causes_no_action(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The reporter's reboot: the head and the sensor that reads it drop out together. MXZ
+    computes while both are out (nothing can reach the head), then both come back within 13 s.
+    No command may follow from a dropout that has already cleared: in the reporter's log the off
+    went out 2-8 s after the sensor recovered."""
+    home = await _left_on_heat(hass, freezer, running=True)
+
+    await _sensor_drops(home)
+    _head_available(home, False)
+    await hass.async_block_till_done()
+    await home.recompute()
+    await home.later(DROPOUT)
+    _head_available(home, True)
+    await set_room(hass, SENSORS[0], BELOW)
+    await home.recompute()
+    await _settles(home)
+
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone")
+
+
+async def test_a_sensor_lost_for_good_still_parks_the_head_and_says_why(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The negative: a sensor that stays unknown well past any short-dropout allowance takes the
+    room out of automatic demand, and the head parks at the idle action (off after heat), with
+    the room's public state saying it has no usable reading."""
+    home = await _left_on_heat(hass, freezer, running=False)
+
+    await _sensor_drops(home)
+    await home.recompute()
+    await home.later(LOST)
+    await home.recompute()
+    await _settles(home)
+
+    assert _modes(home.sent()) == ["off"]
+    assert home.shows()[0] == "off"
+    row = home.row()
+    assert row["sensor_health"] == "invalid"
+    assert row["left_alone"] is None
+    assert any(
+        reason["reason"] == f"Room sensor {SENSORS[0]} unavailable or invalid."
+        for reason in row["control_reasons"]
+    ), row["control_reasons"]
+
+
+async def test_the_hold_shows_the_last_reading_and_ends_by_itself_after_90_s(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """While the hold lasts, the room keeps its last reading and its health says so; the hold is
+    bounded and ends at 90 s with no other event (its own wakeup, whose compute waits out the
+    request cooldown if one is running), and the room then parks as any room with no usable
+    reading does, saying why."""
+    home = await _left_on_heat(hass, freezer, running=False)
+
+    await _sensor_drops(home)
+    await home.recompute()
+    row = home.row()
+    assert row["sensor_health"] == "holding_last_reading"
+    assert row["temp"] == TARGET
+    assert _status(home) == ("heat", "left_alone")
+    assert any("holds its last reading" in reason["reason"] for reason in row["control_reasons"])
+
+    await home.later(HOLD - 1)
+    assert home.sent() == []
+    assert home.row()["sensor_health"] == "holding_last_reading"
+
+    await home.later(REQUEST_COOLDOWN + 1)  # no compute asked for: the hold's own wakeup
+    row = home.row()
+    assert row["sensor_health"] == "invalid"
+    assert row["temp"] is None
+    assert _modes(home.sent()) == ["off"]
+    assert _status(home) == (None, "parked")
+    assert row["leave_alone_reason"] == "no_reading"
+
+
+async def test_a_reading_already_bad_at_the_start_gets_no_hold(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The hold is for a reading that went bad mid-run: a room whose sensor has no usable
+    reading when MXZ starts has no last good reading to hold, and is out of demand at once."""
+    home = await house(hass, freezer)
+    await _sensor_drops(home)
+    await home.reload()
+    assert home.row()["sensor_health"] == "invalid"
+    assert home.row()["temp"] is None
+
+
+async def test_a_room_back_from_a_lost_sensor_reads_its_head_again(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Past the hold, the room has no usable reading and leaves left alone; its park cannot reach
+    the head, which is out at the same time (Home Assistant calls no unavailable entity). The
+    reading comes back first, then the head, still on in heat and idling at the target: the room
+    reads its head again once it reports, as after a re-enable, and leaves it on rather than
+    sending it off."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    head = home.heads[0]
+    reached = len(head.received)
+
+    _head_available(home, False)
+    await hass.async_block_till_done()
+    await _sensor_drops(home)
+    await home.recompute()
+    await home.later(LOST)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "invalid"
+    assert home.row()["left_alone"] is None
+    assert home.row()["leave_alone_reason"] == "no_reading"
+
+    await set_room(hass, SENSORS[0], TARGET)
+    await home.recompute()
+    home.forget()
+    _head_available(home, True)
+    await hass.async_block_till_done()
+    await home.recompute()
+    await _settles(home)
+
+    # Nothing reached the head while it was out, and nothing is sent to it once it is back.
+    assert head.received[reached:] == []
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone")
+
+
+async def test_a_head_left_alone_that_drops_out_alone_is_sent_nothing(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The head alone drops out (its node reboots) while the room's sensor keeps reporting. A
+    head left alone is sent nothing more, and one with no state has nothing to be told: MXZ
+    makes no call while it is out, and none when it comes back as it was."""
+    home = await _left_on_heat(hass, freezer, running=True)
+
+    _head_available(home, False)
+    await hass.async_block_till_done()
+    await home.recompute()
+    await home.later(DROPOUT)
+    _head_available(home, True)
+    await hass.async_block_till_done()
+    await home.recompute()
+    await _settles(home)
+
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone")
+
+
+async def test_a_parked_head_that_drops_out_is_still_parked(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The negative: the skip is for a head left alone. A room that is parked with its head on
+    (a person's heat in another mode's house would be parked again) still gets its park when the
+    head is out, as before: here the room is disabled while the head is out."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    _head_available(home, False)
+    await hass.async_block_till_done()
+    home.forget()
+    await home.switch("_primary_enable", False)
+    await home.recompute()
+    assert "off" in _modes(home.sent())
+
+
+def _tile_temp(home: House) -> Any:
+    """Room 0's thermostat's room temperature."""
+    return home.hass.states.get(home.eid("_primary_thermostat")).attributes.get("current_temperature")
+
+
+async def test_the_room_thermostat_shows_the_reading_the_plan_acts_on_through_a_hold(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The room thermostat shows the reading the plan acts on. While the hold lasts that is the
+    held reading, as on the plan row; once the hold is over neither shows a reading; and when the
+    sensor reports again both show the new one."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    assert _tile_temp(home) == pytest.approx(TARGET)
+
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    assert home.row()["temp"] == pytest.approx(TARGET)
+    assert _tile_temp(home) == pytest.approx(TARGET)
+
+    await home.later(HOLD + REQUEST_COOLDOWN)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "invalid"
+    assert home.row()["temp"] is None
+    assert _tile_temp(home) is None
+
+    await set_room(hass, SENSORS[0], BELOW)
+    await home.recompute()
+    assert home.row()["temp"] == pytest.approx(BELOW)
+    assert _tile_temp(home) == pytest.approx(BELOW)
+
+
+@pytest.mark.parametrize(
+    ("fresh_until", "ends"),
+    [(None, 190.0), (150.0, 150.0), (400.0, 190.0)],
+    ids=["no_max_age", "max_age_first", "hold_first"],
+)
+def test_a_hold_ends_at_90_s_or_at_the_held_readings_max_age_whichever_is_first(
+    fresh_until: float | None, ends: float,
+) -> None:
+    """A reading lost at 100 s is held to 190 s, or to when it would have gone stale by its
+    maximum age if that comes first: the hold never stretches a maximum age."""
+    def hold(now: float) -> float | None:
+        return dropout_hold(
+            previous=HEALTH_HEALTHY, until=None, lost_at=100.0, fresh_until=fresh_until,
+            hold=HOLD, now=now,
+        )
+
+    assert hold(100.0) == ends
+    assert hold(ends - 1) == ends
+    assert hold(ends) is None
+
+
+@pytest.mark.parametrize("previous", [None, HEALTH_INVALID, HEALTH_STALE, HEALTH_AWAITING])
+def test_only_a_reading_that_was_usable_is_held(previous: str | None) -> None:
+    """The negative: no last good reading, or a room that was already out of demand (no
+    reading, a stale one, or one still awaiting its first report), gets no hold."""
+    assert dropout_hold(
+        previous=previous, until=None, lost_at=100.0, fresh_until=None, hold=HOLD, now=100.0,
+    ) is None
+    assert dropout_hold(
+        previous=HEALTH_CADENCE_UNKNOWN, until=None, lost_at=100.0, fresh_until=None, hold=HOLD,
+        now=100.0,
+    ) == 100.0 + HOLD
+
+
+def test_a_hold_under_way_keeps_its_end() -> None:
+    """A later compute of the same dropout keeps the end the hold started with."""
+    assert dropout_hold(
+        previous=HEALTH_HOLDING, until=150.0, lost_at=140.0, fresh_until=None, hold=HOLD, now=149.0,
+    ) == 150.0
+    assert dropout_hold(
+        previous=HEALTH_HOLDING, until=150.0, lost_at=140.0, fresh_until=None, hold=HOLD, now=150.0,
+    ) is None
+
+
+async def test_a_reading_that_would_go_stale_first_is_held_only_to_its_max_age(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A room with a 2 min maximum age whose last report is 100 s old when the sensor drops out:
+    the reading would go stale 20 s later, so the hold ends then, not 90 s after the dropout,
+    and the room leaves automatic demand with its head parked, as without the hold."""
+    home = await house(hass, freezer, rooms=({**ROOM, ZONE_MAX_AGE: 2}, {}))
+    await home.left_on("heat")
+    await home.later(100)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "healthy"
+    home.forget()
+
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    await home.later(30)
+    await home.recompute()
+
+    row = home.row()
+    assert row["sensor_health"] == "invalid"
+    assert row["temp"] is None
+    assert _modes(home.sent()) == ["off"]
+    assert _status(home) == (None, "parked")
+
+
+def test_an_unchanged_report_during_a_hold_asks_for_nothing() -> None:
+    """During a hold the sensor shows no usable reading, so a report that changes nothing
+    repeats that and cannot end the hold: it asks for no compute. A changed reading ends the
+    hold, and the hold's own wakeup ends it otherwise."""
+    assert same_reading_refresh([HEALTH_HOLDING]) is None
+    assert same_reading_refresh([HEALTH_HOLDING, HEALTH_INVALID]) is not None

@@ -60,7 +60,7 @@ from .const import (
     STAGE_TO_FAN,
     UNAVAILABLE_STATES,
 )
-from .coordinator import MXZCoordinator, Zone, read_room_temp
+from .coordinator import MXZCoordinator, Zone
 from .entity import MXZEntity
 from .logic import RangeError, resolve_range
 from .number import range_error
@@ -220,24 +220,20 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
     def _enabled(self) -> bool:
         return self._zone.enable
 
-    @property
-    def _sensor_id(self) -> str:
-        return self._zone.sensor_id
-
     # -- display ------------------------------------------------------------
     def _current_temperature(self) -> float | None:
-        """The room sensor the coordinator reads; None when it rejects it.
+        """The room temperature the coordinator acts on; None when it has none.
 
-        Shares the coordinator's own reader, so the tile shows exactly what the
-        plan acted on, in the unit this entity declares. A reading the
-        coordinator rejected (dropout, non-numeric, ``nan``/``±inf``, an
-        unsupported unit) shows as unknown rather than as a fake room
-        temperature — and a non-finite one never reaches HA's ``display_temp``,
-        whose ``round()`` would raise inside ``async_write_ha_state``.
+        Asks the coordinator (``room_temp``), so the tile shows exactly what the
+        plan acted on, in the unit this entity declares: the sensor's reading,
+        or its last good reading while a short dropout is held. A reading the
+        coordinator rejected (dropout past the hold, non-numeric,
+        ``nan``/``±inf``, an unsupported unit) shows as unknown rather than as a
+        fake room temperature — and a non-finite one never reaches HA's
+        ``display_temp``, whose ``round()`` would raise inside
+        ``async_write_ha_state``.
         """
-        return read_room_temp(
-            self.hass.states.get(self._sensor_id), self.coordinator.temp_unit
-        )
+        return self.coordinator.room_temp(self._zone)
 
     @property
     def min_temp(self) -> float:

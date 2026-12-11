@@ -265,13 +265,6 @@
     }
    },
    {
-    "call": "climate.set_hvac_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "hvac_mode": "off"
-    }
-   },
-   {
     "call": "switch.turn_on",
     "data": {
      "entity_id": "switch.mxz_coordinator_study_enable"
@@ -332,18 +325,6 @@
    "INFO MXZ: adopting a change made at climate.property_head_a: {'enable': True, 'target': 66.0}"
   ],
   "clock": [
-   [
-    "cancel",
-    "('climate.property_head_a', 'adopt')"
-   ],
-   [
-    "cancel",
-    "('climate.property_head_a', 'band')"
-   ],
-   [
-    "cancel",
-    "('climate.property_head_a', 'off')"
-   ],
    [
     "cancel",
     "('climate.property_head_a', 'adopt')"
