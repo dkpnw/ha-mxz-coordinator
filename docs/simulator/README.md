@@ -37,9 +37,9 @@ room 1 °F a minute, and a room with no head running drifts toward 76 °F
   plan replaces before it is sent.
 - After MXZ takes a change made at a head mid-plan, the next plan here waits for the 10-second
   cooldown, so it can run up to 10 seconds later than in Home Assistant.
-- Home Assistant finishes taking a change made at a head inside the next plan, because the
-  room write waits on its plan and the follow-up plan starts first. No MXZ function says so,
-  so this page follows that order by a rule of its own (`MxzRow._go_on`).
+- While MXZ takes a change made at a head, the plans its writes to the room ask for wait, and
+  it plans once after the last write. That rule is in MXZ code that needs Home Assistant, so
+  this page copies it (`MxzRow._ask`).
 
 ## Files
 

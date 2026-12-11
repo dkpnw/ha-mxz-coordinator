@@ -17,6 +17,7 @@ from custom_components.mxz_coordinator.const import (
     CONF_SECONDARY_CLIMATE,
     CONF_SECONDARY_SENSOR,
     DOMAIN,
+    HEALTH_HOLDING,
     IDLE_ACTION_FAN_ONLY,
 )
 from custom_components.mxz_coordinator.coordinator import _read_temp, read_room_temp
@@ -37,6 +38,7 @@ from tests.test_drive import (
     _recompute,
     _setup_mock_heads,
 )
+from tests.test_sensor_freshness_edges import _past_the_hold
 
 
 async def _set_sensor(
@@ -48,6 +50,15 @@ async def _set_sensor(
         {ATTR_UNIT_OF_MEASUREMENT: hass.config.units.temperature_unit},
     )
     await hass.async_block_till_done()
+
+
+async def _held_then_lost(hass: HomeAssistant, freezer, entry, held: float) -> None:
+    """A reading that goes bad mid-run is held for SENSOR_DROPOUT_HOLD first (#199): the room
+    shows its last good reading and says so. These tests follow the room after the hold."""
+    row = hass.states.get(_eid(hass, entry, "_plan")).attributes["zones"][0]
+    assert row["sensor_health"] == HEALTH_HOLDING
+    assert row["temp"] == pytest.approx(held)
+    await _past_the_hold(hass, freezer, entry)
 
 
 @pytest.mark.parametrize(
@@ -63,6 +74,7 @@ async def _set_sensor(
 )
 async def test_custom_eco_invalid_priority_zone_does_not_outvote_healthy_neighbor(
     hass: HomeAssistant,
+    freezer,
     unit_system,
     head_class,
     eco_cool_max: float,
@@ -117,6 +129,8 @@ async def test_custom_eco_invalid_priority_zone_does_not_outvote_healthy_neighbo
         await _set_sensor(hass, SENSOR_A, invalid)
         expire_dwell(entry.runtime_data)
         await _recompute(hass, entry)
+        if invalid == invalid_values[0]:
+            await _held_then_lost(hass, freezer, entry, valid_primary)
 
         plan = hass.states.get(_eid(hass, entry, "_plan"))
         assert plan.attributes["primary_demand"] == "neutral", invalid
@@ -164,7 +178,7 @@ async def test_custom_eco_invalid_priority_zone_does_not_outvote_healthy_neighbo
 
 
 async def test_preexisting_invalid_observation_parks_by_ordinary_idle_rules(
-    hass: HomeAssistant,
+    hass: HomeAssistant, freezer
 ) -> None:
     """An invalid state already present at setup is neutral and later recovers."""
     hass.config.units = US_CUSTOMARY_SYSTEM
@@ -214,6 +228,7 @@ async def test_preexisting_invalid_observation_parks_by_ordinary_idle_rules(
     await _set_sensor(hass, SENSOR_A, "nan")
     expire_dwell(entry.runtime_data)
     await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, 60)
     plan = hass.states.get(_eid(hass, entry, "_plan"))
     assert plan.attributes["primary_demand"] == "neutral"
     assert plan.attributes["secondary_demand"] == "cool"
@@ -436,6 +451,7 @@ async def _refreshes_to_command(
 @pytest.mark.parametrize("bad", ("nan", "-nan", "inf", "+inf", "-inf"))
 async def test_non_finite_sensor_never_breaks_publication_or_neighbors(
     hass: HomeAssistant,
+    freezer,
     caplog,
     unit_system,
     head_class,
@@ -460,6 +476,7 @@ async def test_non_finite_sensor_never_breaks_publication_or_neighbors(
     caplog.clear()
     await _set_sensor(hass, SENSOR_A, bad)
     await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, hot)
 
     assert entry.runtime_data.last_update_success is True
     assert "Unexpected error fetching" not in caplog.text
@@ -500,6 +517,7 @@ async def test_non_finite_sensor_never_breaks_publication_or_neighbors(
 @pytest.mark.parametrize("unit", ([], {}, 0), ids=("list", "dict", "int"))
 async def test_malformed_unit_never_breaks_publication_or_neighbor_commands(
     hass: HomeAssistant,
+    freezer,
     caplog,
     unit_system,
     head_class,
@@ -526,6 +544,9 @@ async def test_malformed_unit_never_breaks_publication_or_neighbor_commands(
 
     caplog.clear()
     hass.states.async_set(SENSOR_A, str(hot), {ATTR_UNIT_OF_MEASUREMENT: unit})
+    await hass.async_block_till_done()
+    await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, hot)
     await _set_sensor(hass, SENSOR_B, cold)
     expire_dwell(entry.runtime_data)
     await _recompute(hass, entry)
@@ -593,6 +614,7 @@ async def test_malformed_unit_never_breaks_publication_or_neighbor_commands(
 )
 async def test_malformed_unit_costs_the_neighbour_no_extra_refresh(
     hass: HomeAssistant,
+    freezer,
     unit_system,
     head_class,
     hot: float,
@@ -629,15 +651,24 @@ async def test_malformed_unit_costs_the_neighbour_no_extra_refresh(
     await _recompute(hass, entry)
     healthy_ticks = await _refreshes_to_command(hass, entry, head_b, "heat")
 
-    # Put it back on a cool run, so the second flip starts where the first did.
+    # The malformed unit goes on the OTHER room's sensor. That room holds its last reading
+    # for SENSOR_DROPOUT_HOLD first (#199); the hold passes here, before the second flip, so
+    # the clock step that ends it cannot change how many refreshes the flip gets.
     await _set_sensor(hass, SENSOR_A, hot)
+    await _recompute(hass, entry)
+    hass.states.async_set(SENSOR_A, str(hot), {ATTR_UNIT_OF_MEASUREMENT: []})
+    await hass.async_block_till_done()
+    await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, hot)
+
+    # Put it back on a cool run, so the second flip starts where the first did.
     await _set_sensor(hass, SENSOR_B, hot)
     expire_dwell(coord)
     await _recompute(hass, entry)
     assert await _refreshes_to_command(hass, entry, head_b, "cool") <= 2
     assert coord._engage_latch["secondary"] == "cool"
 
-    # The same flip, now with a malformed unit on the OTHER room's sensor.
+    # The same flip, now with the malformed unit on the OTHER room's sensor.
     hass.states.async_set(SENSOR_A, str(hot), {ATTR_UNIT_OF_MEASUREMENT: []})
     await _set_sensor(hass, SENSOR_B, cold)
     expire_dwell(coord)
@@ -699,7 +730,7 @@ async def test_tile_shows_exactly_what_the_plan_acted_on(
 
 
 async def test_invalid_sensor_leaves_the_fan_boost_arithmetic_safe(
-    hass: HomeAssistant,
+    hass: HomeAssistant, freezer
 ) -> None:
     """No displayed temperature still means safe actuator arithmetic.
 
@@ -718,6 +749,7 @@ async def test_invalid_sensor_leaves_the_fan_boost_arithmetic_safe(
 
     await _set_sensor(hass, SENSOR_A, "nan")
     await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, 82)
 
     assert entry.runtime_data.last_update_success is True
     assert hass.states.get(head_a).state == "fan_only"
@@ -737,7 +769,7 @@ async def test_invalid_sensor_leaves_the_fan_boost_arithmetic_safe(
     ids=("fahrenheit", "celsius"),
 )
 async def test_eco_parks_an_invalid_room_off_while_a_healthy_room_heats(
-    hass: HomeAssistant, unit_system, head_class, cold: float, eco_heat_min: float
+    hass: HomeAssistant, freezer, unit_system, head_class, cold: float, eco_heat_min: float
 ) -> None:
     """Eco's park is `off`, not the idle action — the README's exact claim.
 
@@ -764,6 +796,7 @@ async def test_eco_parks_an_invalid_room_off_while_a_healthy_room_heats(
     await _set_sensor(hass, SENSOR_A, "not-a-number")
     expire_dwell(entry.runtime_data)
     await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, cold)
     plan = hass.states.get(_eid(hass, entry, "_plan"))
     assert plan.attributes["primary_demand"] == "neutral"
     assert plan.attributes["primary_engage"] == "satisfied"
@@ -783,7 +816,7 @@ async def test_eco_parks_an_invalid_room_off_while_a_healthy_room_heats(
     ids=("fahrenheit", "celsius"),
 )
 async def test_a_unitless_sensor_still_drives_its_room(
-    hass: HomeAssistant, unit_system, head_class, cold: float
+    hass: HomeAssistant, freezer, unit_system, head_class, cold: float
 ) -> None:
     """Compatibility control for the missing-unit rule, end to end.
 
@@ -810,6 +843,7 @@ async def test_a_unitless_sensor_still_drives_its_room(
     await hass.async_block_till_done()
     expire_dwell(entry.runtime_data)
     await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, cold)
     plan = hass.states.get(_eid(hass, entry, "_plan"))
     assert plan.attributes["sensors_ok"] is False
     assert plan.attributes["primary_demand"] == "neutral"

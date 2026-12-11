@@ -162,25 +162,9 @@
     }
    },
    {
-    "call": "climate.set_hvac_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "hvac_mode": "off"
-    }
-   },
-   {
     "call": "switch.turn_on",
     "data": {
      "entity_id": "switch.mxz_coordinator_study_enable"
-    }
-   },
-   {
-    "call": "climate.set_temperature",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "hvac_mode": "cool",
-     "target_temp_low": 66.0,
-     "target_temp_high": 68.0
     }
    }
   ],
@@ -205,7 +189,7 @@
     ],
     "target_temp_low": [
      [
-      66.0,
+      68.0,
       0
      ]
     ],
@@ -253,7 +237,7 @@
     ],
     "target_temp_low": [
      [
-      66.0,
+      68.0,
       0
      ]
     ],

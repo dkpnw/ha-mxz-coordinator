@@ -115,10 +115,15 @@ async def test_missing_binding_then_recovery_keeps_peer_eligible(delivery, missi
         r.hass.states.async_remove(entity)
     await r.coord.async_refresh()
     await r.settle()
-    expected = f"Head {entity} unavailable." if missing == "head" else f"Room sensor {entity} unavailable or invalid."
+    # A lost sensor is held for SENSOR_DROPOUT_HOLD (#199); this one returns inside the hold.
+    expected = (
+        f"Head {entity} unavailable."
+        if missing == "head"
+        else f"Room sensor {entity} unavailable or invalid; MXZ holds its last reading until"
+    )
     assert expected in reasons(r)
     if missing == "sensor":
-        assert r.zone()["temp"] is None
+        assert r.zone()["temp"] == pytest.approx(float(prior.state))
     state_b = r.hass.states.get(SENSOR_B)
     r.hass.states.async_set(SENSOR_B, "76", dict(state_b.attributes))
     await r.coord.async_refresh()

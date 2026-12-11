@@ -119,6 +119,7 @@ from .const import (
     HEALTH_AWAITING,
     HEALTH_ELIGIBLE,
     HEALTH_HEALTHY,
+    HEALTH_HOLDING,
     HEALTH_INVALID,
     HEALTH_STALE,
     HEALTH_UNHEALTHY,
@@ -136,6 +137,7 @@ from .const import (
     OFFSET_HEAD_TYPES,
     OPENING_CLOSE_DELAY_BOUNDS,
     OPENING_OPEN_DELAY_BOUNDS,
+    SENSOR_DROPOUT_HOLD,
     STARTUP_RECOVER_DELAY,
     TARGET_SOURCE_HEAD,
     TARGET_SOURCE_HOME_ASSISTANT,
@@ -214,6 +216,7 @@ from .logic import (
     bounded,
     call_edges,
     comfort_priority,
+    dropout_hold,
     evidence_contract,
     finite_number,
     freshness_window,
@@ -932,6 +935,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # Rooms whose target number is being written to adopt a change made at
         # their head (_perform_adopt_step), so _stamp_target records "head".
         self._adopting_target: set[str] = set()
+        # Adopt holds whose end is writing to their room (_async_adopt_head_change). Those writes
+        # are one change: a compute asked for meanwhile waits for the end's own
+        # (async_request_refresh).
+        self._adopt_writes = 0
         # The config this coordinator was built from, so a save that only
         # switches rooms to or from a dual setpoint can be told apart from
         # every other change (see async_switch_dual_in_place).
@@ -1179,6 +1186,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._grace_until: dict[str, float] = {}
         self._fresh_deadline: dict[str, float] = {}
         self._unhealthy_logged: set[str] = set()
+        # A short dropout mid-run (logic.dropout_hold): each room's last good reading, and the
+        # end of a hold of it under way.
+        self._last_good: dict[str, float] = {}
+        self._held_until: dict[str, float] = {}
         # Set up before HA is running, a room sensor can be missing, unavailable
         # or unknown only because its integration is still loading. The room is
         # out of demand at once, as always; only its "no usable reading"
@@ -1582,6 +1593,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         sides: list[tuple[float, float]] = []
         starts: list[dict[str, Any]] = []
         comforts: list[tuple[float, str]] = []
+        # The rooms this compute takes out of left alone for an overrun (their row's reason).
+        overran: set[str] = set()
         all_ok = True
         for zone in self.zones:
             sight = self._watch_head(zone.climate_id, clock, now)
@@ -1591,6 +1604,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             state: Any = self.hass.states.get(zone.sensor_id)
             valid, temp = _read_temp(state, self.target_default, self.temp_unit)
             health, age = self._sensor_health(zone, state, valid, now)
+            # The freeze floor reads the sensor as it is, never a held reading: a floor run
+            # still ends blind the moment its reading goes bad (a safety rule the hold leaves).
+            floor_temp, floor_ok = temp, valid and health != HEALTH_STALE
+            if health == HEALTH_HOLDING:
+                # A short dropout: the room keeps its last good reading, shown with its health.
+                valid, temp = True, self._last_good[zone.slug]
+            elif valid:
+                self._last_good[zone.slug] = temp
             # A stale room votes exactly like a room with no reading at all:
             # no demand, no engagement, its head parked by the ordinary idle
             # path. The reading itself is still valid, so it is still SHOWN —
@@ -1619,13 +1640,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             paused = self.openings.step(zone, now, effects)
             # A Dry a parked setpoint woke is MXZ's doing, not a person's: it is parked again.
             dry = not paused and self.dry.in_dry(zone) and not self.heads.waking(zone.climate_id)
-            floor = self.floor.want(zone, temp, ok, now, effects)
+            floor = self.floor.want(zone, floor_temp, floor_ok, now, effects)
             safety = self._zone_safety(zone)
             vote = self._hands_off_vote(zone, clock, safety=safety)
             comfort = self._zone_comfort(zone, now)
             comforts.append(comfort)
             alone = self._left_alone.get(zone.slug)
-            leave = zone.leave_alone and self._leave_alone_off(zone) is None
+            leave = self._leaves_alone(zone)
             if leave and alone is not None and ok and (
                 self.heads.leave_alone_overrun(
                     zone.climate_id, temp=temp,
@@ -1637,6 +1658,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 # of left alone, as a stop does, so decide parks it and arms the coast
                 # follow-up (design 2.8).
                 leave = False
+                overran.add(zone.slug)
             inputs.append(
                 RoomInput(
                     slug=zone.slug,
@@ -1667,7 +1689,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # fallback stays inside the arithmetic above (and in _apply's
             # delta) instead of being shown as the room's measured value. A
             # STALE reading is a real measurement and keeps being shown — with
-            # its health and its age beside it. No value is ever substituted.
+            # its health and its age beside it; so is the last good reading a
+            # short dropout holds, with its health. No value is ever invented.
             shown.append(temp if valid else None)
 
         # Monotonic delta, not derived from `now` above (wall-clock, used for
@@ -1763,7 +1786,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 head=self.heads.attributes(zone),
                 dry=self.dry.attributes(zone, decided[i].dry_vote),
                 opening=self.openings.attributes(zone),
-                **self._leave_alone_row(zone, decision.left_alone, decision.kept_fan_only),
+                **self._leave_alone_row(
+                    zone, decision.left_alone, decision.kept_fan_only,
+                    "overrun" if zone.slug in overran else decision.parked_because.get(zone.slug),
+                ),
                 left_alone_ended=zone.slug in decision.left_alone_ended,
                 alone_if_turned_on=zone.slug in decision.alone_if_turned_on,
                 **self._waiting_row(zone, decision, waiting_until),
@@ -1859,15 +1885,25 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         why = self.heads.leave_alone_ineligible(cid, reports_action=self._sight[cid].reports_action)
         return None if why is None else ("not_eligible", why)
 
+    def _leaves_alone(self, zone: Zone) -> bool:
+        """Whether Leave the head on at target acts for this room's head now: the room has the
+        option and the per-head guard allows it (:meth:`_leave_alone_off`)."""
+        return zone.leave_alone and self._leave_alone_off(zone) is None
+
     def _leave_alone_row(
         self, zone: Zone, left: Mapping[str, str], kept_fan_only: Collection[str],
+        parked: str | None,
     ) -> dict[str, Any]:
-        """A room with the option's row fields (``plan.RoomPlan``); nothing for any other room."""
+        """A room with the option's row fields (``plan.RoomPlan``); nothing for any other room.
+        ``parked`` is why the plan parks the room this compute (``Decision.parked_because``, or
+        ``overrun`` for a head that ran past the target), None when it is left alone."""
         if not zone.leave_alone:
             return {}
         off = self._leave_alone_off(zone)
         alone = left.get(zone.slug)
-        status, reason = off if off is not None else ("left_alone" if alone else "parked", None)
+        status, reason = off if off is not None else (
+            ("left_alone", None) if alone else ("parked", parked)
+        )
         return {
             "leave_alone": True,
             "left_alone": alone,
@@ -1932,7 +1968,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     "the head lists, so boost doesn't apply them.",
                     "Choose the room's boost speeds again in Configure → Rooms.")
         sensor = self.hass.states.get(zone.sensor_id)
-        if read_room_temp(sensor, self.temp_unit) is None:
+        held = self._held_until.get(zone.slug)
+        if read_room_temp(sensor, self.temp_unit) is None and held is not None:
+            add(f"Room sensor {zone.sensor_id} unavailable or invalid; MXZ holds its last reading "
+                f"until {self._iso_second(held)}.",
+                "If no reading comes by then, the room leaves automatic demand and its head "
+                "parks at the idle action.")
+        elif read_room_temp(sensor, self.temp_unit) is None:
             add(f"Room sensor {zone.sensor_id} unavailable or invalid.",
                 "Restore a numeric temperature report with a supported unit.")
         if zone.range_note:
@@ -2011,6 +2053,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         return reasons
 
     # -- room-sensor freshness ----------------------------------------------
+    def room_temp(self, zone: Zone) -> float | None:
+        """The room's temperature as the plan acts on it, in the system unit: its sensor's
+        reading (:func:`read_room_temp`), or its last good reading while a short dropout is held
+        (``logic.dropout_hold``); None when there is neither."""
+        temp = read_room_temp(self.hass.states.get(zone.sensor_id), self.temp_unit)
+        if temp is None and zone.slug in self._held_until:
+            return self._last_good.get(zone.slug)
+        return temp
+
     def _sensor_health(
         self, zone: Zone, state: Any, valid: bool, now: float
     ) -> tuple[str, float | None]:
@@ -2038,11 +2089,24 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             else None
         )
         grace_until = self._grace_until.get(zone.slug)
+        held = None if valid else dropout_hold(
+            previous=self._health.get(zone.slug) if zone.slug in self._last_good else None,
+            until=self._held_until.get(zone.slug),
+            lost_at=now if state is None else min(now, state.last_changed.timestamp()),
+            fresh_until=self._fresh_deadline.get(zone.slug),
+            hold=SENSOR_DROPOUT_HOLD,
+            now=now,
+        )
+        if held is None:
+            self._held_until.pop(zone.slug, None)
+        else:
+            self._held_until[zone.slug] = held
         health = sensor_health(
             valid=valid,
             max_age=max_age,
             evidence_age=evidence_age,
             in_grace=grace_until is not None and now < grace_until,
+            holding=held is not None,
         )
         if health != HEALTH_AWAITING:
             self._grace_until.pop(zone.slug, None)  # one grace per incarnation
@@ -2054,6 +2118,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._fresh_deadline[zone.slug] = now - cast("float", evidence_age) + cast("float", max_age)
         elif health == HEALTH_AWAITING:
             self._fresh_deadline[zone.slug] = cast("float", grace_until)
+        elif held is not None:
+            # The hold's end wakes a compute: a reading still bad then is invalid.
+            self._fresh_deadline[zone.slug] = held
         else:
             self._fresh_deadline.pop(zone.slug, None)
         if health in HEALTH_UNHEALTHY:
@@ -2172,6 +2239,25 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         age is the one that lies.
         """
         opened = zone.slug in self._unhealthy_logged
+        held = self._held_until.get(zone.slug)
+        if health == HEALTH_HOLDING:
+            if self._health.get(zone.slug) != HEALTH_HOLDING:
+                _LOGGER.debug(
+                    "MXZ: %s sensor %s has no usable reading; the room keeps its last "
+                    "reading until %s, then leaves automatic demand if no reading comes",
+                    zone.name,
+                    zone.sensor_id,
+                    self._iso_second(held),
+                )
+            return
+        if self._health.get(zone.slug) == HEALTH_HOLDING and health in HEALTH_ELIGIBLE:
+            _LOGGER.debug(
+                "MXZ: %s sensor %s is reporting again within its hold (%s)",
+                zone.name,
+                zone.sensor_id,
+                health,
+            )
+            return
         if health == HEALTH_INVALID and not opened and self._startup_quiet:
             if zone.slug not in self._quiet_unusable:
                 self._quiet_unusable.add(zone.slug)
@@ -2243,7 +2329,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.hass.async_create_task(self.async_request_refresh())
 
     async def async_request_refresh(self) -> None:
-        """Retain current inputs independently of HA's debounce timer."""
+        """Retain current inputs independently of HA's debounce timer.
+
+        While an adopt hold's end is writing to its room, a compute asked for waits: the end asks
+        for one once its last write has landed (``_async_adopt_head_change``), and that compute
+        reads everything this one would have.
+        """
+        if self._adopt_writes:
+            return
         await self.deliveries.async_request()
 
     async def _async_ask(self, refresh: Refresh) -> None:
@@ -3460,7 +3553,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """A change at a head held past the delay: copy it to the room, then re-plan.
 
         Does what :func:`planner.hold_end` says, through the room's own number and switch, so
-        it follows their rules and restores like any other change. The apply this ends then
+        it follows their rules and restores like any other change. Those writes are one change:
+        a compute any of them asks for waits (``async_request_refresh``), so no compute sees the
+        room half adopted (a new target on a room still disabled), and the end asks for one
+        compute once all of them have landed. The apply this ends then
         puts the head on the plan's mode, with the new target. If a write is refused, nothing
         more is adopted and that apply overwrites the head, as it would with the option off.
         """
@@ -3474,6 +3570,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             field=None if state is None else self._head_setpoint_field(climate_id, state),
             dual=zone is not None and zone.dual,
         )
+        self._adopt_writes += 1
         try:
             for step in end.steps:
                 await self._perform_adopt_step(climate_id, cast("Zone", zone), state, step)
@@ -3482,6 +3579,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         except HomeAssistantError as err:
             _LOGGER.warning("MXZ: couldn't adopt a change made at %s: %s", climate_id, err)
         finally:
+            self._adopt_writes -= 1
             if not self.retired:
                 await self._async_ask(end.refresh)
 
@@ -3845,7 +3943,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """
         was_on = zone.enable
         zone.enable = on
-        self._perform_room_steps(zone, enable_written(zone.climate_id, was_on=was_on, on=on))
+        self._perform_room_steps(zone, enable_written(
+            zone.climate_id, was_on=was_on, on=on, leave_alone=self._leaves_alone(zone),
+        ))
 
     def _rooms_record(self) -> dict[str, Any]:
         """Each room's values, by head (``room_state.SECTION_ROOMS``)."""

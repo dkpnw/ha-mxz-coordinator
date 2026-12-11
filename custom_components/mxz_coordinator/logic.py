@@ -35,7 +35,9 @@ from .const import (
     FLOOR_REARM_SECONDS,
     HEALTH_AWAITING,
     HEALTH_CADENCE_UNKNOWN,
+    HEALTH_ELIGIBLE,
     HEALTH_HEALTHY,
+    HEALTH_HOLDING,
     HEALTH_INVALID,
     HEALTH_STALE,
     MODE_COOL,
@@ -386,6 +388,7 @@ def sensor_health(
     max_age: float | None,
     evidence_age: float | None,
     in_grace: bool,
+    holding: bool = False,
 ) -> str:
     """Classify one room sensor. Pure; the whole freshness decision lives here.
 
@@ -406,9 +409,13 @@ def sensor_health(
     ``in_grace`` is the bounded startup grace. It makes a configured room
     provisionally eligible while it awaits its first witnessed report; it never
     claims the current value is fresh, and it never excuses an invalid one.
+
+    ``holding``: the reading is not valid, and a short dropout's hold of the last
+    good one is under way (:func:`dropout_hold`). The room is ``holding_last_reading``:
+    the invalid value is never read, the last valid one stands in for it.
     """
     if not valid:
-        return HEALTH_INVALID
+        return HEALTH_HOLDING if holding else HEALTH_INVALID
     if max_age is None:
         return HEALTH_CADENCE_UNKNOWN
     if evidence_age is not None and 0.0 <= evidence_age < max_age:
@@ -416,6 +423,36 @@ def sensor_health(
     if in_grace:
         return HEALTH_AWAITING
     return HEALTH_STALE
+
+
+def dropout_hold(
+    *,
+    previous: str | None,
+    until: float | None,
+    lost_at: float,
+    fresh_until: float | None,
+    hold: float,
+    now: float,
+) -> float | None:
+    """When the hold of a room's last good reading ends, for a reading that is not valid
+    now; None for no hold. Pure.
+
+    ``previous`` is the room's health at its last compute (None when it had no last good
+    reading) and ``until`` the end of a hold already under way (None for none). A hold starts
+    only for a room that was eligible (``healthy`` or ``cadence_unknown``): a reading that went
+    bad mid-run, never one bad at the start, stale, or awaiting its first report. It lasts
+    ``hold`` seconds from ``lost_at``, when the reading went bad, and never past ``fresh_until``,
+    when the held reading would have gone stale by its maximum age (None for no cutoff), so a
+    hold never stretches a maximum age. From then on the room is ``invalid``, as it was at
+    once before the hold existed.
+    """
+    if until is None:
+        if previous not in HEALTH_ELIGIBLE:
+            return None
+        until = lost_at + hold
+        if fresh_until is not None:
+            until = min(until, fresh_until)
+    return until if now < until else None
 
 
 def season_lockouts(

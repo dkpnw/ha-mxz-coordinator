@@ -24,8 +24,8 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import asdict, dataclass, replace
-from typing import Any
+from dataclasses import asdict, dataclass, field, replace
+from typing import Any, Literal
 
 from .const import (
     ADOPT_DELAY,
@@ -92,6 +92,14 @@ class CallLimits:
     heat_lockout_floor: float
     cool_lockout: bool
     cool_lockout_ceiling: float
+
+
+# Why a room with Leave the head on at target is parked rather than left alone
+# (:func:`parked_because`, ``RoomPlan.leave_alone_reason`` for ``leave_alone_status`` "parked").
+type ParkedBecause = Literal[
+    "not_driving", "disabled", "no_reading", "paused", "dry", "floor", "eco", "calling",
+    "fan_only", "lockout", "other_mode", "waiting_for_run",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +223,9 @@ class Decision:
     # The rooms running in the shared mode (:func:`runs_on`), in room order, whatever keeps a
     # call out: what the wait clock keeps as the rooms it waits for (:func:`track_wait`).
     running_rooms: tuple[str, ...] = ()
+    # Why each room with Leave the head on at target that this compute does not leave alone is
+    # parked (:func:`parked_because`); no entry for a room left alone or without the option.
+    parked_because: Mapping[str, ParkedBecause] = field(default_factory=dict)
 
 
 def arbitration_mode(mode: str) -> str:
@@ -541,7 +552,11 @@ def _seed_latch(
     A start resumes each room's run from its head (``startup``), once the head
     reports and the room has a usable reading; missing startup evidence is kept
     apart from a known idle run. An enabled room with no latch (its target
-    changed) takes the run its head shows. With changes at the head accepted, a
+    changed, or it was enabled again) takes the run its head shows. A room with
+    Leave the head on at target, whose latch is also forgotten by a compute that
+    could not judge it (``decide``), takes it only once it has a usable reading
+    and its head reports: a head with no state is no evidence of a run or of
+    none, so the latch stays forgotten until it reports. With changes at the head accepted, a
     head a person flipped off the shared mode is no run of MXZ's: its heat/cool
     isn't adopted. A leave-alone room's head may sit in heat or cool at its setpoint,
     idling: its run is read from its own hvac_action (:func:`head_run`).
@@ -560,7 +575,7 @@ def _seed_latch(
                 latch[room.slug] = seed
                 startup.pop(room.slug)
                 return True
-    elif room.slug not in latch and room.enabled:
+    elif room.slug not in latch and room.enabled and (not room.leave_alone or (room.sensor_ok and seen)):
         latch[room.slug] = (
             run
             if run is not None and (not shared.accept_head_changes or run == shared.mode)
@@ -570,21 +585,56 @@ def _seed_latch(
     return False
 
 
-def may_leave(room: RoomInput, shared: Shared, *, demand: str, engage: str, dry: bool) -> bool:
-    """Whether the plan may leave a room's head as it is this compute instead of parking it
-    (:func:`left_alone`, :func:`keeps_fan_only`). ``demand`` and ``engage`` are the room's call
+def kept_from_leaving(
+    room: RoomInput, shared: Shared, *, demand: str, engage: str, dry: bool,
+) -> ParkedBecause | None:
+    """What keeps the plan from leaving a room's head as it is this compute, the first found;
+    None when nothing does (:func:`may_leave`). ``demand`` and ``engage`` are the room's call
     and engage now and ``dry`` its Allow Dry.
 
-    Only an enabled room with its option and a usable reading, with no call and no run, while
-    the plan drives the heads; never a room paused for an opening, in Dry, under a floor or in
-    eco.
+    The plan must drive the heads, and the room must be enabled, with a usable reading, not
+    paused for an opening, not in Dry, under no floor, out of eco, and with no call and no run.
     """
-    return (
-        room.leave_alone and room.enabled and room.sensor_ok
-        and demand == DEMAND_NEUTRAL and engage == ENGAGE_SATISFIED
-        and not room.paused and not dry and room.floor is None
-        and not shared.limits.eco and shared.drives
+    checks: tuple[tuple[bool, ParkedBecause], ...] = (
+        (not shared.drives, "not_driving"),
+        (not room.enabled, "disabled"),
+        (not room.sensor_ok, "no_reading"),
+        (room.paused, "paused"),
+        (dry, "dry"),
+        (room.floor is not None, "floor"),
+        (shared.limits.eco, "eco"),
+        (demand != DEMAND_NEUTRAL or engage != ENGAGE_SATISFIED, "calling"),
     )
+    return next((why for held, why in checks if held), None)
+
+
+def may_leave(room: RoomInput, shared: Shared, *, demand: str, engage: str, dry: bool) -> bool:
+    """Whether the plan may leave a room's head as it is this compute instead of parking it
+    (:func:`left_alone`, :func:`keeps_fan_only`): a room with its option that nothing keeps
+    from it (:func:`kept_from_leaving`)."""
+    return room.leave_alone and kept_from_leaving(room, shared, demand=demand, engage=engage, dry=dry) is None
+
+
+def parked_because(
+    shared: Shared, *, kept: ParkedBecause | None, fan_only: bool, was: str | None,
+) -> ParkedBecause:
+    """Why a room with the option that :func:`left_alone` does not leave alone this compute is
+    parked.
+
+    ``kept`` is what kept it from being left (:func:`kept_from_leaving`), if anything did;
+    ``fan_only`` whether its head is kept in a person's fan_only (:func:`keeps_fan_only`); ``was``
+    the mode it was left alone in going in (None for none). Otherwise a head in its mode's
+    lockout is held off, and any other room waits for its next run to end (or for a person to
+    turn its head on in the shared mode). A room :func:`left_alone` would leave in a mode
+    arbitration does not decide is parked for the other mode (``decide``).
+    """
+    if kept is not None:
+        return kept
+    if fan_only:
+        return "fan_only"
+    if locked_out(was if was in (MODE_COOL, MODE_HEAT) else arbitration_mode(shared.mode), shared.limits):
+        return "lockout"
+    return "waiting_for_run"
 
 
 def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, seeded: bool) -> str | None:
@@ -685,6 +735,7 @@ def decide(
     alone: dict[str, str] = {}
     found: dict[str, str] = {}
     leavable: list[str] = []
+    parked: dict[str, ParkedBecause] = {}
     current = arbitration_mode(shared.mode)
     for i, room in enumerate(rooms):
         heat_band, cool_band = demand_bands(shared.demand_threshold, room.heat_drift, room.cool_drift)
@@ -707,6 +758,12 @@ def decide(
         engage = room_engage(room, prior_engage or None, limits)
         if room.slug in latch:
             latch[room.slug] = engage if engage in (MODE_COOL, MODE_HEAT) else ""
+        if room.leave_alone and not (room.enabled and room.sensor_ok):
+            # This compute cannot judge a room with the option (disabled, or no usable
+            # reading): it has no run, and it forgets its latch, so the first compute that can
+            # judge it again reads its head (_seed_latch), as after a target write: a head left
+            # on in the shared mode with no run is left alone, not parked (#198, #199).
+            latch.pop(room.slug, None)
         # Door/window pause: a paused room has no call and no run. It never
         # votes, so it can neither keep nor turn the shared mode, and it doesn't
         # hold Resting mode off; its run starts afresh on resume.
@@ -729,14 +786,23 @@ def decide(
         # room (MODE_OFF) is not coasting.
         if prior_engage and engage == ENGAGE_SATISFIED:
             coasted = True
+        was_in = left.get(room.slug)
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
             leavable.append(room.slug)
-            was_in = left.get(room.slug)
             alone_in = left_alone(room, shared, was=was_in, ended=prior_engage, seeded=seeded)
             if alone_in is not None:
                 alone[room.slug] = alone_in
             elif keeps_fan_only(room, was=was_in, kept=room.slug in kept_fan_only):
                 fan_only.add(room.slug)
+            if alone_in is None:
+                parked[room.slug] = parked_because(
+                    shared, kept=None, fan_only=room.slug in fan_only, was=was_in,
+                )
+        elif room.leave_alone:
+            parked[room.slug] = parked_because(
+                shared, kept=kept_from_leaving(room, shared, demand=demand, engage=engage, dry=dry),
+                fan_only=False, was=was_in,
+            )
         # A tripped floor is this disabled room's engage (the latch stays
         # untouched: it belongs to the room's own enabled runs).
         if room.floor is not None:
@@ -814,6 +880,8 @@ def decide(
     ):
         by_votes = True
     kept = {slug: mode for slug, mode in alone.items() if mode == state}
+    for slug in alone.keys() - kept.keys():
+        parked[slug] = "other_mode"
     # The rooms left alone going into this compute, a head a seed found left on included.
     was = {**found, **{room.slug: left[room.slug] for room in rooms if room.slug in left}}
     ended = frozenset(slug for slug in was if slug not in kept)
@@ -858,6 +926,7 @@ def decide(
         ) if waiting and not cut else frozenset(),
         waiting_for=tuple(running_rooms) if waiting and not cut else (),
         running_rooms=tuple(running_rooms),
+        parked_because=parked,
     )
 
 
@@ -1365,6 +1434,10 @@ def _head_apply(
     last_run = memory.last_run
     steps: list[HeadStep] = []
     left = room.left_alone == state
+    if left and (head.head is None or head.head in UNAVAILABLE_STATES):
+        # A head left alone is sent nothing more, and one that shows no state now (a reboot, a
+        # lost link) has nothing to be told: its next report says what it shows (#199).
+        return HeadApply(cid, skip="unavailable")
     if owes_coil_dry(room, head, state, eco=shared.eco):
         # A head left alone in cool has been cooling until now, on its own: its park owes the
         # full coil-dry run from now, as leaving Dry does.
@@ -1868,9 +1941,9 @@ class AdoptEnd:
     @property
     def steps(self) -> tuple[AdoptStep, ...]:
         """What the end writes, in order: the memory takes what the head shows, the room is
-        left alone (before a target write, so a compute that write starts keeps the head on), the
-        room's target, its enable, then the off heal is checked again against the room as it is
-        now."""
+        left alone, the room's target, its enable, then the off heal is checked again against the
+        room as it is now. The steps are one change: no compute runs between them, and the
+        compute that follows (:class:`HoldEnd`) sees the room with all of them done."""
         return (
             Pressed(self.seen),
             *((LeftAlone(self.left_alone),) if self.left_alone is not None else ()),
@@ -2011,7 +2084,8 @@ def head_dropped(key: Hashable) -> HeadReport:
 @dataclass(frozen=True, slots=True)
 class Latch:
     """The room's engage-latch entry becomes ``entry``: ``""`` decides afresh, None forgets it
-    (an enabled, live room's next compute seeds it again from its head's mode, :func:`decide`)."""
+    (the next compute that finds the room enabled, live and with a usable reading seeds it
+    again from its head's mode, :func:`decide`)."""
 
     entry: str | None
 
@@ -2053,18 +2127,25 @@ def target_written(
     return (head_dropped((head, "adopt")), *latch)
 
 
-def enable_written(head: Hashable, *, was_on: bool, on: bool) -> tuple[RoomStep, ...]:
+def enable_written(
+    head: Hashable, *, was_on: bool, on: bool, leave_alone: bool,
+) -> tuple[RoomStep, ...]:
     """A person turned a room on or off (``on``; it was ``was_on``). What it does, in order,
     once the room's enable is ``on``.
 
     Turned on, a hands-off room's release ends: the plan drives its head again, and the next
     disablement parks afresh. Turned on from off, or off, is a fresh decision: its startup seed
-    is dropped and its latch decides afresh. Last, the adopt hold ends with nothing adopted
-    (:func:`head_dropped`); ``head`` is the room's head.
+    is dropped (it resumes no run of before) and its latch decides afresh. A room with Leave the
+    head on at target (``leave_alone``) turned on from off forgets its latch instead: the first
+    compute that can judge it reads its head again, as after a target write (``_seed_latch``).
+    A head a disable parked shows off, so the room waits for its next run; a head someone turned
+    on in the shared mode with no run, the room at its target, is left on (#198). Last, the
+    adopt hold ends with nothing adopted (:func:`head_dropped`); ``head`` is the room's head.
     """
+    latch = Latch(None if on and leave_alone else "")
     return (
         *((ReleaseEnded(),) if on else ()),
-        *((SeedDropped(), Latch("")) if not was_on or not on else ()),
+        *((SeedDropped(), latch) if not was_on or not on else ()),
         head_dropped((head, "adopt")),
     )
 

@@ -40,6 +40,7 @@ from custom_components.mxz_coordinator.const import (
     INHIBIT_ACTION_OFF,
     LEAVE_ALONE_OVERRUN_SECONDS,
     OFF_WHILE_ENABLED_DELAY,
+    SENSOR_DROPOUT_HOLD,
     ZONE_ALLOW_DRY,
     ZONE_DRIFT_COOLER_BY,
     ZONE_DRIFT_WARMER_BY,
@@ -146,7 +147,7 @@ async def test_a_room_that_calls_again_runs_from_the_head_it_left_on(
     home.forget()
     await home.room(0, COLD)
     assert home.row()["engage"] == "heat"
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "calling")
     # Still heat at the target: no mode or setpoint call, only the fan boost's rung.
     assert _modes(home.sent()) == []
     assert _fan(home.sent()) and "auto" not in _fan(home.sent())
@@ -231,7 +232,7 @@ async def test_a_demand_flip_parks_a_head_left_on_in_heat_and_starts_the_hold(
     assert home.shows()[0] == "off"
     assert _modes(home.sent()) == ["off"]
     assert home.coord.mode_hold_remaining() > 590
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "other_mode")
     await home.room(1, TARGET)
     await _parked_until_next_run(home, "cool")
 
@@ -571,6 +572,13 @@ async def test_an_invalid_room_sensor_parks_it(hass: HomeAssistant, freezer: Any
     hass.states.async_set(SENSORS[0], "unavailable")
     await hass.async_block_till_done()
     await home.recompute()
+    # The last good reading is held through a short dropout (#199): still left alone in cool.
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    assert home.shows()[0] == "cool"
+    assert _status(home)[0] == "cool"
+    await home.later(SENSOR_DROPOUT_HOLD + REFRESH_COOLDOWN)
+    assert home.row()["sensor_health"] == "invalid"
+    assert home.row()["leave_alone_reason"] == "no_reading"
     # Out of cool: the full coil-dry run first, as any park from cool.
     assert home.shows()[0] == "fan_only"
     assert _status(home)[0] is None
@@ -603,7 +611,7 @@ async def test_a_standoff_loser_is_parked(hass: HomeAssistant, freezer: Any) -> 
     assert home.coord.data.standoff is True
     assert home.coord.data.state == "heat"
     assert home.shows(1)[0] == "off"
-    assert _status(home, 1) == (None, "parked", None)
+    assert _status(home, 1) == (None, "parked", "calling")
 
 
 async def test_the_coordinator_switch_leaves_the_head_then_a_live_enable_parks_it(
@@ -816,7 +824,7 @@ async def test_an_overrun_trip_in_cool_owes_the_full_coil_dry_run(hass: HomeAssi
     home.forget()
     await home.later(LEAVE_ALONE_OVERRUN_SECONDS + 1)
     home.heads[0].run(False)
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "overrun")
     assert home.shows()[0] == "fan_only"
     await home.later(COIL_DRY - 60)
     assert home.shows()[0] == "fan_only"
@@ -861,7 +869,7 @@ async def test_the_coordinator_switch_off_and_on_from_cool_owes_the_full_coil_dr
     await home.switch("_coordinator_enable", True)
     await home.recompute()
     await home.later(REFRESH_COOLDOWN + 1)
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "waiting_for_run")
     await _dries_the_full_coil_dry_time_then_off(home)
 
 
@@ -988,7 +996,7 @@ async def test_a_head_that_keeps_running_past_target_is_parked_then_stopped(
     home = await house(hass, freezer, rooms=({**LEAVE, ZONE_DRIFT_WARMER_BY: 2.0}, {}))
     await _overrun(home)
     assert home.shows()[0] == "off"
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "overrun")
     await _overrun(home)
     assert home.shows()[0] == "off"
     assert _issues(hass) == []
@@ -1041,7 +1049,7 @@ async def test_an_overrun_park_a_head_drops_is_sent_again_by_the_coast_follow_up
     heads[0].drops = 1
     await home.later(LEAVE_ALONE_OVERRUN_SECONDS + 1)
     # The trip parks it; the head drops that off and still shows heat.
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "overrun")
     assert _modes(home.sent()) == ["off"]
     assert home.shows()[0] == "heat"
     await home.later(COAST_FOLLOWUP_DELAY + 1)
@@ -1138,12 +1146,12 @@ async def test_a_wall_turn_on_in_another_mode_is_parked_again(
     home = await _parked_in(hass, freezer, "heat")
     await _turn_on(home, pressed)
     assert home.shows()[0] == "fan_only"
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "waiting_for_run")
     await home.later(COIL_DRY + 60)
     assert home.shows()[0] == "off"
     assert _modes(home.sent())[-1] == "off"
     assert not {"heat", "cool"} & set(_modes(home.sent()))
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "waiting_for_run")
     assert hass.states.get(home.eid("_primary_enable")).state == "on"
 
 
@@ -1186,7 +1194,7 @@ async def test_a_wall_turn_on_then_an_overrun_is_a_trip(hass: HomeAssistant, fre
     assert _status(home) == ("heat", "left_alone", None)
     await home.later(LEAVE_ALONE_OVERRUN_SECONDS + 1)
     assert home.shows()[0] == "off"
-    assert _status(home) == (None, "parked", None)
+    assert _status(home) == (None, "parked", "overrun")
     guard = home.coord.heads.leave_alone_attributes(home.heads[0].entity_id)["leave_alone"]
     # The person's turn-on is no mode change of the head's own: only the trip counts.
     assert (guard["trips"], guard["mode_changes"]) == (1, 0)
@@ -1264,7 +1272,6 @@ INTERACTIONS = {
         CONF_INHIBIT_ENTITY: HOLD, CONF_INHIBIT_ACTIVE_STATE: "on", CONF_INHIBIT_ACTION: INHIBIT_ACTION_OFF,
     }, "off"),
     "stale": (_stale, {ZONE_MAX_AGE: 10, ZONE_EVIDENCE_BASIS: EVIDENCE_HA_WRITE}, {}, "off"),
-    "disabled": (_disabled, {}, {}, "off"),
     "coordinator_off": (_coordinator_off, {}, {}, "heat"),
 }
 
@@ -1287,6 +1294,32 @@ async def test_a_wall_turn_on_during_an_interaction_is_read_as_without_the_optio
     assert "heat" not in _modes(home.sent())
     if option:
         assert home.row()["left_alone"] is None
+
+
+@pytest.mark.parametrize("option", [True, False], ids=["option", "no_option"])
+async def test_a_wall_turn_on_in_a_disabled_room_enables_it_and_reads_its_head(
+    hass: HomeAssistant, freezer: Any, option: bool,
+) -> None:
+    """A person disables the room (its head parks off), then turns the head on in heat at the
+    wall; with Accept changes on, that enables the room. The enable reads the head again (#198):
+    with the option, the room at its target and the head on in the shared mode with no run, the
+    head is left on, as for any parked head turned on at the wall. Without the option the room
+    parks it off as before. Either way MXZ itself sends no heat. (Before #198 the option made no
+    difference here: the enable decided afresh without reading the head.)"""
+    room = LEAVE if option else {}
+    home = await _parked_in(hass, freezer, "heat", rooms=(room, {}))
+    await _disabled(home)
+    assert home.shows()[0] == "off"
+    await _turn_on(home, "heat")
+    await home.later(REFRESH_COOLDOWN + 1)
+    assert hass.states.get(home.eid("_primary_enable")).state == "on"
+    assert "heat" not in _modes(home.sent())
+    if option:
+        assert home.shows()[0] == "heat"
+        assert _status(home) == ("heat", "left_alone", None)
+    else:
+        assert home.shows()[0] == "off"
+        assert "off" in _modes(home.sent())
 
 
 # -- PR 5 on a CN105 in a °F home: the turn-on is adopted through the room's own step ----------

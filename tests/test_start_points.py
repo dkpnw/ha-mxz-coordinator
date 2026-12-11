@@ -40,6 +40,7 @@ from tests.test_drive import (
     _set_temp,
     _setup_mock_heads,
 )
+from tests.test_invalid_sensor import _held_then_lost
 from tests.test_issue18_drift import _set_drift
 from tests.test_m29_follow_global import _press_follow_global
 from tests.test_uneven_drift import COOLER, WARMER, _at, _setup, _zones
@@ -308,11 +309,13 @@ async def test_disabled_room_has_no_edges(hass: HomeAssistant) -> None:
     _assert_tile_matches_plan(hass, entry)
 
 
-async def test_missing_reading_still_shows_edges(hass: HomeAssistant) -> None:
+async def test_missing_reading_still_shows_edges(hass: HomeAssistant, freezer: Any) -> None:
     entry = await _setup(hass)
+    held = _row(hass, entry)["temp"]
     hass.states.async_set(SENSOR_A, "unavailable")
     await hass.async_block_till_done()
     await _recompute(hass, entry)
+    await _held_then_lost(hass, freezer, entry, held)
     row = _row(hass, entry)
     assert row["temp"] is None
     assert _edges(row) == (61.0, 63.0, 59.0, 65.0)

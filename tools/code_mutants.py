@@ -457,9 +457,9 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone.py::test_the_coordinator_switch_off_and_on_before_any_compute_still_parks_it',
     ),
     'C61': Mutant(
-        'the option acts for a head the guard does not allow', '_compute',
-        'leave = zone.leave_alone and self._leave_alone_off(zone) is None',
-        'leave = zone.leave_alone',
+        'the option acts for a head the guard does not allow', '_leaves_alone',
+        'return zone.leave_alone and self._leave_alone_off(zone) is None',
+        'return zone.leave_alone',
         'tests/test_leave_alone.py::test_a_head_that_reports_no_action_is_not_eligible',
     ),
     'C62': Mutant(
@@ -716,9 +716,9 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
     ),
     'H27': Mutant(
-        'a left-alone room may call the other way (AloneHasNoCall)', 'may_leave',
-        'and demand == DEMAND_NEUTRAL and engage == ENGAGE_SATISFIED',
-        'and engage == ENGAGE_SATISFIED',
+        'a left-alone room may call the other way (AloneHasNoCall)', 'kept_from_leaving',
+        '(demand != DEMAND_NEUTRAL or engage != ENGAGE_SATISFIED, "calling")',
+        '(engage != ENGAGE_SATISFIED, "calling")',
         'tests/test_leave_alone_plan.py::test_a_run_that_ends_with_a_call_the_other_way_is_not_left_alone',
     ),
     'H28': Mutant(
@@ -729,8 +729,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H29': Mutant(
         'a room without the option is left alone', 'may_leave',
-        'room.leave_alone and room.enabled and room.sensor_ok',
-        'room.enabled and room.sensor_ok',
+        'return room.leave_alone and kept_from_leaving(',
+        'return kept_from_leaving(',
         'tests/test_properties_mode.py::test_with_no_room_flagged_decide_matches_the_recorded_parity_cases',
     ),
     'H30': Mutant(
@@ -780,9 +780,9 @@ MUTANTS: dict[str, Mutant] = {
     ),
     # Review 3, finding 2: rules no test failed without.
     'H37': Mutant(
-        'a room in Dry stays left alone while the shared mode stays', 'may_leave',
-        'and not room.paused and not dry and room.floor is None',
-        'and not room.paused and room.floor is None',
+        'a room in Dry stays left alone while the shared mode stays', 'kept_from_leaving',
+        '(dry, "dry"),',
+        '(False, "dry"),',
         'tests/test_leave_alone_plan.py::test_dry_takes_a_left_alone_room_out_when_the_mode_stays',
     ),
     'H38': Mutant(
