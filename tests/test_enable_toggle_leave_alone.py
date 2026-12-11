@@ -72,3 +72,89 @@ async def test_a_head_turned_off_then_on_at_the_remote_stays_on_in_heat(
     assert home.shows()[:2] == ("heat", PRESSED)
     assert _status(home) == ("heat", "left_alone")
 
+
+
+async def test_a_toggle_before_any_compute_acts_on_the_off_keeps_the_head_on_in_heat(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The guard for the plain toggle (it passes before the #198 fix too): the enable goes off
+    and back on inside the request cooldown, so no compute ever sees the room disabled. The
+    head stays left on in heat and is sent nothing."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.coord.async_request_refresh()  # starts the request cooldown
+    await hass.async_block_till_done()
+    home.forget()
+
+    await home.switch("_primary_enable", False)
+    await home.switch("_primary_enable", True)
+    await _settles(home)
+
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone")
+
+
+async def test_a_persons_disable_parks_the_head_off_and_their_enable_leaves_it_parked(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A real disable and enable, each computed: the disable is a person asking for off, so the
+    head goes off at once and the row says why. The enable reads the head again: it is off,
+    with no run, so the room stays parked, nothing more is sent, and the row says it waits for
+    its next run."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.forget()
+
+    await home.switch("_primary_enable", False)
+    await _settles(home)
+    assert _modes(home.sent()) == ["off"]
+    assert home.shows()[0] == "off"
+    assert _status(home) == (None, "parked")
+    assert home.row()["leave_alone_reason"] == "disabled"
+
+    home.forget()
+    await home.switch("_primary_enable", True)
+    await _settles(home)
+    assert home.sent() == []
+    assert home.shows()[0] == "off"
+    assert _status(home) == (None, "parked")
+    assert home.row()["leave_alone_reason"] == "waiting_for_run"
+
+
+async def test_a_left_alone_room_shows_no_parked_reason(hass: HomeAssistant, freezer: Any) -> None:
+    """The negative of the reasons above: a room left alone carries no reason."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    assert _status(home) == ("heat", "left_alone")
+    assert home.row()["leave_alone_reason"] is None
+
+
+async def test_a_head_mxz_runs_no_longer_reads_its_parked_setpoint_shown(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The house parks the head off at its target at setup; the record says the head showed
+    that setpoint while off. Once MXZ runs the head, that is no longer what it shows, so the
+    row carries no parked record, until the next park writes one."""
+    home = await house(hass, freezer)
+    assert home.shows()[0] == "off"
+    assert home.row()["parked_setpoint"]["status"] in ("shown", "not_needed")
+    await home.left_on("heat")
+    assert home.shows()[0] == "heat"
+    assert "parked_setpoint" not in home.row()
+
+
+async def test_a_head_a_person_turns_on_no_longer_reads_its_parked_setpoint_shown(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The same for a person's turn-on at the remote, the reporter's case: the parked head is
+    turned on in heat with the room at its target, and MXZ leaves it on."""
+    home = await house(hass, freezer)
+    assert home.row()["parked_setpoint"]["status"] in ("shown", "not_needed")
+    home.heads[0].person(mode="heat", setpoint=PRESSED)
+    await hass.async_block_till_done()
+    await home.later(ADOPT_DELAY)
+    await _settles(home)
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone")
+    assert "parked_setpoint" not in home.row()

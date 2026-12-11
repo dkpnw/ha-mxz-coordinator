@@ -1814,3 +1814,44 @@ def test_a_park_that_finds_the_head_back_at_a_shown_writes_value_reads_that_valu
     guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 200.0)
     guard.settled(HEAD_A, 68.0)
     assert _view(guard) == ("not_needed", 68.0, None, None, None)
+
+
+def test_a_shown_write_no_longer_reads_shown_once_the_head_is_on() -> None:
+    """``shown`` and ``not_needed`` say what the head shows while off. Turned on by a person (a
+    report of heat outside the wake window) or run by MXZ, it no longer does: no record, until
+    the next park writes one (#198)."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    wall.now = SHOWN_AT
+    guard.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0)
+    assert _view(guard) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
+    guard.observe(HEAD_A, MODE_HEAT, 70.0, F_GRID, WAKE_WINDOW + 10)
+    assert _view(guard) is None
+    # MXZ running the head clears a not_needed record the same way.
+    other, _ = _watched()
+    other.settled(HEAD_A, 68.0)
+    assert _view(other) == ("not_needed", 68.0, None, None, None)
+    other.active(HEAD_A)
+    assert _view(other) is None
+
+
+def test_a_write_not_shown_or_stopped_is_kept_when_the_head_is_on() -> None:
+    """The negatives: a write the head never showed still reads ``sent`` while the head runs
+    (it was sent, and never shown), a stop stands for the rest of the run, and a call MXZ makes
+    that the head refuses puts back the record it had before."""
+    guard, wall = _watched()
+    _sent_at(guard, wall)
+    guard.observe(HEAD_A, MODE_HEAT, 70.0, F_GRID, WAKE_WINDOW + 10)
+    assert _view(guard) == ("sent", 68.0, SENT_AT, None, None)
+    stopped, _ = _watched()
+    stopped.stop(HEAD_A)
+    stopped.observe(HEAD_A, MODE_HEAT, 70.0, F_GRID, WAKE_WINDOW + 10)
+    assert _view(stopped)[0] == "stopped"
+    refused, wall = _watched()
+    _sent_at(refused, wall)
+    wall.now = SHOWN_AT
+    refused.observe(HEAD_A, MODE_OFF, 68.0, F_GRID, 2.0)
+    refused.active(HEAD_A)
+    assert _view(refused) is None
+    refused.refused_run(HEAD_A)
+    assert _view(refused) == ("shown", 68.0, SENT_AT, SHOWN_AT, None)
