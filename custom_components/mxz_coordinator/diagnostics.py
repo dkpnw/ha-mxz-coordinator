@@ -379,6 +379,7 @@ def _holds(coordinator: Any, zone: Any) -> dict[str, Any]:
         **coordinator.dry.diagnostics(zone.slug),
         **coordinator.floor.diagnostics(zone.slug),
         "vane_kick_running": zone.climate_id in coordinator._vane_kicks,
+        "head_write_state": coordinator.head_write_diagnostics(zone.climate_id),
     }
 
 

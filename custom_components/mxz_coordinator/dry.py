@@ -276,6 +276,7 @@ class DryMode:
         try:
             await self._host.deliveries.async_send(
                 zone.climate_id, "set_hvac_mode", {"hvac_mode": MODE_DRY}, manual=True,
+                kind="manual_dry",
             )
         except HomeAssistantError:
             self._cancel_pick(zone.slug)

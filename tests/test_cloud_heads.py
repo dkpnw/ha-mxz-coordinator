@@ -1009,6 +1009,7 @@ async def test_a_reload_starts_pending_and_sends_nothing_for_one_wait(
     assert row(hass, entry, 0)["cloud_status"] == "confirmed"
 
 
+@pytest.mark.shadow_direct_mutation
 async def test_the_latch_skips_only_an_older_fan_inside_the_wait(hass: HomeAssistant) -> None:
     """Two steps behind: a late "low" is not a pick inside the wait, and is one after it.
 

@@ -60,7 +60,8 @@ SECTION_HEAD_WRITES = "head_writes"
 # Each head's one-write record (head_writes.HeadWriteState), by head: what the head last showed
 # and the writes of MXZ's that can still land. Added beside the others under the same store
 # version, so a release that does not know it reads the rest of the store and leaves it out of
-# its next save. Not written yet (one-write PR 3 wires it in).
+# its next save. Not written yet: the record runs in read-only shadow mode, and each start
+# builds it from the legacy memory (``MXZCoordinator._resume_write_state``).
 SECTION_HEAD_WRITE_STATE = "head_write_state"
 
 # The switches the room state store keeps; each is a coordinator attribute of that name.

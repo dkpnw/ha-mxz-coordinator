@@ -12,10 +12,11 @@ coordinator still has running; what a command did at the head is never claimed.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -25,7 +26,7 @@ from homeassistant.helpers.debounce import Debouncer
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .head_writes import RememberWrites, SendCall, issue_steps
+from .head_writes import CallWrites, RememberWrites, SendCall, issue_steps
 from .host import ControllerHost
 
 if TYPE_CHECKING:
@@ -74,8 +75,15 @@ class DeliveryHost(ControllerHost, Protocol):
     def async_update_listeners(self) -> None: ...
     async def async_refresh(self) -> None: ...
     def publish_delivery(self, climate_id: str | None = None) -> None: ...
-    def remember_head_write(self, climate_id: str, payload: Mapping[str, Any]) -> dict[str, Any]: ...
-    def take_back_head_write(self, climate_id: str, counted: dict[str, Any]) -> None: ...
+    def remember_head_write(
+        self, climate_id: str, payload: Mapping[str, Any], *,
+        kind: str, manual: bool, delivery: int | None,
+    ) -> CallWrites: ...
+    def take_back_head_write(self, climate_id: str, counted: CallWrites) -> None: ...
+
+
+# Each delivery's number, for the write record: a delivery's calls extend one write.
+_DELIVERY_NUMBERS = itertools.count(1)
 
 
 @dataclass(eq=False)
@@ -85,7 +93,8 @@ class Delivery:
     ``owner`` is the queue that issued it. ``next`` is the queue owed one
     current-input refresh when it ends, if a newer plan wanted something else.
     ``superseded``, ``retired`` and ``manual`` disown what it has not sent yet;
-    ``locked`` is set once it holds the head's turn.
+    ``locked`` is set once it holds the head's turn. ``number`` names it to the
+    write record (``head_writes.issue_or_extend_pending``'s ``delivery_id``).
     """
 
     owner: DeliveryQueue
@@ -97,6 +106,7 @@ class Delivery:
     manual: bool = False
     locked: bool = False
     task: asyncio.Task[Any] | None = None
+    number: int = field(default_factory=lambda: next(_DELIVERY_NUMBERS))
 
 
 def _legacy_busy(debouncer: Debouncer[Any]) -> Callable[[], bool] | None:
@@ -467,7 +477,7 @@ class DeliveryQueue:
     async def async_send(
         self, climate_id: str, service: str, payload: dict[str, Any],
         *, manual: bool = False, guard: Callable[[], bool] | None = None,
-        best_effort: bool = False,
+        best_effort: bool = False, kind: str = "delivery",
     ) -> None:
         """Serialize ordinary climate handlers even across entry incarnations.
 
@@ -477,6 +487,8 @@ class DeliveryQueue:
         whose caller handles its outcome, kept out of the head's command status
         (``attributes``), so a refusal of it never reads as a refused command.
         Its writes are remembered, and taken back if refused, as any call's are.
+        ``kind``: what sends it, for the write record (``head_writes.WRITE_KINDS``);
+        a call of the running delivery's own steps is one of its calls.
         """
         observation: dict[str, Any] | None = {} if best_effort else None
         active = self._active.get(climate_id)
@@ -487,7 +499,10 @@ class DeliveryQueue:
         if active and active.task is asyncio.current_task() and active.locked:
             await self._wait_cleanup(climate_id)
             if self.owned(active):
-                await self._async_issue(climate_id, service, payload, observation=observation)
+                await self._async_issue(
+                    climate_id, service, payload, observation=observation,
+                    kind=kind, manual=manual, delivery=active.number,
+                )
             return
         async with self._locks.setdefault(climate_id, asyncio.Lock()):
             await self._wait_cleanup(climate_id)
@@ -495,23 +510,25 @@ class DeliveryQueue:
                 return
             if guard is not None and not guard():
                 return
-            await self._async_issue(climate_id, service, payload, observation=observation)
+            await self._async_issue(
+                climate_id, service, payload, observation=observation, kind=kind, manual=manual,
+            )
 
     async def async_send_cleanup(
-        self, climate_id: str, service: str, payload: dict[str, Any],
+        self, climate_id: str, service: str, payload: dict[str, Any], *, kind: str = "delivery",
     ) -> None:
         """A retiring coordinator's cleanup call: ordinary calls to the head wait for it.
 
         It runs outside the head's turn, because the call it cleans up after may
         still hold it, and is recorded apart, so it never overwrites that call's
-        status.
+        status. ``kind`` as for ``async_send``.
         """
         pending = asyncio.Event()
         self._cleanup[climate_id] = pending
         try:
             observed = self._observations.setdefault(climate_id, {})
             cleanup = observed.setdefault("vane_retirement_cleanup", {})
-            await self._async_issue(climate_id, service, payload, observation=cleanup)
+            await self._async_issue(climate_id, service, payload, observation=cleanup, kind=kind)
         finally:
             self._cleanup.pop(climate_id, None)
             pending.set()
@@ -523,22 +540,26 @@ class DeliveryQueue:
 
     async def _async_issue(
         self, climate_id: str, service: str, payload: dict[str, Any],
-        *, observation: dict[str, Any] | None = None,
+        *, observation: dict[str, Any] | None = None, kind: str = "delivery", manual: bool = False,
+        delivery: int | None = None,
     ) -> None:
-        """One call to a head, step by step (``head_writes.issue_steps``): its mode and setpoint
-        writes are remembered, then it is sent."""
-        counted: dict[str, Any] = {}
+        """One call to a head, step by step (``head_writes.issue_steps``): its writes are
+        remembered, then it is sent. ``kind``, ``manual`` and ``delivery`` (the number of the
+        delivery whose step it is, None for a call of its own) are for the write record."""
+        counted = CallWrites({})
         for step in issue_steps(payload):
             match step:
                 case RememberWrites(written):
-                    counted = self._host.remember_head_write(climate_id, written)
+                    counted = self._host.remember_head_write(
+                        climate_id, written, kind=kind, manual=manual, delivery=delivery,
+                    )
                 case SendCall():
                     await self._async_call(
                         climate_id, service, payload, counted, observation=observation,
                     )
 
     async def _async_call(
-        self, climate_id: str, service: str, payload: dict[str, Any], counted: dict[str, Any],
+        self, climate_id: str, service: str, payload: dict[str, Any], counted: CallWrites,
         *, observation: dict[str, Any] | None = None,
     ) -> None:
         """Observe one software call, never claim physical receipt. A call the head refuses

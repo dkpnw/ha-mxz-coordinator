@@ -48,9 +48,11 @@ class HeadCommands(Protocol):
     """Sends a head one climate service call, in turn with MXZ's own commands to it.
 
     ``manual``: a person's command, which disowns what MXZ's running command
-    to that head has not sent yet. A head's refusal raises ``HomeAssistantError``.
+    to that head has not sent yet. ``kind``: what sends it, for the record of MXZ's
+    writes (``head_writes.WRITE_KINDS``). A head's refusal raises ``HomeAssistantError``.
     """
 
     async def async_send(
         self, climate_id: str, service: str, payload: dict[str, Any], *, manual: bool = False,
+        kind: str = "delivery",
     ) -> None: ...
