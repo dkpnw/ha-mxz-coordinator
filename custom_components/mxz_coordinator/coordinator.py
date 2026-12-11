@@ -2072,6 +2072,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         return reasons
 
     # -- room-sensor freshness ----------------------------------------------
+    def room_temp(self, zone: Zone) -> float | None:
+        """The room's temperature as the plan acts on it, in the system unit: its sensor's
+        reading (:func:`read_room_temp`), or its last good reading while a short dropout is held
+        (``logic.dropout_hold``); None when there is neither."""
+        temp = read_room_temp(self.hass.states.get(zone.sensor_id), self.temp_unit)
+        if temp is None and zone.slug in self._held_until:
+            return self._last_good.get(zone.slug)
+        return temp
+
     def _sensor_health(
         self, zone: Zone, state: Any, valid: bool, now: float
     ) -> tuple[str, float | None]:
