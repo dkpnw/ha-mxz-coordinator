@@ -117,9 +117,17 @@ class World:
     # adopted counts. The test knows when the press occurred, independent of MXZ.
     calling: bool = False
     departed_at: datetime | None = None
+    enabling_until: datetime | None = None
     turned_on_at: list[datetime] = field(default_factory=list)
     stopped: bool = False
     parks: list[Park] = field(default_factory=list)
+
+    def departed(self) -> None:
+        """Only a head already left on can leave that mode."""
+        now = dt_util.utcnow()
+        if self.person_off or self.calling or (self.enabling_until is not None and now < self.enabling_until):
+            return
+        self.departed_at = now
 
     def returned(self) -> None:
         """A witnessed turn-on takes back a disable, even if the head then goes offline.
@@ -128,9 +136,17 @@ class World:
         cannot undo a deliberate disable (decision D). Only a rapid return
         while the room was left alone counts toward stopping the option.
         """
-        if self.departed_at is not None and dt_util.utcnow() - self.departed_at < timedelta(seconds=ADOPT_DELAY):
+        now = dt_util.utcnow()
+        hold = timedelta(seconds=ADOPT_DELAY)
+        if self.departed_at is not None and now - self.departed_at < hold:
             self.turned_on()
         else:
+            # After an adopted off, the turn-on must itself be adopted before
+            # a new departure can count. Another press starts that wait over.
+            if self.person_off or self.departed_at is not None or (
+                self.enabling_until is not None and now < self.enabling_until
+            ):
+                self.enabling_until = now + hold
             self.person_off = False
         self.departed_at = None
 
@@ -261,8 +277,8 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             head._attr_available = True
             head.async_write_ha_state()
         case ("head", "off"):
-            if head.available and head.hvac_mode == HVACMode.HEAT and not world.person_off and not world.calling:
-                world.departed_at = dt_util.utcnow()
+            if head.available and head.hvac_mode == HVACMode.HEAT:
+                world.departed()
             head.person(mode=HVACMode.OFF)
         case ("head", "heat"):
             if head.available and head.hvac_mode != HVACMode.HEAT:
@@ -272,6 +288,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             context = await _person(hass) if with_context else None
             world.person_off = not on
             world.departed_at = None
+            world.enabling_until = None
             await hass.services.async_call(
                 "switch", "turn_on" if on else "turn_off", {"entity_id": home.eid("_primary_enable")},
                 blocking=True, context=context,

@@ -4444,6 +4444,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """
         was_on = zone.enable
         zone.enable = on
+        if not on and zone.leave_alone:
+            # A disable ends the interval now. Reports during the refresh
+            # cooldown no longer count as reversals of a head left on.
+            self.heads.leave_alone_left(zone.climate_id, None)
         # A disable MXZ made mirroring an off at the head lets the never-off guard park the
         # head only while it is off; any other write of the enable is a person's.
         if not on and zone.slug in self._adopting_enable:
