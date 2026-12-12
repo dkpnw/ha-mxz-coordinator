@@ -505,7 +505,7 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone.py::test_a_parked_head_turned_on_at_the_wall_in_the_shared_mode_stays_on[heat]',
     ),
     'C68': Mutant(
-        "a head report reads no room as one a turn-on leaves alone", '_adoption',
+        "a head report reads no room as one a turn-on leaves alone", '_head_change',
         'alone_in=plan.state if plan is not None and found is not None and found[1].alone_if_turned_on else None,',
         'alone_in=None,',
         'tests/test_leave_alone.py::test_a_parked_head_turned_on_at_the_wall_in_the_shared_mode_stays_on[cool]',
@@ -600,6 +600,34 @@ MUTANTS: dict[str, Mutant] = {
         'if fault is not None and quiet is not None:',
         'if fault is not None:',
         'tests/test_never_off.py::test_faults_while_judging_are_logged_under_the_same_limit',
+    ),
+    'C82': Mutant(
+        "a turn-on in a room left on, made while Home Assistant starts, is dropped unjudged and "
+        "the plan parks the head (owner decision A-judge)", 'adopt_head_change',
+        'return Adoption(waits=True) if kept_turn_on(change) else None',
+        'return None',
+        'tests/test_never_off.py::test_an_off_at_the_head_a_restart_and_on_again_while_starting_is_left_on[10s]',
+    ),
+    'C83': Mutant(
+        "a room change in Home Assistant inside the adopt hold drops a turn-on it should still "
+        "judge (owner decision A-judge)", 'head_dropped',
+        'if kept:',
+        'if False:',
+        'tests/test_never_off.py::test_a_room_change_inside_the_adopt_hold_of_a_turn_on_leaves_the_head_on',
+    ),
+    'C84': Mutant(
+        "a reading missing at a start gets no hold, and a running head is parked at once "
+        "(owner decision B-hold)", '_judge_sensor',
+        'self._start_holds.get(zone.slug)',
+        'None',
+        'tests/test_never_off.py::test_a_dropout_across_a_start_keeps_the_hold[restart]',
+    ),
+    'C85': Mutant(
+        "a start forgets that a room's disable was MXZ's mirror of an off at its head",
+        'resumed_enable',
+        'at_head=not on and saved.get("disabled_at_head") is True,',
+        'at_head=False,',
+        'tests/test_never_off.py::test_the_mirror_of_an_off_at_the_head_survives_a_start[restart]',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
