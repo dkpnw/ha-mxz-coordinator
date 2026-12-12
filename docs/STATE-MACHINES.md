@@ -362,7 +362,8 @@ evaluation spends the evidence on record (2240–2247).
 | Build, a sample time inside the maximum age | → healthy | 2289–2302; `logic.py:316-351` |
 | Build or any time, no usable reading | → invalid | `logic.py:363-398` |
 | A reading goes bad after a healthy or cadence-unknown one | → holding last reading, for `SENSOR_DROPOUT_HOLD` (90 s) at most and never past the held reading's maximum age | `logic.dropout_hold`, `MXZCoordinator._sensor_health` |
-| A usable reading inside the hold | holding → healthy or cadence unknown | `logic.sensor_health` |
+| A usable reading inside the hold | holding → healthy or cadence unknown immediately | `logic.sensor_health` |
+| The sensor drops out again | After 10 continuous seconds of valid readings the new loss gets its own hold. Otherwise the first loss still sets the 90 s limit. MXZ dates each change from the report, including changes between refreshes. | `MXZCoordinator._observe_reading`, `logic.SensorDropout` |
 | The hold ends with no usable reading | holding → invalid (its end is a `fresh` wakeup) | `logic.dropout_hold` |
 | A start with no usable reading, its head running, and a last good reading in the room state store | (start) → holding, for 90 s from the start, never past a maximum-age sensor's startup grace (owner decision B-hold, Dec 11, 2026) | `logic.dropout_hold` `started`; `_start_holds`, `_resume` |
 | A witnessed qualifying report | awaiting, stale or invalid → healthy | 4967–5012, 2298–2302 |

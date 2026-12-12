@@ -291,6 +291,9 @@ choose a **Freshness evidence** basis.
   90 seconds, from the start, on the last good reading MXZ kept from before it, if the room's
   head is running; never past the startup grace of a sensor with a maximum age. The freeze
   floor does not use the hold.
+- MXZ uses a valid reading immediately. After 10 continuous seconds of valid readings,
+  the next loss gets a new 90-second hold. A shorter recovery keeps the original deadline,
+  even if the temperature changes or the sensor reports several times.
 - A valid but stale room leaves automatic demand and parks by the configured idle action
   (`off` under eco), while its recognized manual fan hold stays intact.
 - Its tile keeps the valid reading; age/health in the plan explain why it is no longer

@@ -99,9 +99,11 @@ An enabled room's head is parked for other reasons too, so rule those out first 
 `sensor.*_plan`:
 
 - **Sensor health.** A room whose `sensor_health` is `stale` or `invalid` stops asking for
-  heat or cool, and its head parks by the idle action. A room whose reading went bad less
-  than 90 seconds ago, or had none when MXZ started less than 90 seconds ago while its head
-  ran, reads `holding_last_reading` and still runs on its last reading. A room created from 3.16.0 on goes
+  heat or cool, and its head parks by the idle action. During `holding_last_reading`, MXZ
+  uses the last good reading for up to 90 seconds from the loss or from a start with a
+  running head and a saved reading. A valid reading restores control immediately. If it
+  disappears again in under 10 seconds, the original deadline still applies. This can
+  explain a park soon after a sensor comes back. A room created from 3.16.0 on goes
   `stale` after 6 hours with no report. A sensor that reports only when its reading
   changes can do that in a room that holds steady: clear **Maximum age** on the room's
   page (Configure → Rooms → (room) → Sensor freshness), or use a sensor that reports

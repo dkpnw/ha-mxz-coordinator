@@ -1714,10 +1714,17 @@ cool. In the first 40 seconds after Home Assistant starts MXZ takes no change ma
 head you turn on then stays on, and the turn-on is taken once those 40 seconds are over, as one
 made then. A head you turn on just before a restart or reload, while MXZ is still waiting the
 5 seconds it gives any change at a head, is taken the same way after the start. A disable that only followed your turning the head off at the remote is remembered
-across the restart as that, not as your turning the room off. A room sensor with no reading
-when MXZ starts (its integration still loading, say) while the head is running keeps the room's
-last reading for 90 seconds from the start, as a reading lost during a run does; still missing
-after that, the head is parked.
+across the restart.
+
+**A room sensor that drops out.** MXZ holds the last good reading for up to 90 seconds.
+If MXZ starts with the head running and the sensor missing, it holds the saved reading for
+up to 90 seconds from the start. A reading that reaches its maximum age expires sooner.
+
+MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
+before another dropout gets a fresh 90 seconds. For example, if the sensor returns
+after 80 seconds and drops out again 5 seconds later, only 5 seconds remain. If the reading
+is still missing when the hold ends, MXZ parks the head. The freeze floor and overheat
+ceiling always need a live reading.
 
 **Per-head checks.** MXZ takes the head back, and goes back to parking it, when:
 
