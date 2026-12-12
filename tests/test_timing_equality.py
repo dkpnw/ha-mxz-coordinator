@@ -83,6 +83,39 @@ def test_what_is_not_an_exact_timing_comparison_passes(code):
     assert violations(sources) == []
 
 
+@pytest.mark.parametrize("code", [
+    "def test_late(a, b, c):\n    assert (a.deadline, b) == (560.0, c)\n",
+    "def test_late(a, b):\n    assert [a.sent_at, b] == [1.0, 2.0]\n",
+    "def test_late(a):\n    assert ('heat', a.lost_at) != ('heat', 3.0)\n",
+    "def test_late(a, b):\n    assert b == (a.deadline, 'x')\n",
+    "def test_late(a, deadline):\n    assert a.refused == {'hvac_mode': [('heat', deadline)]}\n",
+    "def test_late(a):\n    assert a.deadlines == [1.0, 2.0]\n",
+    "def test_late(a, started):\n    assert a.grace_until == {'x': started + 60.0}\n",
+    "def test_late(a, b):\n    assert {'x': a.deadline} == {'x': b}\n",
+    "def test_late(a, b):\n    assert ((a.deadline, 1), 'x') == ((b, 1), 'x')\n",
+    "def test_late(a, b):\n    assert (*a.deadlines, 1) == (b, 1)\n",
+], ids=["tuple", "list", "not_equal", "one_literal", "nested_in_dict", "timing_vs_floats", "dict_of_sums",
+        "dicts", "nested_tuples", "starred"])
+def test_an_exact_comparison_inside_a_container_literal_is_refused(code):
+    """Review 2, finding 4: a tuple, list or dict literal is looked into, not passed as text."""
+    sources, first = added(TEST, code)
+    assert violations(sources) == [f"{TEST}:{first + 1}: {WHY}"]
+
+
+@pytest.mark.parametrize("code", [
+    "def test_ok(a, b):\n    assert (a.deadline, b) == (time_approx(560.0), b)\n",
+    "def test_ok(a):\n    assert (a.mode, a.deadline) == ('heat', None)\n",
+    "def test_ok(a):\n    assert a.grace_until == {'x': time_approx(60.0)}\n",
+    "def test_ok(a):\n    assert a.refused == {'hvac_mode': [('heat', pytest.approx(3.0, abs=1e-6))]}\n",
+    "def test_ok(a):\n    assert a.sent_at == ('pending', None)\n",
+    "def test_ok(a, b):\n    assert (a.mode, b) == ('heat', 2.0)\n",
+    "def test_ok(a):\n    assert a.items == []\n",
+], ids=["approx_item", "none_item", "approx_value", "approx_nested", "text_items", "no_timing", "empty"])
+def test_a_container_literal_without_an_exact_timing_comparison_passes(code):
+    sources, _ = added(TEST, code)
+    assert violations(sources) == []
+
+
 def test_a_marker_with_a_reason_allows_its_line_only():
     code = (
         "def test_exact(x):\n"
