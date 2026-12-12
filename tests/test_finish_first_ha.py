@@ -32,7 +32,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_NAME,
     ZONE_SENSOR,
 )
-from tests.clocks import jump_wall_clock, pass_time
+from tests.clocks import jump_wall_clock, pass_time, time_approx
 from tests.ha_test import MockConfigEntry, async_fire_time_changed
 from tests.peek import armed
 from tests.restart import stopped
@@ -158,7 +158,7 @@ async def test_a_restart_keeps_the_wait_clock(
     await _recompute(hass, entry)
     assert _plan(hass, entry).state == MODE_COOL
     assert _plan(hass, entry).attributes["zones"][1]["waiting_for"] == ["Primary"]
-    assert _stored_mode(entry)["finish_wait_since"] == stored["finish_wait_since"]
+    assert _stored_mode(entry)["finish_wait_since"] == time_approx(stored["finish_wait_since"])
     pass_time(coord, 5 * 60)
     await _recompute(hass, entry)
     assert _plan(hass, entry).state == MODE_HEAT
@@ -177,7 +177,7 @@ async def test_the_running_rooms_own_call_coming_back_does_not_restart_the_wait(
     entry = await _primary_runs_then_secondary_calls(hass)
     coord = entry.runtime_data
     since = _stored_mode(entry)["finish_wait_since"]
-    until = _plan(hass, entry).attributes["zones"][1]["waiting_until"]
+    until_iso = _plan(hass, entry).attributes["zones"][1]["waiting_until"]
     pass_time(coord, WAIT - 60)
     jump_wall_clock(monkeypatch, WAIT - 60)
     await _set_temp(hass, SENSOR_A, 73.1)
@@ -186,14 +186,14 @@ async def test_the_running_rooms_own_call_coming_back_does_not_restart_the_wait(
     primary, secondary = _plan(hass, entry).attributes["zones"]
     assert primary["demand"] == MODE_COOL
     assert not any(key in secondary for key in WAIT_KEYS)  # room order keeps it out, not the run
-    assert _stored_mode(entry)["finish_wait_since"] == since
+    assert _stored_mode(entry)["finish_wait_since"] == time_approx(since)
     pass_time(coord, 30)
     jump_wall_clock(monkeypatch, 30)
     await _set_temp(hass, SENSOR_A, 72.9)
     await _recompute(hass, entry)
     assert _plan(hass, entry).state == MODE_COOL
     secondary = _plan(hass, entry).attributes["zones"][1]
-    assert secondary["waiting_for"] == ["Primary"] and secondary["waiting_until"] == until
+    assert secondary["waiting_for"] == ["Primary"] and secondary["waiting_until"] == until_iso
     pass_time(coord, 30)
     jump_wall_clock(monkeypatch, 30)
     await _recompute(hass, entry)
@@ -242,7 +242,7 @@ async def test_a_restart_with_the_running_head_late_keeps_the_mode_and_the_wait(
     coord = entry.runtime_data
     assert coord.current_shared_mode == MODE_COOL
     assert hass.states.get(head_b).state == shown_b
-    assert _stored_mode(entry)["finish_wait_since"] == since
+    assert _stored_mode(entry)["finish_wait_since"] == time_approx(since)
     await _set_temp(hass, SENSOR_B, 65.9)  # a room sensor reports, as one soon does
     await hass.async_block_till_done()
     assert coord.current_shared_mode == MODE_COOL

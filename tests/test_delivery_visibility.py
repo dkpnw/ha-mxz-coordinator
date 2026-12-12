@@ -65,10 +65,10 @@ async def test_later_return_clears_command_error_and_keeps_failure_time(delivery
     r.tick()
     await until(gate["entered"].is_set)
     await until(lambda: r.zone()["command_status"] == "rejected")
-    failed_at = r.zone()["command_failed_at"]
+    failure_iso = r.zone()["command_failed_at"]
     for view in (r.zone(), r.hass.states.get(room_id).attributes):
         assert view["command_error"] == "invented definite rejection"
-        assert view["command_failed_at"] == failed_at
+        assert view["command_failed_at"] == failure_iso
     await until(lambda: bool(r.calls("b")), 1.0)
     await r.coord.async_refresh()
     await r.settle()
@@ -76,8 +76,8 @@ async def test_later_return_clears_command_error_and_keeps_failure_time(delivery
     for view in (r.zone(), r.hass.states.get(room_id).attributes):
         assert view["command_status"] == "returned"
         assert view["command_error"] is None
-        assert view["command_failed_at"] == failed_at
-        assert datetime.fromisoformat(view["command_returned_at"]) >= datetime.fromisoformat(failed_at)
+        assert view["command_failed_at"] == failure_iso
+        assert datetime.fromisoformat(view["command_returned_at"]) >= datetime.fromisoformat(failure_iso)
 
 
 async def test_software_timestamps_are_absent_until_observed_and_immediate(delivery):
@@ -372,7 +372,7 @@ async def test_late_vane_return_updates_reloaded_room_disclosure(hass, monkeypat
         assert "Own-wake vane retirement parking call returned" in json.dumps(room.attributes["control_reasons"])
         assert not harness.kick_task.done()
         assert harness.commands == [("head", "fan_only"), ("head", "off")]
-        retired_at = room.attributes["command_retired_at"]
+        retirement_iso = room.attributes["command_retired_at"]
         cleanup_returned_at = room.attributes["vane_retirement_cleanup"]["command_returned_at"]
         await hass.services.async_call("switch", "turn_off", {
             "entity_id": _eid(hass, entry, "_eco_idle"),
@@ -386,7 +386,7 @@ async def test_late_vane_return_updates_reloaded_room_disclosure(hass, monkeypat
         await until(lambda: len(harness.commands) == 3, 1.0)
         await until(lambda: hass.states.get(room_id).attributes["command_status"] == "returned", 1.0)
         room = hass.states.get(room_id)
-        assert room.attributes["command_retired_at"] == retired_at
+        assert room.attributes["command_retired_at"] == retirement_iso
         assert "pending since" not in json.dumps(room.attributes["control_reasons"])
         assert datetime.fromisoformat(room.attributes["command_returned_at"]) >= datetime.fromisoformat(
             cleanup_returned_at

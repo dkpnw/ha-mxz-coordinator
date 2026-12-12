@@ -152,7 +152,7 @@ async def test_sequence_advance_uses_event_receipt_before_cached_rewrite(
     )
     observed.update(at_true_deadline=_health(c), head=hass.states.get(head).state)
     assert c._sample_marker["primary"] == 44
-    assert observed["evidence_at"] == advance_at, observed
+    assert observed["evidence_at"] == time_approx(advance_at), observed
     assert observed["deadline"] == time_approx(advance_at + 180), observed
 
 

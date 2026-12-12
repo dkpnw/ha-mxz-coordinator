@@ -10,8 +10,7 @@ integration or in the tests: compare with a stated tolerance (``pytest.approx(x,
 ``math.isclose``), or compare whole ticks.
 
 A comparison is refused when one side is a timing value and it is not plainly a comparison of
-text or of nothing (a string, None, a bool, or a field of a published row read by its name,
-which MXZ shows as ISO 8601 text), and neither side is ``pytest.approx(...)`` or the suite's
+text or of nothing (a string, an ISO conversion, None or a bool), and neither side is ``pytest.approx(...)`` or the suite's
 ``time_approx(...)`` (``tests/clocks.py``). A container literal is looked into: two tuple or
 two list literals of one length are compared item by item, two dict literals value by value
 under the same keys, and any other comparison with a container literal is refused when the
@@ -26,11 +25,13 @@ A timing value is:
   ``due``, ``elapsed``, ``clock``, ``now_mono``), or containing ``deadline``, ``monotonic`` or
   ``expires``;
 * a call of a function or method so named, which returns one (``guard.next_due(head)``);
-* an item of a container so named (``_fresh_deadline[slug]``);
+* an item of a container so named (``_fresh_deadline[slug]``) or a timing key such as
+  ``saved["deadline"]``. A string key alone says nothing about the type of the value;
+* hold and deadline calculations listed in ``_TIMERS``, including wakeup delays, and
+  the ``.delay`` attribute of a wakeup;
 * arithmetic with one of these in it, which is refused whatever the other side is.
 
-Datetimes (``last_updated``, ``last_changed``) are exact and are not timing values here, nor
-is a field of a row read by its key (``row["sent_at"]``, ISO text).
+Datetimes (``last_updated``, ``last_changed``) are exact and are not timing values here.
 
 A comparison that must stay exact says why on its own line: ``# timing-eq-ok: <reason>``. A
 marker with no reason, or on a line where nothing is refused, is itself a violation, so a
@@ -65,6 +66,14 @@ _NAME = re.compile(
     r"|^(?:at|until|since|due|elapsed|clock|now_mono)$"
     r"|deadline|monotonic|expires"
 )
+# Published rows also use *_at, *_since and *_until for ISO text. Recognise
+# unambiguous numeric keys, including the stored wait and evidence timestamps.
+_TIME_KEY = re.compile(r"deadline|monotonic|expires|_mono$|_ts$|^(?:finish_wait_since|evidence_at)$")
+_TIMERS = {
+    "hold", "hold_ends_in", "settles_in", "waited", "finish_left", "nearest",
+    "fresh_delay", "hold_end_delay", "dwell_delay", "coil_dry_delay", "cloud_delay",
+    "opening_delay", "_delay", "_dwell", "dropout_hold", "mode_change_stamp", "comfort_stale_in",
+}
 _CLOCK_CALLS = {"monotonic", "clock", "_clock", "timestamp"}
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.FloorDiv)
 
@@ -80,7 +89,7 @@ def _clock_read(node: ast.AST) -> bool:
         return False
     func = node.func
     called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-    if called is not None and _named(called):
+    if called is not None and (_named(called) or called in _TIMERS):
         return True
     if isinstance(func, ast.Name):
         return func.id in _CLOCK_CALLS
@@ -102,9 +111,12 @@ def timing(node: ast.AST) -> bool:
     if isinstance(node, ast.Name):
         return _named(node.id)
     if isinstance(node, ast.Attribute):
-        return _named(node.attr)
+        return node.attr == "delay" or _named(node.attr)
     if isinstance(node, ast.Subscript):
-        return timing(node.value)
+        key = node.slice
+        return timing(node.value) or (
+            isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_TIME_KEY.search(key.value))
+        )
     return _clock_read(node)
 
 
@@ -121,18 +133,12 @@ def _approx(node: ast.AST) -> bool:
 
 
 def _text_or_nothing(node: ast.AST) -> bool:
-    """A side that is plainly no float: text, None, a bool, an ISO string made here, or a field
-    of a row read by its name."""
+    """A side that is plainly no float: text, None, a bool or an ISO string made here."""
     if isinstance(node, ast.Constant):
         return node.value is None or isinstance(node.value, (str, bytes, bool))
     if isinstance(node, ast.JoinedStr):
         return True
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "isoformat":
-        return True
-    return (
-        isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant)
-        and isinstance(node.slice.value, str) and not timing(node.value)
-    )
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "isoformat"
 
 
 def _items(node: ast.AST) -> list[ast.AST] | None:

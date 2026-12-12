@@ -361,7 +361,7 @@ async def test_probe2_an_enabled_room_with_a_long_lost_head_lets_its_sibling_run
     assert (row["vote_status"], row["demand"]) == ("stale", MODE_COOL)
     assert plan.state == MODE_COOL  # stale: it still holds
     assert plan.attributes["standoff"] is True
-    since = row["lost_since"]
+    lost_iso = row["lost_since"]
 
     pass_time(coord, 3 * 3600)  # three hours, as in the probe
     expire_dwell(coord)
@@ -372,7 +372,7 @@ async def test_probe2_an_enabled_room_with_a_long_lost_head_lets_its_sibling_run
     assert plan.attributes["standoff"] is False
     # The room's own call is still shown; it just no longer counts.
     assert (row["vote_status"], row["lost_since"], row["demand"]) == (
-        "expired", since, MODE_COOL,
+        "expired", lost_iso, MODE_COOL,
     )
     assert plan.attributes["primary_demand"] == MODE_COOL
     assert _row(hass, entry, 1)["vote_status"] == "live"

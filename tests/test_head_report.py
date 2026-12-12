@@ -32,6 +32,7 @@ from custom_components.mxz_coordinator.planner import (
     startup_report,
 )
 from custom_components.mxz_coordinator.timing import Arm
+from tests.clocks import time_approx
 
 KEY = ("climate.a", "adopt")
 
@@ -75,7 +76,7 @@ def test_a_change_with_nothing_to_adopt_drops_the_hold(result, holding) -> None:
 
 def test_an_enable_alone_is_something_to_adopt() -> None:
     report = head_report({"mode"}, set(), key=KEY, holding=False, adoption=lambda _m: Adoption(enable=False))
-    assert report is not None and report.hold.delay == ADOPT_DELAY
+    assert report is not None and report.hold.delay == time_approx(ADOPT_DELAY)
 
 
 # -- the apply's gate --------------------------------------------------------------------------

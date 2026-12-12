@@ -50,6 +50,7 @@ from custom_components.mxz_coordinator.planner import (
     track_wait,
 )
 from custom_components.mxz_coordinator.timing import dwell_delay
+from tests.clocks import time_approx
 
 LIMITS = CallLimits(
     eco=False, eco_cool_max=85.0, eco_heat_min=55.0,
@@ -329,7 +330,7 @@ def test_the_wait_clock_starts_runs_and_clears() -> None:
     assert track_wait(
         started, waiting=False, standing=False, rooms=(), mode=MODE_COOL, clock=900.0, wall=5800.0,
     ) is None
-    assert started.waited(MODE_COOL, 700.0) == 600.0
+    assert started.waited(MODE_COOL, 700.0) == time_approx(600.0)
 
 
 def test_the_wait_clock_goes_on_while_the_call_stands_against_the_run() -> None:
@@ -390,7 +391,7 @@ def test_the_wait_clock_resets_for_the_room_newly_served() -> None:
         old, waiting=True, standing=True, rooms=("studio",), mode=MODE_HEAT, clock=WAIT + 10, wall=5000.0 + WAIT + 10,
     )
     assert new == FinishWait(mode=MODE_HEAT, since=WAIT + 10, wall=5000.0 + WAIT + 10, rooms=("studio",))
-    assert new.waited(MODE_HEAT, WAIT + 10) == 0.0
+    assert new.waited(MODE_HEAT, WAIT + 10) == time_approx(0.0)
 
 
 def test_the_wait_clock_keeps_the_rooms_it_waits_for() -> None:
@@ -666,9 +667,9 @@ def test_the_dwell_wakeup_also_wakes_when_the_wait_cap_ends() -> None:
     never = lambda: pytest.fail("not read")
     assert dwell_delay(-5.0, active=True, allowed=True, held_back=never) is None
     assert dwell_delay(-5.0, active=True, allowed=True, held_back=never, finish_left=None) is None
-    assert dwell_delay(-5.0, active=True, allowed=True, held_back=never, finish_left=120.0) == 121.0
+    assert dwell_delay(-5.0, active=True, allowed=True, held_back=never, finish_left=120.0) == time_approx(121.0)
     assert dwell_delay(-5.0, active=False, allowed=True, held_back=never, finish_left=120.0) is None
-    assert dwell_delay(30.0, active=True, allowed=False, held_back=lambda: True, finish_left=None) == 31.0
+    assert dwell_delay(30.0, active=True, allowed=False, held_back=lambda: True, finish_left=None) == time_approx(31.0)
     assert dwell_delay(30.0, active=True, allowed=False, held_back=lambda: False, finish_left=None) is None
 
 
@@ -679,8 +680,8 @@ def test_the_cap_wakeup_is_armed_only_while_a_call_waits_on_the_run() -> None:
     the call out, or no call waits), None, whatever the clock: the cap has nothing to let in,
     and a cap that has run out arms nothing."""
     wait = FinishWait(mode=MODE_COOL, since=100.0, wall=5000.0, rooms=("studio",))
-    assert finish_left(wait, MODE_COOL, 400.0, WAIT, waiting=True) == WAIT - 300.0
-    assert finish_left(wait, MODE_COOL, 100.0 + WAIT + 5, WAIT, waiting=True) == 0.0
+    assert finish_left(wait, MODE_COOL, 400.0, WAIT, waiting=True) == time_approx(WAIT - 300.0)
+    assert finish_left(wait, MODE_COOL, 100.0 + WAIT + 5, WAIT, waiting=True) == time_approx(0.0)
     assert finish_left(wait, MODE_COOL, 400.0, WAIT, waiting=False) is None
     assert finish_left(wait, MODE_COOL, 100.0 + WAIT + 60, WAIT, waiting=False) is None
     assert finish_left(wait, MODE_HEAT, 400.0, WAIT, waiting=True) is None

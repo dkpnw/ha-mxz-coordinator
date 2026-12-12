@@ -879,13 +879,13 @@ async def test_nothing_resumes_while_the_close_delay_runs(hass: HomeAssistant, f
     await rig.person("dry")
     await rig.recompute()
     await rig.open_and_pause()
-    since = rig.thermostat().attributes["paused_since"]
+    paused_iso = rig.thermostat().attributes["paused_since"]
     rig.forget()
     await rig.window("off")
     await rig.recompute()
     await rig.later(CLOSE - 1)
     assert rig.opening()["opening_state"] == "closing"
-    assert rig.thermostat().attributes["paused_since"] == since
+    assert rig.thermostat().attributes["paused_since"] == paused_iso
     assert rig.notices() == [PAUSE_NOTICE]
     assert rig.sent() == []  # no Dry, no resume of any kind yet
     assert rig.head() == "off"

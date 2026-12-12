@@ -45,6 +45,7 @@ from custom_components.mxz_coordinator.planner import (
     mode_change_stamp,
     mode_write_back,
 )
+from tests.clocks import time_approx
 
 LIMITS = CallLimits(
     eco=False, eco_cool_max=85.0, eco_heat_min=55.0,
@@ -386,13 +387,13 @@ def test_nothing_changed_writes_nothing() -> None:
 def test_a_start_keeps_what_is_left_of_the_hold() -> None:
     wall, now = 1_800_000_000.0, 5_000.0
     assert mode_change_stamp(None, now, wall) is None
-    assert mode_change_stamp(wall - 100.0, now, wall) == now - 100.0
-    assert mode_change_stamp(wall, now, wall) == now
+    assert mode_change_stamp(wall - 100.0, now, wall) == time_approx(now - 100.0)
+    assert mode_change_stamp(wall, now, wall) == time_approx(now)
 
 
 def test_a_stored_time_in_the_future_counts_as_now() -> None:
     wall, now = 1_800_000_000.0, 5_000.0
-    assert mode_change_stamp(wall + 3600.0, now, wall) == now
+    assert mode_change_stamp(wall + 3600.0, now, wall) == time_approx(now)
 
 
 # --- each head's command ------------------------------------------------------------

@@ -200,7 +200,7 @@ def test_sight_running_votes_then_holds_then_drops_half_open() -> None:
     sight.observe("heat", "idle", 200.0)  # still idle: the hold doesn't move
     assert sight.stopped_at == time_approx(100.0)
     assert sight.action_vote(699.999, TTL, HOLD) == "heat"
-    assert sight.hold_ends_in(400.0, HOLD) == 300.0
+    assert sight.hold_ends_in(400.0, HOLD) == time_approx(300.0)
     assert sight.action_vote(700.0, TTL, HOLD) is None  # over AT the hold
     assert sight.hold_ends_in(700.0, HOLD) is None
     sight.observe("heat", "heating", 800.0)  # runs again: votes again
@@ -768,7 +768,7 @@ def test_sight_a_run_just_after_a_mode_change_waits_out_the_window() -> None:
     edge.observe("heat", "heating", 10.0 + SETTLE - 0.001)  # not yet
     assert edge.action_vote(10.0 + SETTLE - 0.001, TTL, HOLD) is None
     assert edge.settles_in(10.0 + SETTLE - 0.001) == pytest.approx(0.001)
-    assert edge.settles_in(10.0 + SETTLE + 5) == 0.0  # past it: a sighting is due
+    assert edge.settles_in(10.0 + SETTLE + 5) == time_approx(0.0)  # past it: a sighting is due
     edge.observe("heat", "heating", 10.0 + SETTLE)  # AT the window's end
     assert edge.action_vote(10.0 + SETTLE, TTL, HOLD) == "heat"
     assert edge.settles_in(10.0 + SETTLE) is None
@@ -1163,13 +1163,13 @@ async def test_a_contradiction_does_not_extend_a_running_hold(hass: HomeAssistan
     coord = entry.runtime_data
     await _run_after(hass, entry, head_b, "heat", "heating")
     await _vote_after(hass, entry, head_b, "heat", "idle")
-    until = _row(hass, entry, 1)["vote_hold_until"]
+    until_iso = _row(hass, entry, 1)["vote_hold_until"]
     pass_time(coord, HOLD - 60)
     assert await _vote_after(hass, entry, head_b, "heat", "cooling") == MODE_HEAT
     # Not refreshed: the hold still counts from the stop, 9 minutes back.
     stopped = (await _seen(hass, entry))["seconds_since_stopped"]
     assert stopped == pytest.approx(HOLD - 60, abs=1)
-    assert _row(hass, entry, 1)["vote_hold_until"] != until  # 9 min nearer, not reset
+    assert _row(hass, entry, 1)["vote_hold_until"] != until_iso  # 9 min nearer, not reset
     pass_time(coord, 60)
     assert await _vote_after(hass, entry, head_b, "heat", "cooling") is None
 
