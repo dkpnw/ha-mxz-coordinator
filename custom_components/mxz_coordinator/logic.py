@@ -447,17 +447,22 @@ class SensorDropout:
         if self.lost_at is None or self.valid_since is None:
             return {}
         record = {"lost_at": self.lost_at, "valid_since": self.valid_since}
-        limit = self.resumed_until if self.resumed_until is not None else self.fresh_until
-        if limit is not None:
+        if (limit := self.cutoff) is not None:
             record["recovery_until"] = limit
         return record
+
+    @property
+    def cutoff(self) -> float | None:
+        """The latest witnessed reading's expiry, including across a restart."""
+        return self.resumed_until if self.resumed_until is not None else self.fresh_until
 
     def resume_recovery(
         self, recovery: tuple[float, float, float | None], started: float, grace_until: float | None,
     ) -> None:
         """Join a still-valid recovery. A missing reading gets the ordinary startup hold."""
         lost, back, limit = recovery
-        if not lost <= back <= started < back + SENSOR_RECOVERY_SECONDS:
+        # Ten seconds decides which loss to use, never when the reading expires.
+        if not lost <= back <= started:
             return
         if self.health == HEALTH_AWAITING and limit is not None and grace_until is not None:
             limit = min(limit, grace_until)
@@ -470,6 +475,12 @@ class SensorDropout:
         self.valid_since = back
 
     def reading(self, at: float, health: str, fresh_until: float | None) -> None:
+        # Only reports advance recovery. Account for silence between them
+        # even if no refresh ran at expiry. A replacement right at the
+        # cutoff leaves no gap in coverage.
+        limit = self.cutoff
+        if self.valid_since is not None and limit is not None and at > limit:
+            self.lost(limit)
         if health not in HEALTH_ELIGIBLE:
             self.valid_since = None
         elif self.valid_since is None:

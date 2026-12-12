@@ -1657,9 +1657,10 @@ head on just to leave it idling.
 `fan_only` is checked again as it is sent, against the room as MXZ reads it at that moment. If
 the option acts for the head, the head is running heat or cool, and none of the cases above
 holds then, MXZ leaves the head on. If the room needs heat again while an idle park
-is waiting, MXZ cancels that park for a head already in heat. The same applies to cooling. Turning the head off at the
-remote disables the room, but that disable parks the head only while it is still off: back on
-at the remote, it stays on. If the room's freeze floor or overheat ceiling then turns the head
+is waiting, MXZ cancels that park for a head already in heat. The same applies to cooling.
+When the house switches modes and the head already runs the new mode that the room needs,
+MXZ keeps it running through the switch. Turning the head off at the remote disables
+the room. If you turn the head back on at the remote, it stays on. If the room's freeze floor or overheat ceiling then turns the head
 on, the head is parked again when the room recovers, as in any disabled room. Each refused park is logged as a warning naming the room, the head,
 the action and the reason (once an hour for the same refusal, with a count of the repeats), and
 the coordinator's diagnostics keep the count and the last 20 under `never_off`. With everything
@@ -1678,9 +1679,9 @@ while the room waits for the other mode; during eco/away, a standby hold or a
 door/window pause; with a stale or invalid room sensor or **Coordinator enable** off; in a
 seasonal lockout of that mode; or on a head that isn't eligible or that the per-head checks
 stopped. In a disabled room the turn-on enables the room, as it does without the option, and the
-enabled room then reads its head: on in the mode the house is in, at the room's target, the head
-is left on (#198). The same holds when the room was disabled by your turning the head off at the
-remote: off and back on at the remote leaves the head on. Changing the room's target, or turning
+enabled room then reads its head. If the head is in the house's mode and the room is at target,
+MXZ leaves it on (#198). This also applies when you turn the head back on while the earlier
+off command is still waiting to go out. Changing the room's target, or turning
 its enable on, in Home Assistant within those 5 seconds doesn't undo the turn-on; turning the room
 off does. If you turn the head off at the remote and then turn the room off in Home Assistant
 within those 5 seconds, the room stays off as you set it; turning the head on at the remote later
@@ -1714,7 +1715,8 @@ room stays on, and the head is left on again when the room's next run ends. Turn
 off saves the room's page and reloads MXZ, and the head is parked then, with coil drying after
 cool. In the first 40 seconds after Home Assistant starts MXZ takes no change made at a head; a
 head you turn on then stays on, and the turn-on is taken once those 40 seconds are over, as one
-made then. A head you turn on just before a restart or reload, while MXZ is still waiting the
+made then. MXZ watches for the turn-on while its switches and other controls load.
+A head you turn on just before a restart or reload, while MXZ is still waiting the
 5 seconds it gives any change at a head, is taken the same way after the start. If MXZ saw
 you turn the head on and the head goes offline during those 5 seconds, MXZ waits for it to
 report again before judging the turn-on. Turning the room off cancels that wait.
@@ -1747,10 +1749,13 @@ up to 90 seconds from the start. A reading that reaches its maximum age expires 
 
 MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
 before another dropout gets a fresh 90 seconds. A reload or restart while the reading
-is valid keeps that same ten-second interval. A stale sample cannot start it.
+is valid keeps that same ten-second interval. If a sample expires before the next one
+arrives, the ten seconds start over with the next fresh sample. MXZ checks the gap
+even if it never ran a refresh while the sample was stale.
 MXZ tracks reports during setup, too. While waiting for the first new report after
 a reload, it can still hold the last reading it witnessed before the reload, up to
-that reading's original maximum age. For example, if the sensor returns
+that reading's original maximum age. This also applies when the reload happens
+after ten seconds of recovery. For example, if the sensor returns
 after 80 seconds and drops out again 5 seconds later, only 5 seconds remain. If the reading
 is still missing when the hold ends, MXZ parks the head. The freeze floor and overheat
 ceiling always need a live reading.

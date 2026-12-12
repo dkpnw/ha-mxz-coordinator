@@ -45,8 +45,8 @@ from tests.restart import restart
 from tests.test_sensor_freshness_edges import (
     SEQUENCE_ATTR,
     _iso,
-    _sample_room,
     _report_marker,
+    _sample_room,
     _sequence_room,
 )
 
