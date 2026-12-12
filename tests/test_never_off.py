@@ -1541,3 +1541,37 @@ async def test_an_off_report_while_disabled_sets_the_starting_mode_for_a_remote_
         assert not any(park.shows == "heat" for park in world.parks)
     finally:
         await close_house(hass, home)
+
+
+async def test_an_adopted_off_ends_a_departure_before_the_next_compute(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("temp", 20.5), ("head", "off"), ("sensor", "lost"), ("wait", 1),
+        ("head", "heat"), ("wait", 6), ("head", "off"), ("wait", 6),
+        ("head", "heat"), ("wait", 1), ("head", "off"), ("wait", 1),
+        ("sensor", "lost"), ("wait", 1), ("head", "heat"), ("wait", 6),
+    ])
+    try:
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+        assert not world.stopped
+        assert len(world.turned_on_at) == 1
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == 1
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_reversal_during_reenable_is_not_a_return_while_left_alone(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 30), ("head", "heat"), ("wait", 1),
+        ("head", "off"), ("wait", 1), ("head", "heat"), ("wait", 30),
+    ])
+    try:
+        guard = home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]
+        assert guard["mode_changes"] == 0
+        assert not world.turned_on_at
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+    finally:
+        await close_house(hass, home)
