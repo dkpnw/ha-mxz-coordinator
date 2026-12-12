@@ -193,6 +193,11 @@ def test_exact_clock_and_calculated_delay_comparisons_are_refused(expression):
     "idle_park(action, last_run, 600, now) == (MODE_FAN_ONLY, 499.9)",
     "planner.idle_park(action, last_run, 600, now)[1] != 499.9",
     "stamp == ModeStamp(at=2000, wall=1.7e9, hold_end=Arm('hold_end', None, 600.9))",
+    "stamp == ModeStamp(time_approx(2000), time_approx(1.7e9), Arm('hold_end', None, 600.9))",
+    "stamp == ModeStamp(at=time_approx(2000), wall=1.7e9, hold_end=None)",
+    "step == LastRun((MODE_COOL, 2000.1))",
+    "rebuilt_last_run(mode, now) != (MODE_COOL, 2000.1)",
+    "hold_end_arm(600, retired=False) == expected",
     "stamp.hold_end != Arm('hold_end', None, delay=600.9)",
     "parked.steps == (Arm('dry', head, COIL - 100 + 1), Queue(command))",
     "stamp_mode_change(clock, wall, retired=False, hold=600) == expected",
@@ -204,7 +209,8 @@ def test_exact_park_and_wakeup_times_are_refused(expression):
 @pytest.mark.parametrize("expression", [
     "idle_park(action, last_run, 600, now) == (MODE_FAN_ONLY, time_approx(499.9))",
     "idle_park(action, last_run, 600, now)[0] == MODE_FAN_ONLY",
-    "stamp == ModeStamp(at=time_approx(2000), wall=time_approx(1.7e9), hold_end=Arm('hold_end', None, time_approx(600.9)))",
+    "stamp == ModeStamp(at=time_approx(2000), wall=time_approx(1.7e9), "
+    "hold_end=Arm('hold_end', None, time_approx(600.9)))",
     "stamp.hold_end == Arm('hold_end', None, None)",
 ])
 def test_exact_modes_and_approximate_wakeup_times_pass(expression):
