@@ -368,9 +368,11 @@ def resume(
             if not on and room.get("disabled_at_head") is True:
                 enable_record["disabled_at_head"] = True
             resumed.add(("enable", slug))
-        reading = room.get("reading")
+        stored_reading: Any = room.get("reading")
         # A reading is converted, never put on a step (a step of 0 leaves it as it is).
-        reading = target_in_unit(float(reading), saved.unit, unit, 0.0) if finite_number(reading) else None
+        reading = (
+            target_in_unit(float(stored_reading), saved.unit, unit, 0.0) if finite_number(stored_reading) else None
+        )
         fan = None
         if (stored_fan := saved.item(SECTION_FAN, cid)) is not None and (
             fan := FanRecord.from_dict(stored_fan)
