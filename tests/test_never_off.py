@@ -41,7 +41,7 @@ from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
 from tests.cloud_heads import SENSORS
-from tests.left_on import TARGET, house
+from tests.left_on import LEAVE, TARGET, house
 from tests.never_off_house import (
     SETTLE,
     Park,
@@ -573,6 +573,41 @@ async def test_a_disable_mirroring_an_off_at_the_head_parks_the_head_only_while_
     assert home.row()["enabled"] is True
     assert home.shows()[0] == "heat"
     assert home.coord._disabled_at_head == set()
+
+
+@pytest.mark.parametrize(("mode", "limit", "trip"), [
+    ("heat", {"floor_low": 10.0}, 9.0), ("cool", {"floor_high": 30.0}, 31.0),
+], ids=["floor", "ceiling"])
+async def test_a_floor_run_in_a_room_disabled_at_the_head_ends_with_its_park(
+    hass: HomeAssistant, freezer: Any, mode: str, limit: dict[str, float], trip: float,
+) -> None:
+    """Review 3, finding 1: an off pressed at the head disables the room (MXZ's mirror). The room
+    then passes its freeze floor or overheat ceiling, and the floor run turns the head on. That
+    turn-on is MXZ's, not a person's: the mirror mark ends with it, so the park that ends the run
+    once the room recovers goes out, as it does for a person's own disable. Nothing is refused,
+    and the store no longer carries the mark."""
+    home = await house(hass, freezer, rooms=({**LEAVE, **limit}, {}))
+    await home.left_on(mode)
+    head = home.heads[0].entity_id
+    home.heads[0].person(mode="off")
+    await hass.async_block_till_done()
+    await home.later(_ADOPTED)
+    await home.recompute()
+    assert home.row()["enabled"] is False
+    assert home.coord._disabled_at_head == {"primary"}
+    await home.room(0, trip)
+    await home.recompute()
+    assert home.shows()[0] == mode
+    home.forget()
+    await home.room(0, TARGET)
+    await home.later(_ADOPTED)
+    await home.recompute()
+    assert home.shows()[0] == "off"
+    assert ("set_hvac_mode", {"hvac_mode": "off"}) in home.sent()
+    assert home.coord.deliveries.attributes(head)["command_status"] != "refused"
+    assert _refused(home)["refused"] == 0
+    assert home.coord._disabled_at_head == set()
+    assert "disabled_at_head" not in (await saved_section(hass, home.entry, SECTION_ROOMS))[head]
 
 
 async def test_a_persons_disable_is_not_a_mirror(hass: HomeAssistant, freezer: Any) -> None:
