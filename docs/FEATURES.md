@@ -1720,15 +1720,24 @@ report again before judging the turn-on. Turning the room off cancels that wait.
 If you disabled the room and turn the head on while it is offline, MXZ sees only that
 the head came back in heat or cool. The head could have restarted in that mode on its
 own. MXZ keeps the room disabled and turns the head off again. Once the head is online,
-you can turn it on at the remote to enable the room. MXZ also
-remembers across a restart when it disabled the room because you turned the head off at the remote.
+you can turn it on at the remote to enable the room.
+
+If you turned the head off at the remote and MXZ copied that change to the room,
+the room follows the head. When the head comes back in heat or cool, MXZ checks
+the mode after the usual five seconds and enables the room again. MXZ remembers
+which kind of disable you used across a reload or restart.
+
+If the room calls for heat or cooling while the head is offline, MXZ waits
+for the head to reconnect and checks what the room needs then. This keeps
+a missed command from hiding a later turn-on at the remote.
 
 **A room sensor that drops out.** MXZ holds the last good reading for up to 90 seconds.
 If MXZ starts with the head running and the sensor missing, it holds the saved reading for
 up to 90 seconds from the start. A reading that reaches its maximum age expires sooner.
 
 MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
-before another dropout gets a fresh 90 seconds. For example, if the sensor returns
+before another dropout gets a fresh 90 seconds. A reload or restart while the reading
+is valid keeps that same ten-second interval. For example, if the sensor returns
 after 80 seconds and drops out again 5 seconds later, only 5 seconds remain. If the reading
 is still missing when the hold ends, MXZ parks the head. The freeze floor and overheat
 ceiling always need a live reading.
@@ -1737,9 +1746,12 @@ ceiling always need a live reading.
 
 - the room reads 2 °F (1 °C) past its target on the far side for 5 minutes while the head
   reports it is still heating or cooling that way. The head is parked then and left on again
-  after its next run ends. Three of these in 24 hours stop the option for that head;
+  after its next run ends. MXZ checks that the head is still running past the limit
+  before sending a delayed park. Three trips in 24 hours stop the option for that head;
 - the head changes mode without MXZ and is put back, three times in an hour. That also stops
-  the option for that head.
+  the option for that head. A change counts only if the head leaves and returns to
+  its mode while MXZ keeps leaving it on. Once MXZ adopts an off, turning the head
+  back on starts a new run and does not count as a return.
 
 A stopped head is parked like a room without the option until Home Assistant restarts or MXZ
 Coordinator is reloaded. MXZ logs one warning and raises a repair issue that says why, and the
