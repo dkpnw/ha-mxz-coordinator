@@ -643,14 +643,16 @@ DecideAs(cut) ==
     /\ parked' = IF WithLeave THEN [r \in RoomIds |-> acts[r] \notin Modes] ELSE parked
     /\ aloneWoke' = (aloneWoke \/ \E r \in RoomIds : newAl[r] # None /\ alone[r] = None /\ parked[r])
     \* The never-off rule (never_off.verdict): this Decide parks (fan_only, or the pause's off) a
-    \* head showing the mode it decides, in a room left alone in that mode or calling or running
+    \* head showing the mode it decides. Check both the previous and the newly chosen
+    \* left-alone mode (including the first decision after restart), and calls and runs
     \* in it, with no pause and no call or run the other way. Nothing a person does in this model
     \* asks for such a park, and none of its safety rules is modeled.
     /\ offLeftOn' = (offLeftOn \/ \E r \in RoomIds :
            /\ WithLeave /\ head[r] = state /\ acts[r] \notin Modes
            /\ ~(r = 1 /\ isPaused)
-           /\ dem[r] \in {None, state} /\ latch[r] \in {"", state} /\ nl[r] \in {"", state}
-           /\ (alone[r] = state \/ dem[r] = state \/ nl[r] = state))
+           /\ (newAl[r] = state
+               \/ (/\ dem[r] \in {None, state} /\ latch[r] \in {"", state} /\ nl[r] \in {"", state}
+                   /\ (alone[r] = state \/ dem[r] = state \/ nl[r] = state))))
     /\ UNCHANGED <<real, boot, pos, restoredOn, saved, winRead, winChanged, restoreBroken, gesture>>
     /\ UNCHANGED <<trailing, cutShort, adoptVars>>
 
