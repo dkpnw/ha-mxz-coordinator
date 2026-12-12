@@ -1751,6 +1751,8 @@ class HeadChange:
     to the room's bounds, ``current`` the room's target on that side now, and
     ``step`` the target step. ``alone_in`` is the plan's mode for a room a turn-on at its
     head in that mode leaves alone (``RoomPlan.alone_if_turned_on``), else None.
+    ``leave_alone``: Leave the head on at target acts for the room (``coordinator._leaves_alone``):
+    a person's turn-on of its head is judged, not dropped (:func:`kept_turn_on`).
     """
 
     moved: Collection[str]
@@ -1778,6 +1780,7 @@ class HeadChange:
     step: float
     alone_in: str | None = None
     mode_owed: bool = True
+    leave_alone: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1786,12 +1789,15 @@ class Adoption:
     mode it is left alone in (``left_alone``: a turn-on in the shared mode, :func:`adopt_head_change`).
 
     None of them is a person's change with nothing to adopt, like a heat/cool choice:
-    the head still goes back on the plan.
+    the head still goes back on the plan. ``waits``: a turn-on :func:`kept_turn_on` keeps, made
+    while Home Assistant starts. It asks nothing of the room yet, but it holds like a change that
+    does (:func:`adopted`), so the apply leaves the head alone until it is judged.
     """
 
     enable: bool | None = None
     target: float | None = None
     left_alone: str | None = None
+    waits: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """The change as the coordinator keeps and logs it: ``enable``, ``target``, then
@@ -1821,15 +1827,22 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
     when the mode is the last one MXZ wrote, as long as no mode write of MXZ's is still on
     its way (``mode_owed``): a person's change MXZ neither adopted nor answered with a write
     (a kept fan_only, an off while the Coordinator switch was off) leaves MXZ's memory on it.
+
+    While Home Assistant starts (``starting``) nothing is adopted: a head still loading can
+    report anything. A turn-on :func:`kept_turn_on` keeps waits instead (``Adoption.waits``),
+    and is judged by this rule once the start is over (owner decision A-judge, Dec 11 2026):
+    MXZ's write memory, kept across the start, still tells its own late writes apart.
     """
     if (
         not change.accept or change.retired or not change.coordinator or change.inhibited
-        or change.eco or change.starting or change.mode is None
+        or change.eco or change.mode is None
         # A disabled hands-off room's head is the person's, on purpose; a floor
         # run's is MXZ's until it ends; a paused room's has its own rule.
         or change.hands_off or change.floor or change.paused or change.stale
     ):
         return None
+    if change.starting:
+        return Adoption(waits=True) if kept_turn_on(change) else None
     mode_press = "mode" in change.moved and not change.mode_own
     if change.mode == MODE_OFF:
         if mode_press and change.enabled and change.planned() != MODE_OFF:
@@ -1862,10 +1875,28 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
     )
 
 
+def kept_turn_on(change: HeadChange) -> bool:
+    """Whether ``change`` is a person's turn-on, in heat or cool, of the head of a room Leave the
+    head on at target acts for (``leave_alone``): a mode change MXZ's writes do not explain, or
+    one to the mode MXZ last wrote with no mode write of its own still on its way
+    (``mode_owed``), as for a turn-on a room is left alone after (:func:`adopt_head_change`).
+
+    Such a turn-on is judged, never dropped unjudged (owner decision A-judge, Dec 11 2026): it
+    waits through startup quiet (:func:`adopt_head_change`) and outlasts a room change in Home
+    Assistant inside its adopt hold (:func:`head_dropped`), so the plan never parks a head a
+    person just turned on in a room it would leave on.
+    """
+    return (
+        change.leave_alone and "mode" in change.moved and (not change.mode_own or not change.mode_owed)
+        and change.mode in (MODE_COOL, MODE_HEAT)
+    )
+
+
 def adopted(adoption: Adoption | None) -> bool:
     """Whether a change at a head asks anything of its room: a person's change with a target
-    or an enable in it. One with nothing to adopt, like a heat/cool choice, protects nothing."""
-    return adoption is not None and bool(adoption.as_dict())
+    or an enable in it, or a turn-on that waits to be judged (``Adoption.waits``). One with
+    nothing to adopt, like a heat/cool choice, protects nothing."""
+    return adoption is not None and (adoption.waits or bool(adoption.as_dict()))
 
 
 def holds_change(holding: bool, adoption: Callable[[], Adoption | None]) -> bool:
@@ -2048,10 +2079,13 @@ def startup_report(
 @dataclass(frozen=True, slots=True)
 class HoldEnd:
     """What the end of an adopt hold does: ``steps`` in order, then a compute asked for
-    (``refresh``), also after a write that is refused."""
+    (``refresh``), also after a write that is refused. ``again``: the change waits for the start
+    to be over (``Adoption.waits``): the hold is armed again with what moved, nothing is written
+    and no compute is asked, and its first end after startup quiet judges it."""
 
     steps: tuple[AdoptStep, ...]
     refresh: Refresh = Refresh.REQUEST
+    again: bool = False
 
 
 def hold_end(
@@ -2069,14 +2103,23 @@ def hold_end(
     only asks for a compute. ``mode`` and ``field`` are what the head shows now and the setpoint
     carrying the room's target in it.
     """
+    if adoption is not None and adoption.waits:
+        return HoldEnd(steps=(), again=True)
     if adoption is None or mode is None:
         return HoldEnd(steps=())
     return HoldEnd(steps=adopt_end(moved, adoption, mode=mode, field=field, dual=dual).steps)
 
 
-def head_dropped(key: Hashable) -> HeadReport:
+def head_dropped(key: Hashable, kept: Collection[str] = ()) -> HeadReport:
     """A change to the room in Home Assistant (its target, range or enable) during an adopt
-    hold ends the hold with nothing adopted: the later change wins. ``key`` is the hold's."""
+    hold ends the hold with nothing adopted: the later change wins. ``key`` is the hold's.
+
+    ``kept`` is what moved that still holds: a turn-on :func:`kept_turn_on` keeps (``{"mode"}``),
+    which the coordinator finds still waiting in the hold. It is judged at the hold's end, the
+    hold started over; anything else that moved (a setpoint) is dropped (owner decision
+    A-judge, Dec 11 2026)."""
+    if kept:
+        return HeadReport(pending=set(kept), hold=Arm("heal", key, ADOPT_DELAY), disown=False, replan=False)
     return HeadReport(pending=None, hold=Arm("heal", key, None), disown=False, replan=False)
 
 
@@ -2109,13 +2152,13 @@ def range_target(low: float, high: float) -> float:
 
 
 def target_written(
-    head: Hashable, *, startup: bool, coordinator: bool, enabled: bool
+    head: Hashable, *, startup: bool, coordinator: bool, enabled: bool, kept: Collection[str] = (),
 ) -> tuple[RoomStep, ...]:
     """A person wrote a room's target, or its range (whose middle is the target,
     :func:`range_target`): a fresh decision. What it does, in order.
 
-    ``head`` is the room's head. The adopt hold ends with nothing adopted
-    (:func:`head_dropped`). Then a room whose startup seed still waits (``startup``), under the
+    ``head`` is the room's head. The adopt hold ends with nothing adopted, but for a turn-on it
+    still judges (``kept``, :func:`head_dropped`). Then a room whose startup seed still waits (``startup``), under the
     Coordinator switch off (``coordinator`` False), or disabled (``enabled`` False) drops the
     seed and decides afresh: new intent must not revive an old pending run. Any other room
     forgets its latch, which its next compute seeds again from its head's mode.
@@ -2124,11 +2167,11 @@ def target_written(
         latch: tuple[RoomStep, ...] = (SeedDropped(), Latch(""))
     else:
         latch = (Latch(None),)
-    return (head_dropped((head, "adopt")), *latch)
+    return (head_dropped((head, "adopt"), kept), *latch)
 
 
 def enable_written(
-    head: Hashable, *, was_on: bool, on: bool, leave_alone: bool,
+    head: Hashable, *, was_on: bool, on: bool, leave_alone: bool, kept: Collection[str] = (),
 ) -> tuple[RoomStep, ...]:
     """A person turned a room on or off (``on``; it was ``was_on``). What it does, in order,
     once the room's enable is ``on``.
@@ -2140,13 +2183,15 @@ def enable_written(
     compute that can judge it reads its head again, as after a target write (``_seed_latch``).
     A head a disable parked shows off, so the room waits for its next run; a head someone turned
     on in the shared mode with no run, the room at its target, is left on (#198). Last, the
-    adopt hold ends with nothing adopted (:func:`head_dropped`); ``head`` is the room's head.
+    adopt hold ends with nothing adopted (:func:`head_dropped`); ``head`` is the room's head. A
+    turn-on it still judges (``kept``) holds on through an enable turned on; a disable is the
+    person's later change, and drops it.
     """
     latch = Latch(None if on and leave_alone else "")
     return (
         *((ReleaseEnded(),) if on else ()),
         *((SeedDropped(), latch) if not was_on or not on else ()),
-        head_dropped((head, "adopt")),
+        head_dropped((head, "adopt"), kept if on else ()),
     )
 
 
@@ -2242,6 +2287,7 @@ def head_change(
     setpoint_stale: Callable[[float], bool],
     planned: Callable[[], str | None],
     alone_in: str | None = None,
+    leave_alone: bool = False,
 ) -> HeadChange:
     """The :class:`HeadChange` a head shows (``state`` and ``attributes``, None and empty for no
     state) for what moved since its adopt hold began.
@@ -2255,8 +2301,9 @@ def head_change(
     the room's Cool to in cool and its Heat to otherwise. ``driven`` is a cloud head run past
     the target by its drive offset. ``mode_stale`` and ``setpoint_stale`` say whether a cloud
     head's poll is from before MXZ's last batch; ``step`` is the room's target step.
-    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any. Whether a
-    mode write of MXZ's is still on its way is read off ``memories`` too
+    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any;
+    ``leave_alone``: Leave the head on at target acts for the room. Whether a mode write of
+    MXZ's is still on its way is read off ``memories`` too
     (:func:`head_writes.writes_outstanding`).
     """
     mode = state if state is not None and state not in UNAVAILABLE_STATES else None
@@ -2294,6 +2341,7 @@ def head_change(
         current=cool_target if mode == MODE_COOL else heat_target,
         step=step,
         alone_in=alone_in,
+        leave_alone=leave_alone,
     )
 
 

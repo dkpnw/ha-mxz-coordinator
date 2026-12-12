@@ -58,6 +58,7 @@ from .clock import Clock
 from .const import (
     ACTION_VOTE_HOLD,
     ACTION_VOTE_SETTLE,
+    ADOPT_DELAY,
     CHANGEOVER_INTERVAL_MINUTES,
     COMFORT_STALE_HOURS_BOUNDS,
     CONF_ACCEPT_HEAD_CHANGES,
@@ -269,6 +270,7 @@ from .planner import (
     FloorYielded,
     HandBack,
     HeadApply,
+    HeadChange,
     HeadReport,
     HeadStep,
     IdlePark,
@@ -311,6 +313,7 @@ from .planner import (
     holds,
     holds_change,
     idle_for,
+    kept_turn_on,
     locked_out,
     mode_change_stamp,
     off_heal_recheck,
@@ -3760,10 +3763,27 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def _adoption(self, climate_id: str, moved: set[str]) -> Adoption | None:
         """What this head's change asks of its room now; None if it isn't a person's.
 
-        Reads the head and its room for :func:`planner.head_change`, and
-        :func:`planner.adopt_head_change` decides. An empty result is a person's change with
-        nothing to adopt, like a heat/cool choice: the head still goes back on the plan.
+        :func:`planner.adopt_head_change` decides on the change the head shows
+        (``_head_change``). An empty result is a person's change with nothing to adopt, like a
+        heat/cool choice: the head still goes back on the plan.
         """
+        change = self._head_change(climate_id, moved)
+        return None if change is None else adopt_head_change(change)
+
+    def _kept_turn_on(self, climate_id: str) -> frozenset[str]:
+        """What a room change in Home Assistant keeps of the change holding at this head
+        (``planner.head_dropped``): a person's turn-on still waiting in its adopt hold, in a
+        room Leave the head on at target acts for (``planner.kept_turn_on``); else nothing."""
+        if not self.clock.waiting("heal", (climate_id, "adopt")) or "mode" not in self._adopt_moved.get(
+            climate_id, set()
+        ):
+            return frozenset()
+        change = self._head_change(climate_id, {"mode"})
+        return frozenset({"mode"}) if change is not None and kept_turn_on(change) else frozenset()
+
+    def _head_change(self, climate_id: str, moved: set[str]) -> HeadChange | None:
+        """The change this head shows for what moved (:func:`planner.head_change`), read off the
+        head and its room now; None for a head in no room."""
         zone = self._zone_of(climate_id)
         if zone is None:
             return None
@@ -3772,7 +3792,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         cloud = self.heads.cloud(climate_id) is not None
         grid = self.heads.grid.read(climate_id)
         plan, found = self._plan_room(climate_id)
-        return adopt_head_change(head_change(
+        return head_change(
             moved,
             state=None if state is None else state.state,
             attributes={} if state is None else state.attributes,
@@ -3801,7 +3821,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             planned=partial(self._planned_act_for, climate_id),
             # A turn-on in the plan's mode leaves a room the plan may leave alone in it.
             alone_in=plan.state if plan is not None and found is not None and found[1].alone_if_turned_on else None,
-        ))
+            leave_alone=self._leaves_alone(zone),
+        )
 
     def _perform_head_report(self, climate_id: str, report: HeadReport) -> None:
         """Do what a report (or a change to the room) does to the head's adopt hold
@@ -3870,6 +3891,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             field=None if state is None else self._head_setpoint_field(climate_id, state),
             dual=zone is not None and zone.dual,
         )
+        if end.again:
+            # A turn-on that waits for the start to be over: it holds on, and is judged at the
+            # first end of its hold after startup quiet (planner.adopt_head_change).
+            self._adopt_moved[climate_id] = moved
+            self._heal(Arm("heal", (climate_id, "adopt"), ADOPT_DELAY))
+            return
         if (
             adoption is not None and "mode" in moved and adoption.enable is None
             and adoption.left_alone is None and state is not None
@@ -4300,6 +4327,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._disabled_at_head.discard(zone.slug)
         self._perform_room_steps(zone, enable_written(
             zone.climate_id, was_on=was_on, on=on, leave_alone=self._leaves_alone(zone),
+            kept=self._kept_turn_on(zone.climate_id),
         ))
 
     def _rooms_record(self) -> dict[str, Any]:
@@ -4662,6 +4690,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 self._perform_room_steps(zone, target_written(
                     zone.climate_id, startup=slug in self._startup_resume,
                     coordinator=self.coordinator_enable, enabled=zone.enable,
+                    kept=self._kept_turn_on(zone.climate_id),
                 ))
 
     def _perform_room_steps(self, zone: Zone, steps: tuple[RoomStep, ...]) -> None:
