@@ -622,4 +622,3 @@ async def test_a_coordinator_writes_no_store_for_readings_inside_the_delay(
         assert stored[rig.heads[0].entity_id]["reading"] == pytest.approx(70.2, abs=1e-6)
     finally:
         await rig.close()
-
