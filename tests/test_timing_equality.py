@@ -170,6 +170,9 @@ def test_the_marker_named_in_a_string_is_no_marker():
     "fresh_delay([1300.0], 1000.0) == 300.0",
     "dwell_delay(remaining, active=True, allowed=True, held_back=ready) == 301.0",
     "coil_dry_delay(110.0) != 111.0",
+    "mode_change_stamp(wall, now, wall) == now",
+    "comfort_stale_in(domain, state, age=age, stale_after=limit) == want",
+    "dropout_hold(**args) == 90.0",
 ])
 def test_exact_clock_and_calculated_delay_comparisons_are_refused(expression):
     sources, first = added(TEST, f"assert {expression}\n")
