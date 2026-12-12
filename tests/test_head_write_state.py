@@ -196,7 +196,7 @@ def test_an_esphome_write_waits_only_on_the_setpoint_it_changes() -> None:
     assert seen.confirmed_now and seen.changed
     assert state.pending is None
     assert state.confirmed == HeadSnapshot(hvac_mode="cool", temperature=72.0)
-    assert state.last_confirmed_wall == WALL + 5.6
+    assert state.last_confirmed_wall == time_approx(WALL + 5.6)
 
 
 def test_a_write_of_what_the_head_shows_puts_nothing_in_flight() -> None:
@@ -2314,7 +2314,7 @@ def test_a_record_restores_what_can_still_land() -> None:
         "confirmed": {"hvac_mode": "cool", "temperature": 70.0, "target_temp_low": None, "target_temp_high": None},
     }
     again = write_state_restored(write_state_record(idle), now=0.0, deadline=60.0)
-    assert again is not None and again.last_confirmed_wall == WALL and again.pending is None
+    assert again is not None and again.last_confirmed_wall == time_approx(WALL) and again.pending is None
 
 
 def test_a_record_keeps_a_cleared_baseline() -> None:

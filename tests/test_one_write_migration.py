@@ -176,7 +176,7 @@ def test_a_heads_record_is_read_back_whole() -> None:
     assert dict(pending.written) == {"temperature": 74.0, "fan": "high"}
     assert pending.unconfirmed == {"temperature", "fan"}
     assert pending.baseline == HeadSnapshot(hvac_mode="cool", temperature=72.0)
-    assert (pending.sent_wall, pending.unsent_fields, pending.from_restart) == (WALL - 90, ESPHOME_TEMP, True)
+    assert (pending.sent_wall, pending.unsent_fields, pending.from_restart) == (time_approx(WALL - 90), ESPHOME_TEMP, True)
     assert pending.deadline == time_approx(LOCAL_DEADLINE)
     assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, LOCAL_DEADLINE)]
     assert state.refused == {"hvac_mode": [("heat", LOCAL_DEADLINE)]}

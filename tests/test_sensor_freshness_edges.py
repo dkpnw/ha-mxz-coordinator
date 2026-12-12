@@ -1278,7 +1278,7 @@ async def test_stale_off_after_dry_uses_the_dwell_reconstructed_after_a_reload(
     assert seeded[0] == MODE_COOL, "the EXISTING reconstruction: observed = cooling"
     assert seeded[1] >= reload_clock, "stamped by this incarnation, not carried over"
     if observed == MODE_FAN_ONLY:
-        assert seeded[1] == reload_clock, "seeded at the first idle resolution, on reload"
+        assert seeded[1] == time_approx(reload_clock), "seeded at the first idle resolution, on reload"
     else:
         assert seeded[1] >= reload_clock + 180, "seeded at the park itself"
     assert hass.states.get(head_a).state == MODE_FAN_ONLY
@@ -1287,7 +1287,7 @@ async def test_stale_off_after_dry_uses_the_dwell_reconstructed_after_a_reload(
     await _exact(hass, freezer, timedelta(seconds=deadline - 1 - time.monotonic()))
     await _recompute(hass, entry)
     assert hass.states.get(head_a).state == MODE_FAN_ONLY, "still inside the dwell"
-    assert coord._last_active[head_a] == seeded, "the stale transition restarted nothing"
+    assert coord._last_active[head_a] is seeded, "the stale transition restarted nothing"
     await _exact(hass, freezer, timedelta(seconds=2))
     await _settle(hass, freezer)
     assert hass.states.get(head_a).state == MODE_OFF, "off at the reconstructed deadline"

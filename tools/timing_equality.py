@@ -21,8 +21,8 @@ A timing value is:
 * a clock read: a call of ``monotonic``, ``clock`` or ``_clock``, of ``time`` on ``time`` or on
   a loop (``loop.time()``, ``asyncio.get_running_loop().time()``), or of ``timestamp``;
 * a name or attribute that holds one, by MXZ's naming: ending in ``_at``, ``_until``, ``_ts``,
-  ``_mono``, ``_since``, ``_due`` or ``_elapsed`` (or being ``at``, ``until``, ``since``,
-  ``due``, ``elapsed``, ``clock``, ``now_mono``), or containing ``deadline``, ``monotonic`` or
+  ``_mono``, ``_since``, ``_due``, ``_clock``, ``_wall`` or ``_elapsed`` (or being ``at``, ``until``, ``since``,
+  ``due``, ``elapsed``, ``clock``, ``wall``, ``now_mono``), or containing ``deadline``, ``monotonic`` or
   ``expires``;
 * a call of a function or method so named, which returns one (``guard.next_due(head)``);
 * an item of a container so named (``_fresh_deadline[slug]``) or a timing key such as
@@ -64,8 +64,8 @@ WHY = (
 )
 
 _NAME = re.compile(
-    r"(?:_at|_until|_ts|_mono|_since|_due|_elapsed)$"
-    r"|^(?:at|until|since|due|elapsed|clock|now_mono)$"
+    r"(?:_at|_until|_ts|_mono|_since|_due|_elapsed|_clock|_wall)$"
+    r"|^(?:at|until|since|due|elapsed|clock|wall|now_mono)$"
     r"|deadline|monotonic|expires"
 )
 # Published rows also use *_at, *_since and *_until for ISO text. Recognise
@@ -101,6 +101,23 @@ def _pair_time(node: ast.AST) -> ast.AST:
     if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 2:
         return node.elts[1]
     return node
+
+
+def _mode_time_pair(node: ast.AST) -> bool:
+    """Track the (mode, time) pair from LastRun.run through _last_active to last_run."""
+    if _call_name(node) in _MODE_TIME:
+        return True
+    if isinstance(node, ast.Name):
+        return node.id == "last_run"
+    if isinstance(node, ast.Attribute):
+        return node.attr in {"run", "last_run"}
+    if isinstance(node, ast.Subscript):
+        owner = node.value
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+        owner = node.func.value
+    else:
+        return False
+    return isinstance(owner, ast.Attribute) and owner.attr == "_last_active"
 
 
 def _time_fields(node: ast.AST) -> list[ast.AST] | None:
@@ -148,7 +165,7 @@ def _clock_read(node: ast.AST) -> bool:
 
 def _timed_item(container: ast.AST, key: ast.AST) -> bool:
     """Subscriptions and get() read the same values."""
-    if _call_name(container) in _MODE_TIME and isinstance(key, ast.Constant):
+    if _mode_time_pair(container) and isinstance(key, ast.Constant):
         return key.value == 1
     return timing(container) or (
         isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_TIME_KEY.search(key.value))
@@ -257,7 +274,7 @@ def refused(left: ast.AST, right: ast.AST) -> bool:
     if _approx(left) or _approx(right):
         return False
     for result, expected in ((left, right), (right, left)):
-        if _call_name(result) in _MODE_TIME:
+        if _mode_time_pair(result):
             return not _inexact_free(_pair_time(expected))
         if _call_name(result) in _TIMED_RECORDS:
             return not _inexact_free(expected)
