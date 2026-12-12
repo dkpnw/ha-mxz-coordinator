@@ -2301,7 +2301,7 @@ def test_a_record_restores_what_can_still_land() -> None:
     assert dict(pending.written) == {"temperature": 72.0}
     assert pending.baseline == HeadSnapshot(hvac_mode="cool", temperature=70.0)
     assert pending.unsent_fields == ESPHOME_TEMP
-    assert (pending.sent_at, pending.sent_wall, pending.deadline) == (500.0, WALL, 560.0)
+    assert (pending.sent_at, pending.sent_wall, pending.deadline) == (time_approx(500.0), time_approx(WALL), time_approx(560.0))
     assert pending.from_restart and pending.delivery_id is None
     assert displaced(restored) == {"temperature": [(71.0, 560.0)]}
     assert restored.refused == {"hvac_mode": [("heat", 560.0)]}

@@ -114,7 +114,7 @@ def test_an_outstanding_legacy_mode_write_stays_owed() -> None:
     pending = state.pending
     assert pending is not None
     assert dict(pending.written) == {"hvac_mode": "cool"} and pending.unconfirmed == {"hvac_mode"}
-    assert (pending.deadline, pending.sent_wall, pending.from_restart) == (LOCAL_DEADLINE, WALL, True)
+    assert (pending.deadline, pending.sent_wall, pending.from_restart) == (time_approx(LOCAL_DEADLINE), time_approx(WALL), True)
     assert state.mode_owed()
     # The other head's record is its own.
     assert start(saved(head_writes={A: {"hvac_mode": [["cool", 1]]}}), B) == HeadWriteState()
@@ -308,8 +308,8 @@ def test_every_restored_write_can_land_until_the_starts_own_wait_ends(
     }
     state = start(saved(**{source: sections[source]}), confirm_wait=confirm_wait)
     assert state.pending is not None and state.pending.deadline == time_approx(deadline)
-    assert [entry[1] for entry in state.preempted["temperature"]] == [deadline]
-    assert state.refused == {"hvac_mode": [("heat", deadline)]}
+    assert [entry[1] for entry in state.preempted["temperature"]] == [time_approx(deadline)]
+    assert state.refused == {"hvac_mode": [("heat", time_approx(deadline))]}
 
 
 # The stores earlier releases left ---------------------------------------------------------

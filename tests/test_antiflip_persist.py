@@ -343,14 +343,14 @@ async def test_hold_attributes_show_the_gate_on_every_room(hass: HomeAssistant) 
     await _recompute(hass, entry)
     assert _plan(hass, entry).attributes["mode_change_allowed"] is False
 
-    remaining, until = _hold(hass, entry)
+    remaining, until_text = _hold(hass, entry)
     assert isinstance(remaining, int)
     assert 400 - RESTAMP_TOLERANCE < remaining <= 400
-    end = dt_util.parse_datetime(until)
+    end = dt_util.parse_datetime(until_text)
     assert end.utcoffset() == timedelta(0)  # UTC
     expected = dt_util.utcnow() + timedelta(seconds=remaining)
     assert abs((end - expected).total_seconds()) <= 2
-    assert _hold(hass, entry, "secondary") == (remaining, until)
+    assert _hold(hass, entry, "secondary") == (remaining, until_text)
 
     # The gate opens with nothing waiting on it (the room is satisfied again).
     await _set_temp(hass, SENSOR_A, NEUTRAL[False])

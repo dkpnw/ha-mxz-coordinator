@@ -81,9 +81,10 @@ async def test_all_single_install_is_3_9_0(hass: HomeAssistant, unit: str) -> No
         assert units == climate_units(want, unit), seen["step"]
         seen, own = take_own_fan_speeds(seen)
         assert own == own_fan_speeds(want), seen["step"]
-        seen, holds, since = take_mode_hold(seen)
-        want_holds, want_since = mode_hold(want)
-        assert (holds, since) == (want_holds, want_since), seen["step"]
+        # The plan's seconds since a change are whole seconds (an int), compared as such.
+        seen, holds, whole_seconds = take_mode_hold(seen)
+        want_holds, want_whole_seconds = mode_hold(want)
+        assert (holds, whole_seconds) == (want_holds, want_whole_seconds), seen["step"]
         want = take_mode_hold(want)[0]
         # The entry means what 3.9.0's meant; each key is now kept in its one home.
         seen, meant, stores = take_entry(seen)

@@ -68,7 +68,9 @@ different arithmetic need not be equal: `(sent_at + wait) - sent_at` is not `wai
 `sent_at` is large, which is how an assert that passed on every lane failed in the coverage job
 (PR #197). Compare with a stated tolerance instead: `pytest.approx(x, abs=...)`, the suite's
 `time_approx(x)` from `tests/clocks.py`, or `math.isclose`. A comparison with text, None or a
-bool is not refused, and datetimes are exact and are not timing values here.
+bool is not refused, and datetimes are exact and are not timing values here. Tuple, list and
+dict literals are looked into: `(a.deadline, b) == (560.0, c)` is refused as
+`a.deadline == 560.0` is, and is fixed the same way, `(a.deadline, b) == (time_approx(560.0), c)`.
 
 A comparison that must stay exact says why in a comment on its line:
 `# timing-eq-ok: <reason>`. A marker with no reason, or on a line where nothing is refused,

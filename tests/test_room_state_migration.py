@@ -23,6 +23,7 @@ from homeassistant.helpers import restore_state as rs
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import DOMAIN, MODE_HEAT
+from tests.clocks import time_approx
 from tests.cloud_heads import register
 from tests.ha_test import MockConfigEntry, async_mock_load_restore_state_from_storage
 from tests.property_rig import _HEADS, SENSORS, WINDOW, Rig, RigHead, open_rig
@@ -114,7 +115,7 @@ async def test_a_3_22_0_install_comes_across_whole_and_the_store_alone_then_hold
     changed_at = SAVED["storage"][MODE_FILE]["data"]["last_mode_change"]
     try:
         _as_3_22_0_left_it(rig)
-        assert (rig.coord._last_mode_change_at, rig.coord.mode_hold_remaining()) == (changed_at, 0.0)
+        assert (rig.coord._last_mode_change_at, rig.coord.mode_hold_remaining()) == (time_approx(changed_at), 0.0)
         assert STORE in hass_storage
         async with stopped(hass, rig.entry):
             set_stored_states(hass, {})  # every restore record lost
@@ -122,7 +123,7 @@ async def test_a_3_22_0_install_comes_across_whole_and_the_store_alone_then_hold
         await rig.settle()
         _as_3_22_0_left_it(rig)
         # The mode record came from the store alone: the change is not restamped and nothing is held.
-        assert (rig.coord._last_mode_change_at, rig.coord.mode_hold_remaining()) == (changed_at, 0.0)
+        assert (rig.coord._last_mode_change_at, rig.coord.mode_hold_remaining()) == (time_approx(changed_at), 0.0)
         await rig.window("off")
         await rig.later(200)
         assert rig.coord.openings.state_of("primary") == "closed"

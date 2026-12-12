@@ -10,9 +10,13 @@ integration or in the tests: compare with a stated tolerance (``pytest.approx(x,
 ``math.isclose``), or compare whole ticks.
 
 A comparison is refused when one side is a timing value and it is not plainly a comparison of
-text or of nothing (a string, None, a bool, a container literal, or a field of a published row
-read by its name, which MXZ shows as ISO 8601 text), and neither side is ``pytest.approx(...)``
-or the suite's ``time_approx(...)`` (``tests/clocks.py``).
+text or of nothing (a string, None, a bool, or a field of a published row read by its name,
+which MXZ shows as ISO 8601 text), and neither side is ``pytest.approx(...)`` or the suite's
+``time_approx(...)`` (``tests/clocks.py``). A container literal is looked into: two tuple or
+two list literals of one length are compared item by item, two dict literals value by value
+under the same keys, and any other comparison with a container literal is refused when the
+literal holds a timing value, or when the other side is one and the literal holds anything but
+text or nothing (``(a.deadline, b) == (560.0, c)``, ``x.deadlines == [1.0, 2.0]``).
 A timing value is:
 
 * a clock read: a call of ``monotonic``, ``clock`` or ``_clock``, of ``time`` on ``time`` or on
@@ -111,11 +115,11 @@ def _approx(node: ast.AST) -> bool:
 
 
 def _text_or_nothing(node: ast.AST) -> bool:
-    """A side that is plainly no float: text, None, a bool, a container literal, an ISO string
-    made here, or a field of a row read by its name."""
+    """A side that is plainly no float: text, None, a bool, an ISO string made here, or a field
+    of a row read by its name."""
     if isinstance(node, ast.Constant):
         return node.value is None or isinstance(node.value, (str, bytes, bool))
-    if isinstance(node, (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.JoinedStr)):
+    if isinstance(node, ast.JoinedStr):
         return True
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "isoformat":
         return True
@@ -125,10 +129,75 @@ def _text_or_nothing(node: ast.AST) -> bool:
     )
 
 
+def _items(node: ast.AST) -> list[ast.AST] | None:
+    """The items of a tuple, list or set literal (a starred item as what it unpacks), or the
+    values of a dict literal; None for anything else."""
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return [item.value if isinstance(item, ast.Starred) else item for item in node.elts]
+    if isinstance(node, ast.Dict):
+        return list(node.values)
+    return None
+
+
+def _holds_timing(node: ast.AST) -> bool:
+    """Whether ``node`` is, or is a container literal holding, a timing value."""
+    items = _items(node)
+    return timing(node) if items is None else any(_holds_timing(item) for item in items)
+
+
+def _paired(left: ast.AST, right: ast.AST) -> list[tuple[ast.AST, ast.AST]] | None:
+    """The items two container literals compare pair by pair: two tuples or two lists of one
+    length with nothing starred, or two dicts with the same constant keys; None otherwise."""
+    if isinstance(left, (ast.Tuple, ast.List)) and type(left) is type(right):
+        items = [*left.elts, *right.elts]  # type: ignore[attr-defined]
+        if len(left.elts) == len(right.elts) and not any(isinstance(item, ast.Starred) for item in items):  # type: ignore[attr-defined]
+            return list(zip(left.elts, right.elts, strict=True))  # type: ignore[attr-defined]
+        return None
+    if isinstance(left, ast.Dict) and isinstance(right, ast.Dict):
+        keys = [_constant_key(key) for key in left.keys], [_constant_key(key) for key in right.keys]
+        if None in keys[0] or None in keys[1] or sorted(map(repr, keys[0])) != sorted(map(repr, keys[1])):
+            return None
+        theirs = dict(zip(map(repr, keys[1]), right.values, strict=True))
+        return [(value, theirs[repr(key)]) for key, value in zip(keys[0], left.values, strict=True)]
+    return None
+
+
+def _constant_key(key: ast.AST | None) -> tuple[object] | None:
+    """A dict literal's key as a one-item tuple when it is a constant; None otherwise."""
+    return (key.value,) if isinstance(key, ast.Constant) else None
+
+
+def _container_refused(left: ast.AST, right: ast.AST) -> bool:
+    """Whether a comparison with a container literal on at least one side compares a timing
+    value exactly (module docstring)."""
+    if (pairs := _paired(left, right)) is not None:
+        return any(refused(mine, theirs) for mine, theirs in pairs)
+    for literal, other in ((left, right), (right, left)):
+        items = _items(literal)
+        if items is None:
+            continue
+        if _holds_timing(literal):
+            return True
+        if _holds_timing(other) and not all(_inexact_free(item) for item in items):
+            return True
+    return False
+
+
+def _inexact_free(node: ast.AST) -> bool:
+    """Whether a container item compares to a timing value without exact float equality: text or
+    nothing, a tolerance (``approx``), or a container literal of those."""
+    items = _items(node)
+    if items is not None:
+        return all(_inexact_free(item) for item in items)
+    return _text_or_nothing(node) or _approx(node)
+
+
 def refused(left: ast.AST, right: ast.AST) -> bool:
     """Whether ``left == right`` (or ``!=``) compares a timing value exactly."""
     if _approx(left) or _approx(right):
         return False
+    if _items(left) is not None or _items(right) is not None:
+        return _container_refused(left, right)
     if any(isinstance(side, ast.Constant) and not isinstance(side.value, (int, float)) for side in (left, right)):
         return False
     if _arithmetic(left) or _arithmetic(right):

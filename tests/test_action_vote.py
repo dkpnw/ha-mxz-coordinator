@@ -253,7 +253,7 @@ def test_sight_a_contradiction_neither_extends_nor_refreshes_a_hold() -> None:
     # A run that ends in a contradicting sighting starts its hold there.
     sight.observe("cool", "cooling", 1000.0)
     sight.observe("cool", "heating", 1100.0)
-    assert (sight.ran, sight.stopped_at) == ("cool", 1100.0)
+    assert (sight.ran, sight.stopped_at) == ("cool", time_approx(1100.0))
     assert sight.action_vote(1699.0, TTL, HOLD) == "cool"
     assert sight.action_vote(1700.0, TTL, HOLD) is None
 
@@ -321,7 +321,7 @@ def test_sight_remembers_a_head_that_reports_an_action() -> None:
     assert sight.reports_action is True
     sight.observe("heat", None, 20.0)
     assert (sight.action, sight.reports_action) == (None, True)
-    assert (sight.ran, sight.stopped_at) == ("heat", 20.0)
+    assert (sight.ran, sight.stopped_at) == ("heat", time_approx(20.0))
     sight.lose(30.0, 30.0)
     sight.observe("heat", None, 40.0)
     assert sight.reports_action is True

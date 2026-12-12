@@ -805,8 +805,9 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
         assert units == climate_units(want, unit), seen["step"]
         seen, own = take_own_fan_speeds(seen)  # (added for #184; see pin_scenario)
         assert own["primary_fan_auto"] == own_fan_speeds(want)["primary_fan_auto"], seen["step"]
-        seen, holds, since = take_mode_hold(seen)  # (added in 3.18; see pin_scenario)
-        assert (holds, since) == mode_hold(want), seen["step"]
+        # The plan's seconds since a change are whole seconds (an int), compared as such.
+        seen, holds, whole_seconds = take_mode_hold(seen)  # (added in 3.18; see pin_scenario)
+        assert (holds, whole_seconds) == mode_hold(want), seen["step"]
         want = take_mode_hold(want)[0]
         assert _single_room_slice(seen) == _single_room_slice(want), seen["step"]
     # And the second room really was dual the whole way through.
@@ -822,6 +823,6 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
     first, units = take_climate_units(first)
     first, own = take_own_fan_speeds(first)
     assert own == own_fan_speeds(pinned[0])
-    first, holds, since = take_mode_hold(first)
-    assert (holds, since) == mode_hold(pinned[0])
+    first, holds, whole_seconds = take_mode_hold(first)
+    assert (holds, whole_seconds) == mode_hold(pinned[0])
     assert (first, units) == (take_mode_hold(pinned[0])[0], climate_units(pinned[0], unit))

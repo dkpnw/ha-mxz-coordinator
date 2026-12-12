@@ -396,11 +396,11 @@ async def test_a_pause_and_a_resume_never_touch_the_hold(hass: HomeAssistant, fr
     stamp, at = coord._last_mode_change_ts, coord._last_mode_change_at
     await rig.open_and_pause()
     assert rig.head() == "off"
-    assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (stamp, at)
+    assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (time_approx(stamp), time_approx(at))
     await rig.window("off")
     await rig.later(CLOSE + 1)
     assert rig.head() == MODE_COOL
-    assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (stamp, at)
+    assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (time_approx(stamp), time_approx(at))
 
 
 async def test_a_paused_room_cannot_flip_the_mode_inside_the_hold(
