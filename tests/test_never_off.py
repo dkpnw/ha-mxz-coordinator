@@ -46,11 +46,13 @@ from tests.never_off_house import (
     drive,
     open_house,
     run_steps,
+    spans,
 )
 from tests.restart import stopped
 from tests.restore_store import stored_state
 from tests.room_state_store import forget_room_state
 from tests.test_parked_setpoint import pass_time
+from tests.test_properties_never_off import COMMITTED, committed_draw
 
 # The guard's own tests make it refuse parks on purpose; every other test fails on a refusal
 # (tests/conftest.py NeverOffWatch). The sequences below assert none themselves.
@@ -858,3 +860,36 @@ async def test_the_oracle_catches_a_park_of_a_head_left_on(
 def test_the_oracle_rule(shows: str, person_off: bool, lost_for: float | None, allowed: bool) -> None:
     park = Park(dt_util.utcnow(), "set_hvac_mode", "off", shows, person_off, lost_for)
     assert park.allowed is allowed
+
+
+# -- the property's committed draw (tests/test_properties_never_off.py) ------------------------
+
+def test_spans_reads_a_pair_and_what_fell_between() -> None:
+    off, heat = ("head", "off"), ("head", "heat")
+    steps = [off, ("wait", 6), heat, off, ("wait", 100), ("start", "reload"), ("wait", 200), heat, off, off]
+    assert spans(steps, off, heat, "head", ends=()) == [(6, False), (300, True)]
+    lost, back = ("sensor", "lost"), ("sensor", "back")
+    assert spans([lost, ("temp", 21.0), ("wait", 5), back], lost, back, "sensor", ends=("temp",)) == []
+
+
+def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
+    """The property's draw holds what TASK b and review 2 ask of it: an off at the head and a
+    turn-on 6 s, and about 300 s, apart (#198 and its review), with a start between them (review
+    1); a dropout ended well under, around and well past the 90 s hold (#199), and across a
+    start (decision B-hold); a node down and up again a few seconds later (#199)."""
+    drawn = committed_draw()
+    assert len(drawn) == COMMITTED
+    off_on = [span for steps in drawn for span in spans(steps, ("head", "off"), ("head", "heat"), "head", ends=())]
+    dropouts = [span for steps in drawn
+                for span in spans(steps, ("sensor", "lost"), ("sensor", "back"), "sensor", ends=("temp", "node"))]
+    reboots = [span for steps in drawn for span in spans(steps, ("node", "down"), ("node", "up"), "node", ends=())]
+    off_on_after = {waited for waited, _ in off_on}
+    assert 6 in off_on_after
+    assert 300 in off_on_after
+    assert any(started for _, started in off_on)
+    lost_for = [waited for waited, _ in dropouts]
+    assert any(0 < waited <= 13 for waited in lost_for)
+    assert any(85 <= waited <= 95 for waited in lost_for)
+    assert any(waited >= 120 for waited in lost_for)
+    assert any(started and waited < 90 for waited, started in dropouts)
+    assert any(0 < waited <= 13 for waited, _ in reboots)

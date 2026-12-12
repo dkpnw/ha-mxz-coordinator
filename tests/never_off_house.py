@@ -253,3 +253,30 @@ STEPS = st.one_of(
     st.tuples(st.just("enable"), st.booleans(), st.booleans()),
     st.tuples(st.just("start"), st.sampled_from(("reload", "restart"))),
 )
+
+
+# A sequence of events for ``run_steps``.
+SEQUENCES = st.lists(STEPS, min_size=1, max_size=8)
+
+
+def spans(
+    steps: list[tuple[Any, ...]], first: tuple[Any, ...], second: tuple[Any, ...], kind: str, *, ends: tuple[str, ...],
+) -> list[tuple[int, bool]]:
+    """Each ``first`` later followed by ``second``, with no other event of a kind in ``ends``
+    between them: the seconds waited between the two, and whether a start fell between."""
+    found = []
+    for at, step in enumerate(steps):
+        if step != first:
+            continue
+        waited, started = 0, False
+        for later in steps[at + 1:]:
+            if later[0] == "wait":
+                waited += later[1]
+            elif later[0] == "start":
+                started = True
+            elif later == second:
+                found.append((waited, started))
+                break
+            elif later[0] in ends or later[0] == kind:
+                break
+    return found
