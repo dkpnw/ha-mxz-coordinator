@@ -1434,9 +1434,11 @@ def _head_apply(
     last_run = memory.last_run
     steps: list[HeadStep] = []
     left = room.left_alone == state
-    if left and (head.head is None or head.head in UNAVAILABLE_STATES):
-        # A head left alone is sent nothing more, and one that shows no state now (a reboot, a
-        # lost link) has nothing to be told: its next report says what it shows (#199).
+    calling = room.leave_alone_status == "parked" and room.engage == state and room.floor_want is None
+    if (left or calling) and (head.head is None or head.head in UNAVAILABLE_STATES):
+        # HA drops a run command to an unavailable head. Counting it as a
+        # write would hide a later remote turn-on as an echo. The reconnect
+        # requests a new plan with the real mode, setpoint and fan speed.
         return HeadApply(cid, skip="unavailable")
     if owes_coil_dry(room, head, state, eco=shared.eco):
         # A head left alone in cool has been cooling until now, on its own: its park owes the
@@ -2478,6 +2480,7 @@ class ReportedHead:
     planned: Callable[[], str | None]
     clock: Callable[[], float]
     adoption: Callable[[set[str]], Adoption | None]
+    mirrored_off: bool = False
 
 
 def report_steps(r: ReportedHead) -> Iterator[ReportStep]:
@@ -2553,6 +2556,11 @@ def report_steps(r: ReportedHead) -> Iterator[ReportStep]:
         old_setpoint=None if old_mode is None or field is None else r.old_attributes.get(field),
         new_setpoint=None if mode is None or field is None else r.attributes.get(field),
     )
+    if r.accept and r.mirrored_off and old_mode in (None, *UNAVAILABLE_STATES) and mode in (MODE_HEAT, MODE_COOL):
+        # A mirror follows the head in both directions. Judge only the returning
+        # mode through the normal hold and write memory. Reconnecting never
+        # overrides a deliberate disable or adopts the reconnect's setpoint.
+        moved.add("mode")
     report = head_report(moved, r.pending, key=(key, "adopt"), holding=r.holding, adoption=r.adoption)
     if report is not None:
         yield report

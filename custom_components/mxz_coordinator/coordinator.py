@@ -230,7 +230,7 @@ from .heads import (
     HeadDrivers,
 )
 from .host import Effect
-from .leave_alone import Ineligible, StopReason
+from .leave_alone import Ineligible, StopReason, past
 from .logic import (
     HeadSight,
     HeadWriteMemory,
@@ -244,6 +244,7 @@ from .logic import (
     finite_number,
     freshness_window,
     room_call,
+    runs,
     sample_evidence,
     season_lockouts,
     sensor_health,
@@ -446,7 +447,8 @@ class _SensorJudgement:
 def _without_readings(rooms: dict[str, Any]) -> dict[str, Any]:
     """The rooms record without each room's last good reading: the part whose change moves the
     store's ``saved_at`` (``RoomStateStore.track``). A reading has no restore data to weigh."""
-    return {cid: {k: v for k, v in room.items() if k != "reading"} for cid, room in rooms.items()}
+    sensor_fields = {"reading", "lost_at", "valid_since"}
+    return {cid: {k: v for k, v in room.items() if k not in sensor_fields} for cid, room in rooms.items()}
 
 
 def _read_temp(
@@ -1716,6 +1718,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             comforts.append(comfort)
             alone = self._left_alone.get(zone.slug)
             leave = self._leaves_alone(zone)
+            # A trip ends the timing interval immediately. The park can still be
+            # queued or lost. Until the head changes mode, keep judging that trip
+            # against the current run without counting a second trip.
+            pending = self._park_reasons.get(zone.slug) == "overrun"
+            if pending and leave and ok and head is not None and head.state in (MODE_HEAT, MODE_COOL):
+                if self._overrun_live(zone, head, temp):
+                    overran.add(zone.slug)
+                else:
+                    # The head never parked and the trip cleared before delivery.
+                    self._left_alone[zone.slug] = head.state
             if leave and alone is not None and ok and (
                 self.heads.leave_alone_overrun(
                     zone.climate_id, temp=temp,
@@ -1726,8 +1738,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 # The head ran past the target for too long: this compute takes the room out
                 # of left alone, as a stop does, so decide parks it and arms the coast
                 # follow-up (design 2.8).
-                leave = False
                 overran.add(zone.slug)
+            if zone.slug in overran:
+                leave = False
             inputs.append(
                 RoomInput(
                     slug=zone.slug,
@@ -1901,6 +1914,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
 
     # -- the never-off guard (never_off.py) --------------------------------------
+    def _overrun_live(self, zone: Zone, head: State, temp: float) -> bool:
+        """Does the head still report running past the trip line?"""
+        heat, cool = self.zone_side_targets(zone)
+        target = heat if head.state == MODE_HEAT else cool
+        return runs(head.state, head.attributes.get(ATTR_HVAC_ACTION)) and past(
+            head.state, temp, target, self._profile["leave_alone_overrun"],
+        )
+
     def _park_facts(self, climate_id: str) -> ParkFacts | None:
         """A head's room as it reads now, for the never-off guard; None for a head in no room.
 
@@ -1917,12 +1938,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         acts = self._leaves_alone(zone)
         usable, temp = self._reading_now(zone) if acts else (True, zone.target)
         limits = self._call_limits()
+        reason = self._park_reasons.get(zone.slug)
         return ParkFacts(
             room=zone.name,
             acts=acts,
             shows=shows,
             mode=mode,
-            reason=self._park_reasons.get(zone.slug),
+            reason=reason,
+            overrun_cleared=reason == "overrun" and (head is None or not self._overrun_live(zone, head, temp)),
             coordinator_on=self.coordinator_enable and not self.retired,
             standby=self.parked_by_standby(),
             enabled=zone.enable,
@@ -2034,7 +2057,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         cid = zone.climate_id
         if (stopped := self.heads.leave_alone_stopped(cid)) is not None:
             return "stopped", stopped
-        why = self.heads.leave_alone_ineligible(cid, reports_action=self._sight[cid].reports_action)
+        # Adoption sees a reconnect before the first compute can observe it.
+        # A head that was offline at startup can show its first action now.
+        reports_action = self._sight[cid].reports_action
+        if not reports_action and (head := self.hass.states.get(cid)) is not None:
+            reports_action = isinstance(head.attributes.get(ATTR_HVAC_ACTION), str)
+        why = self.heads.leave_alone_ineligible(cid, reports_action=reports_action)
         return None if why is None else ("not_eligible", why)
 
     def _leaves_alone(self, zone: Zone) -> bool:
@@ -2323,10 +2351,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return
         self._observe_report(zone, state, now, receipt)
         judged = self._judge_sensor(zone, state, True, now, receipt=receipt)
+        recovering = loss.lost_at is not None and loss.valid_since is None
         loss.reading(now, judged.health, judged.fresh_until(now))
         self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
         self._start_holds.pop(zone.slug, None)
+        if recovering:
+            # The entry can reload before a refresh sees the live reading.
+            self.room_state.changed()
 
     def _observe_report(
         self, zone: Zone, state: Any, now: float, receipt: float | None
@@ -3413,6 +3445,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.never_off.observe(entity_id, old_state.state if old_state else None, mode)
         dry_allowed = self.dry.allowed(entity_id, mode)
         zone = self._zone_of(entity_id)
+        if (
+            zone is not None and self._park_reasons.get(zone.slug) == "overrun"
+            and (old_state is None or old_state.state != mode)
+        ):
+            self._park_reasons.pop(zone.slug)
         woke = self.heads.observe_parked(
             entity_id, new_state, self.clock(), held=dry_allowed, before=old_state,
             idle=zone is not None and wants_no_setpoint(
@@ -3442,6 +3479,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             old_mode=old_state.state if old_state else None,
             old_attributes=old_state.attributes if old_state else {},
             accept=self.accept_head_changes and not woke,
+            mirrored_off=zone is not None and zone.slug in self._disabled_at_head and self._leaves_alone(zone),
             cloud=cloud is not None,
             sight=sight is not None,
             released_by_action=zone is not None and zone.vote_basis == VOTE_BASIS_ACTION
@@ -4295,6 +4333,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 zone.drift = room.drift
             if room.enable is not None:
                 self.restore_room_enable(zone, room.enable, room.enable_record)
+            if room.recovery is not None:
+                self._dropouts[zone.slug].resume_recovery(room.recovery)
             if room.reading is not None and zone.slug not in self._last_good:
                 # No usable reading at this start (the seed compute kept none): the last good
                 # one from before it is held from the start, as a dropout's is, for a head the
@@ -4429,6 +4469,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 "hands_off_released": zone.slug in self._hands_off_released,
                 # Stored only while set or held, so a room with neither stores what it did.
                 **({"disabled_at_head": True} if zone.slug in self._disabled_at_head else {}),
+                **self._dropouts[zone.slug].recovery(),
                 **({"reading": reading} if (reading := self._last_good.get(zone.slug)) is not None else {}),
                 # A person's turn-on waiting in its adopt hold: a start arms the hold again.
                 **({"turn_on_waits": True} if self._kept_turn_on(zone.climate_id) else {}),

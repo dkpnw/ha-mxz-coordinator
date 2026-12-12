@@ -113,21 +113,29 @@ class World:
     prior_loss: datetime | None = None
     # The room's reading, for ``("sensor", "back")``: its state and attributes.
     reading: tuple[str, Any] = ("", {})
-    # When the person turned the head back on at the wall since the latest start, and whether
-    # that has stopped the option for the head (``turned_on``).
+    # Only an uninterrupted departure from heat and return before the off is
+    # adopted counts. The test knows when the press occurred, independent of MXZ.
+    calling: bool = False
+    departed_at: datetime | None = None
     turned_on_at: list[datetime] = field(default_factory=list)
     stopped: bool = False
     parks: list[Park] = field(default_factory=list)
 
+    def returned(self) -> None:
+        """A witnessed turn-on takes back a disable, even if the head then goes offline.
+
+        A press entirely offline never reaches this method. Its reconnect alone
+        cannot undo a deliberate disable (decision D). Only a rapid return
+        while the room was left alone counts toward stopping the option.
+        """
+        if self.departed_at is not None and dt_util.utcnow() - self.departed_at < timedelta(seconds=ADOPT_DELAY):
+            self.turned_on()
+        else:
+            self.person_off = False
+        self.departed_at = None
+
     def turned_on(self) -> None:
-        """Only an observed turn-on takes back a disable. A press entirely
-        offline looks like a head restarting in heat on its own (decision D).
-        A press seen before an outage still counts through the outage.
-        And a head turned back on at the wall ``LEAVE_ALONE_MODE_CHANGES`` times inside
-        ``LEAVE_ALONE_MODE_CHANGE_WINDOW`` stops the option for it until the next start, after
-        which MXZ parks it like a room without the option (docs/FEATURES.md "Per-head checks").
-        Every observed turn-on counts here, even one MXZ would not count (after its own park, say), so
-        the oracle may let out a park MXZ never sends, never the other way round."""
+        """Count one qualifying return in the rolling window since the last start."""
         now = dt_util.utcnow()
         self.person_off = False
         self.turned_on_at = [
@@ -140,7 +148,8 @@ class World:
         coordinator counts the head's mode changes afresh."""
         if self.lost_at is not None:
             self.lost_at = dt_util.utcnow()
-        self.prior_loss = self.back_at = None
+            self.prior_loss = self.back_at = None
+        self.departed_at = None
         self.turned_on_at = []
         self.stopped = False
 
@@ -157,6 +166,12 @@ class World:
         """The room's sensor reads ``state`` (None: the reading it last had) from now."""
         if state is not None:
             self.reading = (state, self.reading[1])
+            # Only COLD starts heat in this house's draw. A run continues to
+            # target, including a reading half a degree short on the way up.
+            temp = float(state)
+            self.calling = temp <= COLD or (self.calling and temp < TARGET)
+            if self.calling:
+                self.departed_at = None
         if self.lost_at is not None:
             self.prior_loss, self.back_at = self.lost_at, dt_util.utcnow()
             self.lost_at = None
@@ -238,6 +253,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
         case ("sensor", "back"):
             world.read()
         case ("node", "down"):
+            world.departed_at = None
             head._attr_available = False
             head.async_write_ha_state()
             world.lose("unknown")
@@ -245,14 +261,17 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             head._attr_available = True
             head.async_write_ha_state()
         case ("head", "off"):
+            if head.available and head.hvac_mode == HVACMode.HEAT and not world.person_off and not world.calling:
+                world.departed_at = dt_util.utcnow()
             head.person(mode=HVACMode.OFF)
         case ("head", "heat"):
             if head.available and head.hvac_mode != HVACMode.HEAT:
-                world.turned_on()
+                world.returned()
             head.person(mode=HVACMode.HEAT)
         case ("enable", on, with_context):
             context = await _person(hass) if with_context else None
             world.person_off = not on
+            world.departed_at = None
             await hass.services.async_call(
                 "switch", "turn_on" if on else "turn_off", {"entity_id": home.eid("_primary_enable")},
                 blocking=True, context=context,

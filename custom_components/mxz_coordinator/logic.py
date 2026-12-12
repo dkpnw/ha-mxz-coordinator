@@ -439,6 +439,22 @@ class SensorDropout:
     health: str | None = None
     fresh_until: float | None = None
 
+    def recovery(self) -> dict[str, float]:
+        """Wall times needed if a start interrupts recovery. Never restore health or freshness."""
+        if self.lost_at is None or self.valid_since is None:
+            return {}
+        return {"lost_at": self.lost_at, "valid_since": self.valid_since}
+
+    def resume_recovery(self, recovery: tuple[float, float]) -> None:
+        """Join the live reading at startup to the same interval, if still unsettled.
+
+        A start without a reading keeps its own loss time and startup hold.
+        """
+        lost, back = recovery
+        if self.valid_since is not None and lost <= back <= self.valid_since < back + SENSOR_RECOVERY_SECONDS:
+            self.lost_at = lost
+            self.valid_since = back
+
     def reading(self, at: float, health: str, fresh_until: float | None) -> None:
         if self.valid_since is None:
             self.valid_since = at

@@ -27,15 +27,14 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
 * The room is not left alone by its documented rules (docs/FEATURES.md "What still parks it"):
   a standby hold, eco/away, a door/window pause, Dry, the house in the other mode, a seasonal
   lockout of the head's mode, or the room calling for the other mode.
-* The head is in the same stretch of being on that an earlier park was let out for (the head has
-  not reported the park yet, or the park was lost): a repeat of a park already made, not a new
-  decision. The documented exits that make MXZ forget which rooms it leaves alone let out the
+* The documented exits that make MXZ forget which rooms it leaves alone let out the
   park that follows for every head (``coordinator._forget_left_alone``): the Coordinator switch
   turned on again ("back on parks a satisfied room's head") and the start of a fixed standby
   park, even one that ends before a compute sees it. A turn-on the option does not take (an
   adoption declined, or a head turned on through a door/window pause) lets out the park that
-  follows for that head the same way. Such a release, and a repeat, last only while they are
-  about the same park: they end when the head reports another mode (:meth:`NeverOff.observe`)
+  follows for that head the same way. An issued eco park also releases the head until
+  the next run. Safety parks confer no permission on a retry. Releases end when the head
+  reports another mode (:meth:`NeverOff.observe`)
   and at the first compute whose plan does not park the head (:meth:`NeverOff.planned`), so a
   head the plan runs or leaves on is judged afresh however long it stays in one mode.
 * Accept changes made at the head is off and the plan parks the room until its next run: a head
@@ -127,6 +126,7 @@ class ParkFacts:
     locked_out: bool
     calls_other: bool
     accept: bool
+    overrun_cleared: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,8 +139,8 @@ class Verdict:
 
 def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
     """Whether ``act`` may be sent to a head whose room reads ``facts`` now (None: the head is
-    in no room). ``repeat``: an earlier park of this head was let out in the stretch it shows
-    now. The order is the module docstring's; the first that holds answers."""
+    in no room). ``repeat``: a documented release still applies to this head.
+    The order is the module docstring's; the first that holds answers."""
     if act not in PARKS:
         return Verdict(True, "not_a_park")
     if facts is None or not facts.acts:
@@ -152,7 +152,7 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
         (not facts.enabled and not facts.disabled_at_head, "disabled"),
         (facts.floor, "floor"),
         (not facts.reading, "no_reading"),
-        (facts.reason == "overrun", "overrun"),
+        (facts.reason == "overrun" and not facts.overrun_cleared, "overrun"),
         (facts.standby, "standby"),
         (facts.eco, "eco"),
         (facts.paused, "paused"),
@@ -160,7 +160,8 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
         (facts.shows != facts.mode, "other_mode"),
         (facts.locked_out, "lockout"),
         (facts.calls_other, "calling"),
-        (repeat, "repeat"),
+        # A release cannot stand in for a safety condition that has cleared.
+        (repeat and facts.reason not in ("no_reading", "overrun"), "repeat"),
         (not facts.accept and facts.reason == "waiting_for_run", "not_accepted"),
     )
     if (why := next((why for held, why in exits if held), None)) is not None:
@@ -201,9 +202,8 @@ class NeverOff:
         self._wall = wall
         self._facts = facts
         self._kept_on = kept_on
-        # The heads let out a park in the stretch they show now, while the plan parks them; a
-        # head that changes mode (:meth:`observe`) or that the plan stops parking
-        # (:meth:`planned`) is judged afresh.
+        # Only releases from leave-alone control survive a delivery attempt.
+        # Every other reason must hold again at each issue, including retries.
         self._let_out: set[str] = set()
         self._logged: dict[tuple[str, str, str], float] = {}
         self._quiet: dict[tuple[str, str, str], int] = {}
@@ -243,8 +243,8 @@ class NeverOff:
             fault = err
             judged = Verdict(False, "guard_error")
         if judged.allowed:
-            if facts is not None and facts.shows in RUNNING:
-                self._let_out.add(climate_id)
+            if judged.why == "eco":
+                self.release(climate_id)
             return True
         try:
             self._refuse(climate_id, str(act), judged.why, facts, fault)
