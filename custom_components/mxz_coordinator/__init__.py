@@ -166,6 +166,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MXZConfigEntry) -> bool:
         wait,
     )
     entry.runtime_data = coordinator
+    coordinator.observe_sensors()
 
     # A reconfigure can shrink the zone list; prune registry entities from
     # dropped zones so they don't linger as unavailable ghosts.

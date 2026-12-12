@@ -38,7 +38,8 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
   and at the first compute whose plan does not park the head (:meth:`NeverOff.planned`), so a
   head the plan runs or leaves on is judged afresh however long it stays in one mode.
 * Accept changes made at the head is off and the plan parks the room until its next run: a head
-  turned on at the wall is parked again, as documented.
+  turned on at the wall is parked again, as documented. Neither this rule nor a release
+  permits a park once the room calls for the mode the head is running.
 
 Anything else is refused: the call is not sent, the delivery's remaining steps are dropped, one
 WARNING says which room, head, action and why (repeats of the same refusal inside
@@ -105,8 +106,8 @@ class ParkFacts:
     ``disabled_at_head`` for a disable MXZ made mirroring an off at the head; ``reading``: the
     room has a usable reading (healthy, or held through a dropout); ``floor``: its freeze floor
     or overheat ceiling is tripped; ``locked_out``: the head's mode's seasonal lockout holds;
-    ``calls_other``: the room calls, or runs, the other mode; ``accept``: Accept changes made at
-    the head.
+    ``calls_other`` and ``calls_same`` compare the room's live call or run with the head's mode.
+    ``accept`` is Accept changes made at the head.
     """
 
     room: str
@@ -127,6 +128,7 @@ class ParkFacts:
     calls_other: bool
     accept: bool
     overrun_cleared: bool = False
+    calls_same: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +149,7 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
         return Verdict(True, "no_option")
     if facts.shows not in RUNNING:
         return Verdict(True, "not_running")
+    idle = not facts.calls_same
     exits: tuple[tuple[bool, Allowed], ...] = (
         (not facts.coordinator_on, "coordinator_off"),
         (not facts.enabled and not facts.disabled_at_head, "disabled"),
@@ -161,8 +164,8 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
         (facts.locked_out, "lockout"),
         (facts.calls_other, "calling"),
         # A release cannot stand in for a safety condition that has cleared.
-        (repeat and facts.reason not in ("no_reading", "overrun"), "repeat"),
-        (not facts.accept and facts.reason == "waiting_for_run", "not_accepted"),
+        (idle and repeat and facts.reason not in ("no_reading", "overrun"), "repeat"),
+        (idle and not facts.accept and facts.reason == "waiting_for_run", "not_accepted"),
     )
     if (why := next((why for held, why in exits if held), None)) is not None:
         return Verdict(True, why)

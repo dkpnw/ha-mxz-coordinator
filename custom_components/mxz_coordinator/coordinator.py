@@ -309,6 +309,7 @@ from .planner import (
     enable_written,
     finish_left,
     head_change,
+    head_report,
     heal_due,
     held_back,
     hold_end,
@@ -447,7 +448,7 @@ class _SensorJudgement:
 def _without_readings(rooms: dict[str, Any]) -> dict[str, Any]:
     """The rooms record without each room's last good reading: the part whose change moves the
     store's ``saved_at`` (``RoomStateStore.track``). A reading has no restore data to weigh."""
-    sensor_fields = {"reading", "lost_at", "valid_since"}
+    sensor_fields = {"reading", "lost_at", "valid_since", "recovery_until"}
     return {cid: {k: v for k, v in room.items() if k not in sensor_fields} for cid, room in rooms.items()}
 
 
@@ -1387,6 +1388,29 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._grace_until[zone.slug] = started + grace
 
     # -- lifecycle ----------------------------------------------------------
+    @callback
+    def observe_sensors(self) -> None:
+        """Watch from the initial read, before platform setup can yield to another report.
+
+        The first plan reads these observations after restore. The entry owns the
+        listeners so they also go away if platform setup fails.
+        """
+        sensors = _distinct(z.sensor_id for z in self.zones)
+        self.config_entry.async_on_unload(
+            async_track_state_change_event(self.hass, sensors, self._on_input_change)
+        )
+        if self._freshness:
+            # Only where a cutoff can actually apply, and only for OUR sensors:
+            # an unchanged write fires no state_change, so a room that reports
+            # the same temperature forever would otherwise look silent. Ignored
+            # entirely while every configured room's cadence is unknown, so no
+            # install pays for this stream without a use for it.
+            self.config_entry.async_on_unload(
+                async_track_state_report_event(
+                    self.hass, sensors, self._on_input_report
+                )
+            )
+
     async def async_setup(self) -> None:
         """Wire up listeners and run the first compute/apply."""
         for zone in self.zones:
@@ -1408,21 +1432,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.openings.start()
         self.heads.start()  # the write memory restored in __init__
         self._head_writes_started()
-        sensors = _distinct(z.sensor_id for z in self.zones)
-        self._unsubs.append(
-            async_track_state_change_event(self.hass, sensors, self._on_input_change)
-        )
-        if self._freshness:
-            # Only where a cutoff can actually apply, and only for OUR sensors:
-            # an unchanged write fires no state_change, so a room that reports
-            # the same temperature forever would otherwise look silent. Ignored
-            # entirely while every configured room's cadence is unknown, so no
-            # install pays for this stream without a use for it.
-            self._unsubs.append(
-                async_track_state_report_event(
-                    self.hass, sensors, self._on_input_report
-                )
-            )
+        self._resume_mirrors()
         self._unsubs.append(
             async_track_state_change_event(
                 self.hass,
@@ -1939,6 +1949,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         usable, temp = self._reading_now(zone) if acts else (True, zone.target)
         limits = self._call_limits()
         reason = self._park_reasons.get(zone.slug)
+        call = self._park_call(zone, temp, limits) if acts and usable else None
         return ParkFacts(
             room=zone.name,
             acts=acts,
@@ -1956,7 +1967,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             paused=self.openings.paused(zone),
             dry=self.dry.in_dry(zone),
             locked_out=shows in (MODE_COOL, MODE_HEAT) and locked_out(str(shows), limits),
-            calls_other=acts and usable and self._calls_other(zone, str(shows), temp, limits),
+            calls_other=call is not None and call != shows,
+            calls_same=call is not None and call == shows,
             accept=self.accept_head_changes,
         )
 
@@ -1971,9 +1983,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             valid, temp = True, self._last_good[zone.slug]
         return valid and judged.health != HEALTH_STALE, temp
 
-    def _calls_other(self, zone: Zone, shows: str, temp: float, limits: CallLimits) -> bool:
-        """Whether the room calls, or runs, a mode other than ``shows`` now: its call from
-        ``temp`` (``logic.room_call``, as ``planner.decide`` makes it) or its latched run."""
+    def _park_call(self, zone: Zone, temp: float, limits: CallLimits) -> str | None:
+        """Read demand at issue time. Between demand edges the latched run still counts."""
         (heat_drift, _), (cool_drift, _) = self.zone_drift_sides_from(zone)
         heat_band, cool_band = demand_bands(self.demand_threshold, heat_drift, cool_drift)
         heat_target, cool_target = self.zone_side_targets(zone)
@@ -1982,8 +1993,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             heat_target=heat_target, cool_target=cool_target, heat_band=heat_band,
             cool_band=cool_band, neutral=DEMAND_NEUTRAL, **asdict(limits),
         )
-        run = self._engage_latch.get(zone.slug, "")
-        return any(want in (MODE_COOL, MODE_HEAT) and want != shows for want in (demand, run))
+        if demand in (MODE_HEAT, MODE_COOL):
+            return demand
+        run = self._engage_latch.get(zone.slug)
+        return run if run in (MODE_HEAT, MODE_COOL) else None
 
     def _kept_on(self, climate_id: str, mode: str) -> None:
         """The never-off guard refused to park this head, which runs ``mode``: its room is left
@@ -2267,8 +2280,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         held = None if valid else dropout_hold(
             previous=loss.health,
             until=self._held_until.get(zone.slug),
-            lost_at=now if loss.lost_at is None else loss.lost_at,
+            lost_at=loss.lost_at,
             fresh_until=loss.fresh_until,
+            resumed_until=loss.resumed_until,
             hold=SENSOR_DROPOUT_HOLD,
             now=now,
             # The start's hold is for a head the start finds running.
@@ -2353,7 +2367,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         judged = self._judge_sensor(zone, state, True, now, receipt=receipt)
         recovering = loss.lost_at is not None and loss.valid_since is None
         loss.reading(now, judged.health, judged.fresh_until(now))
-        self._last_good[zone.slug] = temp
+        if judged.health != HEALTH_STALE:
+            self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
         self._start_holds.pop(zone.slug, None)
         if recovering:
@@ -3225,9 +3240,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             )
             if not self._owns_vane_kick(climate_id):
                 return
-            await asyncio.sleep(self._vane_kick_spinup)
-            if not self._owns_vane_kick(climate_id):
-                return
+            woke = climate_id in self._vane_kick_woken
+            if woke:
+                await asyncio.sleep(self._vane_kick_spinup)
+                if not self._owns_vane_kick(climate_id):
+                    return
             while (pending := self._vane_pending.pop(climate_id, None)) is not None:
                 await self._select_option(*pending)
                 if not self._owns_vane_kick(climate_id):
@@ -3235,6 +3252,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 await asyncio.sleep(self._vane_kick_apply)
                 if not self._owns_vane_kick(climate_id):
                     return
+            if not woke:
+                return  # The head was already running. Only the vane pick was ours.
             await self.deliveries.async_send(
                 climate_id, "set_hvac_mode", {"hvac_mode": MODE_OFF},
                 guard=partial(self._vane_kick_issues, climate_id, waking=False), kind="vane_kick",
@@ -3253,19 +3272,20 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def _vane_kick_issues(self, climate_id: str, *, waking: bool) -> bool:
         """Whether the kick still owns its head as its call is sent; a wake is recorded then.
 
-        Ownership starts at issuance, not while waiting for the head's turn. The kick's last
-        call, the off that ends it, goes only to a head still showing the kick's fan_only, read
+        A wake takes ownership only if the head still shows off when its turn comes.
+        The off that ends it goes only to a head still showing the kick's fan_only, read
         as the call goes out: a head showing anything else was taken over (a person turned it
         on at the wall during the kick, say), and that choice stands, as it does for the
         retiring path's cleanup (``_restore_woken_heads``). The plan then judges the head.
         """
         if not self._owns_vane_kick(climate_id):
             return False
+        state = self.hass.states.get(climate_id)
+        if state is None or state.state != (MODE_OFF if waking else MODE_FAN_ONLY):
+            return False
         if waking:
             self._vane_kick_woken.add(climate_id)
-            return True
-        state = self.hass.states.get(climate_id)
-        return state is not None and state.state == MODE_FAN_ONLY
+        return True
 
     def _owns_vane_kick(self, climate_id: str) -> bool:
         """True while the calling task still owns this head's live kick."""
@@ -3351,7 +3371,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         Every write that can carry a new sample marker lands here: a marker
         that moved is an attribute that changed, whatever the temperature did.
         """
+        if self.retired:
+            return
         self._observe_input(event)
+        if not self.plan_ready:
+            return
         generation = self.deliveries.generation
 
         async def _request_current_input() -> None:
@@ -3382,7 +3406,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         not change, and its deadline is re-read when it next matters), so a
         chatty sensor cannot turn this stream into a recompute treadmill.
         """
+        if self.retired:
+            return
         self._observe_input(event)
+        if not self.plan_ready:
+            return
         entity_id: str = event.data["entity_id"]
         self.ask(same_reading_refresh(
             self._health.get(zone.slug) for zone in self.zones if zone.sensor_id == entity_id
@@ -3864,6 +3892,25 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         room Leave the head on at target acts for (``planner.kept_turn_on``); else nothing."""
         return frozenset({"mode"}) if climate_id in self._turn_on_waits else frozenset()
 
+    def _resume_mirrors(self) -> None:
+        """A head already back at startup has no reconnect event to start its adopt hold.
+
+        Check only the mode, after restoring both the room switch and the head's write memory.
+        A deliberate disable has no mirror and a witnessed turn-on already has its own hold.
+        """
+        for zone in self.zones:
+            cid = zone.climate_id
+            if zone.slug not in self._disabled_at_head or cid in self._turn_on_waits:
+                continue
+            state = self.hass.states.get(cid)
+            if state is None or state.state not in (MODE_HEAT, MODE_COOL) or not self._leaves_alone(zone):
+                continue
+            report = head_report(
+                {"mode"}, (), key=(cid, "adopt"), holding=False, adoption=partial(self._adoption, cid),
+            )
+            if report is not None:
+                self._perform_head_report(cid, report)
+
     def _resume_turn_on(self, climate_id: str) -> None:
         """Resume a witnessed turn-on after a start or a missing head's return."""
         self._turn_on_waits.add(climate_id)
@@ -4335,7 +4382,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             if room.enable is not None:
                 self.restore_room_enable(zone, room.enable, room.enable_record)
             if room.recovery is not None:
-                self._dropouts[zone.slug].resume_recovery(room.recovery)
+                loss = self._dropouts[zone.slug]
+                loss.resume_recovery(room.recovery, self._started_ts, self._grace_until.get(zone.slug))
+                if loss.resumed_until is not None and room.reading is not None:
+                    # Until a report arrives, only the witnessed pre-start value can be held.
+                    self._last_good[zone.slug] = room.reading
             if room.reading is not None and zone.slug not in self._last_good:
                 # No usable reading at this start (the seed compute kept none): the last good
                 # one from before it is held from the start, as a dropout's is, for a head the
@@ -4448,8 +4499,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # A disable ends the interval now. Reports during the refresh
             # cooldown no longer count as reversals of a head left on.
             self.heads.leave_alone_left(zone.climate_id, None)
-        # A disable MXZ made mirroring an off at the head lets the never-off guard park the
-        # head only while it is off; any other write of the enable is a person's.
+        # HA supplies a service context even for a bare call. Only MXZ's own
+        # mirror restricts the park to a head that still shows off.
         if not on and zone.slug in self._adopting_enable:
             self._disabled_at_head.add(zone.slug)
         else:

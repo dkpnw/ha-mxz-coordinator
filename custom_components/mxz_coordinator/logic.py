@@ -438,28 +438,45 @@ class SensorDropout:
     valid_since: float | None = None
     health: str | None = None
     fresh_until: float | None = None
+    # A witnessed report may still be held after a reload, even while the
+    # new coordinator awaits its first report. It supplies no freshness evidence.
+    resumed_until: float | None = None
 
     def recovery(self) -> dict[str, float]:
-        """Wall times needed if a start interrupts recovery. Never restore health or freshness."""
+        """Keep the recovery interval and the latest report's absolute hold limit."""
         if self.lost_at is None or self.valid_since is None:
             return {}
-        return {"lost_at": self.lost_at, "valid_since": self.valid_since}
+        record = {"lost_at": self.lost_at, "valid_since": self.valid_since}
+        limit = self.resumed_until if self.resumed_until is not None else self.fresh_until
+        if limit is not None:
+            record["recovery_until"] = limit
+        return record
 
-    def resume_recovery(self, recovery: tuple[float, float]) -> None:
-        """Join the live reading at startup to the same interval, if still unsettled.
-
-        A start without a reading keeps its own loss time and startup hold.
-        """
-        lost, back = recovery
-        if self.valid_since is not None and lost <= back <= self.valid_since < back + SENSOR_RECOVERY_SECONDS:
-            self.lost_at = lost
-            self.valid_since = back
+    def resume_recovery(
+        self, recovery: tuple[float, float, float | None], started: float, grace_until: float | None,
+    ) -> None:
+        """Join a still-valid recovery. A missing reading gets the ordinary startup hold."""
+        lost, back, limit = recovery
+        if not lost <= back <= started < back + SENSOR_RECOVERY_SECONDS:
+            return
+        if self.health == HEALTH_AWAITING and limit is not None and grace_until is not None:
+            limit = min(limit, grace_until)
+            if started >= limit:
+                return
+            self.resumed_until = limit
+        elif self.health not in HEALTH_ELIGIBLE:
+            return
+        self.lost_at = lost
+        self.valid_since = back
 
     def reading(self, at: float, health: str, fresh_until: float | None) -> None:
-        if self.valid_since is None:
+        if health not in HEALTH_ELIGIBLE:
+            self.valid_since = None
+        elif self.valid_since is None:
             self.valid_since = at
         self.health = health
         self.fresh_until = fresh_until
+        self.resumed_until = None
 
     def lost(self, at: float) -> None:
         if self.lost_at is None or (
@@ -473,19 +490,21 @@ def dropout_hold(
     *,
     previous: str | None,
     until: float | None,
-    lost_at: float,
+    lost_at: float | None,
     fresh_until: float | None,
     hold: float,
     now: float,
     started: float | None = None,
+    resumed_until: float | None = None,
 ) -> float | None:
     """When the hold of a room's last good reading ends, for a reading that is not valid
     now; None for no hold. Pure.
 
     ``previous`` is the health of the last valid report (None when it had no last good
-    reading) and ``until`` the end of a hold already under way (None for none). A hold starts
-    for a room that was eligible (``healthy`` or ``cadence_unknown``): a reading that went bad
-    mid-run, never one stale or awaiting its first report. It lasts ``hold`` seconds from
+    reading) and ``until`` the end of a hold already under way (None for none). A hold needs
+    an eligible report. During recovery across a start, ``resumed_until`` limits how long the
+    report witnessed before the start can be held while awaiting a new one. A cached reading
+    alone cannot start a hold. The hold lasts ``hold`` seconds from
     ``lost_at``, when the reading went bad, and never past ``fresh_until``, when the held
     reading would have gone stale by its maximum age (None for no cutoff), so a hold never
     stretches a maximum age. A start is the other case (``started``, None for none): a room
@@ -495,10 +514,11 @@ def dropout_hold(
     ``invalid``, as it was at once before the hold existed.
     """
     if until is None:
-        if previous in HEALTH_ELIGIBLE:
+        if lost_at is not None and (previous in HEALTH_ELIGIBLE or resumed_until is not None):
             until = lost_at + hold
-            if fresh_until is not None:
-                until = min(until, fresh_until)
+            limit = resumed_until if resumed_until is not None else fresh_until
+            if limit is not None:
+                until = min(until, limit)
         elif started is not None:
             until = started
         else:
