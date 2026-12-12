@@ -1422,3 +1422,17 @@ async def test_a_queued_overrun_no_longer_applies_when_the_room_calls_again(
     assert all(data.get("hvac_mode") != "off" for _, data in home.sent())
     assert home.shows()[0] == "heat"
     assert _refused(home)["recent"][0]["why"] == "reason_cleared"
+
+
+async def test_rapid_returns_while_calling_do_not_let_the_oracle_excuse_a_park(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    cycle = [("head", "off"), ("wait", 4), ("head", "heat"), ("wait", 13)]
+    home, world = await run_steps(hass, freezer, caplog, [("temp", 18), ("wait", 30), *cycle * 3])
+    try:
+        assert home.row()["engage"] == "heat"
+        assert home.shows()[0] == "heat"
+        assert not world.stopped
+        assert not world.turned_on_at
+    finally:
+        await close_house(hass, home)

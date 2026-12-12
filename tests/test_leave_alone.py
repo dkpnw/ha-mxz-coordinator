@@ -1472,6 +1472,8 @@ async def test_an_overrun_survives_a_second_compute_before_delivery(hass: HomeAs
         assert home.coord.deliveries.current(cid).act == "off"
         await home.coord.async_refresh()
         assert not home.sent()
+        assert _status(home) == (None, "parked", "overrun")
+        assert home.coord.heads.leave_alone_attributes(cid)["leave_alone"]["trips"] == 1
     await hass.async_block_till_done()
     assert _modes(home.sent()) == ["off"]
     assert home.shows()[0] == "off"
