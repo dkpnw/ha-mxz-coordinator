@@ -60,13 +60,13 @@ does not bound `tests/` or `tools/`.
 ## The timing equality check
 
 `tools/timing_equality.py` fails when `==` or `!=` compares a timing value in the integration
-or in `tests/`. A timing value is a clock read (`coord.clock()`, `loop.time()`,
+or in `tests/`. A timing value is a clock read (`coord.clock()`, `loop.time()`, `asyncio.get_running_loop().time()`,
 `time.monotonic()`, `.timestamp()`), a name or attribute that holds one by MXZ's naming
 (`deadline`, `sent_at`, `hold_until` and the other suffixes listed in the tool), a call of a
 function or method so named (`guard.next_due(head)`, `next_deadline(state)`), an item of a
 container so named, or arithmetic with one of these in it. The check includes calculated
-delays (`hold_ends_in`, `hold_end_delay`, `fresh_delay`), wakeup `.delay` values and numeric
-deadline keys. A string key alone tells us nothing about the value's type. Use an `_iso`
+delays (`hold_ends_in`, `hold_end_delay`, `fresh_delay`, `wait_for_slot`), wakeup `.delay`
+values and numeric deadline keys. Both indexing and `.get()` count as lookups. A string key alone tells us nothing about the value's type. Use an `_iso`
 suffix for variables that hold published timestamp strings. Two float times built by
 different arithmetic need not be equal: `(sent_at + wait) - sent_at` is not `wait` once
 `sent_at` is large, which is how an assert that passed on every lane failed in the coverage job

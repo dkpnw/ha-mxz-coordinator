@@ -19,15 +19,15 @@ text or nothing (``(a.deadline, b) == (560.0, c)``, ``x.deadlines == [1.0, 2.0]`
 A timing value is:
 
 * a clock read: a call of ``monotonic``, ``clock`` or ``_clock``, of ``time`` on ``time`` or on
-  a loop (``loop.time()``, ``hass.loop.time()``), or of ``timestamp``;
+  a loop (``loop.time()``, ``asyncio.get_running_loop().time()``), or of ``timestamp``;
 * a name or attribute that holds one, by MXZ's naming: ending in ``_at``, ``_until``, ``_ts``,
   ``_mono``, ``_since``, ``_due`` or ``_elapsed`` (or being ``at``, ``until``, ``since``,
   ``due``, ``elapsed``, ``clock``, ``now_mono``), or containing ``deadline``, ``monotonic`` or
   ``expires``;
 * a call of a function or method so named, which returns one (``guard.next_due(head)``);
 * an item of a container so named (``_fresh_deadline[slug]``) or a timing key such as
-  ``saved["deadline"]``. A string key alone says nothing about the type of the value;
-* hold and deadline calculations listed in ``_TIMERS``, including wakeup delays, and
+  ``saved["deadline"]``, including either lookup through ``.get()``. A string key alone says nothing about the type of the value;
+* hold and deadline calculations listed in ``_TIMERS``, including slot waits and wakeup delays, and
   the ``.delay`` attribute of a wakeup;
 * arithmetic with one of these in it, which is refused whatever the other side is.
 
@@ -70,7 +70,7 @@ _NAME = re.compile(
 # unambiguous numeric keys, including the stored wait and evidence timestamps.
 _TIME_KEY = re.compile(r"deadline|monotonic|expires|_mono$|_ts$|^(?:finish_wait_since|evidence_at)$")
 _TIMERS = {
-    "hold", "hold_ends_in", "settles_in", "waited", "finish_left", "nearest",
+    "wait_for_slot", "hold", "hold_ends_in", "settles_in", "waited", "finish_left", "nearest",
     "fresh_delay", "hold_end_delay", "dwell_delay", "coil_dry_delay", "cloud_delay",
     "opening_delay", "_delay", "_dwell", "dropout_hold", "mode_change_stamp", "comfort_stale_in",
 }
@@ -98,8 +98,19 @@ def _clock_read(node: ast.AST) -> bool:
     if func.attr in _CLOCK_CALLS:
         return True
     receiver = func.value
+    if func.attr == "get" and node.args:
+        return _timed_item(receiver, node.args[0])
+    if isinstance(receiver, ast.Call):
+        receiver = receiver.func
     owner = receiver.id if isinstance(receiver, ast.Name) else receiver.attr if isinstance(receiver, ast.Attribute) else ""
     return func.attr == "time" and (owner == "time" or owner.endswith("loop"))
+
+
+def _timed_item(container: ast.AST, key: ast.AST) -> bool:
+    """Subscriptions and get() read the same values."""
+    return timing(container) or (
+        isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_TIME_KEY.search(key.value))
+    )
 
 
 def timing(node: ast.AST) -> bool:
@@ -113,10 +124,7 @@ def timing(node: ast.AST) -> bool:
     if isinstance(node, ast.Attribute):
         return node.attr == "delay" or _named(node.attr)
     if isinstance(node, ast.Subscript):
-        key = node.slice
-        return timing(node.value) or (
-            isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_TIME_KEY.search(key.value))
-        )
+        return _timed_item(node.value, node.slice)
     return _clock_read(node)
 
 
