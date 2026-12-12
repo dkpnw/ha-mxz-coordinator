@@ -19,12 +19,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from homeassistant.core import HomeAssistant
+from homeassistant.components.climate import HVACMode
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.script import Script
 from homeassistant.util import dt as dt_util
 
 from custom_components.mxz_coordinator import never_off
 from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
+    CONF_ACCEPT_HEAD_CHANGES,
     LEAVE_ALONE_MODE_CHANGE_WINDOW,
     LEAVE_ALONE_OVERRUN_SECONDS,
     NEVER_OFF_KEPT,
@@ -39,6 +43,7 @@ from custom_components.mxz_coordinator.diagnostics import (
 )
 from custom_components.mxz_coordinator.never_off import NeverOff, ParkFacts, verdict
 from custom_components.mxz_coordinator.resume import SECTION_ROOMS
+from custom_components.mxz_coordinator.switch import MXZZoneEnableSwitch
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
@@ -58,7 +63,7 @@ from tests.never_off_house import (
 from tests.restart import stopped
 from tests.restore_store import stored_state
 from tests.room_state_store import forget_room_state, saved_section
-from tests.test_leave_alone import DropsAnOff
+from tests.test_leave_alone import DropsAnOff, _parked_in
 from tests.test_parked_setpoint import pass_time
 from tests.test_properties_never_off import COMMITTED, committed_draw
 
@@ -954,7 +959,7 @@ async def test_a_vane_kicks_off_is_issued_only_while_the_head_shows_its_fan_only
 ) -> None:
     """The kick's last call is issued only to a head still in the kick's fan_only, with or without
     the option, as the retiring path's cleanup (``_restore_woken_heads``) already was: a head
-    showing anything else was taken over, and that stands. The wake is not affected."""
+    showing anything else was taken over, and that stands. Only an off head can be woken."""
     home = await house(hass, freezer)
     try:
         head = home.heads[index]
@@ -964,7 +969,8 @@ async def test_a_vane_kicks_off_is_issued_only_while_the_head_shows_its_fan_only
         home.coord._vane_kicks[climate_id] = asyncio.current_task()
         try:
             assert home.coord._vane_kick_issues(climate_id, waking=False) is issued
-            assert home.coord._vane_kick_issues(climate_id, waking=True) is True
+            assert home.coord._vane_kick_issues(climate_id, waking=True) is (shows == "off")
+            assert (climate_id in home.coord._vane_kick_woken) is (shows == "off")
         finally:
             home.coord._vane_kicks.pop(climate_id)
             home.coord._vane_kick_woken.discard(climate_id)
@@ -1619,5 +1625,147 @@ async def test_the_oracle_observes_a_return_even_before_another_remote_press(
         assert len(world.turned_on_at) == 1
         assert not world.stopped
         assert not world.parks
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["waiting_for_run", "released"])
+async def test_a_new_call_cancels_a_queued_idle_park(hass: HomeAssistant, freezer: Any, retry: bool) -> None:
+    if retry:
+        head = DropsAnOff("a")
+        home = await house(hass, freezer, heads=[head, LeftOnHead("b")])
+        await home.left_on("heat")
+        head.drops = 10
+        await home.switch("_coordinator_enable", False)
+        await home.recompute()
+        await home.switch("_coordinator_enable", True)
+        await home.recompute()
+        assert home.shows()[0] == "heat"
+        assert any(data.get("hvac_mode") == "off" for _, data in home.sent())
+        head.drops = 0
+    else:
+        home = await _parked_in(hass, freezer, "heat", options={CONF_ACCEPT_HEAD_CHANGES: False})
+    home.forget()
+    cid = home.heads[0].entity_id
+    async with home.coord.deliveries._locks[cid]:
+        if not retry:
+            home.heads[0].person(mode=HVACMode.HEAT)
+            await asyncio.sleep(0)
+        await home.coord.async_refresh()
+        assert home.coord.deliveries.current(cid).act == "off"
+    hass.states.async_set(SENSORS[0], "18", {"unit_of_measurement": "°C"})
+    await hass.async_block_till_done()
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+    assert home.shows()[0] == home.row()["engage"] == "heat"
+    assert _refused(home)["recent"][0]["why"] == "reason_cleared"
+
+
+async def test_a_remote_turn_on_precedes_a_queued_vane_wake(hass: HomeAssistant, freezer: Any) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("enable", False, True))
+        await drive(home, world, ("wait", 30))
+        assert home.shows()[0] == "off"
+        home.coord._vane_kick_spinup = home.coord._vane_kick_apply = 0
+        selected = []
+
+        async def select(call: Any) -> None:
+            selected.append((call.data["option"], home.shows()[0]))
+
+        hass.services.async_register("select", "select_option", select)
+        before = len(world.parks)
+        async with home.coord.deliveries._locks[world.head]:
+            await home.coord.async_apply_vane(world.head, "select.invented_vane", "SWING")
+            await asyncio.sleep(0)
+            world.pressed_on()
+            home.heads[0].person(mode=HVACMode.HEAT)
+            await asyncio.sleep(0)
+            assert world.head in home.coord._turn_on_waits
+        await hass.async_block_till_done()
+        await drive(home, world, ("wait", 30))
+        assert world.parks[before:] == []
+        assert selected == [("SWING", "heat")]
+        assert home.shows()[0] == "heat"
+        assert home.row()["enabled"]
+        assert home.coord.never_off.refused == 0
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("mirror", [True, False])
+async def test_a_running_head_reconnected_before_start(hass: HomeAssistant, freezer: Any, mirror: bool) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("head", "off") if mirror else ("enable", False, True))
+        await drive(home, world, ("wait", 30))
+        assert home.coord.disabled_at_head("primary") is mirror
+        assert home.shows()[0] == "off"
+        await drive(home, world, ("node", "down"))
+        async with stopped(hass, home.entry):
+            home.heads[0]._attr_available = True
+            home.heads[0].person(mode=HVACMode.HEAT)
+            world.read()
+        await drive(home, world, ("wait", 30))
+        assert not home.row()["enabled"]
+        if mirror:
+            assert home.shows()[0] == "heat"
+        await drive(home, world, ("wait", 90))
+        assert home.row()["enabled"] is mirror
+        assert hass.states.get(home.eid("_primary_enable")).state == ("on" if mirror else "off")
+        assert home.shows()[0] == ("heat" if mirror else "off")
+        assert home.coord.never_off.refused == 0
+    finally:
+        await close_house(hass, home)
+
+
+async def test_the_first_return_during_startup_does_not_excuse_a_park(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    cycle = [("head", "off"), ("wait", 4), ("head", "heat"), ("wait", 1)]
+    home, world = await run_steps(hass, freezer, caplog, [("start", "restart"), *cycle * 3, ("wait", 60)])
+    try:
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == 2
+        hass.bus.async_fire("call_service", {
+            "domain": "climate", "service": "turn_off", "service_data": {"entity_id": world.head},
+        })
+        assert not world.parks[-1].allowed
+        assert not world.stopped
+        assert len(world.turned_on_at) == 2
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("source", ["direct", "user", "script", "parent"])
+async def test_enable_off_context_at_the_switch(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, source: str,
+) -> None:
+    """Check the provenance HA actually supplies, including a script started without context."""
+    home, world = await open_house(hass, freezer)
+    received: list[Context | None] = []
+    turn_off = MXZZoneEnableSwitch.async_turn_off
+
+    async def observe(switch: MXZZoneEnableSwitch, **kwargs: Any) -> None:
+        received.append(switch._context)
+        await turn_off(switch, **kwargs)
+
+    monkeypatch.setattr(MXZZoneEnableSwitch, "async_turn_off", observe)
+    try:
+        if source in ("script", "parent"):
+            sequence = cv.SCRIPT_SCHEMA([{
+                "service": "switch.turn_off", "data": {"entity_id": home.eid("_primary_enable")},
+            }])
+            context = Context(parent_id=Context().id) if source == "parent" else None
+            await Script(hass, sequence, "Room off", "script").async_run(context=context)
+        else:
+            await drive(home, world, ("enable", False, source == "user"))
+        await drive(home, world, ("wait", 30))
+        assert len(received) == 1
+        actual = received[0]
+        assert actual is not None and actual.id
+        assert (actual.user_id is not None) == (source == "user")
+        assert (actual.parent_id is not None) == (source == "parent")
+        assert home.shows()[0] == "off"
+        assert [park.mode for park in world.parks] == ["off"]
     finally:
         await close_house(hass, home)

@@ -215,6 +215,9 @@ MUTANTS = {
     "L4": ("a room left alone is parked at the next decision, as the forgotten memory of #198 did",
            "THEN IF alone[r] \\in Modes THEN alone[r]",
            "THEN IF FALSE THEN alone[r]", "ci-leave", "NoOffWhileLeftOn"),
+    "L5": ("the first decision after restart parks a head newly left alone",
+           "IF newAl[r] = state THEN state ELSE runs[r]",
+           "IF newAl[r] = state /\\ ~resumed[r] THEN state ELSE runs[r]", "ci-leave", "NoOffWhileLeftOn"),
 }
 
 def java() -> list[str]:
