@@ -664,8 +664,9 @@ async def test_witnessed_cutoff_survives_a_start_either_side_of_recovery(
 
 @pytest.mark.parametrize("refresh", [False, True])
 @pytest.mark.parametrize("age", [58, 0])
+@pytest.mark.parametrize("explicit_loss", [False, True])
 async def test_recovery_needs_continuous_freshness_between_reports(
-    hass: HomeAssistant, freezer: Any, age: int, refresh: bool,
+    hass: HomeAssistant, freezer: Any, age: int, refresh: bool, explicit_loss: bool,
 ) -> None:
     home = await house(hass, freezer, rooms=({**LEAVE, **_sample_room(), ZONE_REPORT_INTERVAL: 1, ZONE_MAX_AGE: 1}, {}))
 
@@ -684,6 +685,8 @@ async def test_recovery_needs_continuous_freshness_between_reports(
     if refresh:
         await home.recompute()
         assert home.row()["sensor_health"] == (HEALTH_STALE if age else HEALTH_HEALTHY)
+    if explicit_loss:
+        await _sensor_drops(home)
     await sample(0)
     assert home.shows()[0] == "heat"
     await home.later(1)
@@ -691,3 +694,36 @@ async def test_recovery_needs_continuous_freshness_between_reports(
     await home.recompute()
     assert home.row()["sensor_health"] == (HEALTH_INVALID if age else HEALTH_HOLDING)
     assert home.shows()[0] == ("off" if age else "heat")
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_latest_recovery_report_survives_a_start_between_computes(
+    hass: HomeAssistant, freezer: Any, start: str, refresh: bool,
+) -> None:
+    home = await house(hass, freezer, rooms=({**ROOM, ZONE_MAX_AGE: 1}, {}))
+    await home.left_on("heat")
+    await _sensor_drops(home)
+    await home.later(30)
+    await set_room(hass, SENSORS[0], TARGET)
+    freezer.tick(6)
+    await set_room(hass, SENSORS[0], BELOW)
+    if refresh:
+        await home.recompute()
+    freezer.tick(1)
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    await home.later(5)
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_HOLDING
+    assert home.row()["temp"] == BELOW
+    await home.later(53)
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    await home.later(1)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_INVALID
+    assert home.shows()[0] == "off"

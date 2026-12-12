@@ -49,6 +49,7 @@ from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
 from tests.cloud_heads import SENSORS
+from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import LEAVE, TARGET, LeftOnHead, house
 from tests.never_off_house import (
     SETTLE,
@@ -2005,3 +2006,109 @@ async def test_oracle_counts_returns_only_after_a_mirrored_room_resumes(
         assert len(world.turned_on_at) == changes
     finally:
         await close_house(hass, home)
+
+
+async def test_a_press_between_two_outages_during_restore_is_witnessed(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.switch("_primary_enable", False)
+    await home.recompute()
+    assert home.shows()[0] == "off"
+    head = home.heads[0]
+
+    def available(value: bool) -> None:
+        head._attr_available = value
+        head.async_write_ha_state()
+
+    available(False)
+    await hass.async_block_till_done()
+    setup = MXZCoordinator.async_setup
+
+    async def setup_with_press(coord: MXZCoordinator) -> None:
+        available(True)
+        assert home.shows()[0] == "off"
+        head.person(mode=HVACMode.HEAT)
+        assert hass.states.get(head.entity_id).attributes["hvac_action"] == "idle"
+        available(False)
+        await setup(coord)
+
+    monkeypatch.setattr(MXZCoordinator, "async_setup", setup_with_press)
+    await restart(hass, home.entry)
+    home.forget()
+    available(True)
+    await hass.async_block_till_done()
+    await pass_time(hass, freezer, 70)
+    assert home.shows()[0] == "heat"
+    assert home.row()["enabled"]
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+    assert _refused(home)["refused"] == 0
+
+
+async def test_turning_off_accept_changes_ends_a_mirrored_disable(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.heads[0].person(mode=HVACMode.OFF)
+    await hass.async_block_till_done()
+    await home.later(_ADOPTED)
+    await home.recompute()
+    assert not home.row()["enabled"]
+    assert home.coord.disabled_at_head("primary")
+    form = await open_options_page(hass, home.entry, "comfort")
+    await submit(hass.config_entries.options, form, {**prefilled(form), CONF_ACCEPT_HEAD_CHANGES: False})
+    await hass.async_block_till_done()
+    assert not home.coord.accept_head_changes
+    home.heads[0].person(mode=HVACMode.HEAT)
+    await hass.async_block_till_done()
+    await pass_time(hass, freezer, 60)
+    assert not home.row()["enabled"]
+    assert home.shows()[0] == "off"
+    assert not home.coord.disabled_at_head("primary")
+    assert _refused(home)["refused"] == 0
+
+
+@pytest.mark.parametrize("park", ["off", "fan_only"])
+async def test_a_witnessed_press_supersedes_the_disable_at_issue(
+    hass: HomeAssistant, freezer: Any, park: str,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.switch("_primary_enable", False)
+    await pass_time(hass, freezer, 30)
+    assert home.shows()[0] == "off"
+    head = home.heads[0]
+    head.person(mode=HVACMode.HEAT)
+    await hass.async_block_till_done()
+    assert head.entity_id in home.coord._turn_on_waits
+    assert not home.row()["enabled"]
+    home.forget()
+    await home.coord.deliveries.async_send(head.entity_id, "set_hvac_mode", {"hvac_mode": park})
+    assert home.sent() == []
+    assert _refused(home)["refused"] == 1
+    await pass_time(hass, freezer, 30)
+    assert home.row()["enabled"]
+    assert home.shows()[0] == "heat"
+
+
+async def test_turn_off_service_is_a_park_at_issue(hass: HomeAssistant, freezer: Any) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.forget()
+    head = home.heads[0].entity_id
+    await home.coord.deliveries.async_send(head, "turn_off", {})
+    assert home.shows()[0] == "heat"
+    assert home.sent() == []
+    assert _refused(home)["refused"] == 1
+    assert _refused(home)["recent"][0]["action"] == "off"
+
+
+def test_malformed_mode_is_refused_without_raising(caplog: pytest.LogCaptureFixture) -> None:
+    rig = _Rig()
+    with caplog.at_level(logging.WARNING):
+        assert not rig.guard.allows("climate.h", {"hvac_mode": ["off"]})
+    assert rig.guard.refused == 1
+    assert rig.guard.recent[0].why == "guard_error"
+    assert len([record for record in caplog.records if record.levelno == logging.WARNING]) == 1
