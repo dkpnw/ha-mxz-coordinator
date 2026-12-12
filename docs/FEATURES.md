@@ -1715,7 +1715,12 @@ head you turn on then stays on, and the turn-on is taken once those 40 seconds a
 made then. A head you turn on just before a restart or reload, while MXZ is still waiting the
 5 seconds it gives any change at a head, is taken the same way after the start. If MXZ saw
 you turn the head on and the head goes offline during those 5 seconds, MXZ waits for it to
-report again before judging the turn-on. Turning the room off cancels that wait. MXZ also
+report again before judging the turn-on. Turning the room off cancels that wait.
+
+If you disabled the room and turn the head on while it is offline, MXZ sees only that
+the head came back in heat or cool. The head could have restarted in that mode on its
+own. MXZ keeps the room disabled and turns the head off again. Once the head is online,
+you can turn it on at the remote to enable the room. MXZ also
 remembers across a restart when it disabled the room because you turned the head off at the remote.
 
 **A room sensor that drops out.** MXZ holds the last good reading for up to 90 seconds.

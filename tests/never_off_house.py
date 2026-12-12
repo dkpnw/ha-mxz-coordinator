@@ -31,7 +31,7 @@ their own waits, and sometimes another event, between them (review 2 of this lan
 waits between paired events the property never ran #198's 300 s or a dropout around 90 s).
 
 The oracle (``Park.allowed``) reads only what the test did, never MXZ's state: whether the head
-showed a running mode, whether the person had the enable off (a turn-on at the head since then
+showed a running mode, whether the person had the enable off (a turn-on reported while online
 takes that back), how long the reading had been lost, and whether the person's turn-ons at the
 wall had stopped the option for the head (``World.turned_on``).
 
@@ -120,12 +120,13 @@ class World:
     parks: list[Park] = field(default_factory=list)
 
     def turned_on(self) -> None:
-        """The person turned the head on at the wall from another mode. That is the person's
-        latest word: a disable before it no longer asks for the head off (review 2, finding 2).
+        """Only an observed turn-on takes back a disable. A press entirely
+        offline looks like a head restarting in heat on its own (decision D).
+        A press seen before an outage still counts through the outage.
         And a head turned back on at the wall ``LEAVE_ALONE_MODE_CHANGES`` times inside
         ``LEAVE_ALONE_MODE_CHANGE_WINDOW`` stops the option for it until the next start, after
         which MXZ parks it like a room without the option (docs/FEATURES.md "Per-head checks").
-        Every turn-on counts here, even one MXZ would not count (after its own park, say), so
+        Every observed turn-on counts here, even one MXZ would not count (after its own park, say), so
         the oracle may let out a park MXZ never sends, never the other way round."""
         now = dt_util.utcnow()
         self.person_off = False
@@ -246,7 +247,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
         case ("head", "off"):
             head.person(mode=HVACMode.OFF)
         case ("head", "heat"):
-            if head.hvac_mode != HVACMode.HEAT:
+            if head.available and head.hvac_mode != HVACMode.HEAT:
                 world.turned_on()
             head.person(mode=HVACMode.HEAT)
         case ("enable", on, with_context):

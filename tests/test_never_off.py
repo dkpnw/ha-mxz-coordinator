@@ -1259,7 +1259,9 @@ async def test_a_turn_on_entirely_offline_keeps_the_room_disabled_on_reconnect(
         assert not home.row()["enabled"]
         assert home.shows()[0] == "off"
         assert [(park.shows, park.mode, park.person_off) for park in world.parks] == [
-            ("heat", "off", True), ("heat", "off", True),
+            ("heat", "off", True),
+            ("unavailable", "off", True), ("unavailable", "off", True),
+            ("heat", "off", True),
         ]
         assert not world.turned_on_at
     finally:
