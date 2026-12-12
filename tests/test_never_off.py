@@ -1909,9 +1909,9 @@ async def test_a_press_overtakes_a_queued_disable(
     assert home.row()["enabled"]
 
 
-@pytest.mark.parametrize("during_setup", [True, False])
+@pytest.mark.parametrize("press", ["during", "after", "before_outage", "offline"])
 async def test_a_press_during_platform_restore_survives_startup(
-    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, during_setup: bool,
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, press: str,
 ) -> None:
     home = await house(hass, freezer)
     await home.left_on("heat")
@@ -1922,17 +1922,35 @@ async def test_a_press_during_platform_restore_survives_startup(
     setup = MXZCoordinator.async_setup
 
     async def setup_with_press(coord: MXZCoordinator) -> None:
-        if during_setup:
-            home.heads[0].person(mode=HVACMode.HEAT)
-            await asyncio.sleep(0)
+        head = home.heads[0]
+        if press == "offline":
+            head._attr_available = False
+            head.async_write_ha_state()
+        if press != "after":
+            head.person(mode=HVACMode.HEAT)
+        if press == "before_outage":
+            head._attr_available = False
+            head.async_write_ha_state()
+        await asyncio.sleep(0)
         await setup(coord)
-        if not during_setup:
-            home.heads[0].person(mode=HVACMode.HEAT)
+        if press == "after":
+            head.person(mode=HVACMode.HEAT)
 
     monkeypatch.setattr(MXZCoordinator, "async_setup", setup_with_press)
     await restart(hass, home.entry)
+    if press in ("before_outage", "offline"):
+        # A park attempted while unreachable cannot reach the head. Check every call from reconnect.
+        home.forget()
+        home.heads[0]._attr_available = True
+        home.heads[0].async_write_ha_state()
+        await hass.async_block_till_done()
     await pass_time(hass, freezer, 30)
     assert not home.row()["enabled"]
+    if press == "offline":
+        await pass_time(hass, freezer, 30)
+        assert not home.row()["enabled"]
+        assert home.shows()[0] == "off"
+        return
     assert home.shows()[0] == "heat"
     await pass_time(hass, freezer, 30)
     assert home.row()["enabled"]
