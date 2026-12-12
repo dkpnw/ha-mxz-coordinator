@@ -12,6 +12,7 @@ the coordinator. Every room, head and value is invented.
 from __future__ import annotations
 
 import ast
+import asyncio
 import dataclasses
 import logging
 from pathlib import Path
@@ -845,6 +846,70 @@ async def test_a_person_turning_the_head_on_after_their_disable_takes_back_the_d
         ]
     finally:
         await close_house(hass, home)
+
+
+async def test_a_vane_kick_does_not_turn_off_a_head_a_person_turned_on_during_it(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review 2, finding 3: a room left on, parked after a dropout past the hold (enabled, at its
+    target, the house in heat), its head off. A vane pick wakes the head in fan_only, and while
+    the kick moves the vane the person turns the head on in heat at the wall. The kick's final off
+    is for the head it woke, not for one a person took over: it is not sent, so the guard has
+    nothing to refuse, and the person's turn-on is judged as any other is. (The kick runs with no
+    spin-up or travel time, so the person acts inside its vane call.)"""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("sensor", "lost"), ("wait", 120), ("sensor", "back"), ("wait", 30),
+    ])
+    try:
+        assert home.shows()[0] == "off"
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        before = len(world.parks)
+        shown: list[str] = []
+
+        async def _vane(_call: Any) -> None:
+            shown.append(home.shows()[0])
+            await drive(home, world, ("head", "heat"))
+
+        hass.services.async_register("select", "select_option", _vane)
+        home.coord._vane_kick_spinup = 0
+        home.coord._vane_kick_apply = 0
+        await home.coord.async_apply_vane(world.head, "select.invented_vane", "SWING")
+        await hass.async_block_till_done()
+        assert shown == ["fan_only"]
+        await drive(home, world, ("wait", 600))
+        # The kick's wake of the off head, and nothing after it.
+        assert [(p.mode, p.shows) for p in world.parks[before:]] == [("fan_only", "off")]
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == "heat"
+        assert home.row()["left_alone"] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("index", [0, 1], ids=["option", "no_option"])
+@pytest.mark.parametrize(("shows", "issued"), [("fan_only", True), ("heat", False), ("cool", False), ("off", False)])
+async def test_a_vane_kicks_off_is_issued_only_while_the_head_shows_its_fan_only(
+    hass: HomeAssistant, freezer: Any, index: int, shows: str, issued: bool,
+) -> None:
+    """The kick's last call is issued only to a head still in the kick's fan_only, with or without
+    the option, as the retiring path's cleanup (``_restore_woken_heads``) already was: a head
+    showing anything else was taken over, and that stands. The wake is not affected."""
+    home = await house(hass, freezer)
+    try:
+        head = home.heads[index]
+        head.person(mode=shows)
+        await hass.async_block_till_done()
+        climate_id = head.entity_id
+        home.coord._vane_kicks[climate_id] = asyncio.current_task()
+        try:
+            assert home.coord._vane_kick_issues(climate_id, waking=False) is issued
+            assert home.coord._vane_kick_issues(climate_id, waking=True) is True
+        finally:
+            home.coord._vane_kicks.pop(climate_id)
+            home.coord._vane_kick_woken.discard(climate_id)
+    finally:
+        assert await hass.config_entries.async_remove(home.entry.entry_id)
+        await hass.async_block_till_done()
 
 
 async def test_a_head_turned_back_on_three_times_in_an_hour_stops_the_option_and_the_oracle_lets_its_park(
