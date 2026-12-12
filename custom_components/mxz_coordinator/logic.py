@@ -979,6 +979,9 @@ class HeadWriteMemory:
         self._size = size
         self._apart = apart
         self._entries: deque[list[Any]] = deque(maxlen=size)  # [value, copies]
+        # A local service call while the entity is unavailable can explain
+        # its first report back. It owes no later echo, even across a start.
+        self.offline_park = False
         # The entry of the value the head was last seen to show (a report, a person's value, or
         # a restored record's first entry); None when no entry is. Only ``held`` reads it.
         self._shown: list[Any] | None = None
@@ -1217,6 +1220,7 @@ class HeadWriteMemory:
         between that count no copy, or can no longer land, are passed. Full, the memory keeps
         the newest of them.)
         """
+        self.offline_park = False
         if not self.own(reported, same):
             return
         entries = list(self._entries)

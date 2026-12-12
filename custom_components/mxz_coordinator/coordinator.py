@@ -3654,6 +3654,20 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """
         state = self.hass.states.get(climate_id)
         self.heads.note_write(climate_id, payload)
+        if (
+            payload.get(HEAD_WRITE_MODE) == MODE_OFF
+            and (state is None or state.state in UNAVAILABLE_STATES)
+            and (zone := self._zone_of(climate_id)) is not None and zone.leave_alone
+            and self.heads.cloud(climate_id) is None
+        ):
+            # Still send the park. HA can drop it before it reaches the head.
+            # Only the first report back can be its echo. Counting a pending
+            # copy here would hide a later off at the remote.
+            memories = self._head_writes.setdefault(climate_id, {})
+            memories.setdefault(HEAD_WRITE_MODE, HeadWriteMemory(HEAD_WRITES_REMEMBERED)).offline_park = True
+            with shadow_step(self, climate_id, "issue"):
+                write_states_of(self)[climate_id].attempted_park(self.clock())
+            return CallWrites({})
         grid = self.heads.grid.read(climate_id)
         apart = self._head_writes_apart(climate_id)
         counted = remember_writes(

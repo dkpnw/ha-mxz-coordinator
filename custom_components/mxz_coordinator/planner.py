@@ -789,9 +789,13 @@ def decide(
         was_in = left.get(room.slug)
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
             leavable.append(room.slug)
-            if prior_engage == current and (room.head is None or room.head in UNAVAILABLE_STATES):
-                # The run ended without a report to tell us whether the head
-                # stayed on. Let _seed_latch read it when it returns.
+            waiting = was_in is None and shared.accept_head_changes
+            if (prior_engage == current or waiting) and (
+                room.head is None or room.head in UNAVAILABLE_STATES
+            ):
+                # A run may have ended offline, or a parked head may now be on.
+                # Read its first report before deciding whether to leave it on.
+                # Keep the existing decision for a head already left alone.
                 latch.pop(room.slug, None)
             alone_in = left_alone(room, shared, was=was_in, ended=prior_engage, seeded=seeded)
             if alone_in is not None:

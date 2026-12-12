@@ -1733,7 +1733,13 @@ across a reload or restart.
 
 If the room calls for heat or cooling while the head is offline, MXZ waits
 for the head to reconnect and checks what the room needs then. This keeps
-a missed command from hiding a later turn-on at the remote.
+a missed command from hiding a later turn-on at the remote. MXZ still tries
+to park an offline head when you disable the room or the sensor hold expires.
+If the head reconnects in heat or cool, MXZ can recognize your next remote
+off even if that earlier park never reached the head.
+With Accept changes made at the head on, an enabled room at target checks
+the returning head before repeating an idle park. A head back in the shared
+mode stays on while the room can still use its last good reading.
 
 **A room sensor that drops out.** MXZ holds the last good reading for up to 90 seconds.
 If MXZ starts with the head running and the sensor missing, it holds the saved reading for
