@@ -47,6 +47,7 @@ from tests.never_off_house import (
     Park,
     World,
     close_house,
+    disables_in_hold,
     drive,
     open_house,
     run_steps,
@@ -679,6 +680,28 @@ async def test_198_an_off_at_the_head_and_on_again_300_seconds_later_is_left_on(
     await close_house(hass, home)
 
 
+@pytest.mark.parametrize("then", [0, 4, 13, 300, 3600], ids=lambda s: f"{s}s")
+@pytest.mark.parametrize("with_context", [True, False], ids=["person", "bare"])
+async def test_a_turn_on_after_a_disable_inside_the_hold_of_an_off_at_the_head_enables_the_room(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, then: int, with_context: bool,
+) -> None:
+    """Review 3, finding 2: a person presses off at the head and, 4 s later, inside that off's
+    adopt hold, turns the room off in Home Assistant. The disable ends the hold with nothing
+    adopted, but the head is off by the person's press, not by a write of MXZ's. Turning the
+    head on in heat ``then`` seconds later is the person's turn-on: it enables the room and the
+    head is left on (docs/FEATURES.md), as when the disable comes after the hold."""
+    home, _ = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 4), ("enable", False, with_context), ("wait", then),
+        ("head", "heat"), ("wait", 60),
+    ])
+    try:
+        assert home.shows()[0] == "heat"
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        assert home.row()["left_alone"] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
 @pytest.mark.parametrize("temp", [TARGET, TARGET - 0.5], ids=["satisfied", "calling"])
 async def test_199_a_13_second_node_reboot_leaves_the_head_on(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, temp: float,
@@ -1092,6 +1115,19 @@ def test_spans_reads_a_pair_and_what_fell_between() -> None:
     assert spans([lost, ("temp", 21.0), ("wait", 5), back], lost, back, "sensor", ends=("temp",)) == []
 
 
+def test_disables_in_hold_reads_a_disable_inside_the_hold_of_an_off_and_a_turn_on_after() -> None:
+    off, heat = ("head", "off"), ("head", "heat")
+    disable = ("enable", False, True)
+    assert disables_in_hold([off, ("wait", 4), disable, ("wait", 300), heat])
+    assert disables_in_hold([off, disable, ("enable", False, False), heat])
+    assert not disables_in_hold([off, ("wait", ADOPT_DELAY), disable, heat])
+    assert not disables_in_hold([off, ("wait", 1), ("wait", 4), disable, heat])
+    assert not disables_in_hold([off, disable, ("enable", True, True), heat])
+    assert not disables_in_hold([off, disable, off, heat])
+    assert not disables_in_hold([off, ("wait", 4), heat])
+    assert not disables_in_hold([disable, off, heat])
+
+
 def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     """The property's draw holds what TASK b and review 2 ask of it: an off at the head and a
     turn-on 6 s, and about 300 s, apart (#198 and its review), with a start between them (review
@@ -1113,3 +1149,6 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     assert any(waited >= 120 for waited in lost_for)
     assert any(started and waited < 90 for waited, started in dropouts)
     assert any(0 < waited <= 13 for waited, _ in reboots)
+    # Review 3, finding 2: an off at the head, the person's disable inside its adopt hold, then a
+    # turn-on at the head.
+    assert any(disables_in_hold(steps) for steps in drawn)

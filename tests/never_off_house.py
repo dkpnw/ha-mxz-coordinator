@@ -292,21 +292,31 @@ async def run_steps(
 # The time a move leaves after each of its events: none, a few seconds (#198's 6 s, #199's 13 s),
 # either side of the 90 s hold, and about 300 s (review 1 of #198).
 WAITS = st.sampled_from((0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600))
+# A person's own acts at the head, and on the room's enable.
+AT_HEAD = st.tuples(st.just("head"), st.sampled_from(("off", "heat")))
+ENABLES = st.tuples(st.just("enable"), st.booleans(), st.booleans())
+STARTS = st.tuples(st.just("start"), st.sampled_from(("reload", "restart")))
 EVENTS = st.one_of(
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
     st.tuples(st.just("sensor"), st.sampled_from(("lost", "back"))),
     st.tuples(st.just("node"), st.sampled_from(("down", "up"))),
-    st.tuples(st.just("head"), st.sampled_from(("off", "heat"))),
-    st.tuples(st.just("enable"), st.booleans(), st.booleans()),
-    st.tuples(st.just("start"), st.sampled_from(("reload", "restart"))),
+    AT_HEAD,
+    ENABLES,
+    STARTS,
 )
 # The two halves of what comes in pairs in a house: an off at the head and a turn-on, a dropout
-# and the reading back, a node down and up, a person's disable and enable.
+# and the reading back, a node down and up, a person's disable and enable. Each with what may
+# fall between them: any event, or more often the one that races it. The person acts in the
+# other place they can (the room's enable between an off and a turn-on at the head, the head
+# between a disable and an enable), where an adopt hold meets a room change in Home Assistant
+# (review 3, finding 2); a start falls inside a dropout or a reboot (decision B-hold).
 PAIRS = st.one_of(
-    st.just((("head", "off"), ("head", "heat"))),
-    st.just((("sensor", "lost"), ("sensor", "back"))),
-    st.just((("node", "down"), ("node", "up"))),
-    st.tuples(st.booleans(), st.booleans()).map(lambda bare: (("enable", False, bare[0]), ("enable", True, bare[1]))),
+    st.just((("head", "off"), ("head", "heat"), ENABLES)),
+    st.just((("sensor", "lost"), ("sensor", "back"), STARTS)),
+    st.just((("node", "down"), ("node", "up"), STARTS)),
+    st.tuples(st.booleans(), st.booleans()).map(
+        lambda bare: (("enable", False, bare[0]), ("enable", True, bare[1]), AT_HEAD),
+    ),
 )
 
 
@@ -320,9 +330,9 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
     (a start, say) and a wait, then its second half and a wait. Each wait is drawn on its own."""
     if not draw(st.booleans()):
         return _then_wait(draw(EVENTS), draw(WAITS))
-    first, second = draw(PAIRS)
+    first, second, other = draw(PAIRS)
     steps = _then_wait(first, draw(WAITS))
-    for event in draw(st.lists(EVENTS, max_size=1)):
+    for event in draw(st.lists(st.one_of(other, EVENTS), max_size=1)):
         steps += _then_wait(event, draw(WAITS))
     return steps + _then_wait(second, draw(WAITS))
 
@@ -352,3 +362,23 @@ def spans(
             elif later[0] in ends or later[0] == kind:
                 break
     return found
+
+
+def disables_in_hold(steps: list[tuple[Any, ...]]) -> bool:
+    """Whether an off at the head is followed, inside its adopt hold (less than ``ADOPT_DELAY``
+    waited), by the person's disable, and then by a turn-on at the head with no other event at
+    the head or the room's enable between (review 3, finding 2)."""
+    for at, step in enumerate(steps):
+        if step != ("head", "off"):
+            continue
+        waited, disabled = 0, False
+        for later in steps[at + 1:]:
+            if later[0] == "wait":
+                waited += later[1]
+            elif later[:2] == ("enable", False) and (disabled or waited < ADOPT_DELAY):
+                disabled = True
+            elif later == ("head", "heat") and disabled:
+                return True
+            elif later[0] in ("head", "enable"):
+                break
+    return False
