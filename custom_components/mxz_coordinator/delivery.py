@@ -557,7 +557,7 @@ class DeliveryQueue:
         Every call passes the never-off guard first (``never_off.NeverOff.allows``), here, where
         each call to a head leaves MXZ. A refused call is not sent and nothing of it is
         remembered; its status reads ``refused``. Returns whether it was sent."""
-        if not self._host.never_off.allows(climate_id, payload):
+        if not self._host.never_off.allows(climate_id, payload, service):
             observed = observation if observation is not None else self._observations.setdefault(climate_id, {})
             observed.update(command_status="refused", command_error="refused by the never-off guard")
             self._host.publish_delivery(climate_id)

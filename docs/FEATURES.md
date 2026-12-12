@@ -1660,7 +1660,10 @@ holds then, MXZ leaves the head on. If the room needs heat again while an idle p
 is waiting, MXZ cancels that park for a head already in heat. The same applies to cooling.
 When the house switches modes and the head already runs the new mode that the room needs,
 MXZ keeps it running through the switch. Turning the head off at the remote disables
-the room. If you turn the head back on at the remote, it stays on. If the room's freeze floor or overheat ceiling then turns the head
+the room when **Accept changes made at the head** is on. With that setting on, turning
+the head back on at the remote enables the room again. If you switch the setting off
+while the room is disabled, the room stays disabled and MXZ parks the head again.
+If the room's freeze floor or overheat ceiling then turns the head
 on, the head is parked again when the room recovers, as in any disabled room. Each refused park is logged as a warning naming the room, the head,
 the action and the reason (once an hour for the same refusal, with a count of the repeats), and
 the coordinator's diagnostics keep the count and the last 20 under `never_off`. With everything

@@ -1110,12 +1110,14 @@ class HeadDrivers:
         status = self._parked.status(climate_id)
         return {} if status is None else {"parked_setpoint": asdict(status)}
 
-    def leave_alone_ineligible(self, climate_id: str, *, reports_action: bool) -> Ineligible | None:
+    def leave_alone_ineligible(
+        self, climate_id: str, *, reports_action: bool, reported: State | None = None,
+    ) -> Ineligible | None:
         """Why this head may not be left on at target, or None (``leave_alone.ineligible``): on
         ESPHome by the registry test the parked setpoint uses (``_esphome``; never a cloud or
         generic head), one setpoint as the head shows now, and an ``hvac_action`` reported since
         the start (``reports_action``, ``HeadSight.reports_action``)."""
-        state = self._host.hass.states.get(climate_id)
+        state = reported if reported is not None else self._host.hass.states.get(climate_id)
         return ineligible(
             esphome=self._esphome(climate_id),
             attributes=state.attributes if state is not None else None,

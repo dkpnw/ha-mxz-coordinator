@@ -16,9 +16,10 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
 * A person asked: the Coordinator switch is off (nothing is sent then, but a call already on its
   way is judged so), or the room is disabled. A disable MXZ made itself, mirroring an off pressed
   at the head (Accept changes made at the head), counts only while the head is still off: a head
-  turned back on at the head after it is not turned off again for that disable (#198). A freeze
-  floor or overheat ceiling run that turns the head on ends that mark (``_perform_step``): the
-  head is then on by MXZ, so the park that ends the run goes out as for any disable.
+  turned back on at the head after it is not turned off again for that disable (#198). Turning
+  off acceptance ends the mirror. A witnessed turn-on also supersedes a deliberate disable
+  while it waits for adoption. When a freeze floor or overheat ceiling run turns on the head,
+  MXZ ends the mirror (``_perform_step``) so it can park the head once the room recovers.
 * A safety rule acts: the room's freeze floor or overheat ceiling is tripped, the room has no
   usable reading (a reading lost past the 90 s hold of #199, which a reading missing at a reload
   or restart gets from the start, or stale past its maximum age), or the head ran past its
@@ -107,7 +108,8 @@ class ParkFacts:
     room has a usable reading (healthy, or held through a dropout); ``floor``: its freeze floor
     or overheat ceiling is tripped; ``locked_out``: the head's mode's seasonal lockout holds;
     ``calls_other`` and ``calls_same`` compare the room's live call or run with the head's mode.
-    ``accept`` is Accept changes made at the head.
+    ``accept`` is Accept changes made at the head. ``turn_on_waits`` means MXZ witnessed a
+    turn-on after the disable and still has to judge it.
     """
 
     room: str
@@ -129,6 +131,7 @@ class ParkFacts:
     accept: bool
     overrun_cleared: bool = False
     calls_same: bool = False
+    turn_on_waits: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,7 +155,7 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
     idle = not facts.calls_same
     exits: tuple[tuple[bool, Allowed], ...] = (
         (not facts.coordinator_on, "coordinator_off"),
-        (not facts.enabled and not facts.disabled_at_head, "disabled"),
+        (not facts.enabled and not facts.disabled_at_head and not facts.turn_on_waits, "disabled"),
         (facts.floor, "floor"),
         (not facts.reading, "no_reading"),
         (facts.reason == "overrun" and not facts.overrun_cleared, "overrun"),
@@ -169,7 +172,7 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
     )
     if (why := next((why for held, why in exits if held), None)) is not None:
         return Verdict(True, why)
-    if not facts.enabled:
+    if not facts.enabled and facts.disabled_at_head:
         return Verdict(False, "disabled_at_head")
     return Verdict(False, "left_alone" if facts.reason is None else "reason_cleared")
 
@@ -231,15 +234,18 @@ class NeverOff:
         decision. A head not named keeps them."""
         self._let_out -= {climate_id for climate_id, act in acts.items() if act not in PARKS}
 
-    def allows(self, climate_id: str, payload: Mapping[str, Any]) -> bool:
-        """Whether a call carrying ``payload`` may go to the head now. Never raises: a failure
-        while judging a park refuses it."""
-        act = payload.get("hvac_mode")
-        if act not in PARKS:
-            return True
+    def allows(self, climate_id: str, payload: Mapping[str, Any], service: str = "") -> bool:
+        """Check the service and any embedded mode together. Fail closed on bad input."""
+        act = "invalid mode"
         facts: ParkFacts | None = None
         fault: Exception | None = None
         try:
+            mode = MODE_OFF if service == "turn_off" else payload.get("hvac_mode")
+            if mode is not None and not isinstance(mode, str):
+                raise TypeError("hvac_mode must be a string")
+            if mode not in PARKS:
+                return True
+            act = mode
             facts = self._facts(climate_id)
             judged = verdict(act, facts, climate_id in self._let_out)
         except Exception as err:  # noqa: BLE001 - any fault refuses the park (module docstring)

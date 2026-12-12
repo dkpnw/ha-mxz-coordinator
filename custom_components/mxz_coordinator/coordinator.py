@@ -1986,6 +1986,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             standby=self.parked_by_standby(),
             enabled=zone.enable,
             disabled_at_head=zone.slug in self._disabled_at_head,
+            turn_on_waits=climate_id in self._turn_on_waits,
             reading=usable,
             floor=self.floor.tripped(zone.slug),
             eco=limits.eco,
@@ -2086,7 +2087,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return {}
         return {"waiting_for": room.waiting_for, "waiting_until": room.waiting_until}
 
-    def _leave_alone_off(self, zone: Zone) -> tuple[str, str] | None:
+    def _leave_alone_off(self, zone: Zone, *, reported: State | None = None) -> tuple[str, str] | None:
         """Why Leave the head on at target does not act for this room's head now, as the row's
         (status, reason): ("stopped", why) once the per-head guard stopped it until the next
         start, ("not_eligible", why) for a head it may not be used on
@@ -2095,18 +2096,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         cid = zone.climate_id
         if (stopped := self.heads.leave_alone_stopped(cid)) is not None:
             return "stopped", stopped
-        # Adoption sees a reconnect before the first compute can observe it.
-        # A head that was offline at startup can show its first action now.
-        reports_action = self._sight[cid].reports_action
-        if not reports_action and (head := self.hass.states.get(cid)) is not None:
-            reports_action = isinstance(head.attributes.get(ATTR_HVAC_ACTION), str)
-        why = self.heads.leave_alone_ineligible(cid, reports_action=reports_action)
+        # During setup the next report may already have replaced this one.
+        # Check the setpoint and the first action on the same report as the press.
+        head = reported if reported is not None else self.hass.states.get(cid)
+        reports_action = self._sight[cid].reports_action or (
+            head is not None and isinstance(head.attributes.get(ATTR_HVAC_ACTION), str)
+        )
+        why = self.heads.leave_alone_ineligible(cid, reports_action=reports_action, reported=head)
         return None if why is None else ("not_eligible", why)
 
-    def _leaves_alone(self, zone: Zone) -> bool:
+    def _leaves_alone(self, zone: Zone, *, reported: State | None = None) -> bool:
         """Whether Leave the head on at target acts for this room's head now: the room has the
         option and the per-head guard allows it (:meth:`_leave_alone_off`)."""
-        return zone.leave_alone and self._leave_alone_off(zone) is None
+        return zone.leave_alone and self._leave_alone_off(zone, reported=reported) is None
 
     def _leave_alone_row(
         self, zone: Zone, left: Mapping[str, str], kept_fan_only: Collection[str],
@@ -2396,15 +2398,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return
         self._observe_report(zone, state, now, receipt)
         judged = self._judge_sensor(zone, state, True, now, receipt=receipt)
-        recovering = loss.lost_at is not None and loss.valid_since is None
         loss.reading(now, judged.health, judged.fresh_until(now))
         if judged.health != HEALTH_STALE:
             self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
         self._start_holds.pop(zone.slug, None)
-        if recovering:
-            # The entry can reload before a refresh sees the live reading.
-            self.room_state.changed()
 
     def _observe_report(
         self, zone: Zone, state: Any, now: float, receipt: float | None
@@ -3461,6 +3459,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         for zone in self.zones:
             if zone.sensor_id == entity_id:
                 self._observe_reading(zone, event.data.get("new_state"), receipt, receipt)
+        # A reload can precede the next compute. Keep the delayed snapshot
+        # current even when only the report's freshness cutoff moved.
+        self.room_state.changed()
 
     @callback
     def _on_heartbeat(self, _now: Any) -> None:
@@ -3541,7 +3542,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             old_mode=old_state.state if old_state else None,
             old_attributes=old_state.attributes if old_state else {},
             accept=self.accept_head_changes and not woke,
-            mirrored_off=zone is not None and zone.slug in self._disabled_at_head and self._leaves_alone(zone),
+            mirrored_off=zone is not None and zone.slug in self._disabled_at_head
+            and self._leaves_alone(zone, reported=reported),
             cloud=cloud is not None,
             sight=sight is not None,
             released_by_action=zone is not None and zone.vote_basis == VOTE_BASIS_ACTION
@@ -3579,7 +3581,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     if (
                         mode == MODE_OFF and report.old_mode != MODE_OFF and zone is not None
                         and (not zone.enable or report.old_mode in (None, *UNAVAILABLE_STATES))
-                        and self._leaves_alone(zone)
+                        and self._leaves_alone(zone, reported=reported)
                     ):
                         # Neither a reconnect nor an off in an already disabled
                         # room gets an adopt hold. Remember the reported off even
@@ -4019,7 +4021,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             planned=partial(self._planned_act_for, climate_id),
             # A turn-on in the plan's mode leaves a room the plan may leave alone in it.
             alone_in=plan.state if plan is not None and found is not None and found[1].alone_if_turned_on else None,
-            leave_alone=self._leaves_alone(zone),
+            leave_alone=self._leaves_alone(zone, reported=state),
         )
 
     def _perform_head_report(
@@ -4450,7 +4452,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 if (window := self._freshness.get(zone.slug)) is not None:
                     until = min(until, self._started_ts + window[1])
                 self._start_holds[zone.slug] = until
-            if room.turn_on_waits:
+            if room.turn_on_waits and self.accept_head_changes:
                 # A person's turn-on was waiting in its adopt hold when MXZ stopped: the hold
                 # starts over, and its end judges the head as it is then (owner decision
                 # A-judge: a turn-on is judged, never dropped; a restart's waits out startup
@@ -4526,7 +4528,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         resumes a run its head shows; a disabled one has no run. A disabled hands-off
         room is released only if its off had landed, and a disabled room's floor run or
         yield comes back only for a floor it still sets. A disable that was MXZ's mirror
-        of an off at the head stays MXZ's (``resume.resumed_enable``).
+        of an off at the head stays a mirror only while head changes are accepted.
         """
         zone.enable = on
         seed = resumed_enable(
@@ -4535,7 +4537,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._engage_latch, self._startup_resume = seed.latch, seed.startup
         self.set_hands_off_released(zone.slug, seed.released)
         self.floor.restore(zone.slug, seed.floor)
-        if seed.at_head:
+        # With adoption off, the room stays disabled regardless of the head.
+        if seed.at_head and self.accept_head_changes:
             self._disabled_at_head.add(zone.slug)
         else:
             self._disabled_at_head.discard(zone.slug)

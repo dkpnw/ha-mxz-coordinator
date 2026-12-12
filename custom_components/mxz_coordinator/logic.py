@@ -480,7 +480,7 @@ class SensorDropout:
         # cutoff leaves no gap in coverage.
         limit = self.cutoff
         if self.valid_since is not None and limit is not None and at > limit:
-            self.lost(limit)
+            self.lost(at)
         if health not in HEALTH_ELIGIBLE:
             self.valid_since = None
         elif self.valid_since is None:
@@ -491,6 +491,9 @@ class SensorDropout:
 
     def loss_time(self, at: float) -> float:
         """Which loss governs a missing reading at this instant, even before its callback."""
+        # A late unknown report cannot extend the preceding sample's validity.
+        if self.valid_since is not None and (limit := self.cutoff) is not None:
+            at = min(at, limit)
         if self.lost_at is None or (
             self.valid_since is not None and at >= self.valid_since + SENSOR_RECOVERY_SECONDS
         ):

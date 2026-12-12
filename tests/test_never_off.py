@@ -2112,3 +2112,9 @@ def test_malformed_mode_is_refused_without_raising(caplog: pytest.LogCaptureFixt
     assert rig.guard.refused == 1
     assert rig.guard.recent[0].why == "guard_error"
     assert len([record for record in caplog.records if record.levelno == logging.WARNING]) == 1
+
+
+@pytest.mark.parametrize("why", ["floor", "no_reading", "overrun", "coordinator_off"])
+def test_a_pending_turn_on_does_not_block_a_current_exit(why: str) -> None:
+    waiting = facts(enabled=False, turn_on_waits=True, **EXITS[why])
+    assert verdict("off", waiting, False) == never_off.Verdict(True, why)

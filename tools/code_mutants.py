@@ -473,7 +473,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C61': Mutant(
         'the option acts for a head the guard does not allow', '_leaves_alone',
-        'return zone.leave_alone and self._leave_alone_off(zone) is None',
+        'return zone.leave_alone and self._leave_alone_off(zone, reported=reported) is None',
         'return zone.leave_alone',
         'tests/test_leave_alone.py::test_a_head_that_reports_no_action_is_not_eligible',
     ),
@@ -652,7 +652,7 @@ MUTANTS: dict[str, Mutant] = {
         'latch = Latch(None if on and leave_alone else "")',
         'latch = Latch("")',
         'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
-        also=(Edit('_async_issue', 'if not self._host.never_off.allows(climate_id, payload):', 'if False:'),),
+        also=(Edit('_async_issue', 'if not self._host.never_off.allows(climate_id, payload, service):', 'if False:'),),
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
