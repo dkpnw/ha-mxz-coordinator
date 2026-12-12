@@ -1325,6 +1325,50 @@ async def test_an_offline_park_cannot_explain_a_press_after_reconnecting_in_heat
         await close_house(hass, home)
 
 
+@pytest.mark.parametrize("start", ["reload", "restart"])
+async def test_an_offline_park_before_the_first_action_report_cannot_hide_a_remote_off(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("node", "down"), ("start", start), ("wait", 45), ("enable", False, True),
+        ("wait", 30), ("temp", 18), ("enable", True, True),
+        ("wait", 120), ("node", "up"), ("wait", 30), ("head", "off"),
+        ("wait", 1), ("head", "heat"), ("wait", 30), ("head", "off"), ("wait", 30),
+    ])
+    try:
+        assert any(park.shows == "unavailable" and park.mode == "off" for park in world.parks)
+        assert not home.row()["enabled"]
+        assert home.shows()[0] == "off"
+        assert not home.coord.head_write_diagnostics(world.head)["shadow_mismatches"]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("offline", [1, 85])
+async def test_a_reconnect_during_a_new_hold_cannot_retry_the_previous_safety_park(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    offline: int,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("node", "down"), ("wait", 1), ("node", "up"), ("wait", 95),
+        ("sensor", "back"), ("wait", 4), ("sensor", "back"), ("wait", 600),
+    ])
+    try:
+        assert home.shows()[0] == "off"
+        for step in [("node", "down"), ("wait", offline), ("head", "heat"), ("wait", 1), ("node", "up")]:
+            await drive(home, world, step)
+        assert home.shows()[0] == "heat"
+        assert not _refused(home)["recent"]
+        await drive(home, world, ("wait", 105 - offline))
+        assert home.shows()[0] == "off"
+        assert all(
+            park.lost_for is not None and park.lost_for >= SENSOR_DROPOUT_HOLD
+            for park in world.parks if park.shows == "heat"
+        )
+    finally:
+        await close_house(hass, home)
+
+
 async def test_a_park_sent_before_the_outage_can_still_land_after_reconnect(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
