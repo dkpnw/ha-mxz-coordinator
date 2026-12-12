@@ -1364,12 +1364,15 @@ async def test_start_during_recovery_keeps_the_original_loss_until_ten_seconds(
         await close_house(hass, home)
 
 
+@pytest.mark.parametrize("start", [None, "reload", "restart"])
 async def test_a_mirrored_disable_follows_a_running_head_on_reconnect(
-    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str | None,
 ) -> None:
+    steps: list[tuple[Any, ...]] = [("head", "off"), ("wait", 30), ("node", "down"), ("wait", 13)]
+    if start:
+        steps.append(("start", start))
     home, world = await run_steps(hass, freezer, caplog, [
-        ("head", "off"), ("wait", 30), ("node", "down"), ("wait", 13),
-        ("head", "heat"), ("wait", 30), ("node", "up"), ("wait", 30),
+        *steps, ("head", "heat"), ("wait", 30), ("node", "up"), ("wait", 30),
         ("sensor", "back"), ("wait", 180),
     ])
     try:
@@ -1434,5 +1437,22 @@ async def test_rapid_returns_while_calling_do_not_let_the_oracle_excuse_a_park(
         assert home.shows()[0] == "heat"
         assert not world.stopped
         assert not world.turned_on_at
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_turn_on_after_mirroring_off_during_a_call_survives_the_next_refresh(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 290), ("head", "heat"), ("wait", 290),
+        ("node", "down"), ("wait", 4), ("temp", 18.0), ("wait", 95),
+        ("node", "up"), ("wait", 6), ("head", "off"), ("wait", 85),
+        ("head", "heat"), ("wait", 290),
+    ])
+    try:
+        assert home.row()["enabled"]
+        assert home.row()["engage"] == home.shows()[0] == "heat"
+        assert not any(park.shows == "heat" for park in world.parks)
     finally:
         await close_house(hass, home)
