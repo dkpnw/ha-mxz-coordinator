@@ -16,7 +16,9 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
 * A person asked: the Coordinator switch is off (nothing is sent then, but a call already on its
   way is judged so), or the room is disabled. A disable MXZ made itself, mirroring an off pressed
   at the head (Accept changes made at the head), counts only while the head is still off: a head
-  turned back on at the head after it is not turned off again for that disable (#198).
+  turned back on at the head after it is not turned off again for that disable (#198). A freeze
+  floor or overheat ceiling run that turns the head on ends that mark (``_perform_step``): the
+  head is then on by MXZ, so the park that ends the run goes out as for any disable.
 * A safety rule acts: the room's freeze floor or overheat ceiling is tripped, the room has no
   usable reading (a reading lost past the 90 s hold of #199, which a reading missing at a reload
   or restart gets from the start, or stale past its maximum age), or the head ran past its

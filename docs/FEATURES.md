@@ -1657,7 +1657,8 @@ the option acts for the head, the head is running heat or cool, and none of the 
 holds then, the call is not sent and the head is left on. A park queued for a reason that has
 since cleared is not sent either: a reading that came back, say. Turning the head off at the
 remote disables the room, but that disable parks the head only while it is still off: back on
-at the remote, it stays on. Each refused park is logged as a warning naming the room, the head,
+at the remote, it stays on. If the room's freeze floor or overheat ceiling then turns the head
+on, the head is parked again when the room recovers, as in any disabled room. Each refused park is logged as a warning naming the room, the head,
 the action and the reason (once an hour for the same refusal, with a count of the repeats), and
 the coordinator's diagnostics keep the count and the last 20 under `never_off`. With everything
 working, nothing is refused; a refusal means MXZ's plan was wrong, and is worth reporting.

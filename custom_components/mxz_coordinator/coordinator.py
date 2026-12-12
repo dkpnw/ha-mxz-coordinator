@@ -2861,6 +2861,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             case Landed():
                 self._hands_off_released.add(zone.slug)
             case Queue(command, taken):
+                if not zone.enable and command.mode in (MODE_HEAT, MODE_COOL):
+                    # A disabled room's head runs only for its freeze floor or overheat ceiling:
+                    # the head is on by MXZ from here, not by a person, so a disable that
+                    # mirrored an off at the head is an ordinary disable again and the park
+                    # that ends the run goes out (never_off.py).
+                    self._disabled_at_head.discard(zone.slug)
                 task = self.deliveries.queue(
                     cid, command.mode, command.low, command.high, command.delta, command.fan,
                     command.parked_target,
