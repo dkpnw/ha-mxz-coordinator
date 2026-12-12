@@ -416,3 +416,63 @@ def test_an_unchanged_report_during_a_hold_asks_for_nothing() -> None:
     hold, and the hold's own wakeup ends it otherwise."""
     assert same_reading_refresh([HEALTH_HOLDING]) is None
     assert same_reading_refresh([HEALTH_HOLDING, HEALTH_INVALID]) is not None
+
+
+@pytest.mark.parametrize("recovery", [9, 10, 11])
+async def test_only_stable_recovery_earns_another_hold(
+    hass: HomeAssistant, freezer: Any, recovery: int,
+) -> None:
+    """Valid reports restore control immediately. A change in value and a repeat in
+    the middle of a recovery both count toward its continuous duration."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    await _sensor_drops(home)
+    await home.later(60)
+    await home.room(0, BELOW)
+    assert home.row()["sensor_health"] == "healthy"
+    assert home.row()["temp"] == BELOW
+    await home.later(5)
+    await home.room(0, TARGET)
+    await set_room(hass, SENSORS[0], TARGET)
+    await home.later(recovery - 5)
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    assert home.row()["temp"] == TARGET
+    await home.later(29 - recovery)
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    await home.later(1)
+    await home.recompute()
+    if recovery >= 10:
+        assert home.row()["sensor_health"] == "holding_last_reading"
+        await home.later(59 + recovery)
+        await home.recompute()
+        assert home.shows()[0] == "heat"
+        await home.later(1)
+        await home.recompute()
+    assert home.row()["sensor_health"] == "invalid"
+    assert _modes(home.sent()) == ["off"]
+
+
+async def test_flaps_between_refreshes_keep_the_first_loss_and_latest_reading(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Two brief recoveries cannot add up to a stable one, even when the intervening
+    loss and the last good reading both fall between refreshes."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    await _sensor_drops(home)
+    await home.later(70)
+    await home.room(0, TARGET)
+    await home.later(6)
+    await _sensor_drops(home)
+    await set_room(hass, SENSORS[0], BELOW)
+    await home.later(6)
+    await set_room(hass, SENSORS[0], TARGET - 0.25)
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    assert home.row()["temp"] == TARGET - 0.25
+    await home.later(8)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "invalid"
+    assert _modes(home.sent()) == ["off"]

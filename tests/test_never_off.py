@@ -1152,3 +1152,58 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     # Review 3, finding 2: an off at the head, the person's disable inside its adopt hold, then a
     # turn-on at the head.
     assert any(disables_in_hold(steps) for steps in drawn)
+
+
+@pytest.mark.parametrize("recovery", [0, 9, 10, 11])
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_reboot_after_a_long_loss_needs_ten_seconds_of_recovery(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, recovery: int, write: bool,
+) -> None:
+    """The enable write puts the first report inside the refresh cooldown. With zero
+    recovery time this is the sequence that stopped the third review round."""
+    steps: list[tuple[Any, ...]] = [("node", "down"), ("wait", 290)]
+    if write:
+        steps.append(("enable", True, False))
+    steps.extend([("wait", 6), ("temp", 18.0)])
+    if recovery:
+        steps.append(("wait", recovery))
+    steps.extend([("node", "down"), ("wait", 13), ("node", "up")])
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        parks = [park for park in world.parks if park.shows == "heat"]
+        if recovery < 10:
+            assert home.shows()[0] == "off"
+            assert home.row()["sensor_health"] == "invalid"
+            assert len(parks) == 1
+            assert parks[0].lost_for is not None and parks[0].lost_for >= 309
+        else:
+            assert parks == []
+            assert home.shows()[0] == "heat"
+            assert home.row()["sensor_health"] == "holding_last_reading"
+            assert home.row()["temp"] == 18.0
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("recovery", [9, 10])
+async def test_the_oracle_only_allows_a_park_while_the_reading_is_missing(
+    hass: HomeAssistant, freezer: Any, recovery: int,
+) -> None:
+    """Feed the oracle a park while live and one after a second loss, without a refresh."""
+    home, world = await open_house(hass, freezer)
+    try:
+        world.lose("unknown")
+        freezer.tick(120)
+        world.read()
+        freezer.tick(5)
+        world.read("18")
+        freezer.tick(recovery - 5)
+        for missing in (False, True):
+            if missing:
+                world.lose("unavailable")
+            hass.bus.async_fire("call_service", {
+                "domain": "climate", "service": "turn_off", "service_data": {"entity_id": world.head},
+            })
+        assert [park.allowed for park in world.parks] == [False, recovery < 10]
+    finally:
+        await close_house(hass, home)
