@@ -321,7 +321,9 @@ as the record kept it. The wait also keeps the rooms running in the shared mode 
 decision had them (`FinishWait.rooms`, from `Decision.running_rooms`). After a start, a room
 whose seed still waits for its head counts as running while the record holds a wait in the
 shared mode that names the room, and the room is short of its target (`planner.vouched_run`),
-so a late head does not hand the mode over before it reports. A room the wait does not name is
+so a late head does not hand the mode over before it reports. A room whose sensor has no usable
+reading at the start runs on its kept reading through the start's 90 s hold, so the wait goes on
+that long; with no reading kept, the start finds no run. A room the wait does not name is
 not vouched for, and a wait begun after the start names a late head's room only if the
 record's did. While a call waits, the mode record carries the wait's wall-clock start, mode and
 rooms (`resume.wait_keys`), written by `_record_mode` when the wait starts, ends or its rooms
