@@ -3515,12 +3515,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 case WritesShown():
                     self._head_writes_caught_up(entity_id, old_state, new_state)
                     if (
-                        mode == MODE_OFF and report.old_mode in (None, *UNAVAILABLE_STATES)
-                        and zone is not None and self._leaves_alone(zone)
+                        mode == MODE_OFF and report.old_mode != MODE_OFF and zone is not None
+                        and (not zone.enable or report.old_mode in (None, *UNAVAILABLE_STATES))
+                        and self._leaves_alone(zone)
                     ):
-                        # A reconnect is never a press, so no adopt hold will record
-                        # this off. Both memories need it as the starting point for
-                        # the next turn-on, even if an earlier park has expired.
+                        # Neither a reconnect nor an off in an already disabled
+                        # room gets an adopt hold. Remember the reported off even
+                        # if it arrived before MXZ needed to send its own park.
                         self._head_change_seen(entity_id, new_state, (HEAD_WRITE_MODE,))
                 case SightLost(observe_old):
                     # Lost sight of it: what it showed just before is its last-known vote,
@@ -3966,7 +3967,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
 
     def _head_change_seen(self, climate_id: str, state: Any, names: tuple[str, ...]) -> None:
-        """Record what the head shows after a press or a reconnect off.
+        """Record a press or an off that needs no adoption.
         Both memories retain any writes that can still land."""
         mode = state.state if state is not None else None
         attributes = state.attributes if state is not None else None
