@@ -1456,3 +1456,21 @@ async def test_a_turn_on_after_mirroring_off_during_a_call_survives_the_next_ref
         assert not any(park.shows == "heat" for park in world.parks)
     finally:
         await close_house(hass, home)
+
+
+async def test_a_call_while_the_head_is_unavailable_owes_no_mode_echo(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        home.forget()
+        for step in [("node", "down"), ("wait", 4), ("temp", 18.0), ("wait", 95)]:
+            await drive(home, world, step)
+        assert home.row()["engage"] == "heat"
+        assert not home.sent()
+        await drive(home, world, ("node", "up"))
+        await drive(home, world, ("wait", 30))
+        assert home.row()["engage"] == home.shows()[0] == "heat"
+        assert not home.coord._head_change(world.head, {"mode"}).mode_owed
+    finally:
+        await close_house(hass, home)
