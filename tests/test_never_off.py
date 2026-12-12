@@ -1245,3 +1245,22 @@ async def test_a_disable_during_the_reboot_cancels_the_waiting_turn_on(
         assert any(park.shows == "heat" and park.person_off for park in world.parks)
     finally:
         await close_house(hass, home)
+
+
+async def test_a_turn_on_entirely_offline_keeps_the_room_disabled_on_reconnect(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reconnect in heat looks the same as the head restarting in heat by itself."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("enable", False, False), ("wait", 95), ("node", "down"), ("wait", 13),
+        ("head", "heat"), ("wait", 30), ("node", "up"), ("wait", 30),
+    ])
+    try:
+        assert not home.row()["enabled"]
+        assert home.shows()[0] == "off"
+        assert [(park.shows, park.mode, park.person_off) for park in world.parks] == [
+            ("heat", "off", True), ("heat", "off", True),
+        ]
+        assert not world.turned_on_at
+    finally:
+        await close_house(hass, home)
