@@ -1298,6 +1298,59 @@ async def test_a_reconnect_off_after_the_park_expired_precedes_a_real_turn_on(
         await close_house(hass, home)
 
 
+@pytest.mark.parametrize("delay,reload", [(10, False), (120, False), (120, True)])
+@pytest.mark.parametrize("gap", [1, 30])
+async def test_an_offline_park_cannot_explain_a_press_after_reconnecting_in_heat(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    delay: int, reload: bool, gap: int,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("node", "down"), ("wait", 95), ("temp", 18),
+        *([("start", "reload")] if reload else []),
+        ("wait", delay), ("node", "up"), ("wait", 30),
+        ("head", "off"), ("wait", gap),
+    ])
+    try:
+        assert any(park.shows == "unavailable" and park.mode == "off" for park in world.parks)
+        assert home.shows()[0] == "off"
+        if gap > ADOPT_DELAY:
+            assert not home.row()["enabled"]
+            assert home.coord.disabled_at_head(home.coord.zones[0].slug)
+        await drive(home, world, ("head", "heat"))
+        await drive(home, world, ("wait", 30))
+        assert home.row()["enabled"]
+        assert home.shows()[0] == "heat"
+        assert not home.coord.head_write_diagnostics(world.head)["shadow_mismatches"]
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_park_sent_before_the_outage_can_still_land_after_reconnect(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    head = DropsAnOff("a")
+    home = await house(hass, freezer, heads=[head, LeftOnHead("b")])
+    await home.left_on("heat")
+    head.drops = 10
+    hass.states.async_set(SENSORS[0], "unavailable")
+    await hass.async_block_till_done()
+    await home.later(SENSOR_DROPOUT_HOLD + 1)
+    assert head.drops < 10
+    head._attr_available = False
+    head.async_write_ha_state()
+    await home.later(11)
+    hass.states.async_set(SENSORS[0], "18", {"unit_of_measurement": "°C"})
+    await home.later(11)
+    head._attr_available = True
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert home.shows()[0] == "heat"
+    head.person(mode=HVACMode.OFF)
+    await home.later(30)
+    assert home.row()["enabled"]
+    assert home.shows()[0] == "heat"
+
+
 @pytest.mark.parametrize("disable_offline", [True, False])
 async def test_a_turn_on_after_reconnecting_off_overrides_a_disable_before_refresh(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, disable_offline: bool,
