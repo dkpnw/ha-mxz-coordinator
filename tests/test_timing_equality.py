@@ -173,6 +173,11 @@ def test_the_marker_named_in_a_string_is_no_marker():
     "mode_change_stamp(wall, now, wall) == now",
     "comfort_stale_in(domain, state, age=age, stale_after=limit) == want",
     "dropout_hold(**args) == 90.0",
+    "head.wait_for_slot(2045.1) == 14.9",
+    "head.wait_for_slot(2045.1) != 14.9",
+    "asyncio.get_running_loop().time() == 1.0",
+    "room._held_until.get(slug) == 90.0",
+    "timers.get('deadline') != 3.5",
 ])
 def test_exact_clock_and_calculated_delay_comparisons_are_refused(expression):
     sources, first = added(TEST, f"assert {expression}\n")
