@@ -84,7 +84,8 @@ afterwards, for section 6.
 "Lives in" says what a start does to the state: `memory` is lost at any reload; `hass.data` is
 kept across a reload and lost when the Home Assistant process ends; `restore data` is written at
 a clean stop and every 15 minutes; `Store` is written at once. The `room state store`
-(`room_state.py`) is one `Store` per entry, written at once on every change; for one release the
+(`room_state.py`) is one `Store` per entry, written at once on every change except a change of
+rooms' last good readings alone, which waits up to 5 minutes (`READINGS_SAVE_DELAY`); for one release the
 restore data and the two older `Store` files are kept current beside it (3.21).
 
 | § | Machine | Owner | Lives in | Modeled |
@@ -675,7 +676,9 @@ target is the midpoint.
 
 Each room's state is kept in the room state store (`room_state.py`, one `Store` per entry,
 `mxz_coordinator.<entry>.room_state`), written at once when it changes, so a crash loses only a
-write still on its way to disk. Its sections are keyed by head. Dry stays out of it, unchanged:
+write still on its way to disk. A change of a room's last good reading alone is the exception: it
+is written 5 minutes after the first such change (`READINGS_SAVE_DELAY`), or sooner with any other
+change, and at Home Assistant's stop, so a crash can lose up to 5 minutes of readings. Its sections are keyed by head. Dry stays out of it, unchanged:
 Dry is memory only, and keeping it across a restart would be a change of behavior nobody asked
 for.
 

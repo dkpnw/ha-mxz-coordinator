@@ -14,7 +14,8 @@ writes anything. What changes is how MXZ acts in five cases (#198, #199):
   hold never outlasts the held reading's maximum age, and the freeze floor does not use it: a
   floor run still ends the moment its reading goes bad. A reading missing when MXZ starts (a
   reload or a restart) gets the same 90 seconds, from the start, while the room's head is
-  running: MXZ now keeps each room's last good reading in its room state store for this. The
+  running: MXZ now keeps each room's last good reading in its room state store for this, written
+at most once every 5 minutes, so after a crash the kept reading can be up to 5 minutes old. The
   first start after the upgrade has none kept, so it parks such a head at once, as before. An
   automation that watched for `invalid` sees it up to 90 seconds later.
 - **A turn-on at the head of a room with Leave the head on at target, in the first 40 seconds
@@ -183,7 +184,8 @@ The step from 3.4.1 below still applies: MXZ compares setpoints on the head's ow
 ## Each room's state is kept in one store (3.23.0)
 
 **Nothing to do.** MXZ now keeps each room's state in its own store,
-`.storage/mxz_coordinator.<entry_id>.room_state`, and writes it at once whenever it changes:
+`.storage/mxz_coordinator.<entry_id>.room_state`, and writes it at once whenever it changes (a
+room's last good reading alone is written at most once every 5 minutes):
 
 - each room's target, Heat to and Cool to, drift override, enable and hands-off release;
 - the Coordinator, eco and lockout switches;

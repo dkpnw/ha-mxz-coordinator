@@ -483,7 +483,7 @@ async def test_a_reading_alone_is_written_without_moving_saved_at(
     rooms["climate.invented"]["target"] = 72.0
     store.changed()
     target = await written()
-    assert target[SAVED_AT_KEY] == pytest.approx(first[SAVED_AT_KEY] + 600, abs=1e-6)
+    assert target[SAVED_AT_KEY] == pytest.approx(first[SAVED_AT_KEY] + 600 + READINGS_SAVE_DELAY, abs=1e-6)
     store.retire()
 
 
@@ -558,6 +558,27 @@ async def test_any_other_change_writes_at_once_with_the_newest_reading(
     freezer.tick(timedelta(seconds=1))
     await _settled(hass)
     assert hass_storage[key]["data"]["rooms"]["climate.invented"]["reading"] == 68.5
+    store.retire()
+
+
+async def test_a_reading_alone_never_pushes_back_a_change_still_on_its_way_to_disk(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """A change written at once is still waiting for the loop when a reading alone changes in
+    the same moment (a sensor report's compute right after the change's). The reading must not
+    move that write ``READINGS_SAVE_DELAY`` later, where a crash would lose the change: the
+    write lands at once and carries the reading."""
+    store, room = _reading_store(hass, "invented_entry")
+    key = "mxz_coordinator.invented_entry.room_state"
+    store.go_live()
+    await _settled(hass)
+    room["target"] = 72.0
+    store.changed()
+    room["reading"] = 68.0
+    store.changed()
+    freezer.tick(timedelta(seconds=1))
+    await _settled(hass)
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"] == {"target": 72.0, "reading": 68.0}
     store.retire()
 
 

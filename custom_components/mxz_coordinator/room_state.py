@@ -15,8 +15,13 @@ reorder moves a room's slot, never its head. The file also holds when it was tak
 A change is written at once, so a crash loses only a write still on its way to disk; HA's
 ``Store`` folds changes made together into one write. Each room's last good reading rides in
 ``rooms`` too (a start with no usable reading holds it, ``logic.dropout_hold``); a change of it
-alone is written without moving ``saved_at`` (``RoomStateStore.track``). The mode and door/window records are
-written even when the rest is unchanged (``save_now``): a head is only sent what the record
+alone is written without moving ``saved_at`` (``RoomStateStore.track``), and not at once: once,
+``READINGS_SAVE_DELAY`` after the first such change, with the newest reading. Every sensor
+report asks for a compute, so writing each one would rewrite the file every few seconds. Any
+other change is written at once and carries the newest reading with it, and a reading never
+moves a write already waiting; Home Assistant writes a reading still waiting when it stops, and
+serves it to a reload's start, so only a crash can lose up to that delay of it. The mode and
+door/window records are written even when the rest is unchanged (``save_now``): a head is only sent what the record
 already holds. Another section is one more ``track`` call and one more read at the start.
 
 For one release the old channels stay current, so an earlier release finds its own data after
@@ -44,6 +49,9 @@ from .resume import SavedState
 _LOGGER = logging.getLogger(__name__)
 
 ROOM_STATE_VERSION = 1
+# How long a change of readings alone waits to be written (module docstring): at most one such
+# write per five minutes, and a reading at most this old after a crash.
+READINGS_SAVE_DELAY = 300.0
 SAVED_AT_KEY = "saved_at"
 UNIT_KEY = "unit"
 _UNITS = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
@@ -117,6 +125,8 @@ class RoomStateStore:
         self._last: dict[str, Any] | None = None
         self._last_stamped: dict[str, Any] | None = None
         self._saved_at: float | None = None
+        # A write is waiting to land (``_write``).
+        self._write_due = False
 
     def track(
         self,
@@ -204,6 +214,23 @@ class RoomStateStore:
         }
         if force or self._saved_at is None or stamped != self._last_stamped:
             self._saved_at = dt_util.utcnow().timestamp()
-        self._last_stamped = stamped
-        data = {SAVED_AT_KEY: self._saved_at, UNIT_KEY: self._unit, **record}
-        self._store.async_delay_save(lambda: data, 0)
+            self._last_stamped = stamped
+            self._write(0)
+        elif not self._write_due:
+            self._write(READINGS_SAVE_DELAY)
+
+    def _write(self, delay: float) -> None:
+        """Write the record ``delay`` from now, as it stands when the write lands.
+
+        Only one write waits at a time. A change that moves ``saved_at`` brings it forward to now;
+        a change of readings alone leaves a waiting write where it is, since that write carries
+        the newest reading, so it never pushes back a change still on its way to disk (module
+        docstring).
+        """
+        self._write_due = True
+
+        def data() -> dict[str, Any]:
+            self._write_due = False
+            return {SAVED_AT_KEY: self._saved_at, UNIT_KEY: self._unit, **(self._last or {})}
+
+        self._store.async_delay_save(data, delay)
