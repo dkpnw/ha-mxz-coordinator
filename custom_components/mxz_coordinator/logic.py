@@ -478,11 +478,16 @@ class SensorDropout:
         self.fresh_until = fresh_until
         self.resumed_until = None
 
-    def lost(self, at: float) -> None:
+    def loss_time(self, at: float) -> float:
+        """Which loss governs a missing reading at this instant, even before its callback."""
         if self.lost_at is None or (
             self.valid_since is not None and at >= self.valid_since + SENSOR_RECOVERY_SECONDS
         ):
-            self.lost_at = at
+            return at
+        return self.lost_at
+
+    def lost(self, at: float) -> None:
+        self.lost_at = self.loss_time(at)
         self.valid_since = None
 
 

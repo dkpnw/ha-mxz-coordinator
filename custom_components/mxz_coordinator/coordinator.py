@@ -2277,10 +2277,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         grace_until = self._grace_until.get(zone.slug)
         head = self.hass.states.get(zone.climate_id)
         loss = self._dropouts[zone.slug]
+        lost_at = loss.lost_at
+        if not valid and loss.valid_since is not None:
+            # A head refresh can see the changed state before the sensor
+            # callback. Use the write's time. A removed entity has no state
+            # until its removal event supplies the time and ends valid_since.
+            lost_at = loss.loss_time(state.last_updated.timestamp() if state is not None else now)
         held = None if valid else dropout_hold(
             previous=loss.health,
             until=self._held_until.get(zone.slug),
-            lost_at=loss.lost_at,
+            lost_at=lost_at,
             fresh_until=loss.fresh_until,
             resumed_until=loss.resumed_until,
             hold=SENSOR_DROPOUT_HOLD,
