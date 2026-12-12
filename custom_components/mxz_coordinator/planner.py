@@ -789,6 +789,10 @@ def decide(
         was_in = left.get(room.slug)
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
             leavable.append(room.slug)
+            if prior_engage == current and (room.head is None or room.head in UNAVAILABLE_STATES):
+                # The run ended without a report to tell us whether the head
+                # stayed on. Let _seed_latch read it when it returns.
+                latch.pop(room.slug, None)
             alone_in = left_alone(room, shared, was=was_in, ended=prior_engage, seeded=seeded)
             if alone_in is not None:
                 alone[room.slug] = alone_in
