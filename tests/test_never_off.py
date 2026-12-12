@@ -1474,3 +1474,34 @@ async def test_a_call_while_the_head_is_unavailable_owes_no_mode_echo(
         assert not home.coord._head_change(world.head, {"mode"}).mode_owed
     finally:
         await close_house(hass, home)
+
+
+async def test_a_call_satisfied_while_offline_leaves_the_returning_head_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("node", "down"), ("wait", 300), ("temp", 21.5), ("node", "up"),
+        ("temp", 18.0), ("wait", 300), ("head", "heat"), ("wait", 120),
+        ("node", "down"), ("temp", 21.5), ("wait", 13), ("node", "up"),
+    ])
+    try:
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+        assert not any(park.shows == "heat" and not park.allowed for park in world.parks)
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("returns", ["heat", "off"])
+async def test_the_first_report_after_an_offline_run_end_decides_whether_to_leave_the_head_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, returns: str,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("temp", 18.0), ("wait", 30), ("node", "down"),
+        ("temp", 21.5), ("wait", 13), ("head", returns), ("node", "up"), ("wait", 30),
+    ])
+    try:
+        assert home.shows()[0] == returns
+        assert home.row()["left_alone"] == ("heat" if returns == "heat" else None)
+        assert not any(park.shows == "heat" for park in world.parks)
+    finally:
+        await close_house(hass, home)
