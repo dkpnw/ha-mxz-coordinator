@@ -2403,6 +2403,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
         self._start_holds.pop(zone.slug, None)
+        if loss.lost_at is not None:
+            # Recovery has a witnessed cutoff to restore even if a reload
+            # precedes the next compute. A repeat can move just that cutoff.
+            self.room_state.changed()
 
     def _observe_report(
         self, zone: Zone, state: Any, now: float, receipt: float | None
@@ -3459,9 +3463,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         for zone in self.zones:
             if zone.sensor_id == entity_id:
                 self._observe_reading(zone, event.data.get("new_state"), receipt, receipt)
-        # A reload can precede the next compute. Keep the delayed snapshot
-        # current even when only the report's freshness cutoff moved.
-        self.room_state.changed()
 
     @callback
     def _on_heartbeat(self, _now: Any) -> None:
