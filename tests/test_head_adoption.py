@@ -259,6 +259,16 @@ def test_while_starting_anything_else_is_dropped_as_before(change: dict[str, obj
     assert adopt_head_change(_turn_on(starting=True, **change)) is None
 
 
+def test_a_turn_on_to_the_mode_mxz_last_wrote_is_kept_once_no_write_is_on_its_way() -> None:
+    """As for a turn-on the room is left alone after (:func:`adopt_head_change`): a turn-on to
+    the mode MXZ last wrote is a person's when no mode write of MXZ's is still on its way (an
+    off at the head came between, never adopted: a restart inside its adopt hold). One still on
+    its way is MXZ's own late write, and is not kept."""
+    assert planner.kept_turn_on(_turn_on(mode_own=True, mode_owed=False))
+    assert adopt_head_change(_turn_on(mode_own=True, mode_owed=False, starting=True)) == Adoption(waits=True)
+    assert not planner.kept_turn_on(_turn_on(mode_own=True, mode_owed=True))
+
+
 @pytest.mark.parametrize("change", NOT_A_TURN_ON.values(), ids=NOT_A_TURN_ON)
 def test_only_a_persons_turn_on_in_a_room_left_on_is_kept(change: dict[str, object]) -> None:
     assert not planner.kept_turn_on(_turn_on(**change))
