@@ -1207,3 +1207,41 @@ async def test_the_oracle_only_allows_a_park_while_the_reading_is_missing(
         assert [park.allowed for park in world.parks] == [False, recovery < 10]
     finally:
         await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", [None, "reload", "restart"])
+async def test_a_node_reboot_inside_the_hold_of_a_turn_on_keeps_the_press(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str | None,
+) -> None:
+    """The head reports the turn-on before going offline. It is still offline at
+    the end of the adopt hold. Judge the press when the head reports again."""
+    steps: list[tuple[Any, ...]] = [
+        ("head", "off"), ("wait", 120), ("head", "heat"), ("wait", 1), ("node", "down"),
+    ]
+    if start:
+        steps.append(("start", start))
+    home, world = await run_steps(hass, freezer, caplog, [
+        *steps, ("wait", 13), ("node", "up"), ("sensor", "back"), ("wait", 60),
+    ])
+    try:
+        assert home.row()["enabled"]
+        assert home.row()["left_alone"] == "heat"
+        assert home.shows()[0] == "heat"
+        assert not [park for park in world.parks if park.shows == "heat"]
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_disable_during_the_reboot_cancels_the_waiting_turn_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 120), ("head", "heat"), ("wait", 1), ("node", "down"),
+        ("wait", 13), ("enable", False, True), ("node", "up"), ("sensor", "back"), ("wait", 60),
+    ])
+    try:
+        assert not home.row()["enabled"]
+        assert home.shows()[0] == "off"
+        assert any(park.shows == "heat" and park.person_off for park in world.parks)
+    finally:
+        await close_house(hass, home)
