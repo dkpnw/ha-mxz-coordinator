@@ -485,6 +485,33 @@ async def test_flaps_between_refreshes_keep_the_first_loss_and_latest_reading(
     assert _modes(home.sent()) == ["off"]
 
 
+@pytest.mark.parametrize("recovery", [None, 9, 10])
+async def test_a_head_refresh_reads_the_loss_before_the_sensor_callback(
+    hass: HomeAssistant, freezer: Any, recovery: int | None,
+) -> None:
+    """A head update can run first even when HA already shows the missing reading."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    if recovery is not None:
+        await _sensor_drops(home)
+        await home.later(60)
+        await home.room(0, TARGET)
+        await home.later(recovery)
+    coord = home.coord
+    zone = coord.zones[0]
+    hass.states.async_set(SENSORS[0], "unknown")
+    state = hass.states.get(SENSORS[0])
+    assert state is not None
+    at = state.last_changed.timestamp()
+    remaining = HOLD - 60 - recovery if recovery is not None and recovery < 10 else HOLD
+    assert coord._reading_now(zone) == (True, TARGET)
+    assert coord._judge_sensor(zone, state, False, at + 1).held == time_approx(at + remaining)
+    assert coord._judge_sensor(zone, state, False, at + remaining).held is None
+    await hass.async_block_till_done()
+    await home.later(remaining + 1)
+    assert _modes(home.sent()) == ["off"]
+    assert home.row()["sensor_health"] == HEALTH_INVALID
+
+
 @pytest.mark.parametrize("lose", [True, False], ids=["loss", "recovery"])
 async def test_a_sensor_change_during_entry_setup_sets_the_deadline(
     hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, lose: bool,
