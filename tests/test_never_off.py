@@ -35,6 +35,7 @@ from custom_components.mxz_coordinator.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.mxz_coordinator.never_off import NeverOff, ParkFacts, verdict
+from custom_components.mxz_coordinator.resume import SECTION_ROOMS
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
@@ -52,7 +53,7 @@ from tests.never_off_house import (
 )
 from tests.restart import stopped
 from tests.restore_store import stored_state
-from tests.room_state_store import forget_room_state
+from tests.room_state_store import forget_room_state, saved_section
 from tests.test_parked_setpoint import pass_time
 from tests.test_properties_never_off import COMMITTED, committed_draw
 
@@ -770,6 +771,56 @@ async def test_a_room_change_inside_the_adopt_hold_of_a_turn_on_leaves_the_head_
     ])
     assert home.shows()[0] == "heat"
     await close_house(hass, home)
+
+
+_DISABLED_BY = {
+    "mirror": [("head", "off"), ("wait", _ADOPTED)],
+    "person": [("enable", False, True), ("wait", 30)],
+}
+
+
+@pytest.mark.parametrize("before", [0, 3], ids=lambda s: f"{s}s")
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("disabled_by", list(_DISABLED_BY))
+async def test_a_turn_on_a_start_falls_inside_the_adopt_hold_of_is_still_judged(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, disabled_by: str, start: str, before: int,
+) -> None:
+    """Review 2, found by the property once its waits fall between paired events: a disabled room
+    (MXZ's mirror of an off at the head, or a person's disable) whose head the person turns on in
+    heat, and a reload or restart ``before`` seconds later, inside the turn-on's 5 s adopt hold.
+    Without the start the turn-on enables the room and it is left on. The start lost the hold:
+    the room stayed disabled, and its plan parked the head (the guard refused that for the mirror,
+    and let it out for the person's disable). Decision A-judge: the turn-on is judged, never
+    dropped, so the hold outlasts the start and the turn-on is judged at its end."""
+    home, _ = await run_steps(hass, freezer, caplog, [
+        *_DISABLED_BY[disabled_by], ("head", "heat"), ("wait", before), ("start", start), ("wait", 600),
+    ])
+    assert home.shows()[0] == "heat"
+    assert hass.states.get(home.eid("_primary_enable")).state == "on"
+    assert home.row()["left_alone"] == "heat"
+    assert home.coord.never_off.refused == 0
+    await close_house(hass, home)
+
+
+async def test_the_store_marks_a_turn_on_only_while_it_waits_in_its_hold(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The room record carries ``turn_on_waits`` from the turn-on, written at once, until its
+    hold ends; an off at the head, which is no turn-on, never sets it."""
+    home, world = await open_house(hass, freezer)
+    try:
+        head = world.head
+        for step in [("head", "off"), ("wait", 1)]:
+            await drive(home, world, step)
+        assert "turn_on_waits" not in (await saved_section(hass, home.entry, SECTION_ROOMS))[head]
+        for step in [("wait", _ADOPTED), ("head", "heat")]:
+            await drive(home, world, step)
+        assert (await saved_section(hass, home.entry, SECTION_ROOMS))[head]["turn_on_waits"] is True
+        await drive(home, world, ("wait", _ADOPTED))
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        assert "turn_on_waits" not in (await saved_section(hass, home.entry, SECTION_ROOMS))[head]
+    finally:
+        await close_house(hass, home)
 
 
 async def test_a_person_turning_the_head_on_after_their_disable_takes_back_the_disable(

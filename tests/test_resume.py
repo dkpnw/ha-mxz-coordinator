@@ -221,6 +221,15 @@ def test_a_last_reading_is_converted_but_never_put_on_a_step() -> None:
     assert celsius.rooms[0].reading == pytest.approx(69.8)
 
 
+def test_a_turn_on_waiting_in_its_hold_is_resumed_only_as_true() -> None:
+    """The mark that a person's turn-on waited in its adopt hold (review 2): only ``True`` is
+    one; anything else, or none, is no turn-on waiting."""
+    rooms = {A: {"turn_on_waits": True}, B: {"turn_on_waits": "yes"}}
+    stored = resume(saved(**{SECTION_ROOMS: rooms}), SLOTS, **SYSTEM)
+    assert [room.turn_on_waits for room in stored.rooms] == [True, False]
+    assert resume(saved(**{SECTION_ROOMS: {A: {}}}), SLOTS, **SYSTEM).rooms[0].turn_on_waits is False
+
+
 def test_a_fan_record_counts_only_with_a_clean_held() -> None:
     fan = {
         A: {"held": True, "last_fan_command": "quiet", "prior_fan_command": "low"},
