@@ -647,6 +647,7 @@ sent) → idle.
 | A vane option is picked | head off, Coordinator on, no hold, not paused | Record it and start a kick, or let the running kick pick it up | 4823–4831 |
 | A vane option is picked | room paused | Keep it in the pause's snapshot for the resume | 4799–4811 |
 | Each await in the kick returns | still the owner | Next step | 4833–4876, 4878–4885 |
+| The kick's off is about to go out | the head shows anything but the kick's fan_only (a person turned it on at the wall during the kick, say) | Not sent: that choice stands, as for the retiring path; the kick ends and asks for a compute, which judges the head (fix round 2 of the never-off lane) | `_vane_kick_issues` |
 | Ownership is lost (retire, Coordinator off, a standby hold) | — | The task stops; the retiring path parks the head | 4887–4956 |
 
 **Rules.** The apply leaves a head mid-kick alone (2886–2887, 3495–3496). A kick's own wake and off

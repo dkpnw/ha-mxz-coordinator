@@ -3191,13 +3191,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def _vane_kick_issues(self, climate_id: str, *, waking: bool) -> bool:
         """Whether the kick still owns its head as its call is sent; a wake is recorded then.
 
-        Ownership starts at issuance, not while waiting for the head's turn.
+        Ownership starts at issuance, not while waiting for the head's turn. The kick's last
+        call, the off that ends it, goes only to a head still showing the kick's fan_only, read
+        as the call goes out: a head showing anything else was taken over (a person turned it
+        on at the wall during the kick, say), and that choice stands, as it does for the
+        retiring path's cleanup (``_restore_woken_heads``). The plan then judges the head.
         """
         if not self._owns_vane_kick(climate_id):
             return False
         if waking:
             self._vane_kick_woken.add(climate_id)
-        return True
+            return True
+        state = self.hass.states.get(climate_id)
+        return state is not None and state.state == MODE_FAN_ONLY
 
     def _owns_vane_kick(self, climate_id: str) -> bool:
         """True while the calling task still owns this head's live kick."""
