@@ -1529,11 +1529,15 @@ async def test_an_off_report_while_disabled_sets_the_starting_mode_for_a_remote_
 ) -> None:
     home, world = await run_steps(hass, freezer, caplog, [
         ("head", "off"), ("wait", 4), ("head", "heat"), ("wait", 6),
+        # Start the refresh cooldown explicitly. On some lanes the rapid
+        # reversal alone leaves the next refresh free to park immediately.
+        ("temp", 21.5),
         ("enable", False, False), ("wait", 1), ("head", "off"), ("wait", 30),
     ])
     try:
         assert not home.row()["enabled"]
         assert home.shows()[0] == "off"
+        assert not world.parks
         await drive(home, world, ("head", "heat"))
         await drive(home, world, ("wait", 30))
         assert home.row()["enabled"]
