@@ -22,7 +22,8 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
 * A safety rule acts: the room's freeze floor or overheat ceiling is tripped, the room has no
   usable reading (a reading lost past the 90 s hold of #199, which a reading missing at a reload
   or restart gets from the start, or stale past its maximum age), or the head ran past its
-  target long enough for the overrun check to trip.
+  target long enough for the overrun check to trip. A live reading restores control immediately.
+  A new loss gets its own hold after 10 continuous seconds of valid readings.
 * The room is not left alone by its documented rules (docs/FEATURES.md "What still parks it"):
   a standby hold, eco/away, a door/window pause, Dry, the house in the other mode, a seasonal
   lockout of the head's mode, or the room calling for the other mode.

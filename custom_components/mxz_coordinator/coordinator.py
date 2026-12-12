@@ -235,6 +235,7 @@ from .logic import (
     HeadSight,
     HeadWriteMemory,
     RangeError,
+    SensorDropout,
     bounded,
     call_edges,
     comfort_priority,
@@ -434,6 +435,12 @@ class _SensorJudgement:
     window: tuple[float, float] | None
     max_age: float | None
     grace_until: float | None
+
+    def fresh_until(self, now: float) -> float | None:
+        """When this report would age out, even if the sensor goes away first."""
+        if self.health == HEALTH_HEALTHY and self.evidence_age is not None and self.max_age is not None:
+            return now - self.evidence_age + self.max_age
+        return None
 
 
 def _without_readings(rooms: dict[str, Any]) -> dict[str, Any]:
@@ -1258,6 +1265,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # a room with no usable reading at a reload or restart, whose head is running, holds it
         # from the start (``_start_holds``, by room: when that hold ends) until a usable reading
         # comes; ``_resume`` takes them from the store.
+        self._dropouts = {zone.slug: SensorDropout() for zone in self.zones}
         self._last_good: dict[str, float] = {}
         self._held_until: dict[str, float] = {}
         self._start_holds: dict[str, float] = {}
@@ -1270,6 +1278,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._startup_quiet = startup_quiet(running=self._set_up_running, startup_ran=False)
         self._quiet_unusable: set[str] = set()
         self._arm_freshness(self._started_ts)
+        for zone in self.zones:
+            self._observe_reading(zone, self.hass.states.get(zone.sensor_id), self._started_ts, None)
         self._unsubs: list[Any] = []
         # When each head's last heal notice went out (monotonic), for the hourly limit.
         self._heal_notice_at: dict[str, float] = {}
@@ -1370,11 +1380,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             max_age, grace = (window[0] * 60.0, window[1] * 60.0)
             self._freshness[zone.slug] = (max_age, grace)
             self._grace_until[zone.slug] = started + grace
-            # The state found at startup is the first observation — with no
-            # receipt, because this incarnation did not witness its write.
-            self._observe_report(
-                zone, self.hass.states.get(zone.sensor_id), started, None
-            )
 
     # -- lifecycle ----------------------------------------------------------
     async def async_setup(self) -> None:
@@ -1673,8 +1678,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             if health == HEALTH_HOLDING:
                 # A short dropout: the room keeps its last good reading, shown with its health.
                 valid, temp = True, self._last_good[zone.slug]
-            elif valid:
-                self._last_good[zone.slug] = temp
             # A stale room votes exactly like a room with no reading at all:
             # no demand, no engagement, its head parked by the ordinary idle
             # path. The reading itself is still valid, so it is still SHOWN —
@@ -2208,13 +2211,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return self._last_good.get(zone.slug)
         return temp
 
-    def _judge_sensor(self, zone: Zone, state: Any, valid: bool, now: float) -> _SensorJudgement:
+    def _judge_sensor(
+        self, zone: Zone, state: Any, valid: bool, now: float, *, receipt: float | None = None,
+    ) -> _SensorJudgement:
         """One room sensor's health at ``now`` and what it was judged from, changing nothing:
         :meth:`_sensor_health` stores and logs it, and the never-off guard reads it as a park
         goes out (``_reading_now``)."""
         window = self._freshness.get(zone.slug)
         max_age = None if window is None else window[0]
-        reported = None if state is None else state.last_reported.timestamp()
+        reported = receipt
+        if reported is None and state is not None:
+            reported = state.last_reported.timestamp()
         write_age = None if reported is None else now - reported
         # A report qualifies only if the reading it carries is valid; an
         # invalid write is an M13 failure, not fresher evidence.
@@ -2225,11 +2232,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
         grace_until = self._grace_until.get(zone.slug)
         head = self.hass.states.get(zone.climate_id)
+        loss = self._dropouts[zone.slug]
         held = None if valid else dropout_hold(
-            previous=self._health.get(zone.slug) if zone.slug in self._last_good else None,
+            previous=loss.health,
             until=self._held_until.get(zone.slug),
-            lost_at=now if state is None else min(now, state.last_changed.timestamp()),
-            fresh_until=self._fresh_deadline.get(zone.slug),
+            lost_at=now if loss.lost_at is None else loss.lost_at,
+            fresh_until=loss.fresh_until,
             hold=SENSOR_DROPOUT_HOLD,
             now=now,
             # The start's hold is for a head the start finds running.
@@ -2266,23 +2274,20 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         existence of a duration.
         """
         judged = self._judge_sensor(zone, state, valid, now)
-        window, max_age, grace_until = judged.window, judged.max_age, judged.grace_until
+        window, grace_until = judged.window, judged.grace_until
         health, held, write_age, evidence_age = judged.health, judged.held, judged.write_age, judged.evidence_age
         if held is None:
             self._held_until.pop(zone.slug, None)
         else:
             self._held_until[zone.slug] = held
-        if valid:
-            # A usable reading: the start's hold is over (a later dropout is one mid-run).
-            self._start_holds.pop(zone.slug, None)
         if health != HEALTH_AWAITING:
             self._grace_until.pop(zone.slug, None)  # one grace per incarnation
         self._log_health(zone, health, write_age, evidence_age)
         self._health[zone.slug] = health
         if health == HEALTH_STALE:
             self._stale_window[zone.slug] = cast("tuple[float, float]", window)[0 if evidence_age is not None else 1]
-        if health == HEALTH_HEALTHY:
-            self._fresh_deadline[zone.slug] = now - cast("float", evidence_age) + cast("float", max_age)
+        if (deadline := judged.fresh_until(now)) is not None:
+            self._fresh_deadline[zone.slug] = deadline
         elif health == HEALTH_AWAITING:
             self._fresh_deadline[zone.slug] = cast("float", grace_until)
         elif held is not None:
@@ -2299,6 +2304,26 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # an outage is the same reading it was).
             self._evidence_spent.add(zone.slug)
         return (health, write_age)
+
+    def _observe_reading(
+        self, zone: Zone, state: Any, now: float, receipt: float | None
+    ) -> None:
+        """Record each change at its source, including reports between two refreshes.
+
+        The state at startup has no witnessed receipt. Later reports have an
+        immutable event timestamp even when another write has updated the state.
+        """
+        loss = self._dropouts[zone.slug]
+        temp = read_room_temp(state, self.temp_unit)
+        if temp is None:
+            loss.lost(now)
+            return
+        self._observe_report(zone, state, now, receipt)
+        judged = self._judge_sensor(zone, state, True, now, receipt=receipt)
+        loss.reading(now, judged.health, judged.fresh_until(now))
+        self._last_good[zone.slug] = temp
+        self._held_until.pop(zone.slug, None)
+        self._start_holds.pop(zone.slug, None)
 
     def _observe_report(
         self, zone: Zone, state: Any, now: float, receipt: float | None
@@ -2335,10 +2360,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if contract is None or contract[0] == EVIDENCE_HA_WRITE:
             return
         _basis, attribute, marker_is_a_time = contract
-        # A report qualifies only if the reading it carries is valid; an
-        # invalid write is an M13 failure, not fresher evidence.
-        if read_room_temp(state, self.temp_unit) is None:
-            return
         accepted, evidence_ts = sample_evidence(
             marker=_read_marker(
                 state.attributes.get(attribute), marker_is_a_time=marker_is_a_time
@@ -3345,7 +3366,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         receipt = event.time_fired_timestamp
         for zone in self.zones:
             if zone.sensor_id == entity_id:
-                self._observe_report(zone, event.data.get("new_state"), receipt, receipt)
+                self._observe_reading(zone, event.data.get("new_state"), receipt, receipt)
 
     @callback
     def _on_heartbeat(self, _now: Any) -> None:

@@ -88,12 +88,10 @@ class Park:
 
     @property
     def allowed(self) -> bool:
-        """The rule, read from the world: the head was not running, or the person had the
-        room's enable off (and has not turned the head on since), or the sensor had been
-        unreadable for the hold or longer, counted from the loss or from a reload or restart
-        while it was lost, whichever is later (the hold a start keeps, owner decision B-hold),
-        or the person had turned the head back on at the wall often enough to stop the option
-        (``World.turned_on``)."""
+        """A running head may park on a disable, after a loss reaches the hold
+        limit, or once repeated turn-ons have stopped the option. A start with
+        no reading resets the limit. A live reading always ends the safety exit,
+        but must last ten seconds to reset the limit for the next loss."""
         return (
             self.shows not in RUNNING
             or self.person_off
@@ -110,8 +108,9 @@ class World:
     head: str
     person_off: bool = False
     lost_at: datetime | None = None
-    # The latest reload or restart: a reading missing across one is held from it (B-hold).
-    started_at: datetime | None = None
+    # While live, remember the preceding loss in case this recovery lasts under 10 s.
+    back_at: datetime | None = None
+    prior_loss: datetime | None = None
     # The room's reading, for ``("sensor", "back")``: its state and attributes.
     reading: tuple[str, Any] = ("", {})
     # When the person turned the head back on at the wall since the latest start, and whether
@@ -138,22 +137,29 @@ class World:
     def started(self) -> None:
         """A reload or restart: a reading lost across it is held from now (B-hold), and a new
         coordinator counts the head's mode changes afresh."""
-        self.started_at = dt_util.utcnow()
+        if self.lost_at is not None:
+            self.lost_at = dt_util.utcnow()
+        self.prior_loss = self.back_at = None
         self.turned_on_at = []
         self.stopped = False
 
     def lose(self, state: str) -> None:
         """The room's sensor reads ``state`` (no reading) from now, unless it was lost already."""
         if self.lost_at is None:
-            self.lost_at = dt_util.utcnow()
+            now = dt_util.utcnow()
+            self.lost_at = now
+            if self.prior_loss is not None and self.back_at is not None and now - self.back_at < timedelta(seconds=10):
+                self.lost_at = self.prior_loss
         self.hass.states.async_set(SENSORS[0], state)
 
     def read(self, state: str | None = None) -> None:
         """The room's sensor reads ``state`` (None: the reading it last had) from now."""
         if state is not None:
             self.reading = (state, self.reading[1])
+        if self.lost_at is not None:
+            self.prior_loss, self.back_at = self.lost_at, dt_util.utcnow()
+            self.lost_at = None
         self.hass.states.async_set(SENSORS[0], *self.reading)
-        self.lost_at = None
 
     @callback
     def seen(self, event: Event) -> None:
@@ -170,10 +176,7 @@ class World:
         now = dt_util.utcnow()
         state = self.hass.states.get(self.head)
         shows = None if state is None else state.state
-        # The hold runs from the loss, or from a start while the reading was lost: a start
-        # finds no usable reading and holds the last good one from then.
-        held_from = None if self.lost_at is None else max(self.lost_at, self.started_at or self.lost_at)
-        lost_for = None if held_from is None else (now - held_from).total_seconds()
+        lost_for = None if self.lost_at is None else (now - self.lost_at).total_seconds()
         self.parks.append(Park(now, service, mode, shows, self.person_off, lost_for, self.stopped))
 
 

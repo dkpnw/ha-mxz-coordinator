@@ -50,6 +50,7 @@ from .const import (
     OPENING_OVERRIDDEN,
     OPENING_PAUSED,
     OPENING_PAUSED_STATES,
+    SENSOR_RECOVERY_SECONDS,
     STALE_MISSED_REPORTS,
     VOTE_EXPIRED,
     VOTE_LIVE,
@@ -425,6 +426,33 @@ def sensor_health(
     return HEALTH_STALE
 
 
+@dataclass(slots=True)
+class SensorDropout:
+    """The first loss and the latest valid report, independent of refresh timing.
+
+    A valid reading takes effect immediately. Only the next loss needs to know
+    how long it stayed valid, so recovery needs no timer or extra refresh.
+    """
+
+    lost_at: float | None = None
+    valid_since: float | None = None
+    health: str | None = None
+    fresh_until: float | None = None
+
+    def reading(self, at: float, health: str, fresh_until: float | None) -> None:
+        if self.valid_since is None:
+            self.valid_since = at
+        self.health = health
+        self.fresh_until = fresh_until
+
+    def lost(self, at: float) -> None:
+        if self.lost_at is None or (
+            self.valid_since is not None and at >= self.valid_since + SENSOR_RECOVERY_SECONDS
+        ):
+            self.lost_at = at
+        self.valid_since = None
+
+
 def dropout_hold(
     *,
     previous: str | None,
@@ -438,7 +466,7 @@ def dropout_hold(
     """When the hold of a room's last good reading ends, for a reading that is not valid
     now; None for no hold. Pure.
 
-    ``previous`` is the room's health at its last compute (None when it had no last good
+    ``previous`` is the health of the last valid report (None when it had no last good
     reading) and ``until`` the end of a hold already under way (None for none). A hold starts
     for a room that was eligible (``healthy`` or ``cadence_unknown``): a reading that went bad
     mid-run, never one stale or awaiting its first report. It lasts ``hold`` seconds from

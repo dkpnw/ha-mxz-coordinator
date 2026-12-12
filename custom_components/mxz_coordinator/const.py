@@ -383,6 +383,8 @@ HEALTH_HOLDING = "holding_last_reading"
 # for about 13 s; 90 s covers that several times over and sits inside the 60-120 s the report
 # suggested, while a sensor really lost still steps aside within a minute and a half.
 SENSOR_DROPOUT_HOLD = 90.0
+# Continuous valid seconds before a later loss starts a new hold.
+SENSOR_RECOVERY_SECONDS = 10.0
 # The states that make a room ineligible for automatic demand. One continuous
 # run of them is ONE unhealthy episode, however the subtype changes inside it.
 HEALTH_UNHEALTHY = (HEALTH_STALE, HEALTH_INVALID)
