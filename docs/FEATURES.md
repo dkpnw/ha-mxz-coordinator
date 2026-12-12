@@ -1679,7 +1679,7 @@ while the room waits for the other mode; during eco/away, a standby hold or a
 door/window pause; with a stale or invalid room sensor or **Coordinator enable** off; in a
 seasonal lockout of that mode; or on a head that isn't eligible or that the per-head checks
 stopped. In a disabled room the turn-on enables the room, as it does without the option, and the
-enabled room then reads its head. If the head is in the house's mode and the room is at target,
+enabled room then reads its head. If the head is in the shared mode and the room is at target,
 MXZ leaves it on (#198). This also applies when you turn the head back on while the earlier
 off command is still waiting to go out. Changing the room's target, or turning
 its enable on, in Home Assistant within those 5 seconds doesn't undo the turn-on; turning the room
