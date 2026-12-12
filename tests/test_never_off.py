@@ -1599,3 +1599,21 @@ async def test_enabling_an_already_enabled_room_does_not_interrupt_a_rapid_retur
         assert [(park.mode, park.stopped, park.allowed) for park in world.parks] == [("off", True, True)]
     finally:
         await close_house(hass, home)
+
+
+async def test_the_oracle_observes_a_return_even_before_another_remote_press(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("head", "off"))
+        assert home.shows()[0] == "off"
+        await drive(home, world, ("enable", True, False))
+        await drive(home, world, ("wait", 13))
+        assert home.shows()[0] == "heat"
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == 1
+        assert len(world.turned_on_at) == 1
+        assert not world.stopped
+        assert not world.parks
+    finally:
+        await close_house(hass, home)
