@@ -1575,3 +1575,27 @@ async def test_a_reversal_during_reenable_is_not_a_return_while_left_alone(
         assert home.row()["left_alone"] == home.shows()[0] == "heat"
     finally:
         await close_house(hass, home)
+
+
+async def test_enabling_an_already_enabled_room_does_not_interrupt_a_rapid_return(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        for count, steps in enumerate((
+            [("head", "off"), ("enable", True, False), ("head", "heat")],
+            [("head", "off"), ("wait", 4), ("head", "heat")],
+            [("wait", 120), ("head", "off"), ("wait", 1), ("head", "heat")],
+        ), 1):
+            for step in steps:
+                await drive(home, world, step)
+            assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == count
+            assert len(world.turned_on_at) == count
+            assert world.stopped == (count == 3)
+            if count < 3:
+                assert not world.parks
+        await drive(home, world, ("wait", 30))
+        assert home.row()["leave_alone_reason"] == "mode_changes"
+        assert [(park.mode, park.stopped, park.allowed) for park in world.parks] == [("off", True, True)]
+    finally:
+        await close_house(hass, home)
