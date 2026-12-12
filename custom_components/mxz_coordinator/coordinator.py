@@ -31,6 +31,7 @@ from homeassistant.components.climate import (
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     EVENT_CORE_CONFIG_UPDATE,
+    EVENT_STATE_CHANGED,
     STATE_ON,
     STATE_UNAVAILABLE,
     UnitOfTemperature,
@@ -1283,6 +1284,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._arm_freshness(self._started_ts)
         for zone in self.zones:
             self._observe_reading(zone, self.hass.states.get(zone.sensor_id), self._started_ts, None)
+        self._setup_reports: list[Event[EventStateChangedData]] | None = []
         self._unsubs: list[Any] = []
         # When each head's last heal notice went out (monotonic), for the hourly limit.
         self._heal_notice_at: dict[str, float] = {}
@@ -1389,12 +1391,31 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     # -- lifecycle ----------------------------------------------------------
     @callback
-    def observe_sensors(self) -> None:
+    def observe_inputs(self) -> None:
         """Watch from the initial read, before platform setup can yield to another report.
 
         The first plan reads these observations after restore. The entry owns the
         listeners so they also go away if platform setup fails.
         """
+        # Some HA versions defer async_track_state_change_event by one loop
+        # turn. A queued park can then acquire the delivery lock before a press
+        # disowns it. Handle these heads in the same turn as the state write.
+        heads = {z.climate_id for z in self.zones if z.leave_alone}
+        if heads:
+            @callback
+            def watched(data: Mapping[str, Any]) -> bool:
+                return data["entity_id"] in heads
+
+            @callback
+            def reported(event: Event[EventStateChangedData]) -> None:
+                if self._setup_reports is None:
+                    self._on_head_change(event)
+                else:
+                    self._setup_reports.append(event)
+
+            self.config_entry.async_on_unload(
+                self.hass.bus.async_listen(EVENT_STATE_CHANGED, reported, event_filter=watched)
+            )
         sensors = _distinct(z.sensor_id for z in self.zones)
         self.config_entry.async_on_unload(
             async_track_state_change_event(self.hass, sensors, self._on_input_change)
@@ -1431,15 +1452,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.floor.start()  # the switches have restored by now
         self.openings.start()
         self.heads.start()  # the write memory restored in __init__
-        self._head_writes_started()
+        # Reconcile the initial state first. A press during platform restore
+        # belongs to the new start, after its switches and write memory settle.
+        reports, self._setup_reports = self._setup_reports or [], None
+        initial: dict[str, State | None] = {}
+        for event in reports:
+            initial.setdefault(event.data["entity_id"], event.data.get("old_state"))
+        self._head_writes_started(initial)
+        for event in reports:
+            self._on_head_change(event)
         self._resume_mirrors()
-        self._unsubs.append(
-            async_track_state_change_event(
-                self.hass,
-                [z.climate_id for z in self.zones],
-                self._on_head_change,
-            )
-        )
+        other_heads = [z.climate_id for z in self.zones if not z.leave_alone]
+        if other_heads:
+            self._unsubs.append(async_track_state_change_event(self.hass, other_heads, self._on_head_change))
         if (unsub := self.heads.track_reports()) is not None:
             self._unsubs.append(unsub)
         self._unsubs.append(
@@ -3506,6 +3531,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         ):
             self._resume_turn_on(entity_id)
         cloud = self.heads.cloud(entity_id)
+        # During restore several reports can arrive before we judge the
+        # first. A later outage cannot erase an already witnessed turn-on.
+        reported = new_state if zone is not None and zone.leave_alone else None
         report = ReportedHead(
             key=entity_id,
             mode=mode,
@@ -3537,7 +3565,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             dry_reported=partial(self.dry.head_reported, entity_id, old_state, new_state, stale=stale),
             planned=partial(self._planned_act_for, entity_id),
             clock=self.clock,
-            adoption=partial(self._adoption, entity_id),
+            adoption=partial(self._adoption, entity_id, reported=reported),
         )
         if new_state is not None:
             with shadow_step(self, entity_id, "report"):
@@ -3593,7 +3621,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 case LastRun(run):
                     self._last_active[entity_id] = run
                 case HeadReport():
-                    self._perform_head_report(entity_id, step)
+                    self._perform_head_report(entity_id, step, reported=reported)
                 case Refresh():
                     self.ask(step)
         if woke:
@@ -3846,7 +3874,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             )
             self.room_state.changed()
 
-    def _head_writes_started(self) -> None:
+    def _head_writes_started(self, initial: Mapping[str, State | None]) -> None:
         """MXZ's start: each memory that keeps what its head showed apart
         (``_head_writes_apart``, the fields an echo wait's end takes back) catches up with what
         the head shows now, as a report that moved nothing would
@@ -3858,7 +3886,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         while the fan hold holds nothing and still has it as its last speed."""
         for zone in self.zones:
             climate_id = zone.climate_id
-            state = self.hass.states.get(climate_id)
+            state = initial.get(climate_id, self.hass.states.get(climate_id))
             with shadow_step(self, climate_id, "start"):
                 reconcile_startup(
                     write_states_of(self)[climate_id],
@@ -3896,14 +3924,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         adoption = self._adoption(climate_id, moved)
         return None if adoption is None else adoption.as_dict()
 
-    def _adoption(self, climate_id: str, moved: set[str]) -> Adoption | None:
+    def _adoption(
+        self, climate_id: str, moved: set[str], *, reported: State | None = None,
+    ) -> Adoption | None:
         """What this head's change asks of its room now; None if it isn't a person's.
 
         :func:`planner.adopt_head_change` decides on the change the head shows
         (``_head_change``). An empty result is a person's change with nothing to adopt, like a
         heat/cool choice: the head still goes back on the plan.
         """
-        change = self._head_change(climate_id, moved)
+        change = self._head_change(climate_id, moved, reported=reported)
         return None if change is None else adopt_head_change(change)
 
     def _kept_turn_on(self, climate_id: str) -> frozenset[str]:
@@ -3948,13 +3978,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         field = None if state is None else self._head_setpoint_field(climate_id, state)
         return frozenset(self._adopt_moved.get(climate_id, set())), field
 
-    def _head_change(self, climate_id: str, moved: set[str]) -> HeadChange | None:
-        """The change this head shows for what moved (:func:`planner.head_change`), read off the
-        head and its room now; None for a head in no room."""
+    def _head_change(
+        self, climate_id: str, moved: set[str], *, reported: State | None = None,
+    ) -> HeadChange | None:
+        """Read the report that starts a hold, or the live head when judging it later."""
         zone = self._zone_of(climate_id)
         if zone is None:
             return None
-        state = self.hass.states.get(climate_id)
+        state = reported if reported is not None else self.hass.states.get(climate_id)
         heat_target, cool_target = self.zone_side_targets(zone)
         cloud = self.heads.cloud(climate_id) is not None
         grid = self.heads.grid.read(climate_id)
@@ -3991,7 +4022,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             leave_alone=self._leaves_alone(zone),
         )
 
-    def _perform_head_report(self, climate_id: str, report: HeadReport) -> None:
+    def _perform_head_report(
+        self, climate_id: str, report: HeadReport, *, reported: State | None = None,
+    ) -> None:
         """Do what a report (or a change to the room) does to the head's adopt hold
         (``planner.head_report``, ``head_dropped``): keep or drop what moved, arm or cancel the
         hold, and disown a command of MXZ's still waiting for the head. A press a room change
@@ -4008,7 +4041,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             if report.disown:
                 # Capture the press while the head can still show it. A room write
                 # that keeps the press only restarts its timer.
-                change = self._head_change(climate_id, report.pending)
+                change = self._head_change(climate_id, report.pending, reported=reported)
                 if change is not None and kept_turn_on(change):
                     self._turn_on_waits.add(climate_id)
                 else:

@@ -48,9 +48,8 @@ from typing import Any
 
 import pytest
 from homeassistant.components.climate import HVACMode
-from homeassistant.const import EVENT_CALL_SERVICE
+from homeassistant.const import EVENT_CALL_SERVICE, EVENT_STATE_CHANGED
 from homeassistant.core import Context, Event, HomeAssistant, callback
-from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from hypothesis import strategies as st
 
@@ -59,6 +58,7 @@ from custom_components.mxz_coordinator.const import (
     LEAVE_ALONE_MODE_CHANGE_WINDOW,
     LEAVE_ALONE_MODE_CHANGES,
     SENSOR_DROPOUT_HOLD,
+    STARTUP_RECOVER_DELAY,
 )
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
@@ -120,6 +120,10 @@ class World:
     # open_house has witnessed heat. Each new start needs its own report.
     reported_heat: bool = True
     departed_at: datetime | None = None
+    # An adopted off survives a restart. A press takes back the off at once,
+    # but the room cannot be left on again until the adoption can finish.
+    mirrored_off: bool = False
+    quiet_until: datetime | None = None
     enabling_until: datetime | None = None
     turned_on_at: list[datetime] = field(default_factory=list)
     stopped: bool = False
@@ -141,13 +145,22 @@ class World:
         cannot undo a deliberate disable (decision D).
         """
         now = dt_util.utcnow()
-        if self.person_off or (self.enabling_until is not None and now < self.enabling_until):
-            self.enabling_until = now + timedelta(seconds=ADOPT_DELAY)
-        self.person_off = False
+        if self.person_off or self.mirrored_off or (self.enabling_until is not None and now < self.enabling_until):
+            self.wait_for_enable(now)
+        self.mirrored_off = self.person_off = False
+
+    def wait_for_enable(self, now: datetime) -> None:
+        """The first five-second hold end outside startup quiet can adopt a turn-on."""
+        hold = timedelta(seconds=ADOPT_DELAY)
+        self.enabling_until = now + hold
+        while self.quiet_until is not None and self.enabling_until < self.quiet_until:
+            self.enabling_until += hold
 
     @callback
     def reported(self, event: Event) -> None:
         """Count the head's return whether the remote or a service put it back."""
+        if event.data["entity_id"] != self.head:
+            return
         before, after = event.data["old_state"], event.data["new_state"]
         self.reported_heat = after is not None and after.state == "heat"
         if self.departed_at is None:
@@ -161,7 +174,7 @@ class World:
         else:
             # After an adopted off, the turn-on must itself be adopted before
             # a new departure can count.
-            self.enabling_until = now + hold
+            self.wait_for_enable(now)
         self.departed_at = None
 
     def turned_on(self) -> None:
@@ -173,12 +186,18 @@ class World:
         ] + [now]
         self.stopped = self.stopped or len(self.turned_on_at) >= LEAVE_ALONE_MODE_CHANGES
 
-    def started(self) -> None:
+    def started(self, *, restart: bool = False) -> None:
         """A reload or restart: a reading lost across it is held from now (B-hold), and a new
         coordinator counts the head's mode changes afresh."""
         if self.lost_at is not None:
             self.lost_at = dt_util.utcnow()
             self.prior_loss = self.back_at = None
+        now = dt_util.utcnow()
+        if self.departed_at is not None and now - self.departed_at >= timedelta(seconds=ADOPT_DELAY):
+            self.mirrored_off = True
+        self.quiet_until = now + timedelta(seconds=STARTUP_RECOVER_DELAY) if restart else None
+        if self.enabling_until is not None and now < self.enabling_until:
+            self.wait_for_enable(now)
         self.departed_at = None
         self.reported_heat = False
         self.turned_on_at = []
@@ -250,7 +269,9 @@ async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
     world = World(hass, heads[0].entity_id, reading=(reading.state, dict(reading.attributes)))
     hass.data[f"{_HEADS}_unsub"] = (
         hass.bus.async_listen(EVENT_CALL_SERVICE, world.seen),
-        async_track_state_change_event(hass, [world.head], world.reported),
+        # Observe the report during its state write. A queued callback can
+        # come after the park triggered by the third return.
+        hass.bus.async_listen(EVENT_STATE_CHANGED, world.reported),
     )
     return home, world
 
@@ -312,6 +333,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             # departure. A disable always does, even during the off hold.
             if not on:
                 world.departed_at = None
+            world.mirrored_off = False
             world.enabling_until = None
             await hass.services.async_call(
                 "switch", "turn_on" if on else "turn_off", {"entity_id": home.eid("_primary_enable")},
@@ -321,7 +343,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             world.started()
             assert await hass.config_entries.async_reload(home.entry.entry_id)
         case ("start", "restart"):
-            world.started()
+            world.started(restart=True)
             await restart(hass, home.entry)
         case _:
             raise AssertionError(f"no such step: {step!r}")
