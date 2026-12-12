@@ -549,7 +549,10 @@ DecideAs(cut) ==
                   THEN OpeningState(winRead, real - Max(winChanged, boot), winState, override0 # None)
                   ELSE Closed
         isPaused == newWin \in PausedStates
-        raw == [r \in RoomIds |-> Engage(latch[r], pos[r])]
+        \* A leave-alone head already running the new call needs no coast on reversal.
+        raw == [r \in RoomIds |->
+                  IF WithLeave /\ Demand(pos[r]) \in Modes /\ head[r] = Demand(pos[r])
+                  THEN head[r] ELSE Engage(latch[r], pos[r])]
         nl == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN "" ELSE raw[r]]
         dem == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN None ELSE Demand(pos[r])]
         \* planner.may_leave and planner.left_alone (WithLeave): a room with no call and no run,

@@ -755,7 +755,12 @@ def decide(
             # on in the shared mode with no run: it is on going into this compute, as a
             # left-alone head is.
             found[room.slug] = current
-        engage = room_engage(room, prior_engage or None, limits)
+        # A head already running the new call has completed the reversal.
+        # The old latch would force a coast and park it for one compute.
+        if room.leave_alone and demand in (MODE_HEAT, MODE_COOL) and room.head == demand:
+            engage = demand
+        else:
+            engage = room_engage(room, prior_engage or None, limits)
         if room.slug in latch:
             latch[room.slug] = engage if engage in (MODE_COOL, MODE_HEAT) else ""
         if room.leave_alone and not (room.enabled and room.sensor_ok):
