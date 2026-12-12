@@ -1505,3 +1505,39 @@ async def test_the_first_report_after_an_offline_run_end_decides_whether_to_leav
         assert not any(park.shows == "heat" for park in world.parks)
     finally:
         await close_house(hass, home)
+
+
+async def test_a_remote_off_before_the_disable_lands_does_not_hide_the_next_turn_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 4), ("head", "heat"), ("wait", 6),
+        ("enable", False, False), ("wait", 1), ("head", "off"), ("wait", 85),
+        ("sensor", "lost"), ("wait", 120), ("head", "heat"), ("wait", 4),
+        ("temp", 18.0), ("wait", 13),
+    ])
+    try:
+        assert home.row()["enabled"]
+        assert home.row()["engage"] == home.shows()[0] == "heat"
+        assert not any(park.shows == "heat" and not park.allowed for park in world.parks)
+    finally:
+        await close_house(hass, home)
+
+
+async def test_an_off_report_while_disabled_sets_the_starting_mode_for_a_remote_turn_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 4), ("head", "heat"), ("wait", 6),
+        ("enable", False, False), ("wait", 1), ("head", "off"), ("wait", 30),
+    ])
+    try:
+        assert not home.row()["enabled"]
+        assert home.shows()[0] == "off"
+        await drive(home, world, ("head", "heat"))
+        await drive(home, world, ("wait", 30))
+        assert home.row()["enabled"]
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+        assert not any(park.shows == "heat" for park in world.parks)
+    finally:
+        await close_house(hass, home)
