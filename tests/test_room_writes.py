@@ -12,6 +12,7 @@ from __future__ import annotations
 import itertools
 
 from custom_components.mxz_coordinator.const import ADOPT_DELAY
+from custom_components.mxz_coordinator.head_writes import HEAD_WRITE_MODE
 from custom_components.mxz_coordinator.planner import (
     HeadReport,
     Latch,
@@ -88,6 +89,24 @@ def test_turning_a_room_on_keeps_a_turn_on_it_still_judges() -> None:
 def test_turning_a_room_off_drops_a_turn_on_inside_its_hold() -> None:
     """The negative: a person's disable in Home Assistant is the later change, and wins."""
     assert enable_written(HEAD, was_on=True, on=False, leave_alone=True, kept={"mode"}) == (*FRESH, DROP)
+
+
+def test_a_room_write_records_a_press_it_drops_as_seen() -> None:
+    """Review 3, finding 2: an off pressed at the head, then the room turned off inside its hold.
+    The press is dropped but seen; a target write does the same. A turn-on kept through an
+    enable turned on is not seen yet: it is judged at its hold's end."""
+    seen = HeadReport(
+        pending=None, hold=Arm("heal", (HEAD, "adopt"), None), disown=False, replan=False, seen=(HEAD_WRITE_MODE,),
+    )
+    assert enable_written(HEAD, was_on=True, on=False, leave_alone=True, held={"mode"}, field="temperature") == (
+        *FRESH, seen,
+    )
+    assert target_written(HEAD, startup=False, coordinator=True, enabled=True, held={"mode"}, field="temperature") == (
+        seen, Latch(None),
+    )
+    assert enable_written(
+        HEAD, was_on=True, on=True, leave_alone=True, kept={"mode"}, held={"mode"}, field="temperature",
+    ) == (ReleaseEnded(), KEPT)
 
 
 def test_a_ranges_target_is_its_middle() -> None:

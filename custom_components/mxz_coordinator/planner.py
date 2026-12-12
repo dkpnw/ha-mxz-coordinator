@@ -1918,12 +1918,15 @@ class HeadReport:
     still waiting for the head is no longer owed (a person's change is newer). ``replan``: the
     report ended a hold with nothing adopted (a press taken back, say): the plan skipped the
     head while it held, and arming it disowned any command still waiting, so re-plan.
+    ``seen``: the head-write fields whose memory takes what the head shows now
+    (:class:`Pressed`), for a person's press a room change dropped (:func:`head_dropped`).
     """
 
     pending: set[str] | None
     hold: Arm
     disown: bool
     replan: bool
+    seen: tuple[str, ...] = ()
 
 
 def head_report(
@@ -2026,6 +2029,13 @@ class OffHealRecheck:
 type AdoptStep = Pressed | LeftAlone | SetTarget | SetEnable | OffHealRecheck
 
 
+def pressed_fields(moved: Collection[str], field: str | None) -> tuple[str, ...]:
+    """The head-write fields a person's press of ``moved`` sets (``HEAD_WRITE_MODE`` for the
+    mode, ``field`` for the setpoint carrying the room's target, :func:`setpoint_field`)."""
+    return (*((HEAD_WRITE_MODE,) if "mode" in moved else ()),
+            *((field,) if "setpoint" in moved and field else ()))
+
+
 def adopt_end(
     moved: Collection[str], adoption: Adoption, *, mode: str, field: str | None, dual: bool
 ) -> AdoptEnd:
@@ -2034,8 +2044,7 @@ def adopt_end(
     ``moved`` is what moved since the hold began, ``mode`` the mode the head shows and
     ``field`` the setpoint carrying the room's target in it (:func:`setpoint_field`).
     """
-    seen = (*((HEAD_WRITE_MODE,) if "mode" in moved else ()),
-            *((field,) if "setpoint" in moved and field else ()))
+    seen = pressed_fields(moved, field)
     number = None
     if adoption.target is not None:
         number = "target"
@@ -2110,17 +2119,29 @@ def hold_end(
     return HoldEnd(steps=adopt_end(moved, adoption, mode=mode, field=field, dual=dual).steps)
 
 
-def head_dropped(key: Hashable, kept: Collection[str] = ()) -> HeadReport:
+def head_dropped(
+    key: Hashable, kept: Collection[str] = (), *, held: Collection[str] = (), field: str | None = None,
+) -> HeadReport:
     """A change to the room in Home Assistant (its target, range or enable) during an adopt
     hold ends the hold with nothing adopted: the later change wins. ``key`` is the hold's.
 
     ``kept`` is what moved that still holds: a turn-on :func:`kept_turn_on` keeps (``{"mode"}``),
     which the coordinator finds still waiting in the hold. It is judged at the hold's end, the
     hold started over; anything else that moved (a setpoint) is dropped (owner decision
-    A-judge, Dec 11 2026)."""
+    A-judge, Dec 11 2026).
+
+    ``held`` is what moved in the hold, a person's press (``field``: the setpoint carrying the
+    room's target). What is dropped of it is not adopted, but it is still what the head shows:
+    MXZ's write memory takes it (``seen``, :func:`pressed_fields`), as at a hold's end that
+    adopts. Otherwise the memory keeps MXZ's last write, and the person's next change back to
+    that value reads as MXZ's own (review 3, finding 2: an off pressed at the head, a disable
+    inside its hold, then a turn-on that must enable the room)."""
+    seen = pressed_fields(set(held) - set(kept), field)
     if kept:
-        return HeadReport(pending=set(kept), hold=Arm("heal", key, ADOPT_DELAY), disown=False, replan=False)
-    return HeadReport(pending=None, hold=Arm("heal", key, None), disown=False, replan=False)
+        return HeadReport(
+            pending=set(kept), hold=Arm("heal", key, ADOPT_DELAY), disown=False, replan=False, seen=seen,
+        )
+    return HeadReport(pending=None, hold=Arm("heal", key, None), disown=False, replan=False, seen=seen)
 
 
 # -- a person's write to a room's target, range or enable ------------------------------------
@@ -2153,12 +2174,14 @@ def range_target(low: float, high: float) -> float:
 
 def target_written(
     head: Hashable, *, startup: bool, coordinator: bool, enabled: bool, kept: Collection[str] = (),
+    held: Collection[str] = (), field: str | None = None,
 ) -> tuple[RoomStep, ...]:
     """A person wrote a room's target, or its range (whose middle is the target,
     :func:`range_target`): a fresh decision. What it does, in order.
 
     ``head`` is the room's head. The adopt hold ends with nothing adopted, but for a turn-on it
-    still judges (``kept``, :func:`head_dropped`). Then a room whose startup seed still waits (``startup``), under the
+    still judges (``kept``, :func:`head_dropped`); a press it drops (``held``, ``field``) is
+    what the head shows. Then a room whose startup seed still waits (``startup``), under the
     Coordinator switch off (``coordinator`` False), or disabled (``enabled`` False) drops the
     seed and decides afresh: new intent must not revive an old pending run. Any other room
     forgets its latch, which its next compute seeds again from its head's mode.
@@ -2167,11 +2190,12 @@ def target_written(
         latch: tuple[RoomStep, ...] = (SeedDropped(), Latch(""))
     else:
         latch = (Latch(None),)
-    return (head_dropped((head, "adopt"), kept), *latch)
+    return (head_dropped((head, "adopt"), kept, held=held, field=field), *latch)
 
 
 def enable_written(
     head: Hashable, *, was_on: bool, on: bool, leave_alone: bool, kept: Collection[str] = (),
+    held: Collection[str] = (), field: str | None = None,
 ) -> tuple[RoomStep, ...]:
     """A person turned a room on or off (``on``; it was ``was_on``). What it does, in order,
     once the room's enable is ``on``.
@@ -2185,13 +2209,14 @@ def enable_written(
     on in the shared mode with no run, the room at its target, is left on (#198). Last, the
     adopt hold ends with nothing adopted (:func:`head_dropped`); ``head`` is the room's head. A
     turn-on it still judges (``kept``) holds on through an enable turned on; a disable is the
-    person's later change, and drops it.
+    person's later change, and drops it. A press it drops (``held``, ``field``) is still what the
+    head shows (:func:`head_dropped`).
     """
     latch = Latch(None if on and leave_alone else "")
     return (
         *((ReleaseEnded(),) if on else ()),
         *((SeedDropped(), latch) if not was_on or not on else ()),
-        head_dropped((head, "adopt"), kept if on else ()),
+        head_dropped((head, "adopt"), kept if on else (), held=held, field=field),
     )
 
 

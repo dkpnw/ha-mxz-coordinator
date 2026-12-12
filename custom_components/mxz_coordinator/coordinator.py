@@ -3793,6 +3793,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         change = self._head_change(climate_id, {"mode"})
         return frozenset({"mode"}) if change is not None and kept_turn_on(change) else frozenset()
 
+    def _held_press(self, climate_id: str) -> tuple[frozenset[str], str | None]:
+        """What a person's press waiting in this head's adopt hold moved, and the setpoint field
+        carrying the room's target as the head shows it now: what a room change in Home
+        Assistant that drops the press still records as seen (``planner.head_dropped``). Nothing
+        while no hold is armed."""
+        if not self.clock.waiting("heal", (climate_id, "adopt")):
+            return frozenset(), None
+        state = self.hass.states.get(climate_id)
+        field = None if state is None else self._head_setpoint_field(climate_id, state)
+        return frozenset(self._adopt_moved.get(climate_id, set())), field
+
     def _head_change(self, climate_id: str, moved: set[str]) -> HeadChange | None:
         """The change this head shows for what moved (:func:`planner.head_change`), read off the
         head and its room now; None for a head in no room."""
@@ -3839,7 +3850,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def _perform_head_report(self, climate_id: str, report: HeadReport) -> None:
         """Do what a report (or a change to the room) does to the head's adopt hold
         (``planner.head_report``, ``head_dropped``): keep or drop what moved, arm or cancel the
-        hold, and disown a command of MXZ's still waiting for the head."""
+        hold, and disown a command of MXZ's still waiting for the head. A press a room change
+        dropped is what the head shows (``report.seen``)."""
+        if report.seen:
+            self._head_change_seen(climate_id, self.hass.states.get(climate_id), report.seen)
         if report.pending is None:
             self._heal(report.hold)
             self._adopt_moved.pop(climate_id, None)
@@ -4346,9 +4360,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._disabled_at_head.add(zone.slug)
         else:
             self._disabled_at_head.discard(zone.slug)
+        held, field = self._held_press(zone.climate_id)
         self._perform_room_steps(zone, enable_written(
             zone.climate_id, was_on=was_on, on=on, leave_alone=self._leaves_alone(zone),
-            kept=self._kept_turn_on(zone.climate_id),
+            kept=self._kept_turn_on(zone.climate_id), held=held, field=field,
         ))
 
     def _rooms_record(self) -> dict[str, Any]:
@@ -4710,10 +4725,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """
         for zone in self.zones:
             if zone.slug == slug:
+                held, field = self._held_press(zone.climate_id)
                 self._perform_room_steps(zone, target_written(
                     zone.climate_id, startup=slug in self._startup_resume,
                     coordinator=self.coordinator_enable, enabled=zone.enable,
-                    kept=self._kept_turn_on(zone.climate_id),
+                    kept=self._kept_turn_on(zone.climate_id), held=held, field=field,
                 ))
 
     def _perform_room_steps(self, zone: Zone, steps: tuple[RoomStep, ...]) -> None:

@@ -1680,7 +1680,9 @@ enabled room then reads its head: on in the mode the house is in, at the room's 
 is left on (#198). The same holds when the room was disabled by your turning the head off at the
 remote: off and back on at the remote leaves the head on. Changing the room's target, or turning
 its enable on, in Home Assistant within those 5 seconds doesn't undo the turn-on; turning the room
-off does. Turning the head on doesn't count as a mode change for the per-head checks, but
+off does. If you turn the head off at the remote and then turn the room off in Home Assistant
+within those 5 seconds, the room stays off as you set it; turning the head on at the remote later
+still enables the room and leaves the head on. Turning the head on doesn't count as a mode change for the per-head checks, but
 an overrun after it does.
 
 **Coil drying.** MXZ runs no coil-drying step while a head idles in cool: the head is on with

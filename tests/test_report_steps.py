@@ -328,6 +328,25 @@ def test_a_change_to_the_room_keeps_a_turn_on_it_still_judges() -> None:
     )
 
 
+def test_a_press_a_change_to_the_room_drops_is_still_what_the_head_shows() -> None:
+    """Review 3, finding 2: what moved in the hold is not adopted, but the write memory takes
+    what the head shows for it, as at a hold's end that adopts; a kept turn-on is judged later,
+    so only the rest is seen now. Nothing held, nothing seen."""
+    drop = Arm("heal", (HEAD, "adopt"), None)
+    assert head_dropped((HEAD, "adopt"), held={"mode"}, field="temperature") == HeadReport(
+        pending=None, hold=drop, disown=False, replan=False, seen=(HEAD_WRITE_MODE,),
+    )
+    assert head_dropped((HEAD, "adopt"), held={"mode", "setpoint"}, field="temperature").seen == (
+        HEAD_WRITE_MODE, "temperature",
+    )
+    assert head_dropped((HEAD, "adopt"), held={"setpoint"}, field=None).seen == ()
+    assert head_dropped((HEAD, "adopt"), kept={"mode"}, held={"mode", "setpoint"}, field="temperature") == HeadReport(
+        pending={"mode"}, hold=Arm("heal", (HEAD, "adopt"), ADOPT_DELAY), disown=False, replan=False,
+        seen=("temperature",),
+    )
+    assert head_dropped((HEAD, "adopt"), field="temperature").seen == ()
+
+
 def test_a_hold_whose_turn_on_waits_for_the_start_holds_again() -> None:
     """A turn-on that waits for startup quiet to end writes nothing and asks no compute at its
     hold's end: the hold is armed again with what moved, and judged once the start is over."""
