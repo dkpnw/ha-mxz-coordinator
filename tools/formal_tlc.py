@@ -221,6 +221,9 @@ MUTANTS = {
     "L6": ("an old run forces a park even though the head already runs the new call",
            "IF WithLeave /\\ Demand(pos[r]) \\in Modes /\\ head[r] = Demand(pos[r])",
            "IF FALSE", "ci-leave", "NoOffWhileLeftOn"),
+    "L7": ("the first decision forgets the restart seed of a satisfied running head",
+           "latch[r] = mode \\/ resumed[r]",
+           "latch[r] = mode", "ci-leave", "NoOffWhileLeftOn"),
 }
 
 def java() -> list[str]:

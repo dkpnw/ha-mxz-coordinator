@@ -65,6 +65,7 @@ def test_the_message_says_why_and_what_to_do():
     (TEST, "def test_late(guard):\n    assert guard.next_due('climate.a') != 5.0\n", [1]),
     (TEST, "def test_late(started_at):\n    assert started_at() == 5.0\n", [1]),
     (PRODUCT, "def late(self):\n    return self.hold.expires_mono() == self.deadline_for(1)\n", [1]),
+    (TEST, "reload_clock = time.monotonic()\nassert seeded[1] == reload_clock\n", [1]),
     (TEST, "def test_late(x):\n    assert (x.next_due(1), 'heat') == (5.0, 'heat')\n", [1]),
 ])
 def test_an_exact_comparison_of_a_timing_value_is_refused(path, code, lines):
@@ -190,6 +191,14 @@ def test_exact_clock_and_calculated_delay_comparisons_are_refused(expression):
 
 
 @pytest.mark.parametrize("expression", [
+    "coord._last_active[head][1] != 600.1",
+    "coord._last_active.get(head)[1] == 600.1",
+    "stamp.wall == 1700000000.1",
+    "pending.sent_wall == 1700000000.1",
+    "step.run == (MODE_HEAT, 2000.1)",
+    "coord._last_active[head] == (MODE_COOL, 600.1)",
+    "step.run[1] == 2000.1",
+    "last_run[1] != 2000.1",
     "idle_park(action, last_run, 600, now) == (MODE_FAN_ONLY, 499.9)",
     "planner.idle_park(action, last_run, 600, now)[1] != 499.9",
     "stamp == ModeStamp(at=2000, wall=1.7e9, hold_end=Arm('hold_end', None, 600.9))",
@@ -207,6 +216,10 @@ def test_exact_park_and_wakeup_times_are_refused(expression):
 
 
 @pytest.mark.parametrize("expression", [
+    "step.run[0] == MODE_COOL",
+    "step.run == (MODE_HEAT, time_approx(2000.1))",
+    "coord._last_active[head][0] == MODE_COOL",
+    "stamp.wall == time_approx(1700000000.1)",
     "idle_park(action, last_run, 600, now) == (MODE_FAN_ONLY, time_approx(499.9))",
     "idle_park(action, last_run, 600, now)[0] == MODE_FAN_ONLY",
     ("stamp == ModeStamp(at=time_approx(2000), wall=time_approx(1.7e9), "

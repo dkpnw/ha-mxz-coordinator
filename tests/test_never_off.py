@@ -1728,8 +1728,17 @@ async def test_the_oracle_observes_a_return_even_before_another_remote_press(
         await close_house(hass, home)
 
 
-@pytest.mark.parametrize("retry", [False, True], ids=["waiting_for_run", "released"])
-async def test_a_new_call_cancels_a_queued_idle_park(hass: HomeAssistant, freezer: Any, retry: bool) -> None:
+@pytest.mark.parametrize(("retry", "mode", "temp", "park"), [
+    pytest.param(False, "heat", 18, "off", id="waiting_for_run"),
+    pytest.param(True, "heat", 18, "off", id="released"),
+    (False, "heat", 20, "off"),
+    (True, "heat", 20, "off"),
+    (False, "cool", 22, "fan_only"),
+    (False, "cool", 24, "fan_only"),
+])
+async def test_a_new_call_cancels_a_queued_idle_park(
+    hass: HomeAssistant, freezer: Any, retry: bool, mode: str, temp: int, park: str,
+) -> None:
     if retry:
         head = DropsAnOff("a")
         home = await house(hass, freezer, heads=[head, LeftOnHead("b")])
@@ -1743,19 +1752,19 @@ async def test_a_new_call_cancels_a_queued_idle_park(hass: HomeAssistant, freeze
         assert any(data.get("hvac_mode") == "off" for _, data in home.sent())
         head.drops = 0
     else:
-        home = await _parked_in(hass, freezer, "heat", options={CONF_ACCEPT_HEAD_CHANGES: False})
+        home = await _parked_in(hass, freezer, mode, options={CONF_ACCEPT_HEAD_CHANGES: False})
     home.forget()
     cid = home.heads[0].entity_id
     async with home.coord.deliveries._locks[cid]:
         if not retry:
-            home.heads[0].person(mode=HVACMode.HEAT)
+            home.heads[0].person(mode=HVACMode(mode))
             await asyncio.sleep(0)
         await home.coord.async_refresh()
-        assert home.coord.deliveries.current(cid).act == "off"
-    hass.states.async_set(SENSORS[0], "18", {"unit_of_measurement": "°C"})
+        assert home.coord.deliveries.current(cid).act == park
+    hass.states.async_set(SENSORS[0], str(temp), {"unit_of_measurement": "°C"})
     await hass.async_block_till_done()
     assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
-    assert home.shows()[0] == home.row()["engage"] == "heat"
+    assert home.shows()[0] == home.row()["engage"] == mode
     assert _refused(home)["recent"][0]["why"] == "reason_cleared"
 
 
@@ -2118,3 +2127,87 @@ def test_malformed_mode_is_refused_without_raising(caplog: pytest.LogCaptureFixt
 def test_a_pending_turn_on_does_not_block_a_current_exit(why: str) -> None:
     waiting = facts(enabled=False, turn_on_waits=True, **EXITS[why])
     assert verdict("off", waiting, False) == never_off.Verdict(True, why)
+
+
+@pytest.mark.parametrize(("mode", "temp"), [("heat", 9), ("cool", 28)])
+@pytest.mark.parametrize("limit", ["eco", "lockout"])
+async def test_a_protective_call_cancels_a_queued_park(
+    hass: HomeAssistant, freezer: Any, mode: str, temp: int, limit: str,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on(mode)
+    home.forget()
+    cid = home.heads[0].entity_id
+    async with home.coord.deliveries._locks[cid]:
+        if limit == "eco":
+            home.coord.eco_idle = True
+        else:
+            setattr(home.coord, f"{mode}_lockout", True)
+        await home.coord.async_refresh()
+        assert home.coord.deliveries.current(cid).act == ("fan_only" if mode == "cool" and limit == "lockout" else "off")
+    hass.states.async_set(SENSORS[0], str(temp), {"unit_of_measurement": "°C"})
+    assert home.coord._park_facts(cid).calls_same
+    await hass.async_block_till_done()
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+    assert home.shows()[0] == home.row()["engage"] == mode
+    assert _refused(home)["recent"][0]["why"] == "reason_cleared"
+
+
+@pytest.mark.parametrize("broken", [("_clock",), ("_wall",), ("_clock", "_wall")])
+def test_refusal_evidence_survives_clock_faults(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, broken: tuple[str, ...],
+) -> None:
+    rig = _Rig()
+
+    def fail() -> None:
+        raise RuntimeError("clock unavailable")
+
+    for attr in broken:
+        monkeypatch.setattr(rig.guard, attr, fail)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    assert rig.guard.refused == 3
+    assert len(rig.guard.recent) == 3
+    assert all(r.head == "climate.h" and r.why == "left_alone" and r.at for r in rig.guard.recent)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "not sending off to climate.h (room Room 1)" in warnings[0]
+    assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) <= 1
+    assert rig.kept == [("climate.h", "heat")] * 3
+
+
+def test_a_broken_refusal_history_does_not_bypass_the_log_limit(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BrokenHistory:
+        def append(self, record: never_off.Refusal) -> None:
+            raise RuntimeError("record unavailable")
+
+    rig = _Rig()
+    monkeypatch.setattr(rig.guard, "recent", BrokenHistory())
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    assert rig.guard.refused == 3
+    assert rig.kept == [("climate.h", "heat")] * 3
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+    assert len([r for r in caplog.records if r.levelno == logging.ERROR and r.exc_info]) == 1
+
+
+@pytest.mark.parametrize(("prior", "temp", "calling"), [
+    ("", 22, False), ("", 22.25, True), ("cool", 21.25, True), ("cool", 21, False),
+])
+async def test_a_new_call_cancels_a_park_only_past_room_drift_or_during_a_run(
+    hass: HomeAssistant, freezer: Any, prior: str, temp: float, calling: bool,
+) -> None:
+    room = {**LEAVE, ZONE_DRIFT_WARMER_BY: 1}
+    home = await house(hass, freezer, rooms=(room, {}))
+    await home.room(0, 24)
+    if not prior:
+        await home.room(0, TARGET)
+    assert home.coord._engage_latch["primary"] == prior
+    hass.states.async_set(SENSORS[0], str(temp), {"unit_of_measurement": "°C"})
+    assert home.coord._park_facts(home.heads[0].entity_id).calls_same is calling
+    assert home.coord._engage_latch["primary"] == prior
+    await home.recompute()
+    assert home.row()["engage"] == ("cool" if calling else "satisfied")

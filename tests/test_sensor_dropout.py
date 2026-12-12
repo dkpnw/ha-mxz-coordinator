@@ -31,6 +31,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_EVIDENCE_BASIS,
     ZONE_MAX_AGE,
     ZONE_REPORT_INTERVAL,
+    ZONE_STARTUP_GRACE,
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 from custom_components.mxz_coordinator.logic import dropout_hold
@@ -41,7 +42,7 @@ from custom_components.mxz_coordinator.timing import (
 from tests.clocks import time_approx
 from tests.cloud_heads import SENSORS, set_room
 from tests.left_on import LEAVE, TARGET, House, house
-from tests.restart import restart
+from tests.restart import restart, stopped
 from tests.test_sensor_freshness_edges import (
     SEQUENCE_ATTR,
     _iso,
@@ -727,3 +728,77 @@ async def test_latest_recovery_report_survives_a_start_between_computes(
     await home.recompute()
     assert home.row()["sensor_health"] == HEALTH_INVALID
     assert home.shows()[0] == "off"
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_first_loss_preserves_the_latest_reading_between_computes(
+    hass: HomeAssistant, freezer: Any, start: str, refresh: bool,
+) -> None:
+    home = await _left_on_heat(hass, freezer, running=False)
+    await set_room(hass, SENSORS[0], 20.75)
+    freezer.tick(1)
+    await set_room(hass, SENSORS[0], 18)
+    if refresh:
+        await home.recompute()
+    freezer.tick(1)
+    await _sensor_drops(home)
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    assert home.row()["sensor_health"] == HEALTH_HOLDING
+    assert home.row()["temp"] == 18
+    assert home.row()["engage"] == home.shows()[0] == "heat"
+    assert "off" not in _modes(home.sent())
+
+
+@pytest.mark.parametrize("start", ["reload", "restart", None])
+@pytest.mark.parametrize("grace", [1, 2])
+async def test_missing_at_start_uses_startup_grace_instead_of_the_previous_report_age(
+    hass: HomeAssistant, freezer: Any, start: str | None, grace: int,
+) -> None:
+    room = {**ROOM, ZONE_MAX_AGE: 2, ZONE_STARTUP_GRACE: grace}
+    home = await house(hass, freezer, rooms=(room, {}))
+    await home.left_on("heat")
+    home.forget()
+    await home.later(100)
+    await _sensor_drops(home)
+    await home.later(10)
+    if start == "reload":
+        await home.reload()
+    elif start == "restart":
+        await restart(hass, home.entry)
+    # At age 110 a mid-run hold has 10 seconds left. A missing sensor
+    # at a start gets 90 seconds from that start, capped by startup grace.
+    remaining = min(HOLD, grace * 60) if start else 10
+    if start:
+        await home.later(11)
+        await home.recompute()
+        assert home.row()["sensor_health"] == HEALTH_HOLDING
+        remaining -= 11
+    await home.later(remaining - 1)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_HOLDING
+    assert home.shows()[0] == "heat"
+    assert "off" not in _modes(home.sent())
+    await home.later(1)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_INVALID
+    assert home.shows()[0] == "off"
+    assert _modes(home.sent()) == ["off"]
+
+
+async def test_first_loss_preserves_the_last_report_when_the_sensor_loads_late(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """There is no invalid report to trigger a save if the sensor disappears while stopped."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    await set_room(hass, SENSORS[0], 20.75)
+    freezer.tick(1)
+    await set_room(hass, SENSORS[0], 18)
+    async with stopped(hass, home.entry):
+        hass.states.async_remove(SENSORS[0])
+    assert home.row()["sensor_health"] == HEALTH_HOLDING
+    assert home.row()["temp"] == 18
+    assert home.row()["engage"] == home.shows()[0] == "heat"
