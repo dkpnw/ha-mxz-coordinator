@@ -59,7 +59,7 @@ def test_a_change_with_something_to_adopt_arms_the_hold_with_all_that_moved() ->
     assert judged == [{"mode", "setpoint"}]
     assert report is not None
     assert report.pending == {"mode", "setpoint"}
-    assert report.hold == Arm("heal", KEY, ADOPT_DELAY)
+    assert report.hold == Arm("heal", KEY, time_approx(ADOPT_DELAY))
     assert report.disown and not report.replan
 
 

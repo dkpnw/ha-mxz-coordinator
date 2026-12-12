@@ -209,8 +209,8 @@ def test_exact_park_and_wakeup_times_are_refused(expression):
 @pytest.mark.parametrize("expression", [
     "idle_park(action, last_run, 600, now) == (MODE_FAN_ONLY, time_approx(499.9))",
     "idle_park(action, last_run, 600, now)[0] == MODE_FAN_ONLY",
-    "stamp == ModeStamp(at=time_approx(2000), wall=time_approx(1.7e9), "
-    "hold_end=Arm('hold_end', None, time_approx(600.9)))",
+    ("stamp == ModeStamp(at=time_approx(2000), wall=time_approx(1.7e9), "
+    "hold_end=Arm('hold_end', None, time_approx(600.9)))"),
     "stamp.hold_end == Arm('hold_end', None, None)",
 ])
 def test_exact_modes_and_approximate_wakeup_times_pass(expression):

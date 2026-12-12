@@ -62,6 +62,7 @@ from custom_components.mxz_coordinator.planner import (
     planned_act,
 )
 from custom_components.mxz_coordinator.timing import Arm
+from tests.clocks import time_approx
 
 LIMITS = CallLimits(
     eco=False, eco_cool_max=85.0, eco_heat_min=55.0,
@@ -709,7 +710,7 @@ def _leave_cool(source: RoomInput, last_run: tuple[str, float] | None) -> HeadAp
 
 def test_leaving_cool_owes_the_full_coil_dry_run_from_now() -> None:
     part = _leave_cool(room(head=MODE_COOL), (MODE_COOL, CLOCK - 10 * COIL_DRY))
-    assert part.steps[0] == LastRun((MODE_COOL, CLOCK))
+    assert part.steps[0] == LastRun((MODE_COOL, time_approx(CLOCK)))
     arms = [step for step in part.steps if isinstance(step, Arm)]
     assert len(arms) == 1 and arms[0].name == "dry" and arms[0].delay is not None
     assert queued(part).mode == MODE_FAN_ONLY

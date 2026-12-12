@@ -49,6 +49,7 @@ from custom_components.mxz_coordinator.planner import (
     stamp_mode_change,
 )
 from custom_components.mxz_coordinator.timing import Arm
+from tests.clocks import time_approx
 
 NOW = 5000.0
 COIL = 600.0
@@ -299,7 +300,7 @@ def test_a_startup_seed_whose_head_reports_is_commanded() -> None:
 def test_a_held_dry_is_left_alone_its_fan_read_and_its_coil_dry_wait_cancelled() -> None:
     head = _one(_room(dry={"dry": "held"}), _head(head=MODE_DRY))
     assert head == HeadApply("climate.a", skip="dry", steps=(
-        LastRun((MODE_COOL, NOW)), Arm("dry", "climate.a", None), FanRead(MODE_DRY),
+        LastRun((MODE_COOL, time_approx(NOW))), Arm("dry", "climate.a", None), FanRead(MODE_DRY),
     ))
 
 
@@ -319,7 +320,8 @@ def test_a_dry_parked_for_heat_is_told_once_and_parked_at_its_idle_action() -> N
     # Dry wet the coil: the park is the coil-dry run, its wakeup just after its end.
     assert command is not None and command.mode == MODE_FAN_ONLY
     assert head.steps == (
-        LastRun((MODE_COOL, NOW)), DryNotice(), Arm("dry", "climate.a", COIL + 1), Queue(command),
+        LastRun((MODE_COOL, time_approx(NOW))), DryNotice(),
+        Arm("dry", "climate.a", time_approx(COIL + 1)), Queue(command),
     )
     assert DryNotice() not in _one(_room(dry={}), _head(head=MODE_DRY)).steps
 
@@ -335,7 +337,7 @@ def test_a_parked_head_with_coil_dry_time_left_arms_its_wakeup_once() -> None:
     )
     command = _command(parked)
     assert command is not None and command.mode == MODE_FAN_ONLY
-    assert parked.steps == (Arm("dry", "climate.a", COIL - 100 + 1), Queue(command))
+    assert parked.steps == (Arm("dry", "climate.a", time_approx(COIL - 100 + 1)), Queue(command))
     armed = _one(
         room, _head(head=MODE_COOL, last_run=(MODE_COOL, NOW - 100), dry_waiting=True),
         idle_action=IDLE_ACTION_OFF_AFTER_DRY,
@@ -363,7 +365,7 @@ def test_a_restart_rebuilds_the_coil_dry_memory_from_what_the_head_shows(shown, 
     command = _command(head)
     assert command is not None
     assert command.mode == (MODE_FAN_ONLY if owed else MODE_OFF)
-    rebuilt = (LastRun((MODE_COOL, NOW)), Arm("dry", "climate.a", COIL + 1)) if owed else ()
+    rebuilt = (LastRun((MODE_COOL, time_approx(NOW))), Arm("dry", "climate.a", time_approx(COIL + 1))) if owed else ()
     assert head.steps == (*rebuilt, Queue(command))
 
 
@@ -386,16 +388,16 @@ def test_reading_a_park_keeps_the_rebuilt_memory_then_arms_the_wakeup() -> None:
     park = idle_for(
         "climate.a", IDLE_ACTION_OFF_AFTER_DRY, None, MODE_COOL, COIL, NOW, dry_waiting=False,
     )
-    assert park.steps == (LastRun((MODE_COOL, NOW)), Arm("dry", "climate.a", COIL + 1))
+    assert park.steps == (LastRun((MODE_COOL, time_approx(NOW))), Arm("dry", "climate.a", time_approx(COIL + 1)))
     waiting = idle_for(
         "climate.a", IDLE_ACTION_OFF_AFTER_DRY, None, MODE_COOL, COIL, NOW, dry_waiting=True,
     )
-    assert waiting.steps == (LastRun((MODE_COOL, NOW)),)
+    assert waiting.steps == (LastRun((MODE_COOL, time_approx(NOW))),)
 
 
 def test_rebuilt_last_run() -> None:
-    assert rebuilt_last_run(MODE_COOL, 3.0) == (MODE_COOL, 3.0)
-    assert rebuilt_last_run(MODE_FAN_ONLY, 3.0) == (MODE_COOL, 3.0)
+    assert rebuilt_last_run(MODE_COOL, 3.0) == (MODE_COOL, time_approx(3.0))
+    assert rebuilt_last_run(MODE_FAN_ONLY, 3.0) == (MODE_COOL, time_approx(3.0))
     assert rebuilt_last_run(MODE_DRY, 3.0) is None
 
 
@@ -458,7 +460,7 @@ def test_the_parts_come_in_room_order_then_the_write_back() -> None:
     )
     assert gate is None and [head.climate_id for head in applied] == ["climate.a", "climate.b"]
     assert [step for head in applied for step in head.steps if isinstance(step, Arm)] == [
-        Arm("dry", "climate.a", COIL), Arm("dry", "climate.b", None),
+        Arm("dry", "climate.a", time_approx(COIL)), Arm("dry", "climate.b", None),
     ]
     assert back is not None and back.stamp
 
@@ -471,7 +473,14 @@ def _clock(*readings: float) -> Callable[[], float]:
 def test_a_stamp_reads_the_clock_then_arms_the_hold_end_for_the_hold_left() -> None:
     stamp = stamp_mode_change(_clock(100.0, 100.25), lambda: 1.7e9, retired=False, hold=600.0)
     # The hold left is read again on the clock, as the gate compares it: 0.25 s has gone.
-    assert stamp == ModeStamp(at=100.0, wall=1.7e9, hold_end=Arm("hold_end", None, 600.75))
+    assert stamp == ModeStamp(
+        at=time_approx(100.0), wall=time_approx(1.7e9), hold_end=Arm("hold_end", None, time_approx(600.75)),
+    )
+
+
+def test_fractional_time_spent_stamping_shortens_the_hold() -> None:
+    stamp = stamp_mode_change(_clock(2000.0, 2000.1), lambda: 1.7e9, retired=False, hold=600.0)
+    assert stamp.hold_end == Arm("hold_end", None, time_approx(600.9))
 
 
 def test_a_stamp_with_no_hold_cancels_the_hold_end_wakeup() -> None:
@@ -481,4 +490,4 @@ def test_a_stamp_with_no_hold_cancels_the_hold_end_wakeup() -> None:
 
 def test_a_retired_coordinators_stamp_arms_nothing_and_reads_the_clock_once() -> None:
     stamp = stamp_mode_change(_clock(100.0), lambda: 1.7e9, retired=True, hold=600.0)
-    assert stamp == ModeStamp(at=100.0, wall=1.7e9, hold_end=None)
+    assert stamp == ModeStamp(at=time_approx(100.0), wall=time_approx(1.7e9), hold_end=None)

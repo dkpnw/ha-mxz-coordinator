@@ -29,6 +29,8 @@ A timing value is:
   ``saved["deadline"]``, including either lookup through ``.get()``. A string key alone says nothing about the type of the value;
 * hold and deadline calculations listed in ``_TIMERS``, including slot waits and wakeup delays, and
   the ``.delay`` attribute of a wakeup;
+* the second field of ``idle_park`` and ``rebuilt_last_run``, including a whole pair comparison,
+  and the timing fields of ``Arm``, ``ModeStamp`` and ``LastRun``, including nested wakeups;
 * arithmetic with one of these in it, which is refused whatever the other side is.
 
 Datetimes (``last_updated``, ``last_changed``) are exact and are not timing values here.
@@ -77,6 +79,8 @@ _TIMERS = {
     "fresh_delay", "hold_end_delay", "dwell_delay", "coil_dry_delay", "cloud_delay",
     "opening_delay", "_delay", "_dwell", "dropout_hold", "mode_change_stamp", "comfort_stale_in",
 }
+_MODE_TIME = {"idle_park", "rebuilt_last_run"}
+_TIMED_RECORDS = {"stamp_mode_change", "hold_end_arm", "cloud_arm"}
 _CLOCK_CALLS = {"monotonic", "clock", "_clock", "timestamp"}
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.FloorDiv)
 
@@ -85,13 +89,46 @@ def _named(name: str) -> bool:
     return bool(_NAME.search(name))
 
 
+def _call_name(node: ast.AST) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _pair_time(node: ast.AST) -> ast.AST:
+    """Only the second item of a (mode, time) pair is a clock value."""
+    if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 2:
+        return node.elts[1]
+    return node
+
+
+def _time_fields(node: ast.AST) -> list[ast.AST] | None:
+    """Timing arguments of literal records, in positional or keyword form."""
+    if not isinstance(node, ast.Call):
+        return None
+    keywords = {kw.arg: kw.value for kw in node.keywords}
+    match _call_name(node):
+        case "Arm":
+            return [keywords["delay"]] if "delay" in keywords else node.args[2:]
+        case "ModeStamp":
+            return [*node.args, *keywords.values()]
+        case "LastRun":
+            return [_pair_time(arg) for arg in (*node.args, *keywords.values())]
+    return None
+
+
 def _clock_read(node: ast.AST) -> bool:
     """A clock read, or a call of a function or method named like a timing value (module
     docstring)."""
     if not isinstance(node, ast.Call):
         return False
     func = node.func
-    called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+    called = _call_name(node)
+    if called in _MODE_TIME or called in _TIMED_RECORDS:
+        return True
+    if (fields := _time_fields(node)) is not None:
+        return any(not _inexact_free(field) for field in fields)
     if called is not None and (_named(called) or called in _TIMERS):
         return True
     if isinstance(func, ast.Name):
@@ -111,6 +148,8 @@ def _clock_read(node: ast.AST) -> bool:
 
 def _timed_item(container: ast.AST, key: ast.AST) -> bool:
     """Subscriptions and get() read the same values."""
+    if _call_name(container) in _MODE_TIME and isinstance(key, ast.Constant):
+        return key.value == 1
     return timing(container) or (
         isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_TIME_KEY.search(key.value))
     )
@@ -136,11 +175,7 @@ def _arithmetic(node: ast.AST) -> bool:
 
 
 def _approx(node: ast.AST) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
-    func = node.func
-    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-    return name in {"approx", "time_approx"}
+    return _call_name(node) in {"approx", "time_approx"}
 
 
 def _text_or_nothing(node: ast.AST) -> bool:
@@ -212,6 +247,8 @@ def _inexact_free(node: ast.AST) -> bool:
     items = _items(node)
     if items is not None:
         return all(_inexact_free(item) for item in items)
+    if (fields := _time_fields(node)) is not None:
+        return all(_inexact_free(field) for field in fields)
     return _text_or_nothing(node) or _approx(node)
 
 
@@ -219,6 +256,11 @@ def refused(left: ast.AST, right: ast.AST) -> bool:
     """Whether ``left == right`` (or ``!=``) compares a timing value exactly."""
     if _approx(left) or _approx(right):
         return False
+    for result, expected in ((left, right), (right, left)):
+        if _call_name(result) in _MODE_TIME:
+            return not _inexact_free(_pair_time(expected))
+        if _call_name(result) in _TIMED_RECORDS:
+            return not _inexact_free(expected)
     if _items(left) is not None or _items(right) is not None:
         return _container_refused(left, right)
     if any(isinstance(side, ast.Constant) and not isinstance(side.value, (int, float)) for side in (left, right)):

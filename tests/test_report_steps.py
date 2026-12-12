@@ -56,6 +56,7 @@ from custom_components.mxz_coordinator.planner import (
     report_steps,
 )
 from custom_components.mxz_coordinator.timing import Arm, Refresh
+from tests.clocks import time_approx
 
 HEAD = "climate.a"
 NOW = 5000.0
@@ -123,7 +124,7 @@ def test_a_report_that_does_everything_does_it_in_order() -> None:
         "FanShown", "WritesShown", "FloorYielded", "TakenOver", "Arm", "LastRun", "Arm",
         "HeadReport", "Refresh",
     ]
-    assert steps[5] == LastRun((MODE_COOL, NOW))
+    assert steps[5] == LastRun((MODE_COOL, time_approx(NOW)))
     # Read for the floor run and the pause; a cool report reads it for neither the seed nor the
     # off heal.
     assert planned == ["read", "read"]

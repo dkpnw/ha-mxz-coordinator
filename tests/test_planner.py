@@ -488,7 +488,10 @@ def test_off_after_dry_runs_the_fan_only_after_cooling_and_only_until_the_coil_i
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, None, 600.0, 1000.0) == (MODE_OFF, None)
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_HEAT, 900.0), 600.0, 1000.0) == (MODE_OFF, None)
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 900.0), 600.0, 1000.0) == (
-        MODE_FAN_ONLY, 500.0
+        MODE_FAN_ONLY, time_approx(500.0)
+    )
+    assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 2000.0), 600.0, 2100.1) == (
+        MODE_FAN_ONLY, time_approx(499.9)
     )
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 400.0), 600.0, 1000.0) == (MODE_OFF, None)
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 399.0), 600.0, 1000.0) == (MODE_OFF, None)
