@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.mxz_coordinator import never_off
 from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
+    LEAVE_ALONE_MODE_CHANGE_WINDOW,
     NEVER_OFF_KEPT,
     NEVER_OFF_LOG_SECONDS,
     OFF_WHILE_ENABLED_DELAY,
@@ -42,6 +43,7 @@ from tests.left_on import TARGET, house
 from tests.never_off_house import (
     SETTLE,
     Park,
+    World,
     close_house,
     drive,
     open_house,
@@ -770,6 +772,51 @@ async def test_a_room_change_inside_the_adopt_hold_of_a_turn_on_leaves_the_head_
     await close_house(hass, home)
 
 
+async def test_a_person_turning_the_head_on_after_their_disable_takes_back_the_disable(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 2, finding 2: the oracle reads a person's turn-on at the head after their disable as
+    their latest word. The disable parks the head (allowed); the turn-on 12 s later is adopted, the
+    room is enabled and left on in heat; a park then forced past the guard to the head showing heat
+    is not allowed."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("enable", False, True), ("wait", 12), ("head", "heat"), ("wait", 12),
+    ])
+    try:
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        assert home.row()["left_alone"] == "heat"
+        monkeypatch.setattr(home.coord.never_off, "allows", lambda *_: True)
+        await home.coord.deliveries.async_send(world.head, "set_hvac_mode", {"hvac_mode": "off"})
+        await hass.async_block_till_done()
+        # The park for the person's disable, then the forced one.
+        assert [(p.mode, p.shows, p.person_off, p.allowed) for p in world.parks] == [
+            ("off", "heat", True, True), ("off", "heat", False, False),
+        ]
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_head_turned_back_on_three_times_in_an_hour_stops_the_option_and_the_oracle_lets_its_park(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not vacuous, and the oracle knows the per-head check (docs/FEATURES.md): the person turns
+    the head off and on again at the wall three times inside an hour. The option stops for the
+    head, MXZ parks it like a room without the option, and the oracle allows that park; after two
+    times nothing is parked."""
+    flip = [("head", "off"), ("wait", 4), ("head", "heat"), ("wait", 13)]
+    home, world = await run_steps(hass, freezer, caplog, flip * 2)
+    try:
+        assert world.parks == []
+        assert home.shows()[0] == "heat"
+        for step in flip:
+            await drive(home, world, step)
+        assert world.stopped
+        assert home.row()["leave_alone_reason"] == "mode_changes"
+        assert [(p.mode, p.shows, p.stopped, p.allowed) for p in world.parks] == [("off", "heat", True, True)]
+    finally:
+        await close_house(hass, home)
+
+
 @pytest.mark.parametrize("start", ["reload", "restart"])
 async def test_a_dropout_across_a_start_keeps_the_hold(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str,
@@ -848,18 +895,40 @@ async def test_the_oracle_catches_a_park_of_a_head_left_on(
     await close_house(hass, home)
 
 
-@pytest.mark.parametrize(("shows", "person_off", "lost_for", "allowed"), [
-    ("heat", False, None, False),
-    ("cool", False, None, False),
-    ("off", False, None, True),
-    ("unavailable", False, None, True),
-    ("heat", True, None, True),
-    ("heat", False, SENSOR_DROPOUT_HOLD - 0.001, False),
-    ("heat", False, SENSOR_DROPOUT_HOLD, True),
+@pytest.mark.parametrize(("shows", "person_off", "lost_for", "stopped", "allowed"), [
+    ("heat", False, None, False, False),
+    ("cool", False, None, False, False),
+    ("off", False, None, False, True),
+    ("unavailable", False, None, False, True),
+    ("heat", True, None, False, True),
+    ("heat", False, SENSOR_DROPOUT_HOLD - 0.001, False, False),
+    ("heat", False, SENSOR_DROPOUT_HOLD, False, True),
+    ("heat", False, None, True, True),
 ])
-def test_the_oracle_rule(shows: str, person_off: bool, lost_for: float | None, allowed: bool) -> None:
-    park = Park(dt_util.utcnow(), "set_hvac_mode", "off", shows, person_off, lost_for)
+def test_the_oracle_rule(shows: str, person_off: bool, lost_for: float | None, stopped: bool, allowed: bool) -> None:
+    park = Park(dt_util.utcnow(), "set_hvac_mode", "off", shows, person_off, lost_for, stopped)
     assert park.allowed is allowed
+
+
+def test_the_oracle_counts_turn_ons_inside_the_hour_and_forgets_them_at_a_start(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """``World.turned_on``: a turn-on takes back the person's disable; the third inside
+    ``LEAVE_ALONE_MODE_CHANGE_WINDOW`` stops the option, one older than that does not count, and
+    a start counts afresh."""
+    world = World(hass, "climate.invented")
+    world.person_off = True
+    world.turned_on()
+    assert not world.person_off
+    freezer.tick(LEAVE_ALONE_MODE_CHANGE_WINDOW)
+    world.turned_on()
+    world.turned_on()
+    assert not world.stopped
+    world.turned_on()
+    assert world.stopped
+    world.started()
+    assert not world.stopped
+    assert world.turned_on_at == []
 
 
 # -- the property's committed draw (tests/test_properties_never_off.py) ------------------------

@@ -26,6 +26,10 @@ off at the head, a restart, then the head on again):
 
 An event changes the house and lets what it starts settle; only a wait moves the clock.
 ``run_steps`` ends every sequence with a wait long enough for any compute it asked for.
+The oracle (``Park.allowed``) reads only what the test did, never MXZ's state: whether the head
+showed a running mode, whether the person had the enable off (a turn-on at the head since then
+takes that back), how long the reading had been lost, and whether the person's turn-ons at the
+wall had stopped the option for the head (``World.turned_on``).
 
 All rooms, heads, sensors and values are invented.
 """
@@ -45,7 +49,12 @@ from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 from hypothesis import strategies as st
 
-from custom_components.mxz_coordinator.const import ADOPT_DELAY, SENSOR_DROPOUT_HOLD
+from custom_components.mxz_coordinator.const import (
+    ADOPT_DELAY,
+    LEAVE_ALONE_MODE_CHANGE_WINDOW,
+    LEAVE_ALONE_MODE_CHANGES,
+    SENSOR_DROPOUT_HOLD,
+)
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
@@ -71,17 +80,21 @@ class Park:
     shows: str | None
     person_off: bool
     lost_for: float | None
+    stopped: bool = False
 
     @property
     def allowed(self) -> bool:
         """The rule, read from the world: the head was not running, or the person had the
-        room's enable off, or the sensor had been unreadable for the hold or longer, counted
-        from the loss or from a reload or restart while it was lost, whichever is later (the
-        hold a start keeps, owner decision B-hold)."""
+        room's enable off (and has not turned the head on since), or the sensor had been
+        unreadable for the hold or longer, counted from the loss or from a reload or restart
+        while it was lost, whichever is later (the hold a start keeps, owner decision B-hold),
+        or the person had turned the head back on at the wall often enough to stop the option
+        (``World.turned_on``)."""
         return (
             self.shows not in RUNNING
             or self.person_off
             or (self.lost_for is not None and self.lost_for >= SENSOR_DROPOUT_HOLD)
+            or self.stopped
         )
 
 
@@ -97,7 +110,33 @@ class World:
     started_at: datetime | None = None
     # The room's reading, for ``("sensor", "back")``: its state and attributes.
     reading: tuple[str, Any] = ("", {})
+    # When the person turned the head back on at the wall since the latest start, and whether
+    # that has stopped the option for the head (``turned_on``).
+    turned_on_at: list[datetime] = field(default_factory=list)
+    stopped: bool = False
     parks: list[Park] = field(default_factory=list)
+
+    def turned_on(self) -> None:
+        """The person turned the head on at the wall from another mode. That is the person's
+        latest word: a disable before it no longer asks for the head off (review 2, finding 2).
+        And a head turned back on at the wall ``LEAVE_ALONE_MODE_CHANGES`` times inside
+        ``LEAVE_ALONE_MODE_CHANGE_WINDOW`` stops the option for it until the next start, after
+        which MXZ parks it like a room without the option (docs/FEATURES.md "Per-head checks").
+        Every turn-on counts here, even one MXZ would not count (after its own park, say), so
+        the oracle may let out a park MXZ never sends, never the other way round."""
+        now = dt_util.utcnow()
+        self.person_off = False
+        self.turned_on_at = [
+            at for at in self.turned_on_at if (now - at).total_seconds() < LEAVE_ALONE_MODE_CHANGE_WINDOW
+        ] + [now]
+        self.stopped = self.stopped or len(self.turned_on_at) >= LEAVE_ALONE_MODE_CHANGES
+
+    def started(self) -> None:
+        """A reload or restart: a reading lost across it is held from now (B-hold), and a new
+        coordinator counts the head's mode changes afresh."""
+        self.started_at = dt_util.utcnow()
+        self.turned_on_at = []
+        self.stopped = False
 
     def lose(self, state: str) -> None:
         """The room's sensor reads ``state`` (no reading) from now, unless it was lost already."""
@@ -131,7 +170,7 @@ class World:
         # finds no usable reading and holds the last good one from then.
         held_from = None if self.lost_at is None else max(self.lost_at, self.started_at or self.lost_at)
         lost_for = None if held_from is None else (now - held_from).total_seconds()
-        self.parks.append(Park(now, service, mode, shows, self.person_off, lost_for))
+        self.parks.append(Park(now, service, mode, shows, self.person_off, lost_for, self.stopped))
 
 
 async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
@@ -200,6 +239,8 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
         case ("head", "off"):
             head.person(mode=HVACMode.OFF)
         case ("head", "heat"):
+            if head.hvac_mode != HVACMode.HEAT:
+                world.turned_on()
             head.person(mode=HVACMode.HEAT)
         case ("enable", on, with_context):
             context = await _person(hass) if with_context else None
@@ -209,10 +250,10 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
                 blocking=True, context=context,
             )
         case ("start", "reload"):
-            world.started_at = dt_util.utcnow()
+            world.started()
             assert await hass.config_entries.async_reload(home.entry.entry_id)
         case ("start", "restart"):
-            world.started_at = dt_util.utcnow()
+            world.started()
             await restart(hass, home.entry)
         case _:
             raise AssertionError(f"no such step: {step!r}")
