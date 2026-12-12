@@ -26,11 +26,13 @@ from custom_components.mxz_coordinator import never_off
 from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
     LEAVE_ALONE_MODE_CHANGE_WINDOW,
+    LEAVE_ALONE_OVERRUN_SECONDS,
     NEVER_OFF_KEPT,
     NEVER_OFF_LOG_SECONDS,
     OFF_WHILE_ENABLED_DELAY,
     SENSOR_DROPOUT_HOLD,
     STARTUP_RECOVER_DELAY,
+    ZONE_DRIFT_WARMER_BY,
 )
 from custom_components.mxz_coordinator.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -1397,3 +1399,26 @@ async def test_three_adopted_offs_do_not_stop_the_option_or_excuse_a_park(
         assert not world.turned_on_at
     finally:
         await close_house(hass, home)
+
+
+async def test_a_queued_overrun_no_longer_applies_when_the_room_calls_again(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_DRIFT_WARMER_BY: 2.0}, {}))
+    await home.left_on("heat")
+    home.heads[0].run(True)
+    await home.later(16)
+    await home.room(0, TARGET + 1.0)
+    home.forget()
+    cid = home.heads[0].entity_id
+    async with home.coord.deliveries._locks[cid]:
+        freezer.tick(LEAVE_ALONE_OVERRUN_SECONDS + 1)
+        await home.coord.async_refresh()
+        assert home.row()["leave_alone_reason"] == "overrun"
+        assert home.coord.deliveries.current(cid).act == "off"
+        hass.states.async_set(SENSORS[0], "18", {"unit_of_measurement": "°C"})
+        assert not home.coord.never_off.allows(cid, {"hvac_mode": "off"})
+    await hass.async_block_till_done()
+    assert all(data.get("hvac_mode") != "off" for _, data in home.sent())
+    assert home.shows()[0] == "heat"
+    assert _refused(home)["recent"][0]["why"] == "reason_cleared"
