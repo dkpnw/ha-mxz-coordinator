@@ -1677,7 +1677,9 @@ seasonal lockout of that mode; or on a head that isn't eligible or that the per-
 stopped. In a disabled room the turn-on enables the room, as it does without the option, and the
 enabled room then reads its head: on in the mode the house is in, at the room's target, the head
 is left on (#198). The same holds when the room was disabled by your turning the head off at the
-remote: off and back on at the remote leaves the head on. Turning the head on doesn't count as a mode change for the per-head checks, but
+remote: off and back on at the remote leaves the head on. Changing the room's target, or turning
+its enable on, in Home Assistant within those 5 seconds doesn't undo the turn-on; turning the room
+off does. Turning the head on doesn't count as a mode change for the per-head checks, but
 an overrun after it does.
 
 **Coil drying.** MXZ runs no coil-drying step while a head idles in cool: the head is on with
@@ -1705,7 +1707,13 @@ start, also when the `fan_only` was your pick at a head left on: under `Dry the 
 only), then off` it runs for the full Coil drying time from the start and then turns off. The
 room stays on, and the head is left on again when the room's next run ends. Turning the option
 off saves the room's page and reloads MXZ, and the head is parked then, with coil drying after
-cool.
+cool. In the first 40 seconds after Home Assistant starts MXZ takes no change made at a head; a
+head you turn on then stays on, and the turn-on is taken once those 40 seconds are over, as one
+made then. A disable that only followed your turning the head off at the remote is remembered
+across the restart as that, not as your turning the room off. A room sensor with no reading
+when MXZ starts (its integration still loading, say) while the head is running keeps the room's
+last reading for 90 seconds from the start, as a reading lost during a run does; still missing
+after that, the head is parked.
 
 **Per-head checks.** MXZ takes the head back, and goes back to parking it, when:
 

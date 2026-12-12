@@ -286,7 +286,10 @@ choose a **Freshness evidence** basis.
   room thermostat, `sensor_health` reads `holding_last_reading`, and `control_reasons` says
   until when. The hold never runs past
   the time the held reading would go stale. Still invalid after that, the room steps aside
-  as below. A reading invalid at startup, or after a stale one, gets no hold. The freeze
+  as below. A reading invalid after a stale one gets no hold. A reading invalid when MXZ
+  starts (a reload or a restart, its sensor's integration still loading, say) is held the same
+  90 seconds, from the start, on the last good reading MXZ kept from before it, if the room's
+  head is running; never past the startup grace of a sensor with a maximum age. The freeze
   floor does not use the hold.
 - A valid but stale room leaves automatic demand and parks by the configured idle action
   (`off` under eco), while its recognized manual fan hold stays intact.
