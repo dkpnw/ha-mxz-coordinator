@@ -178,6 +178,11 @@ def test_the_marker_named_in_a_string_is_no_marker():
     "asyncio.get_running_loop().time() == 1.0",
     "room._held_until.get(slug) == 90.0",
     "timers.get('deadline') != 3.5",
+    "coord.mode_hold_remaining() == 599.9",
+    "coord.mode_hold_remaining() != 599.9",
+    "saved['valid_since'] == 90.0",
+    "saved.get('lost_at') == 1.0",
+    "saved['recovery_until'] != 90.0",
 ])
 def test_exact_clock_and_calculated_delay_comparisons_are_refused(expression):
     sources, first = added(TEST, f"assert {expression}\n")

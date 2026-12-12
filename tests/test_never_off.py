@@ -38,6 +38,7 @@ from custom_components.mxz_coordinator.const import (
     STARTUP_RECOVER_DELAY,
     ZONE_DRIFT_WARMER_BY,
 )
+from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 from custom_components.mxz_coordinator.diagnostics import (
     async_get_config_entry_diagnostics,
 )
@@ -60,7 +61,7 @@ from tests.never_off_house import (
     run_steps,
     spans,
 )
-from tests.restart import stopped
+from tests.restart import restart, stopped
 from tests.restore_store import stored_state
 from tests.room_state_store import forget_room_state, saved_section
 from tests.test_leave_alone import DropsAnOff, _parked_in
@@ -1875,5 +1876,114 @@ async def test_enable_off_context_at_the_switch(
         assert home.shows()[0] == "off"
         assert [park.mode for park in world.parks] == ["off"]
         assert world.parks[0].person_off and world.parks[0].allowed
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("before_release", [False, True])
+@pytest.mark.parametrize("delay", [0, 2, 6])
+async def test_a_press_overtakes_a_queued_disable(
+    hass: HomeAssistant, freezer: Any, delay: int, before_release: bool,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    home.forget()
+    head = home.heads[0]
+    async with home.coord.deliveries._locks[head.entity_id]:
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": home.eid("_primary_enable")}, blocking=True,
+        )
+        await home.coord.async_refresh()
+        assert home.coord.deliveries.current(head.entity_id).act == "off"
+        head.person(mode=HVACMode.OFF)
+        await asyncio.sleep(0)
+        freezer.tick(delay)
+        if before_release:
+            head.person(mode=HVACMode.HEAT)
+    if not before_release:
+        head.person(mode=HVACMode.HEAT)
+    await hass.async_block_till_done()
+    await pass_time(hass, freezer, 60)
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+    assert home.shows()[0] == "heat"
+    assert home.row()["enabled"]
+
+
+@pytest.mark.parametrize("during_setup", [True, False])
+async def test_a_press_during_platform_restore_survives_startup(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, during_setup: bool,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.switch("_primary_enable", False)
+    await home.recompute()
+    assert home.shows()[0] == "off"
+    home.forget()
+    setup = MXZCoordinator.async_setup
+
+    async def setup_with_press(coord: MXZCoordinator) -> None:
+        if during_setup:
+            home.heads[0].person(mode=HVACMode.HEAT)
+            await asyncio.sleep(0)
+        await setup(coord)
+        if not during_setup:
+            home.heads[0].person(mode=HVACMode.HEAT)
+
+    monkeypatch.setattr(MXZCoordinator, "async_setup", setup_with_press)
+    await restart(hass, home.entry)
+    await pass_time(hass, freezer, 30)
+    assert not home.row()["enabled"]
+    assert home.shows()[0] == "heat"
+    await pass_time(hass, freezer, 30)
+    assert home.row()["enabled"]
+    assert home.shows()[0] == "heat"
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+    assert home.coord.never_off.refused == 0
+
+
+@pytest.mark.parametrize("accept", [True, False])
+@pytest.mark.parametrize(("prior", "mode", "temp"), [(24, "heat", 18), (18, "cool", 24)])
+async def test_a_reversal_runs_the_call_already_on_the_head(
+    hass: HomeAssistant, freezer: Any, accept: bool, prior: int, mode: str, temp: int,
+) -> None:
+    home = await house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: accept})
+    await home.room(0, prior)
+    assert home.row()["engage"] == ("cool" if mode == "heat" else "heat")
+    home.forget()
+    home.heads[0].person(mode=HVACMode(mode))
+    hass.states.async_set(SENSORS[0], str(temp), {"unit_of_measurement": "°C"})
+    await home.recompute()
+    assert home.coord.data.state == home.row()["demand"] == mode
+    assert home.coord.never_off.refused == 0
+    assert home.row()["engage"] == home.shows()[0] == mode
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+
+
+@pytest.mark.parametrize("wait", [6, 60])
+async def test_oracle_counts_returns_only_after_a_mirrored_room_resumes(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, wait: int,
+) -> None:
+    cycle = [("head", "off"), ("wait", 1), ("head", "heat"), ("wait", 1)]
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 6), ("start", "restart"), ("head", "heat"),
+        ("wait", wait), *cycle * 3, ("wait", 60),
+    ])
+    try:
+        changes = home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"]
+        if wait == 6:
+            assert changes == 0
+            assert home.shows()[0] == "heat"
+            assert not world.parks
+            hass.bus.async_fire("call_service", {
+                "domain": "climate", "service": "turn_off", "service_data": {"entity_id": world.head},
+            })
+            assert not world.parks[-1].allowed
+            assert not world.stopped
+        else:
+            assert changes == 3
+            assert home.row()["leave_alone_reason"] == "mode_changes"
+            assert world.stopped
+            assert [(p.mode, p.allowed) for p in world.parks] == [("off", True)]
+        assert len(world.turned_on_at) == changes
     finally:
         await close_house(hass, home)

@@ -651,7 +651,7 @@ DecideAs(cut) ==
            /\ WithLeave /\ head[r] = state /\ acts[r] \notin Modes
            /\ ~(r = 1 /\ isPaused)
            /\ (newAl[r] = state
-               \/ (/\ dem[r] \in {None, state} /\ latch[r] \in {"", state} /\ nl[r] \in {"", state}
+               \/ (/\ dem[r] \in {None, state} /\ nl[r] \in {"", state}
                    /\ (alone[r] = state \/ dem[r] = state \/ nl[r] = state))))
     /\ UNCHANGED <<real, boot, pos, restoredOn, saved, winRead, winChanged, restoreBroken, gesture>>
     /\ UNCHANGED <<trailing, cutShort, adoptVars>>

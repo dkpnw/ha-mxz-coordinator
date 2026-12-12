@@ -30,6 +30,7 @@ from custom_components.mxz_coordinator.const import (
     HEALTH_STALE,
     ZONE_EVIDENCE_BASIS,
     ZONE_MAX_AGE,
+    ZONE_REPORT_INTERVAL,
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 from custom_components.mxz_coordinator.logic import dropout_hold
@@ -40,8 +41,11 @@ from custom_components.mxz_coordinator.timing import (
 from tests.clocks import time_approx
 from tests.cloud_heads import SENSORS, set_room
 from tests.left_on import LEAVE, TARGET, House, house
+from tests.restart import restart
 from tests.test_sensor_freshness_edges import (
     SEQUENCE_ATTR,
+    _iso,
+    _sample_room,
     _report_marker,
     _sequence_room,
 )
@@ -627,3 +631,63 @@ async def test_an_interrupted_recovery_cannot_extend_the_last_reports_maximum_ag
     await home.recompute()
     assert home.row()["sensor_health"] == HEALTH_INVALID
     assert home.shows()[0] == "off"
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("after", [2, 9, 10, 11, 15])
+async def test_witnessed_cutoff_survives_a_start_either_side_of_recovery(
+    hass: HomeAssistant, freezer: Any, start: str, after: int,
+) -> None:
+    home = await _left_on_heat(hass, freezer, running=False)
+    await _sensor_drops(home)
+    await home.later(60)
+    await home.room(0, TARGET)
+    assert home.row()["sensor_health"] == HEALTH_HEALTHY
+    await home.later(after)
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    await home.later(16 - after)
+    assert home.row()["sensor_health"] == HEALTH_AWAITING
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_HOLDING
+    await home.later(HOLD - 1)
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    await home.later(1)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_INVALID
+    assert _modes(home.sent()) == ["off"]
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("age", [58, 0])
+async def test_recovery_needs_continuous_freshness_between_reports(
+    hass: HomeAssistant, freezer: Any, age: int, refresh: bool,
+) -> None:
+    home = await house(hass, freezer, rooms=({**LEAVE, **_sample_room(), ZONE_REPORT_INTERVAL: 1, ZONE_MAX_AGE: 1}, {}))
+
+    async def sample(seconds_old: int) -> None:
+        await _report_marker(hass, 18, _iso(-seconds_old), entity_id=SENSORS[0])
+        await home.recompute()
+        assert home.row()["sensor_health"] == HEALTH_HEALTHY
+
+    await sample(0)
+    await _sensor_drops(home)
+    await home.later(100)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_INVALID
+    await sample(age)
+    freezer.tick(12)
+    if refresh:
+        await home.recompute()
+        assert home.row()["sensor_health"] == (HEALTH_STALE if age else HEALTH_HEALTHY)
+    await sample(0)
+    assert home.shows()[0] == "heat"
+    await home.later(1)
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_INVALID if age else HEALTH_HOLDING)
+    assert home.shows()[0] == ("off" if age else "heat")
