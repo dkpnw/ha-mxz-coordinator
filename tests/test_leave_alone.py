@@ -1455,3 +1455,24 @@ async def test_a_turn_on_from_a_fan_only_park_at_another_setpoint_is_sent_the_ta
     for _ in range(3):
         await home.recompute()
     assert len([1 for service, _ in home.sent() if service == "set_temperature"]) == 1
+
+
+async def test_an_overrun_survives_a_second_compute_before_delivery(hass: HomeAssistant, freezer: Any) -> None:
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_DRIFT_WARMER_BY: 2.0}, {}))
+    await home.left_on("heat")
+    home.heads[0].run(True)
+    await home.later(SETTLE)
+    await home.room(0, TARGET + 1.0)
+    home.forget()
+    cid = home.heads[0].entity_id
+    async with home.coord.deliveries._locks[cid]:
+        freezer.tick(LEAVE_ALONE_OVERRUN_SECONDS + 1)
+        await home.coord.async_refresh()
+        assert _status(home) == (None, "parked", "overrun")
+        assert home.coord.deliveries.current(cid).act == "off"
+        await home.coord.async_refresh()
+        assert not home.sent()
+    await hass.async_block_till_done()
+    assert _modes(home.sent()) == ["off"]
+    assert home.shows()[0] == "off"
+    assert home.coord.never_off.refused == 0

@@ -41,7 +41,7 @@ from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
 from tests.cloud_heads import SENSORS
-from tests.left_on import LEAVE, TARGET, house
+from tests.left_on import LEAVE, TARGET, LeftOnHead, house
 from tests.never_off_house import (
     SETTLE,
     Park,
@@ -56,6 +56,7 @@ from tests.never_off_house import (
 from tests.restart import stopped
 from tests.restore_store import stored_state
 from tests.room_state_store import forget_room_state, saved_section
+from tests.test_leave_alone import DropsAnOff
 from tests.test_parked_setpoint import pass_time
 from tests.test_properties_never_off import COMMITTED, committed_draw
 
@@ -1306,5 +1307,93 @@ async def test_a_turn_on_after_reconnecting_off_overrides_a_disable_before_refre
         assert home.row()["left_alone"] == "heat"
         assert home.shows()[0] == "heat"
         assert not world.parks
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_dropped_sensor_park_cannot_authorize_a_retry_after_recovery(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    head = DropsAnOff("a")
+    home = await house(hass, freezer, heads=[head, LeftOnHead("b")])
+    await home.left_on("heat")
+    head.drops = 10
+    home.forget()
+    hass.states.async_set(SENSORS[0], "unavailable")
+    await hass.async_block_till_done()
+    await home.later(SENSOR_DROPOUT_HOLD + 1)
+    assert any(data.get("hvac_mode") == "off" for _, data in home.sent())
+    assert home.shows()[0] == "heat"
+    head.drops = 0
+    home.forget()
+    async with home.coord.deliveries._locks[head.entity_id]:
+        await home.coord.async_refresh()
+        assert home.coord.deliveries.current(head.entity_id).act == "off"
+    hass.states.async_set(SENSORS[0], "18", {"unit_of_measurement": "°C"})
+    await hass.async_block_till_done()
+    assert all(data.get("hvac_mode") != "off" for _, data in home.sent())
+    assert home.shows()[0] == "heat"
+    assert home.row()["engage"] == "heat"
+    assert _refused(home)["recent"][0]["why"] == "reason_cleared"
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("recovery", [5, 9, 10, 11])
+async def test_start_during_recovery_keeps_the_original_loss_until_ten_seconds(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str, recovery: int,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("sensor", "lost"), ("wait", 80), ("sensor", "back"), ("wait", 2),
+        ("start", start), ("wait", recovery - 2), ("sensor", "lost"), ("wait", 25),
+    ])
+    try:
+        if recovery < 10:
+            assert home.shows()[0] == "off"
+            assert home.row()["sensor_health"] == "invalid"
+            assert any(park.shows == "heat" and park.allowed for park in world.parks)
+        else:
+            assert home.shows()[0] == "heat"
+            assert home.row()["sensor_health"] == "holding_last_reading"
+            assert not world.parks
+            await drive(home, world, ("wait", 55))
+            assert home.shows()[0] == "off"
+            assert any(park.shows == "heat" and park.allowed for park in world.parks)
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_mirrored_disable_follows_a_running_head_on_reconnect(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 30), ("node", "down"), ("wait", 13),
+        ("head", "heat"), ("wait", 30), ("node", "up"), ("wait", 30),
+        ("sensor", "back"), ("wait", 180),
+    ])
+    try:
+        assert home.shows()[0] == "heat"
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        assert home.row()["enabled"]
+        assert home.row()["left_alone"] == "heat"
+        assert home.row()["leave_alone_status"] == "left_alone"
+        assert home.row()["leave_alone_reason"] is None
+        assert not any(park.shows == "heat" for park in world.parks)
+    finally:
+        await close_house(hass, home)
+
+
+async def test_three_adopted_offs_do_not_stop_the_option_or_excuse_a_park(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    cycle = [("head", "off"), ("wait", 30), ("head", "heat"), ("wait", 30)]
+    home, world = await run_steps(hass, freezer, caplog, cycle * 3)
+    try:
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+        hass.bus.async_fire("call_service", {
+            "domain": "climate", "service": "turn_off", "service_data": {"entity_id": world.head},
+        })
+        assert not world.parks[-1].allowed
+        assert not world.stopped
+        assert not world.turned_on_at
     finally:
         await close_house(hass, home)

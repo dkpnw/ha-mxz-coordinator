@@ -159,3 +159,18 @@ def test_the_command_line_exits_1_on_a_violation(tmp_path, capsys):
 def test_the_marker_named_in_a_string_is_no_marker():
     sources, _ = added(TEST, f"WHY = 'say why with {MARKER} on the line'\n")
     assert violations(sources) == []
+
+
+@pytest.mark.parametrize("expression", [
+    'time.monotonic() == saved["deadline"]',
+    'loop.time() != timers["primary"]',
+    'saved["deadline"] == 1.0',
+    "sight.hold_ends_in(400.0, HOLD) == 300.0",
+    "hold_end_delay(600.0) == 601.0",
+    "fresh_delay([1300.0], 1000.0) == 300.0",
+    "dwell_delay(remaining, active=True, allowed=True, held_back=ready) == 301.0",
+    "coil_dry_delay(110.0) != 111.0",
+])
+def test_exact_clock_and_calculated_delay_comparisons_are_refused(expression):
+    sources, first = added(TEST, f"assert {expression}\n")
+    assert violations(sources) == [f"{TEST}:{first}: {WHY}"]
