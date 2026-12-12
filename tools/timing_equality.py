@@ -25,6 +25,7 @@ A timing value is:
   ``_mono``, ``_since``, ``_due`` or ``_elapsed`` (or being ``at``, ``until``, ``since``,
   ``due``, ``elapsed``, ``clock``, ``now_mono``), or containing ``deadline``, ``monotonic`` or
   ``expires``;
+* a call of a function or method so named, which returns one (``guard.next_due(head)``);
 * an item of a container so named (``_fresh_deadline[slug]``);
 * arithmetic with one of these in it, which is refused whatever the other side is.
 
@@ -73,9 +74,14 @@ def _named(name: str) -> bool:
 
 
 def _clock_read(node: ast.AST) -> bool:
+    """A clock read, or a call of a function or method named like a timing value (module
+    docstring)."""
     if not isinstance(node, ast.Call):
         return False
     func = node.func
+    called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+    if called is not None and _named(called):
+        return True
     if isinstance(func, ast.Name):
         return func.id in _CLOCK_CALLS
     if not isinstance(func, ast.Attribute):

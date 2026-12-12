@@ -179,7 +179,7 @@ VARIABLES
     writeInHold,        \* ghost: MXZ wrote room 1's setpoint while a hold counted
     pressedQueued,      \* ghost: a person pressed a value MXZ still had queued at the head
     \* WithGiveUp: a head MXZ parks with a setpoint (ParkedSetpointGuard.watch).
-    spDue,              \* values whose echo wait has ended, not yet expired (ParkedSetpointGuard.due)
+    spDue,              \* values whose echo wait has ended, not yet expired (ParkedSetpointGuard.lapsed)
     stolen,             \* ghost: a press of such a value was read as MXZ's own
     pressedUnqueued,    \* ghost: a press of a value the memory holds as to come, not queued
     spBlank,            \* ghost: values MXZ wrote while the head showed no setpoint and the memory
@@ -445,7 +445,7 @@ Forgot(queue, vs) == [i \in 1..Len(queue) |-> IF queue[i].kind = "mxz" /\ queue[
                                              THEN [queue[i] EXCEPT !.kind = "forgot"] ELSE queue[i]]
 \* A look at the head (heads._look): before a report is read and before a write is remembered,
 \* at a park, and at the guard's wakeup. Each outstanding value whose echo wait has ended has its
-\* copies taken back and is forgotten (ParkedSetpointGuard.due, MXZCoordinator.expire_head_write).
+\* copies taken back and is forgotten (ParkedSetpointGuard.lapsed, MXZCoordinator.expire_head_write).
 \* It judges the first entry by the head as MXZ has read it (spShown): for the look a report makes,
 \* the state before that report (HeadDrivers.observe_parked's before), which may be a press.
 Gone(mem) == spDue \cap Outstanding(mem)

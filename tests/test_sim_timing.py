@@ -25,6 +25,7 @@ from custom_components.mxz_coordinator.sim_timing import (
     step,
 )
 from custom_components.mxz_coordinator.timing import Refresh
+from tests.clocks import time_approx
 
 REQUEST, REPORT, NOW = Refresh.REQUEST, Refresh.REPORT, Refresh.NOW
 
@@ -48,10 +49,10 @@ def test_a_start_computes_at_once_and_arms_its_startup_wakeup_and_heartbeat() ->
     timers, did = start(100.0)
     assert did.compute is Why.NOW
     timers, _ = step(timers, Computed(sent=False), 100.0)
-    assert due(timers) == 140.0
+    assert due(timers) == time_approx(140.0)
     timers, did = computes(timers, Tick(), 140.0)
     assert did.ran == (Fire("startup", None), Why.ASK)
-    assert due(timers) == 150.0  # the cooldown that compute started
+    assert due(timers) == time_approx(150.0)  # the cooldown that compute started
 
 
 def test_a_request_computes_at_once_then_one_kept_request_runs_at_the_cooldown_end() -> None:
@@ -61,10 +62,10 @@ def test_a_request_computes_at_once_then_one_kept_request_runs_at_the_cooldown_e
     for at in (61.0, 63.5, 69.9):
         timers, did = step(timers, Ask(REQUEST), at)
         assert (did.compute, did.kept) == (None, True)
-    assert due(timers) == 70.0
+    assert due(timers) == time_approx(70.0)
     timers, did = computes(timers, Tick(), 70.0)
     assert did.compute is Why.COOLDOWN
-    assert due(timers) == 80.0
+    assert due(timers) == time_approx(80.0)
     timers, did = step(timers, Tick(), 80.0)
     assert did.ran == ()  # nothing kept: the cooldown just ends
     timers, did = step(timers, Ask(REQUEST), 81.0)
@@ -93,7 +94,7 @@ def test_a_report_during_a_compute_runs_a_compute_at_the_cooldown_end() -> None:
         timers, did = step(started(), first, 60.0)
         timers, did = step(timers, Computed(sent=True, asked=(REPORT,)), 60.0)
         assert did.compute is None
-        assert due(timers) == 70.0
+        assert due(timers) == time_approx(70.0)
         timers, did = step(timers, Tick(), 70.0)
         assert did.compute is Why.COOLDOWN
 
@@ -114,7 +115,7 @@ def test_a_request_during_a_plan_that_sent_nothing_waits_for_the_cooldown() -> N
     timers, _ = step(timers, Ask(REQUEST), 60.0)
     timers, did = step(timers, Computed(sent=False), 60.0)
     assert (did.compute, did.kept) == (None, True)
-    assert due(timers) == 70.0
+    assert due(timers) == time_approx(70.0)
 
 
 def test_a_refresh_at_once_during_a_compute_runs_right_after_it() -> None:
@@ -122,7 +123,7 @@ def test_a_refresh_at_once_during_a_compute_runs_right_after_it() -> None:
     timers, did = step(timers, Computed(sent=True, asked=(REPORT, NOW)), 60.0)
     assert did.compute is Why.NOW
     timers, _ = step(timers, Computed(sent=False), 60.0)
-    assert due(timers) != 70.0  # the report's cooldown went with it
+    assert due(timers) != time_approx(70.0)  # the report's cooldown went with it
 
 
 def test_wakeups_due_together_run_before_the_compute_the_first_started_ends() -> None:
@@ -131,7 +132,7 @@ def test_wakeups_due_together_run_before_the_compute_the_first_started_ends() ->
         timers, _ = step(timers, Arm("dry", head, 100.0), 50.0)
     timers, did = step(timers, Tick(), 150.0)
     assert did.ran == (Fire("dry", "a"), Why.ASK)
-    assert due(timers) == 150.0
+    assert due(timers) == time_approx(150.0)
     timers, did = step(timers, Tick(), 150.0)  # inside the compute dry a started
     assert (did.ran, did.compute) == ((Fire("dry", "b"),), None)
     timers, did = step(timers, Computed(sent=True), 150.0)
@@ -144,12 +145,12 @@ def test_each_tick_runs_one_timer_in_the_order_they_were_set() -> None:
     timers, _ = step(timers, Arm("heal", ("a", "adopt"), 95.0), 5.0)
     timers, did = step(timers, Tick(), 100.0)
     assert (did.ran, did.compute) == ((Fire("hold_end", None),), None)
-    assert due(timers) == 100.0
+    assert due(timers) == time_approx(100.0)
     timers, did = step(timers, Tick(), 100.0)
     assert (did.ran, did.compute) == ((Fire("heal", ("a", "adopt")),), None)
     timers, did = step(timers, Tick(), 100.0)
     assert did.ran == ()
-    assert due(timers) == 900.0
+    assert due(timers) == time_approx(900.0)
 
 
 def test_heartbeat_cooldown_end_and_a_wakeup_at_one_instant_run_one_per_tick() -> None:
@@ -160,7 +161,7 @@ def test_heartbeat_cooldown_end_and_a_wakeup_at_one_instant_run_one_per_tick() -
     timers, _ = computes(timers, Ask(REQUEST), 890.0)
     timers, _ = step(timers, Ask(REQUEST), 895.0)
     timers, _ = step(timers, Arm("coast", None, 5.0), 895.0)
-    assert due(timers) == 900.0
+    assert due(timers) == time_approx(900.0)
     timers, did = step(timers, Tick(), 900.0)
     assert (did.ran, did.compute, did.kept) == ((Beat(),), None, True)
     timers, did = step(timers, Tick(), 900.0)
@@ -168,7 +169,7 @@ def test_heartbeat_cooldown_end_and_a_wakeup_at_one_instant_run_one_per_tick() -
     assert ("coast", None) in timers.waits  # still to run when the compute starts
     timers, did = step(timers, Tick(), 900.0)
     assert (did.ran, did.compute) == ((Fire("coast", None),), None)
-    assert due(timers) == 1800.0
+    assert due(timers) == time_approx(1800.0)
     timers, did = step(timers, Computed(sent=True), 900.0)
     assert did.compute is Why.FOLLOWUP
 
@@ -185,7 +186,7 @@ def test_a_compute_that_ends_before_the_next_timer_at_its_instant_leaves_it_to_t
     assert did.compute is None
     timers, did = step(timers, Tick(), 150.0)
     assert (did.ran, did.compute, did.kept) == ((Fire("dry", "b"),), None, True)
-    assert due(timers) == 160.0
+    assert due(timers) == time_approx(160.0)
     timers, did = step(timers, Tick(), 160.0)
     assert did.compute is Why.COOLDOWN
 
@@ -208,14 +209,14 @@ def test_a_restart_keeps_none_of_the_old_timers() -> None:
     timers, did = start(50.0)
     assert did.compute is Why.NOW
     timers, _ = step(timers, Computed(sent=False), 50.0)
-    assert due(timers) == 90.0
+    assert due(timers) == time_approx(90.0)
     timers, did = step(timers, Tick(), 90.0)
     assert (did.ran, did.compute) == ((Fire("startup", None), Why.ASK), Why.ASK)
     timers, _ = step(timers, Computed(sent=False), 90.0)
-    assert due(timers) == 100.0
+    assert due(timers) == time_approx(100.0)
     timers, did = step(timers, Tick(), 100.0)
     assert did.ran == ()  # the cooldown's end; the old coast wakeup at 110 is gone
-    assert due(timers) == 950.0
+    assert due(timers) == time_approx(950.0)
 
 
 def test_each_wakeup_asks_what_timing_says() -> None:
@@ -234,17 +235,17 @@ def test_an_arm_replaces_the_wakeup_of_its_name_and_key_and_none_cancels_it() ->
     timers, _ = step(timers, Computed(sent=False), 0.0)
     timers, _ = step(timers, Arm("coast", None, 11.0), 10.0)
     timers, _ = step(timers, Arm("coast", None, 30.0), 12.0)
-    assert due(timers) == 40.0  # the startup wakeup; the coast one moved to 42
+    assert due(timers) == time_approx(40.0)  # the startup wakeup; the coast one moved to 42
     timers, _ = step(timers, Arm("startup", None, None), 12.0)
-    assert due(timers) == 42.0
+    assert due(timers) == time_approx(42.0)
     timers, _ = step(timers, Arm("coast", None, None), 13.0)
-    assert due(timers) == 900.0
+    assert due(timers) == time_approx(900.0)
 
 
 def test_the_heartbeat_runs_every_15_minutes_from_the_start() -> None:
     timers = started(5.0)
     for beat in (905.0, 1805.0):
-        assert due(timers) == beat
+        assert due(timers) == time_approx(beat)
         timers, did = computes(timers, Tick(), beat)
         assert did.ran == (Beat(), Why.ASK)
         timers, did = step(timers, Tick(), beat + 10)
@@ -261,7 +262,7 @@ def test_a_timer_another_one_cancelled_at_the_same_instant_does_not_run() -> Non
     assert did.ran == (Fire("settle", None), Why.NOW)
     timers, did = step(timers, Computed(sent=False), 70.0)
     assert did.compute is None
-    assert due(timers) == 900.0
+    assert due(timers) == time_approx(900.0)
 
 
 def test_a_compute_must_end_before_time_moves() -> None:

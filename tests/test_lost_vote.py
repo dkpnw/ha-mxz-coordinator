@@ -179,7 +179,7 @@ def test_sight_live_stale_expired_with_a_half_open_boundary() -> None:
     assert (sight.lost_at, sight.lost_wall) == (time_approx(1000.0), time_approx(9000.0))
     assert sight.status(1059.999, 60.0) == "stale"
     assert sight.vote(1059.999, 60.0) == "heat"
-    assert sight.expires_in(1045.0, 60.0) == 15.0
+    assert sight.expires_in(1045.0, 60.0) == time_approx(15.0)
     # Expired AT the limit, not after it (like a sensor's freshness cutoff).
     assert sight.status(1060.0, 60.0) == "expired"
     assert sight.vote(1060.0, 60.0) is None
@@ -196,7 +196,7 @@ def test_sight_never_seen_is_unknown_and_timed_from_the_start() -> None:
     sight.lose(150.0, 5050.0)  # out of sight since the start, not since now
     assert sight.status(159.0, 60.0) == "unknown"
     assert sight.vote(159.0, 60.0) is None  # no last vote to keep
-    assert sight.expires_in(150.0, 60.0) == 10.0
+    assert sight.expires_in(150.0, 60.0) == time_approx(10.0)
     assert sight.status(160.0, 60.0) == "expired"
 
 

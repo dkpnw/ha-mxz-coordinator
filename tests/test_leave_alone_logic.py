@@ -45,6 +45,7 @@ from custom_components.mxz_coordinator.leave_alone import (
     ineligible,
 )
 from custom_components.mxz_coordinator.logic import HeadSight
+from tests.clocks import time_approx
 
 HEAD = "climate.invented_head"
 OTHER = "climate.invented_other"
@@ -201,9 +202,9 @@ def test_the_one_wakeup_is_at_the_deadline() -> None:
     guard = _alone()
     assert guard.next_due(HEAD) is None
     _hot(guard, 1000.0)
-    assert guard.next_due(HEAD) == 1000.0 + SECONDS
+    assert guard.next_due(HEAD) == time_approx(1000.0 + SECONDS)
     _hot(guard, 1100.0)
-    assert guard.next_due(HEAD) == 1000.0 + SECONDS  # timed from the first sighting
+    assert guard.next_due(HEAD) == time_approx(1000.0 + SECONDS)  # timed from the first sighting
     _hot(guard, 1200.0, temp=TARGET + 1.0)
     assert guard.next_due(HEAD) is None
 
@@ -357,7 +358,7 @@ def test_each_head_has_its_own_record() -> None:
     assert guard.stopped(OTHER) is None
     guard.left(OTHER, MODE_HEAT)
     guard.overrun(OTHER, temp=TARGET + LINE_F, target=TARGET, running=MODE_HEAT, clock=0.0)
-    assert guard.next_due(OTHER) == SECONDS
+    assert guard.next_due(OTHER) == time_approx(SECONDS)
 
 
 def test_the_status_counts_what_the_guard_did() -> None:

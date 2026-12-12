@@ -348,7 +348,7 @@ def _look(
     clock = host.clock()
     if parked.expire(climate_id, clock):
         _warn_ignored(climate_id)
-    for value in parked.due(climate_id, host.head_setpoints(climate_id), clock):
+    for value in parked.lapsed(climate_id, host.head_setpoints(climate_id), clock):
         host.expire_head_write(climate_id, value, state)
 
 

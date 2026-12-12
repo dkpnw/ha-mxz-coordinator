@@ -44,6 +44,7 @@ from custom_components.mxz_coordinator.const import (
     MODE_OFF,
     ZONE_HEAD_TYPE,
 )
+from tests.clocks import time_approx
 from tests.cloud_heads import (
     ESPHOME,
     MELCLOUD,
@@ -206,7 +207,7 @@ async def test_the_overrun_wakeup_is_armed_at_the_deadline_and_asks_for_a_comput
     heads.leave_alone_overrun(one.entity_id, **_OVER, clock=1100.0)
     assert coord.clock.keys(_WAIT) == {one.entity_id}
     assert coord.clock.armed(_WAIT)[-1].delay == LEAVE_ALONE_OVERRUN_SECONDS - 100.0
-    assert heads.leave_alone_due(one.entity_id) == 1000.0 + LEAVE_ALONE_OVERRUN_SECONDS
+    assert heads.leave_alone_due(one.entity_id) == time_approx(1000.0 + LEAVE_ALONE_OVERRUN_SECONDS)
 
     coord.clock.armed(_WAIT)[-1].fire()
     await hass.async_block_till_done()

@@ -26,6 +26,7 @@ from custom_components.mxz_coordinator.logic import (
     opening_reading,
     opening_state,
 )
+from tests.clocks import time_approx
 
 OPEN_DELAY = 60.0
 CLOSE_DELAY = 120.0
@@ -157,6 +158,8 @@ def test_every_input_gives_a_state_and_no_reading_never_pauses() -> None:
     ],
 )
 def test_due(state, want) -> None:
-    assert opening_due(
-        state=state, since=1000.0, open_delay=OPEN_DELAY, close_delay=CLOSE_DELAY,
-    ) == want
+    resumes = opening_due(state=state, since=1000.0, open_delay=OPEN_DELAY, close_delay=CLOSE_DELAY)
+    if want is None:
+        assert resumes is None
+    else:
+        assert resumes == time_approx(want)

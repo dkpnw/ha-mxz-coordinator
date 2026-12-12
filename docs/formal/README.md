@@ -122,7 +122,7 @@ value has an echo wait, from MXZ's last write of it (from the start, for one kep
 it) to `ECHO_TIMEOUT` later. Its end is a step (`LateEnds`) that TLC takes only once no write of
 the value is still queued: that is the timing assumption, the same one the guard makes for an
 ignored write. A look at the head then takes back each such value's copies and forgets it unless
-the head shows it (`heads._look`, `ParkedSetpointGuard.due`, `head_writes.writes_expired`). A
+the head shows it (`heads._look`, `ParkedSetpointGuard.lapsed`, `head_writes.writes_expired`). A
 report is looked at before it is read and a write before it is remembered, and the guard has a
 wakeup of its own at each echo wait's end (`ParkLook` in the model, `heads._on_parked_due` in the
 code). A report never passes a write that still counts a copy and whose echo wait has not ended:
