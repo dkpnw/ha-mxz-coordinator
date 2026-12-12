@@ -7,7 +7,8 @@ Each mutant names a function, not a file: the text it breaks must occur exactly 
 bodies of the functions of that name under custom_components/mxz_coordinator/, wherever they
 live. A function can move to another module and its mutants follow it. A change to the text
 itself needs the mutant re-anchored to the same logic; tests/test_formal_contract.py fails
-until it is.
+until it is. A break that needs more than one change lists the others in ``also``, each an
+``Edit`` held to the same rule.
 
 C mutants are the code-side twins of the rules in docs/formal/tla/MXZCoordinator.tla
 (docs/formal/README.md). H mutants are the twins of the mode-hold rules in
@@ -52,6 +53,15 @@ class Needs:
 
 
 @dataclass(frozen=True)
+class Edit:
+    """One change: ``old`` becomes ``new`` in the body of the function named ``symbol``."""
+
+    symbol: str
+    old: str
+    new: str
+
+
+@dataclass(frozen=True)
 class Mutant:
     what: str  # what breaks, in words
     symbol: str  # the function whose body holds ``old``
@@ -59,6 +69,11 @@ class Mutant:
     new: str
     test: str  # a pytest node id that must fail on the broken copy
     needs: Needs | None = None  # None: the broken code runs on every lane
+    also: tuple[Edit, ...] = ()  # the break's other changes, made after the first
+
+    def edits(self) -> tuple[Edit, ...]:
+        """Every change the mutant makes, in order."""
+        return (Edit(self.symbol, self.old, self.new), *self.also)
 
 
 # delivery._legacy_busy's own guard: the code it guards runs only where this says yes.
@@ -629,6 +644,16 @@ MUTANTS: dict[str, Mutant] = {
         'at_head=False,',
         'tests/test_never_off.py::test_the_mirror_of_an_off_at_the_head_survives_a_start[restart]',
     ),
+    'C86': Mutant(
+        "#198 again, with no guard behind it: a room left on that is disabled and enabled again "
+        "decides afresh from an empty latch (the code before #200), and the never-off guard lets "
+        "every park out, so only the property's oracle can see the off (review 2)",
+        'enable_written',
+        'latch = Latch(None if on and leave_alone else "")',
+        'latch = Latch("")',
+        'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
+        also=(Edit('_async_issue', 'if not self._host.never_off.allows(climate_id, payload):', 'if False:'),),
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',
@@ -976,31 +1001,36 @@ def _functions(text: str) -> dict[str, list[tuple[int, int]]]:
     return spans
 
 
-def locate(root: Path, mutant: Mutant) -> list[tuple[Path, int]]:
-    """Every place ``mutant.old`` occurs inside a function named ``mutant.symbol``.
+def locate(root: Path, edit: Mutant | Edit) -> list[tuple[Path, int]]:
+    """Every place ``edit.old`` occurs inside a function named ``edit.symbol`` (for a mutant,
+    its first change).
 
-    A mutant applies only where this finds exactly one place.
+    A change applies only where this finds exactly one place.
     """
     found = []
     for path in sorted((root / PACKAGE).rglob("*.py")):
         text = path.read_text()
-        for start, end in _functions(text).get(mutant.symbol, []):
-            at = text.find(mutant.old, start, end)
-            while at != -1 and at + len(mutant.old) <= end:
+        for start, end in _functions(text).get(edit.symbol, []):
+            at = text.find(edit.old, start, end)
+            while at != -1 and at + len(edit.old) <= end:
                 found.append((path, at))
-                at = text.find(mutant.old, at + 1, end)
+                at = text.find(edit.old, at + 1, end)
     return found
 
 
 def apply(root: Path, mutant: Mutant) -> Path:
-    """Break the copy at ``root``; return the file broken. ValueError unless exactly one place."""
-    places = locate(root, mutant)
-    if len(places) != 1:
-        raise ValueError(f"its text is in {len(places)} places in functions named {mutant.symbol}, not 1")
-    path, at = places[0]
-    text = path.read_text()
-    path.write_text(text[:at] + mutant.new + text[at + len(mutant.old):])
-    return path
+    """Break the copy at ``root`` with each of the mutant's changes in turn; return the file the
+    first one broke. ValueError unless each change is in exactly one place when it is made."""
+    broken = []
+    for edit in mutant.edits():
+        places = locate(root, edit)
+        if len(places) != 1:
+            raise ValueError(f"its text is in {len(places)} places in functions named {edit.symbol}, not 1")
+        path, at = places[0]
+        text = path.read_text()
+        path.write_text(text[:at] + edit.new + text[at + len(edit.old):])
+        broken.append(path)
+    return broken[0]
 
 
 CAUGHT, NOT_APPLICABLE, MISSED, PROBE_ERROR = "caught", "not applicable", "missed", "probe errors"
