@@ -3831,14 +3831,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if report.pending is None:
             self._heal(report.hold)
             self._adopt_moved.pop(climate_id, None)
-            return
-        self._adopt_moved[climate_id] = report.pending
-        self._heal(report.hold)
-        if report.disown:
-            # A person's change is newer than a command of ours still to be sent. Whoever
-            # ends the hold re-plans: an adoption does, and so does a hold that ends with
-            # nothing adopted.
-            self.deliveries.disown(climate_id)
+        else:
+            self._adopt_moved[climate_id] = report.pending
+            self._heal(report.hold)
+            if report.disown:
+                # A person's change is newer than a command of ours still to be sent. Whoever
+                # ends the hold re-plans: an adoption does, and so does a hold that ends with
+                # nothing adopted.
+                self.deliveries.disown(climate_id)
+        # The room record says whether a turn-on waits in the hold (``_rooms_record``).
+        self.room_state.changed()
 
     def _heal(self, arm: Arm) -> None:
         """Arm a heal wait (band, off or adopt, keyed by head and kind), or cancel it for None."""
@@ -4227,6 +4229,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 if (window := self._freshness.get(zone.slug)) is not None:
                     until = min(until, self._started_ts + window[1])
                 self._start_holds[zone.slug] = until
+            if room.turn_on_waits:
+                # A person's turn-on was waiting in its adopt hold when MXZ stopped: the hold
+                # starts over, and its end judges the head as it is then (owner decision
+                # A-judge: a turn-on is judged, never dropped; a restart's waits out startup
+                # quiet first, planner.adopt_head_change).
+                self._adopt_moved[zone.climate_id] = {"mode"}
+                self._heal(Arm("heal", (zone.climate_id, "adopt"), ADOPT_DELAY))
             if room.fan is not None:
                 self.fan.restore_record(zone.climate_id, room.fan)
             apart = self._head_writes_apart(zone.climate_id)
@@ -4345,6 +4354,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 # Stored only while set or held, so a room with neither stores what it did.
                 **({"disabled_at_head": True} if zone.slug in self._disabled_at_head else {}),
                 **({"reading": reading} if (reading := self._last_good.get(zone.slug)) is not None else {}),
+                # A person's turn-on waiting in its adopt hold: a start arms the hold again.
+                **({"turn_on_waits": True} if self._kept_turn_on(zone.climate_id) else {}),
             }
             for zone in self.zones
         }

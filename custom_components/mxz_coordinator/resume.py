@@ -261,6 +261,8 @@ class RoomResume:
     MXZ's mirror of an off at the head (``disabled_at_head``) that go with a stored enable.
     ``reading`` is the room's last good reading, in the system unit as it was read (not on a
     step): a start whose room has no usable reading holds it (``logic.dropout_hold``).
+    ``turn_on_waits``: a person's turn-on of the room's head was waiting in its adopt hold
+    (``planner.kept_turn_on``); the start arms the hold again, so the turn-on is still judged.
     """
 
     target: float | None = None
@@ -274,6 +276,7 @@ class RoomResume:
     fan: FanRecord | None = None
     head_writes: dict[str, HeadWriteMemory] = field(default_factory=dict)
     reading: float | None = None
+    turn_on_waits: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +400,7 @@ def resume(
                 fan=fan,
                 head_writes=memories,
                 reading=reading,
+                turn_on_waits=room.get("turn_on_waits") is True,
             )
         )
     return Resume(switches=switches, rooms=tuple(resumed_rooms), resumed=frozenset(resumed))

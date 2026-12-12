@@ -2,7 +2,8 @@
 
 What a reload, a restart or a crash must not change: each room's target, Heat to and Cool to,
 drift override, enable, hands-off release, the mark that a disable was MXZ's mirror of an off
-at the head, and last good reading (``rooms``), the Coordinator, eco and lockout
+at the head, the mark that a person's turn-on waits in its adopt hold, and last good reading
+(``rooms``), the Coordinator, eco and lockout
 switches (``switches``), each head's fan hold and echo memory (``fan``), a disabled room's
 floor run (``floor``), the shared mode and its last change (``mode``), each door/window
 pause (``openings``) and each head's memory of MXZ's mode and setpoint writes, which a head

@@ -1709,7 +1709,8 @@ room stays on, and the head is left on again when the room's next run ends. Turn
 off saves the room's page and reloads MXZ, and the head is parked then, with coil drying after
 cool. In the first 40 seconds after Home Assistant starts MXZ takes no change made at a head; a
 head you turn on then stays on, and the turn-on is taken once those 40 seconds are over, as one
-made then. A disable that only followed your turning the head off at the remote is remembered
+made then. A head you turn on just before a restart or reload, while MXZ is still waiting the
+5 seconds it gives any change at a head, is taken the same way after the start. A disable that only followed your turning the head off at the remote is remembered
 across the restart as that, not as your turning the room off. A room sensor with no reading
 when MXZ starts (its integration still loading, say) while the head is running keeps the room's
 last reading for 90 seconds from the start, as a reading lost during a run does; still missing
