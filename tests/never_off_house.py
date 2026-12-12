@@ -26,6 +26,10 @@ off at the head, a restart, then the head on again):
 
 An event changes the house and lets what it starts settle; only a wait moves the clock.
 ``run_steps`` ends every sequence with a wait long enough for any compute it asked for.
+``SEQUENCES`` draws them as moves: an event and a wait after it, or both halves of a pair with
+their own waits, and sometimes another event, between them (review 2 of this lane: without
+waits between paired events the property never ran #198's 300 s or a dropout around 90 s).
+
 The oracle (``Park.allowed``) reads only what the test did, never MXZ's state: whether the head
 showed a running mode, whether the person had the enable off (a turn-on at the head since then
 takes that back), how long the reading had been lost, and whether the person's turn-ons at the
@@ -285,8 +289,10 @@ async def run_steps(
     return home, world
 
 
-STEPS = st.one_of(
-    st.tuples(st.just("wait"), st.sampled_from((1, 4, 6, 13, 30, 60, 85, 90, 120, 290, 300, 600))),
+# The time a move leaves after each of its events: none, a few seconds (#198's 6 s, #199's 13 s),
+# either side of the 90 s hold, and about 300 s (review 1 of #198).
+WAITS = st.sampled_from((0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600))
+EVENTS = st.one_of(
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
     st.tuples(st.just("sensor"), st.sampled_from(("lost", "back"))),
     st.tuples(st.just("node"), st.sampled_from(("down", "up"))),
@@ -294,10 +300,35 @@ STEPS = st.one_of(
     st.tuples(st.just("enable"), st.booleans(), st.booleans()),
     st.tuples(st.just("start"), st.sampled_from(("reload", "restart"))),
 )
+# The two halves of what comes in pairs in a house: an off at the head and a turn-on, a dropout
+# and the reading back, a node down and up, a person's disable and enable.
+PAIRS = st.one_of(
+    st.just((("head", "off"), ("head", "heat"))),
+    st.just((("sensor", "lost"), ("sensor", "back"))),
+    st.just((("node", "down"), ("node", "up"))),
+    st.tuples(st.booleans(), st.booleans()).map(lambda bare: (("enable", False, bare[0]), ("enable", True, bare[1]))),
+)
 
 
-# A sequence of events for ``run_steps``.
-SEQUENCES = st.lists(STEPS, min_size=1, max_size=8)
+def _then_wait(event: tuple[Any, ...], seconds: int) -> list[tuple[Any, ...]]:
+    return [event, ("wait", seconds)] if seconds else [event]
+
+
+@st.composite
+def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
+    """One event and the wait after it, or a pair: its first half, a wait, maybe one more event
+    (a start, say) and a wait, then its second half and a wait. Each wait is drawn on its own."""
+    if not draw(st.booleans()):
+        return _then_wait(draw(EVENTS), draw(WAITS))
+    first, second = draw(PAIRS)
+    steps = _then_wait(first, draw(WAITS))
+    for event in draw(st.lists(EVENTS, max_size=1)):
+        steps += _then_wait(event, draw(WAITS))
+    return steps + _then_wait(second, draw(WAITS))
+
+
+# A sequence of events for ``run_steps``: one to four moves.
+SEQUENCES = st.lists(_move(), min_size=1, max_size=4).map(lambda moves: [step for move in moves for step in move])
 
 
 def spans(

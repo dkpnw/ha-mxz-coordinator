@@ -3,16 +3,21 @@ rule acts (#198, #199): Hypothesis event sequences on the real integration.
 
 The house, its events and the oracle are ``tests/never_off_house.py``'s. Each event is one
 thing (a sensor lost or back, a node down or up, a person's off or heat at the head, a person's
-enable off or on with or without a context, a reload or a restart, the room's reading), and
-waits from 1 s to 600 s fall between them, so a dropout spans the 90 s hold or not, an off at the
-head and its turn-on are 6 s or 300 s apart, and a start can fall between the two. After every
-event no park reached a running head of a room left on, none went out for a reason that had
-already cleared, and the guard refused nothing. The sequences reported in #198 and #199 are
-tests/test_never_off.py's.
+enable off or on with or without a context, a reload or a restart, the room's reading), and each
+is followed by a drawn wait of 0 s to 600 s. The halves of a pair (an off at the head and a
+turn-on, a dropout and the reading back, a node down and up, a disable and an enable) are drawn
+together, with their own waits and sometimes another event, such as a start, between them. So
+an off at the head and its turn-on are 6 s or 300 s apart, and a dropout ends well under, around
+or well past the 90 s hold. After every event no park reached a running head of a room left on,
+none went out for a reason that had already cleared, and the guard refused nothing. The
+sequences reported in #198 and #199 are tests/test_never_off.py's.
 
-Seeded from each test's name (``tests/property_rig.py``): 400 derandomized sequences of up to 8
-events (``MXZ_PROPERTY_EXAMPLES`` overrides the count), each on a fresh entry: about 45 s on one
-core (42 s on py312-ha2024.12.5, 47 s on py314-ha2026.11.2, Dec 11 2026).
+Seeded from the property's own source (``tests/property_rig.py``): 400 derandomized sequences of
+one to four such moves, each on a fresh entry. tests/test_never_off.py
+``test_the_committed_draw_holds_the_shapes_of_198_and_199`` replays that draw without the house
+(:func:`committed_draw`) and checks that it holds those shapes, so a change to the generator
+cannot quietly lose them. About 50 s on one core (49 s on py312-ha2024.12.5, 51 to 55 s on
+py314-ha2026.11.2, Dec 11 2026).
 """
 
 from __future__ import annotations
