@@ -1658,6 +1658,9 @@ head on just to leave it idling.
 the option acts for the head, the head is running heat or cool, and none of the cases above
 holds then, MXZ leaves the head on. If the room needs heat again while an idle park
 is waiting, MXZ cancels that park for a head already in heat. The same applies to cooling.
+MXZ checks the room's own drift even if the house has no reason to switch modes.
+An eco or seasonal lockout park also stops if the temperature crosses the limit
+that calls for the running mode.
 When the house switches modes and the head already runs the new mode that the room needs,
 MXZ keeps it running through the switch. Turning the head off at the remote disables
 the room when **Accept changes made at the head** is on. With that setting on, turning
@@ -1746,9 +1749,15 @@ With Accept changes made at the head on, an enabled room at target checks
 the returning head before repeating an idle park. A head back in the shared
 mode stays on while the room can still use its last good reading.
 
-**A room sensor that drops out.** MXZ holds the last good reading for up to 90 seconds.
-If MXZ starts with the head running and the sensor missing, it holds the saved reading for
-up to 90 seconds from the start. A reading that reaches its maximum age expires sooner.
+**A room sensor that drops out.** During normal operation MXZ holds the last good
+reading until 90 seconds after the loss or the reading's maximum age, whichever comes first.
+
+If a reload or restart finds the head running and the sensor missing, MXZ holds the
+saved reading for up to 90 seconds from that start. A shorter startup grace ends
+the hold sooner. The previous report's age does not shorten this startup hold.
+For example, with a two-minute maximum age and the default startup grace, a loss
+at age 100 seconds leaves 20 seconds of control. A restart ten seconds later
+with the sensor still missing gives the running head 90 seconds from restart.
 
 MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
 before another dropout gets a fresh 90 seconds. A reload or restart while the reading

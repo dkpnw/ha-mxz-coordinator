@@ -110,6 +110,7 @@ from .const import (
     DOMAIN,
     DUAL_HANDOFF_KEY,
     DUAL_ZONE_ENTITY_SUFFIXES,
+    ENGAGE_SATISFIED,
     EVENT_RECOMPUTE,
     EVIDENCE_HA_WRITE,
     FAN_AUTO,
@@ -241,6 +242,7 @@ from .logic import (
     call_edges,
     comfort_priority,
     dropout_hold,
+    engage_with_latch,
     evidence_contract,
     finite_number,
     freshness_window,
@@ -2010,18 +2012,25 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         return valid and judged.health != HEALTH_STALE, temp
 
     def _park_call(self, zone: Zone, temp: float, limits: CallLimits) -> str | None:
-        """Read demand at issue time. Between demand edges the latched run still counts."""
-        (heat_drift, _), (cool_drift, _) = self.zone_drift_sides_from(zone)
+        """Read both calls without advancing the planner's latch.
+
+        A room can start its own run before it votes to change the shared mode.
+        Its previous run counts only while the live reading still sustains it.
+        """
+        heat_drift, cool_drift = self.zone_drift_sides(zone)
         heat_band, cool_band = demand_bands(self.demand_threshold, heat_drift, cool_drift)
         heat_target, cool_target = self.zone_side_targets(zone)
-        demand = room_call(
+        inputs = dict(
             temp=temp, target=zone.target, enabled=zone.enable, sensor_ok=True,
-            heat_target=heat_target, cool_target=cool_target, heat_band=heat_band,
-            cool_band=cool_band, neutral=DEMAND_NEUTRAL, **asdict(limits),
+            heat_target=heat_target, cool_target=cool_target, **asdict(limits),
         )
+        demand = room_call(heat_band=heat_band, cool_band=cool_band, neutral=DEMAND_NEUTRAL, **inputs)
         if demand in (MODE_HEAT, MODE_COOL):
             return demand
-        run = self._engage_latch.get(zone.slug)
+        run = engage_with_latch(
+            prior=self._engage_latch.get(zone.slug) or None, heat_band=heat_drift, cool_band=cool_drift,
+            neutral=ENGAGE_SATISFIED, **inputs,
+        )
         return run if run in (MODE_HEAT, MODE_COOL) else None
 
     def _kept_on(self, climate_id: str, mode: str) -> None:
@@ -3416,6 +3425,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # states. Do not turn the rest of that burst into a delivery retry.
             if self.deliveries.generation == generation:
                 await self.async_request_refresh()
+            if self.deliveries.generation == generation:
+                # A deferred refresh hasn't notified the store. Include the latest
+                # reading in the normal batch even if a clean stop comes first.
+                self.room_state.changed()
 
         self.hass.async_create_task(_request_current_input(), eager_start=False)
 

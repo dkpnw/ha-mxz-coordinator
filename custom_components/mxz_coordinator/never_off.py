@@ -27,7 +27,8 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
   A new loss gets its own hold after 10 continuous seconds of valid readings.
 * The room is not left alone by its documented rules (docs/FEATURES.md "What still parks it"):
   a standby hold, eco/away, a door/window pause, Dry, the house in the other mode, a seasonal
-  lockout of the head's mode, or the room calling for the other mode.
+  lockout of the head's mode, or the room calling for the other mode. Eco and lockouts
+  allow a park only while their temperature limits permit the head to idle.
 * The documented exits that make MXZ forget which rooms it leaves alone let out the
   park that follows for every head (``coordinator._forget_left_alone``): the Coordinator switch
   turned on again ("back on parks a satisfied room's head") and the start of a fixed standby
@@ -59,6 +60,7 @@ import logging
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from .const import (
@@ -160,11 +162,11 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
         (not facts.reading, "no_reading"),
         (facts.reason == "overrun" and not facts.overrun_cleared, "overrun"),
         (facts.standby, "standby"),
-        (facts.eco, "eco"),
+        (idle and facts.eco, "eco"),
         (facts.paused, "paused"),
         (facts.dry, "dry"),
         (facts.shows != facts.mode, "other_mode"),
-        (facts.locked_out, "lockout"),
+        (idle and facts.locked_out, "lockout"),
         (facts.calls_other, "calling"),
         # A release cannot stand in for a safety condition that has cleared.
         (idle and repeat and facts.reason not in ("no_reading", "overrun"), "repeat"),
@@ -211,7 +213,7 @@ class NeverOff:
         # Only releases from leave-alone control survive a delivery attempt.
         # Every other reason must hold again at each issue, including retries.
         self._let_out: set[str] = set()
-        self._logged: dict[tuple[str, str, str], float] = {}
+        self._logged: dict[tuple[str, str, str], float | None] = {}
         self._quiet: dict[tuple[str, str, str], int] = {}
         self.refused = 0
         self.recent: deque[Refusal] = deque(maxlen=NEVER_OFF_KEPT)
@@ -255,10 +257,11 @@ class NeverOff:
             if judged.why == "eco":
                 self.release(climate_id)
             return True
+        self.refused += 1
         try:
-            self._refuse(climate_id, str(act), judged.why, facts, fault)
-        except Exception:
-            _LOGGER.exception("MXZ: recording a refused %s for %s failed", act, climate_id)
+            self._refuse(climate_id, act, judged.why, facts, fault)
+        except Exception:  # noqa: BLE001 - even a broken log handler must leave the send blocked
+            return False
         return False
 
     def _refuse(
@@ -268,9 +271,22 @@ class NeverOff:
         on. The log is limited per head, action and reason (:meth:`_due`)."""
         room = climate_id if facts is None else facts.room
         reason = None if facts is None else facts.reason
-        self.refused += 1
-        self.recent.append(Refusal(self._wall(), room, climate_id, act, why, reason))
-        quiet = self._due((climate_id, act, why))
+        recording_fault = None
+        try:
+            now = self._clock()
+        except Exception as err:  # noqa: BLE001 - keep counting without guessing elapsed time
+            now, recording_fault = None, err
+        quiet = self._due((climate_id, act, why), now)
+        try:
+            at = self._wall()
+        except Exception as err:  # noqa: BLE001 - retain the refusal with a UTC timestamp
+            at, recording_fault = datetime.now(UTC).isoformat(), err
+        try:
+            self.recent.append(Refusal(at, room, climate_id, act, why, reason))
+        except Exception as err:  # noqa: BLE001 - the warning and keep-on still apply
+            recording_fault = err
+        if recording_fault is not None and quiet is not None:
+            _LOGGER.error("MXZ: recording a refused %s for %s failed", act, climate_id, exc_info=recording_fault)
         if fault is not None and quiet is not None:
             _LOGGER.error("MXZ: judging a %s for %s failed; it is not sent", act, climate_id, exc_info=fault)
         if quiet is not None:
@@ -287,15 +303,17 @@ class NeverOff:
                 if quiet is not None:
                     _LOGGER.exception("MXZ: keeping %s on after a refused %s failed", climate_id, act)
 
-    def _due(self, key: tuple[str, str, str]) -> int | None:
+    def _due(self, key: tuple[str, str, str], now: float | None) -> int | None:
         """Whether a refusal under ``key`` (head, action, reason) is logged now: the count of
         those refused quietly since the last log, or None while inside ``NEVER_OFF_LOG_SECONDS``
         of it (this one is then counted)."""
-        now = self._clock()
         last = self._logged.get(key)
-        if last is None or now - last >= NEVER_OFF_LOG_SECONDS:
+        if key not in self._logged or (last is not None and now is not None and now - last >= NEVER_OFF_LOG_SECONDS):
             self._logged[key] = now
             return self._quiet.pop(key, 0)
+        if last is None:
+            # The first warning had no clock. Start its quiet period on recovery.
+            self._logged[key] = now
         self._quiet[key] = self._quiet.get(key, 0) + 1
         return None
 

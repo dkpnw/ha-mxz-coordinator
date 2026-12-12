@@ -284,13 +284,11 @@ choose a **Freshness evidence** basis.
 - A reading that goes invalid (missing, unknown, unavailable or not a number) after a valid
   one is held for up to 90 seconds: the room keeps its last reading, on its plan row and its
   room thermostat, `sensor_health` reads `holding_last_reading`, and `control_reasons` says
-  until when. The hold never runs past
-  the time the held reading would go stale. Still invalid after that, the room steps aside
-  as below. A reading invalid after a stale one gets no hold. A reading invalid when MXZ
-  starts (a reload or a restart, its sensor's integration still loading, say) is held the same
-  90 seconds, from the start, on the last good reading MXZ kept from before it, if the room's
-  head is running; never past the startup grace of a sensor with a maximum age. The freeze
-  floor does not use the hold.
+  until when. This mid-run hold ends at the reading's maximum age if that comes first.
+  A reading invalid after a stale one gets no mid-run hold. If the sensor is missing at
+  reload or restart and the head is running, MXZ can use the saved reading for 90 seconds
+  from that start or until startup grace ends, whichever comes first. The previous
+  report's age does not shorten the startup hold. The freeze floor needs a live reading.
 - MXZ uses a valid reading immediately. After 10 continuous seconds of valid readings,
   the next loss gets a new 90-second hold. A shorter recovery keeps the original deadline,
   even if the temperature changes or the sensor reports several times.
@@ -307,6 +305,7 @@ choose a **Freshness evidence** basis.
 - A valid recent sample timestamp can start healthy.
 - Other valid profiled readings start `awaiting_report` for one grace period; a sequence
   found at load is only a baseline.
-- An unusable reading gets no grace.
+- An unusable reading cannot enter `awaiting_report`. A running head can still use
+  the saved reading during the startup hold described above.
 
 See [Migration](MIGRATION.md#stale-room-sensors-340) for deadline and recovery edges.

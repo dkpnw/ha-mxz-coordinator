@@ -2162,9 +2162,9 @@ def test_refusal_evidence_survives_clock_faults(
     def fail() -> None:
         raise RuntimeError("clock unavailable")
 
-    for attr in broken:
-        monkeypatch.setattr(rig.guard, attr, fail)
-    with caplog.at_level(logging.WARNING):
+    with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
+        for attr in broken:
+            patch.setattr(rig.guard, attr, fail)
         for _ in range(3):
             assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
     assert rig.guard.refused == 3
@@ -2174,6 +2174,17 @@ def test_refusal_evidence_survives_clock_faults(
     assert len(warnings) == 1 and "not sending off to climate.h (room Room 1)" in warnings[0]
     assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) <= 1
     assert rig.kept == [("climate.h", "heat")] * 3
+    # Restoring the clocks must neither repeat the warning immediately nor
+    # silence it permanently. Another head has its own warning interval.
+    with caplog.at_level(logging.WARNING):
+        assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+        assert not rig.guard.allows("climate.g", {"hvac_mode": "off"})
+        rig.now += NEVER_OFF_LOG_SECONDS
+        assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 3
+    assert "climate.g" in warnings[1]
+    assert "climate.h" in warnings[2] and "3 more refused" in warnings[2]
 
 
 def test_a_broken_refusal_history_does_not_bypass_the_log_limit(
