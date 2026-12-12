@@ -1299,6 +1299,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._head_writes: dict[str, dict[str, HeadWriteMemory]] = {}
         # What moved at each head since its adopt timer was armed: "mode", "setpoint".
         self._adopt_moved: dict[str, set[str]] = {}
+        # A turn-on witnessed before the head went offline still needs a decision.
+        # The timer may expire while it is away. Its next report resumes the wait.
+        self._turn_on_waits: set[str] = set()
         # Seed data so entities have something to read before the first refresh.
         # Only a cloud head already out of MXZ's control has an effect here.
         self.data, effects = self._compute()
@@ -3426,6 +3429,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         active = self.deliveries.current(entity_id)
         stale = self.heads.stale_report(entity_id, mode=mode)
         key = (entity_id, "adopt")
+        if (
+            entity_id in self._turn_on_waits and entity_id not in self._adopt_moved
+            and mode not in (None, *UNAVAILABLE_STATES)
+        ):
+            self._resume_turn_on(entity_id)
         cloud = self.heads.cloud(entity_id)
         report = ReportedHead(
             key=entity_id,
@@ -3807,12 +3815,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """What a room change in Home Assistant keeps of the change holding at this head
         (``planner.head_dropped``): a person's turn-on still waiting in its adopt hold, in a
         room Leave the head on at target acts for (``planner.kept_turn_on``); else nothing."""
-        if not self.clock.waiting("heal", (climate_id, "adopt")) or "mode" not in self._adopt_moved.get(
-            climate_id, set()
-        ):
-            return frozenset()
-        change = self._head_change(climate_id, {"mode"})
-        return frozenset({"mode"}) if change is not None and kept_turn_on(change) else frozenset()
+        return frozenset({"mode"}) if climate_id in self._turn_on_waits else frozenset()
+
+    def _resume_turn_on(self, climate_id: str) -> None:
+        """Resume a witnessed turn-on after a start or a missing head's return."""
+        self._turn_on_waits.add(climate_id)
+        self._adopt_moved[climate_id] = {"mode"}
+        self._heal(Arm("heal", (climate_id, "adopt"), ADOPT_DELAY))
 
     def _held_press(self, climate_id: str) -> tuple[frozenset[str], str | None]:
         """What a person's press waiting in this head's adopt hold moved, and the setpoint field
@@ -3876,12 +3885,20 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if report.seen:
             self._head_change_seen(climate_id, self.hass.states.get(climate_id), report.seen)
         if report.pending is None:
+            self._turn_on_waits.discard(climate_id)
             self._heal(report.hold)
             self._adopt_moved.pop(climate_id, None)
         else:
             self._adopt_moved[climate_id] = report.pending
             self._heal(report.hold)
             if report.disown:
+                # Capture the press while the head can still show it. A room write
+                # that keeps the press only restarts its timer.
+                change = self._head_change(climate_id, report.pending)
+                if change is not None and kept_turn_on(change):
+                    self._turn_on_waits.add(climate_id)
+                else:
+                    self._turn_on_waits.discard(climate_id)
                 # A person's change is newer than a command of ours still to be sent. Whoever
                 # ends the hold re-plans: an adoption does, and so does a hold that ends with
                 # nothing adopted.
@@ -3931,9 +3948,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         more is adopted and that apply overwrites the head, as it would with the option off.
         """
         moved = self._adopt_moved.pop(climate_id, set())
+        state = self.hass.states.get(climate_id)
+        if climate_id in self._turn_on_waits and (state is None or state.state in UNAVAILABLE_STATES):
+            # No polling while the head is away. Only the mode press survives.
+            return
         adoption = self._adoption(climate_id, moved)
         zone = self._zone_of(climate_id)
-        state = self.hass.states.get(climate_id)
         end = hold_end(
             moved, adoption,
             mode=None if state is None else state.state,
@@ -3946,6 +3966,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._adopt_moved[climate_id] = moved
             self._heal(Arm("heal", (climate_id, "adopt"), ADOPT_DELAY))
             return
+        self._turn_on_waits.discard(climate_id)
         if (
             adoption is not None and "mode" in moved and adoption.enable is None
             and adoption.left_alone is None and state is not None
@@ -4281,8 +4302,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 # starts over, and its end judges the head as it is then (owner decision
                 # A-judge: a turn-on is judged, never dropped; a restart's waits out startup
                 # quiet first, planner.adopt_head_change).
-                self._adopt_moved[zone.climate_id] = {"mode"}
-                self._heal(Arm("heal", (zone.climate_id, "adopt"), ADOPT_DELAY))
+                self._resume_turn_on(zone.climate_id)
             if room.fan is not None:
                 self.fan.restore_record(zone.climate_id, room.fan)
             apart = self._head_writes_apart(zone.climate_id)
