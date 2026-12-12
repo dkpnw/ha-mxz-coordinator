@@ -32,8 +32,8 @@ waits between paired events the property never ran #198's 300 s or a dropout aro
 
 The oracle (``Park.allowed``) reads only what the test did, never MXZ's state: whether the head
 showed a running mode, whether the person had the enable off (a turn-on reported while online
-takes that back), how long the reading had been lost, and whether the person's turn-ons at the
-wall had stopped the option for the head (``World.turned_on``).
+takes that back), how long the reading had been lost, and whether the head's reported returns
+to heat had stopped the option for the head (``World.turned_on``).
 
 All rooms, heads, sensors and values are invented.
 """
@@ -50,6 +50,7 @@ import pytest
 from homeassistant.components.climate import HVACMode
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context, Event, HomeAssistant, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from hypothesis import strategies as st
 
@@ -129,25 +130,33 @@ class World:
             return
         self.departed_at = now
 
-    def returned(self) -> None:
+    def pressed_on(self) -> None:
         """A witnessed turn-on takes back a disable, even if the head then goes offline.
 
         A press entirely offline never reaches this method. Its reconnect alone
-        cannot undo a deliberate disable (decision D). Only a rapid return
-        while the room was left alone counts toward stopping the option.
+        cannot undo a deliberate disable (decision D).
         """
         now = dt_util.utcnow()
+        if self.person_off or (self.enabling_until is not None and now < self.enabling_until):
+            self.enabling_until = now + timedelta(seconds=ADOPT_DELAY)
+        self.person_off = False
+
+    @callback
+    def reported(self, event: Event) -> None:
+        """Count the head's return whether the remote or a service put it back."""
+        if self.departed_at is None:
+            return
+        before, after = event.data["old_state"], event.data["new_state"]
+        if before is None or after is None or before.state != "off" or after.state != "heat":
+            return
+        now = dt_util.utcnow()
         hold = timedelta(seconds=ADOPT_DELAY)
-        if self.departed_at is not None and now - self.departed_at < hold:
+        if now - self.departed_at < hold:
             self.turned_on()
         else:
             # After an adopted off, the turn-on must itself be adopted before
-            # a new departure can count. Another press starts that wait over.
-            if self.person_off or self.departed_at is not None or (
-                self.enabling_until is not None and now < self.enabling_until
-            ):
-                self.enabling_until = now + hold
-            self.person_off = False
+            # a new departure can count.
+            self.enabling_until = now + hold
         self.departed_at = None
 
     def turned_on(self) -> None:
@@ -233,12 +242,16 @@ async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
     await home.left_on("heat")
     reading = hass.states.get(SENSORS[0])
     world = World(hass, heads[0].entity_id, reading=(reading.state, dict(reading.attributes)))
-    hass.data[f"{_HEADS}_unsub"] = hass.bus.async_listen(EVENT_CALL_SERVICE, world.seen)
+    hass.data[f"{_HEADS}_unsub"] = (
+        hass.bus.async_listen(EVENT_CALL_SERVICE, world.seen),
+        async_track_state_change_event(hass, [world.head], world.reported),
+    )
     return home, world
 
 
 async def close_house(hass: HomeAssistant, home: House) -> None:
-    hass.data.pop(f"{_HEADS}_unsub")()
+    for unsubscribe in hass.data.pop(f"{_HEADS}_unsub"):
+        unsubscribe()
     assert await hass.config_entries.async_remove(home.entry.entry_id)
     await hass.async_block_till_done()
 
@@ -282,12 +295,15 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             head.person(mode=HVACMode.OFF)
         case ("head", "heat"):
             if head.available and head.hvac_mode != HVACMode.HEAT:
-                world.returned()
+                world.pressed_on()
             head.person(mode=HVACMode.HEAT)
         case ("enable", on, with_context):
             context = await _person(hass) if with_context else None
             world.person_off = not on
-            world.departed_at = None
+            # Asking an enabled room to stay enabled does not interrupt a
+            # departure. A disable always does, even during the off hold.
+            if not on:
+                world.departed_at = None
             world.enabling_until = None
             await hass.services.async_call(
                 "switch", "turn_on" if on else "turn_off", {"entity_id": home.eid("_primary_enable")},
