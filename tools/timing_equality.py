@@ -68,9 +68,12 @@ _NAME = re.compile(
 )
 # Published rows also use *_at, *_since and *_until for ISO text. Recognise
 # unambiguous numeric keys, including the stored wait and evidence timestamps.
-_TIME_KEY = re.compile(r"deadline|monotonic|expires|_mono$|_ts$|^(?:finish_wait_since|evidence_at)$")
+_TIME_KEY = re.compile(
+    r"deadline|monotonic|expires|_mono$|_ts$"
+    r"|^(?:finish_wait_since|evidence_at|lost_at|valid_since|recovery_until)$"
+)
 _TIMERS = {
-    "wait_for_slot", "hold", "hold_ends_in", "settles_in", "waited", "finish_left", "nearest",
+    "wait_for_slot", "mode_hold_remaining", "hold", "hold_ends_in", "settles_in", "waited", "finish_left", "nearest",
     "fresh_delay", "hold_end_delay", "dwell_delay", "coil_dry_delay", "cloud_delay",
     "opening_delay", "_delay", "_dwell", "dropout_hold", "mode_change_stamp", "comfort_stale_in",
 }

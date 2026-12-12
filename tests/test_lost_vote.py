@@ -496,7 +496,7 @@ async def test_a_wall_clock_step_neither_shortens_nor_stretches_the_limit(
     await _recompute(hass, entry)
     assert _row(hass, entry, 0)["vote_status"] == "stale"  # not cut short
     pass_time(coord, 2)
-    assert coord.mode_hold_remaining() == 0
+    assert coord.mode_hold_remaining() == time_approx(0.0)
     await _recompute(hass, entry)
     assert _row(hass, entry, 0)["vote_status"] == "expired"  # nor stretched
     assert _plan(hass, entry).state == MODE_HEAT
@@ -826,7 +826,7 @@ async def test_a_hands_off_safety_vote_is_stale_then_expires(hass: HomeAssistant
     assert _vote(hass, entry, 1)[:2] == (MODE_HEAT, "stale")
     assert _plan(hass, entry).state == MODE_HEAT
     pass_time(coord, 2)
-    assert coord.mode_hold_remaining() == 0
+    assert coord.mode_hold_remaining() == time_approx(0.0)
     await _recompute(hass, entry)
     assert _vote(hass, entry, 1)[:2] == (None, "expired")
     assert _plan(hass, entry).state == MODE_COOL

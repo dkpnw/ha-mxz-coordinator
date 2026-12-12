@@ -60,6 +60,7 @@ from custom_components.mxz_coordinator.timing import (
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
+from tests.clocks import time_approx
 from tests.cloud_heads import COMFORT, ESPHOME, SENSORS, past_startup, set_room
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import COLD, HOT, LEAVE, TARGET, House, LeftOnHead, house
@@ -237,6 +238,15 @@ async def test_a_demand_flip_parks_a_head_left_on_in_heat_and_starts_the_hold(
     await _parked_until_next_run(home, "cool")
 
 
+async def test_the_mode_hold_counts_fractional_seconds(hass: HomeAssistant, freezer: Any) -> None:
+    home = await house(hass, freezer, options=HOLD_OPTIONS)
+    await home.left_on("heat")
+    await home.later(601)
+    await home.room(1, HOT)
+    await home.later(0.1)
+    assert home.coord.mode_hold_remaining() == time_approx(599.9)
+
+
 async def test_a_flip_out_of_cool_runs_the_full_coil_dry_then_off(hass: HomeAssistant, freezer: Any) -> None:
     home = await house(hass, freezer, options=HOLD_OPTIONS)
     await home.left_on("cool")
@@ -299,7 +309,7 @@ async def test_a_votes_only_flip_with_no_head_left_on_starts_no_hold(hass: HomeA
     await home.left_on("heat")
     await _votes_flip(home)
     assert home.coord.data.state == "cool"
-    assert home.coord.mode_hold_remaining() == 0
+    assert home.coord.mode_hold_remaining() == time_approx(0.0)
 
 
 # -- item 26: a reload ----------------------------------------------------------------------------
