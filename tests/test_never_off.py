@@ -1266,3 +1266,45 @@ async def test_a_turn_on_entirely_offline_keeps_the_room_disabled_on_reconnect(
         assert not world.turned_on_at
     finally:
         await close_house(hass, home)
+
+
+@pytest.mark.parametrize("outage", [300, 600])
+async def test_a_reconnect_off_after_the_park_expired_precedes_a_real_turn_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, outage: int,
+) -> None:
+    """Only the returning off can differ. The mode write expired in the
+    one-write record. Both records must recognize the next heat as a press."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("node", "down"), ("head", "off"), ("wait", outage), ("node", "up"),
+        ("sensor", "back"), ("wait", 30), ("head", "heat"), ("wait", 30),
+    ])
+    try:
+        assert home.row()["enabled"]
+        assert home.row()["left_alone"] == "heat"
+        assert home.shows()[0] == "heat"
+        assert home.coord.head_write_diagnostics(world.head)["shadow_mismatches"] == {
+            "expected_local_expiry_shadow": 1,
+        }
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("disable_offline", [True, False])
+async def test_a_turn_on_after_reconnecting_off_overrides_a_disable_before_refresh(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, disable_offline: bool,
+) -> None:
+    """The first enable starts the refresh cooldown. MXZ sees off on return
+    without having sent a park. A subsequent press is the person's heat."""
+    disable, reconnect = ("enable", False, True), ("node", "up")
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("enable", True, True), ("node", "down"), ("head", "off"),
+        *((disable, reconnect) if disable_offline else (reconnect, disable)),
+        ("head", "heat"), ("wait", 30),
+    ])
+    try:
+        assert home.row()["enabled"]
+        assert home.row()["left_alone"] == "heat"
+        assert home.shows()[0] == "heat"
+        assert not world.parks
+    finally:
+        await close_house(hass, home)
