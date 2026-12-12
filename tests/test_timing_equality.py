@@ -60,6 +60,12 @@ def test_the_message_says_why_and_what_to_do():
     (TEST, "def test_late(a, b):\n    assert a + b == a.expires\n", [1]),
     (TEST, "def test_late(a, at):\n    assert 1.0 < a == at\n", [1]),
     (TEST, "def test_late(x, y):\n    assert x.deadline == 1.0\n    assert y.deadline != 2.0\n", [1, 2]),
+    # Review 3, finding 3: a call of a function or method named like a timing value returns one.
+    (TEST, "def test_late(guard):\n    assert guard.next_due('climate.a') == 1000.0 + 60\n", [1]),
+    (TEST, "def test_late(guard):\n    assert guard.next_due('climate.a') != 5.0\n", [1]),
+    (TEST, "def test_late(started_at):\n    assert started_at() == 5.0\n", [1]),
+    (PRODUCT, "def late(self):\n    return self.hold.expires_mono() == self.deadline_for(1)\n", [1]),
+    (TEST, "def test_late(x):\n    assert (x.next_due(1), 'heat') == (5.0, 'heat')\n", [1]),
 ])
 def test_an_exact_comparison_of_a_timing_value_is_refused(path, code, lines):
     sources, first = added(path, code)
@@ -77,6 +83,9 @@ def test_an_exact_comparison_of_a_timing_value_is_refused(path, code, lines):
     "def test_ok(x):\n    assert x.deadline < 5.0\n",
     "def test_ok(x):\n    assert x.mode == 'heat'\n",
     "def test_ok(x):\n    assert x.last_changed == x.last_updated\n",
+    "def test_ok(guard):\n    assert guard.next_due('climate.a') == time_approx(1060.0)\n",
+    "def test_ok(guard):\n    assert guard.next_due('climate.a') is None\n",
+    "def test_ok(x):\n    assert x.mode_for('climate.a') == 5.0\n",
 ])
 def test_what_is_not_an_exact_timing_comparison_passes(code):
     sources, _ = added(TEST, code)
