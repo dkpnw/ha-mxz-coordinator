@@ -117,6 +117,8 @@ class World:
     # Only an uninterrupted departure from heat and return before the off is
     # adopted counts. The test knows when the press occurred, independent of MXZ.
     calling: bool = False
+    # open_house has witnessed heat. Each new start needs its own report.
+    reported_heat: bool = True
     departed_at: datetime | None = None
     enabling_until: datetime | None = None
     turned_on_at: list[datetime] = field(default_factory=list)
@@ -126,7 +128,9 @@ class World:
     def departed(self) -> None:
         """Only a head already left on can leave that mode."""
         now = dt_util.utcnow()
-        if self.person_off or self.calling or (self.enabling_until is not None and now < self.enabling_until):
+        if not self.reported_heat or self.person_off or self.calling:
+            return
+        if self.enabling_until is not None and now < self.enabling_until:
             return
         self.departed_at = now
 
@@ -144,9 +148,10 @@ class World:
     @callback
     def reported(self, event: Event) -> None:
         """Count the head's return whether the remote or a service put it back."""
+        before, after = event.data["old_state"], event.data["new_state"]
+        self.reported_heat = after is not None and after.state == "heat"
         if self.departed_at is None:
             return
-        before, after = event.data["old_state"], event.data["new_state"]
         if before is None or after is None or before.state != "off" or after.state != "heat":
             return
         now = dt_util.utcnow()
@@ -175,6 +180,7 @@ class World:
             self.lost_at = dt_util.utcnow()
             self.prior_loss = self.back_at = None
         self.departed_at = None
+        self.reported_heat = False
         self.turned_on_at = []
         self.stopped = False
 
@@ -298,6 +304,8 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
                 world.pressed_on()
             head.person(mode=HVACMode.HEAT)
         case ("enable", on, with_context):
+            # Both draws are direct requests by a person. HA creates a service
+            # context for the bare call. Neither draw represents a script.
             context = await _person(hass) if with_context else None
             world.person_off = not on
             # Asking an enabled room to stay enabled does not interrupt a

@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from homeassistant.components.climate import HVACMode
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.script import Script
 from homeassistant.util import dt as dt_util
@@ -1756,7 +1756,17 @@ async def test_enable_off_context_at_the_switch(
                 "service": "switch.turn_off", "data": {"entity_id": home.eid("_primary_enable")},
             }])
             context = Context(parent_id=Context().id) if source == "parent" else None
-            await Script(hass, sequence, "Room off", "script").async_run(context=context)
+
+            @callback
+            def scripted_disable(event: Event) -> None:
+                if event.data["domain"] == "switch" and event.data["service"] == "turn_off":
+                    world.person_off = event.context is not None and bool(event.context.id)
+
+            unsubscribe = hass.bus.async_listen("call_service", scripted_disable)
+            try:
+                await Script(hass, sequence, "Room off", "script").async_run(context=context)
+            finally:
+                unsubscribe()
         else:
             await drive(home, world, ("enable", False, source == "user"))
         await drive(home, world, ("wait", 30))
@@ -1767,5 +1777,6 @@ async def test_enable_off_context_at_the_switch(
         assert (actual.parent_id is not None) == (source == "parent")
         assert home.shows()[0] == "off"
         assert [park.mode for park in world.parks] == ["off"]
+        assert world.parks[0].person_off and world.parks[0].allowed
     finally:
         await close_house(hass, home)

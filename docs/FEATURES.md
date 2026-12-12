@@ -1533,6 +1533,8 @@ actions:
 **Vanes.** If your heads expose vertical and horizontal vane `select` entities, they
 appear as swing modes on the room thermostat. A vane change on a head that is off briefly
 runs it in `fan_only` so the louvre can move (a "vane kick"), then parks it again.
+If you turn the head on before the vane change goes through, MXZ adjusts the vane
+without changing the running mode.
 
 <details>
 <summary>Fan edge cases: missing reports, queued picks, and restore</summary>
@@ -1654,8 +1656,8 @@ head on just to leave it idling.
 **A last check before a park goes out.** Every call that would turn a head off or park it in
 `fan_only` is checked again as it is sent, against the room as MXZ reads it at that moment. If
 the option acts for the head, the head is running heat or cool, and none of the cases above
-holds then, the call is not sent and the head is left on. A park queued for a reason that has
-since cleared is not sent either: a reading that came back, say. Turning the head off at the
+holds then, MXZ leaves the head on. If the room needs heat again while an idle park
+is waiting, MXZ cancels that park for a head already in heat. The same applies to cooling. Turning the head off at the
 remote disables the room, but that disable parks the head only while it is still off: back on
 at the remote, it stays on. If the room's freeze floor or overheat ceiling then turns the head
 on, the head is parked again when the room recovers, as in any disabled room. Each refused park is logged as a warning naming the room, the head,
@@ -1724,8 +1726,10 @@ you can turn it on at the remote to enable the room.
 
 If you turned the head off at the remote and MXZ copied that change to the room,
 the room follows the head. When the head comes back in heat or cool, MXZ checks
-the mode after the usual five seconds and enables the room again. MXZ remembers
-which kind of disable you used across a reload or restart.
+the mode after the usual five seconds and enables the room again. This includes a
+head already back when MXZ starts. During the first 40 seconds after Home Assistant
+starts, MXZ waits to judge the turn-on. It remembers which kind of disable you used
+across a reload or restart.
 
 If the room calls for heat or cooling while the head is offline, MXZ waits
 for the head to reconnect and checks what the room needs then. This keeps
@@ -1737,7 +1741,10 @@ up to 90 seconds from the start. A reading that reaches its maximum age expires 
 
 MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
 before another dropout gets a fresh 90 seconds. A reload or restart while the reading
-is valid keeps that same ten-second interval. For example, if the sensor returns
+is valid keeps that same ten-second interval. A stale sample cannot start it.
+MXZ tracks reports during setup, too. While waiting for the first new report after
+a reload, it can still hold the last reading it witnessed before the reload, up to
+that reading's original maximum age. For example, if the sensor returns
 after 80 seconds and drops out again 5 seconds later, only 5 seconds remain. If the reading
 is still missing when the hold ends, MXZ parks the head. The freeze floor and overheat
 ceiling always need a live reading.
