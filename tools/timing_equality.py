@@ -33,13 +33,14 @@ A timing value is:
   and the timing fields of ``Arm``, ``ModeStamp`` and ``LastRun``, including nested wakeups;
 * startup holds and the sensor cutoff, ``Copy.until``, and the second item in preempted,
   displaced and refused write records (the expiry, distinct from the value and call IDs);
-* arithmetic with one of these in it, including hold deadlines calculated from
+* arithmetic, min or max with one of these in it, including hold deadlines calculated from
   ``hold_left``, and simple local assignments of clock reads, timer results and
   lists of calculated deadlines. This tracks the source of ``now`` and ``ends``
   within each function because both names also occur on non-timing data.
   A list of clock samples retains its units through append (including in a
   nested callback), a local helper returning it, indexing and comprehensions
-  over samples or pairwise samples. Counts and unrelated elements stay exact.
+  over samples or pairwise samples, including filters and generator expressions.
+  Counts and unrelated elements stay exact.
 
 Datetimes (``last_updated``, ``last_changed``) are exact and are not timing values here.
 
@@ -80,7 +81,7 @@ _NAME = re.compile(
 # unambiguous numeric keys, including the stored wait and evidence timestamps.
 _TIME_KEY = re.compile(
     r"deadline|monotonic|expires|_mono$|_ts$"
-    r"|^(?:finish_wait_since|evidence_at|lost_at|valid_since|recovery_until|startup_until|hold_left)$"
+    r"|^(?:finish_wait_since|evidence_at|lost_at|pending_start_at|valid_since|recovery_until|startup_until|hold_left)$"
 )
 _TIMERS = {
     "wait_for_slot", "mode_hold_remaining", "hold", "hold_ends_in", "settles_in", "waited", "finish_left", "nearest",
@@ -264,6 +265,7 @@ class _Comparisons(ast.NodeVisitor):
     def __init__(self) -> None:
         self.aliases: set[str] = set()
         self.hits: set[int] = set()
+        self.timed_comprehensions: set[ast.AST] = set()
         # A callback can append to a list owned by an enclosing function.
         self.lists: dict[str, set[str]] = {}
         self.helpers: set[str] = set()
@@ -340,15 +342,37 @@ class _Comparisons(ast.NodeVisitor):
                     self.aliases.discard(name.id)
 
     def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
         self._iteration(node.target, node.iter)
-        self.generic_visit(node)
+        self.visit(node.target)
+        for statement in (*node.body, *node.orelse):
+            self.visit(statement)
+
+    def visit_ListComp(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> None:
+        """Bind each target before its filters and the result, in comprehension scope."""
+        outer, self.aliases = self.aliases, self.aliases.copy()
+        for generator in node.generators:
+            self.visit(generator.iter)
+            self._iteration(generator.target, generator.iter)
+            for condition in generator.ifs:
+                self.visit(condition)
+        if isinstance(node, ast.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+            if self.timing(node.elt):
+                self.timed_comprehensions.add(node)
+        self.aliases = outer
+
+    visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp
 
     def visit_Compare(self, node: ast.Compare) -> None:
+        self.generic_visit(node)
         sides = [node.left, *node.comparators]
         for i, op in enumerate(node.ops):
             if isinstance(op, (ast.Eq, ast.NotEq)) and self.refused(sides[i], sides[i + 1]):
                 self.hits.add(sides[i].lineno)
-        self.generic_visit(node)
 
     def _clock_read(self, node: ast.AST) -> bool:
         """A clock read, or a call of a function or method named like a timing value (module
@@ -394,13 +418,13 @@ class _Comparisons(ast.NodeVisitor):
         """Whether ``node`` reads a timing value (module docstring), arithmetic included."""
         if isinstance(node, ast.List):
             return any(self.timing(item) for item in node.elts)
-        if isinstance(node, ast.ListComp):
-            outer, self.aliases = self.aliases, self.aliases.copy()
-            for generator in node.generators:
-                self._iteration(generator.target, generator.iter)
-            result = self.timing(node.elt)
-            self.aliases = outer
-            return result
+        if node in self.timed_comprehensions:
+            return True
+        if isinstance(node, ast.Call) and _call_name(node) in ("min", "max"):
+            # The key chooses an item. Only the items and default can be returned.
+            return any(self._holds_timing(arg) for arg in node.args) or any(
+                self.timing(kw.value) for kw in node.keywords if kw.arg == "default"
+            )
         if isinstance(node, ast.BinOp):
             return isinstance(node.op, _ARITHMETIC) and (self.timing(node.left) or self.timing(node.right))
         if isinstance(node, ast.UnaryOp):
