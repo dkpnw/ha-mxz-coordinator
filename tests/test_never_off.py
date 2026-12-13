@@ -15,6 +15,7 @@ import ast
 import asyncio
 import dataclasses
 import logging
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -2588,5 +2589,98 @@ async def test_enabling_a_room_whose_head_is_offline_after_a_start_sends_no_off(
         assert home.shows()[0] == "heat"
         assert home.row()["enabled"]
         assert home.row()["left_alone"] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
+# Review 14: a reading change starts the refresh cooldown, and the head's node goes down and
+# comes back inside it, so no compute runs while the head is offline. ``_SEEN`` outages last
+# past the cooldown: the controls, where a compute does see the head offline.
+_UNSEEN = [(4, 4), (1, 1), (0, 2), (4, 5)]
+_SEEN = [(4, 8), (4, 26)]
+assert all(sum(waits) < REFRESH_COOLDOWN for waits in _UNSEEN)
+assert all(sum(waits) > REFRESH_COOLDOWN for waits in _SEEN)
+
+
+def _short_outage(before: int, after: int, *, press: str | None = "heat") -> list[tuple[Any, ...]]:
+    """A reading change, then the node down for ``before`` + ``after`` seconds with the room's
+    reading back at once (only the head stays offline) and a press at the offline head
+    between the two waits."""
+    pressed = [] if press is None else [("head", press)]
+    steps = [("temp", TARGET - 0.5), ("node", "down"), ("sensor", "back"), ("wait", before), *pressed,
+             ("wait", after), ("node", "up"), ("wait", OUTLAST)]
+    return [step for step in steps if step != ("wait", 0)]
+
+
+# How the room comes to be on, at its target, with its head parked and waiting for its next run:
+# a person turned it off and on again, or its reading was lost past the hold and came back.
+_PARKED_AT_TARGET = {
+    "enabled_again": [("enable", False, True), ("wait", 30), ("enable", True, True), ("wait", 30)],
+    "reading_back": [("sensor", "lost"), ("wait", 120), ("sensor", "back")],
+}
+
+
+@pytest.mark.parametrize("parked", list(_PARKED_AT_TARGET))
+@pytest.mark.parametrize(("before", "after"), [*_UNSEEN, *_SEEN])
+async def test_a_head_back_in_heat_is_left_on_whether_or_not_a_compute_saw_it_offline(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, parked: str, before: int, after: int,
+) -> None:
+    """Review 14, finding 1: the room is on and at its target with its head parked, the head
+    goes offline, someone turns it on there and it comes back in heat. MXZ reads the returning
+    head before it repeats an idle park, so the head stays on and the guard has nothing to
+    refuse, however short the outage was."""
+    home, world = await run_steps(hass, freezer, caplog, [*_PARKED_AT_TARGET[parked], *_short_outage(before, after)])
+    try:
+        # The person's disable and the reading lost past the hold may park the head; nothing
+        # parks it once it is back in heat.
+        back = dt_util.utcnow() - timedelta(seconds=OUTLAST + SETTLE)
+        assert [park for park in world.parks if park.at >= back] == []
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == "heat"
+        row = home.row()
+        assert row["enabled"]
+        assert (row["left_alone"], row["leave_alone_status"]) == ("heat", "left_alone")
+        assert home.coord.deliveries.attributes(home.heads[0].entity_id)["command_status"] != "refused"
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("before", "after"), [*_UNSEEN, *_SEEN])
+@pytest.mark.parametrize("press", [None, "off"])
+async def test_a_head_back_off_stays_parked_whether_or_not_a_compute_saw_it_offline(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, before: int, after: int, press: str | None,
+) -> None:
+    """The other answer of the same first report: the parked head comes back off, so the room
+    goes on waiting for its next run and nothing is refused."""
+    steps = [*_PARKED_AT_TARGET["enabled_again"], *_short_outage(before, after, press=press)]
+    home, _ = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == "off"
+        row = home.row()
+        assert row["enabled"]
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == (
+            None, "parked", "waiting_for_run",
+        )
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("before", "after"), [*_UNSEEN, *_SEEN])
+async def test_a_disabled_rooms_head_back_in_heat_is_parked_again_however_short_the_outage(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, before: int, after: int,
+) -> None:
+    """Decision D on the same outages: a person turned the room off, and a head that comes back
+    in heat with no turn-on MXZ saw is parked again. Reading the returning head afresh takes
+    back no deliberate off."""
+    steps = [("enable", False, True), ("wait", 30), *_short_outage(before, after)]
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        back = dt_util.utcnow() - timedelta(seconds=OUTLAST + SETTLE)
+        again = [park for park in world.parks if park.at >= back]
+        assert again and all(park.person_off and park.mode == "off" for park in again)
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == "off"
+        assert not home.row()["enabled"]
     finally:
         await close_house(hass, home)

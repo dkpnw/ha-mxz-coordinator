@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from itertools import product
 from typing import Any
 
 import pytest
@@ -1328,3 +1329,118 @@ def test_after_the_turn_on_the_room_is_left_alone_and_its_head_sent_its_run_setp
     assert again.left_alone == {}
     (part,), _ = apply([on], again, shared=shared)
     assert queued(part).mode != mode
+
+
+# -- a head back from an outage (review 14 of the never-off lane) ------------------------------
+# The rule under test: a head that showed no mode and shows one again is read the same way
+# whether or not a compute ran while it showed none. The oracle is the planner's own two
+# computes, one during the outage and one after it; the flag (``RoomInput.back``) must give
+# the same room in one.
+_BACK_HEADS = [
+    (MODE_HEAT, "idle"), (MODE_HEAT, "heating"), (MODE_OFF, "off"), (MODE_FAN_ONLY, "fan"),
+    (MODE_COOL, "idle"), (MODE_DRY, "drying"),
+]
+_BACK_ROOMS: dict[str, dict[str, Any]] = {
+    "at_target": {},
+    "inside_the_band": {"temp": 69.5},
+    "calling": {"temp": 66.0},
+    "disabled": {"enabled": False},
+    "no_reading": {"sensor_ok": False},
+    "paused": {"paused": True},
+    "dry": {"dry": True},
+    "floor": {"floor": MODE_HEAT, "enabled": False},
+    "no_option": {"leave_alone": False},
+}
+_ECO = replace(SHARED, limits=replace(LIMITS, eco=True))
+_LOCKOUT = replace(SHARED, limits=replace(LIMITS, heat_lockout=True))
+_NO_ACCEPT = replace(SHARED, accept_head_changes=False)
+
+
+def _outcome(decision: Decision) -> tuple[Any, ...]:
+    """What a compute decided for its rooms and what the next compute starts from."""
+    return (
+        decision.rooms, decision.state, decision.latch, decision.startup, decision.left_alone,
+        decision.kept_fan_only, decision.parked_because, decision.alone_if_turned_on,
+    )
+
+
+def _seen_and_unseen(
+    back: RoomInput, shared: Shared, latch: dict[str, str], left: dict[str, str], *, away: str | None,
+) -> tuple[Decision, Decision]:
+    """The compute after an outage a compute saw (the head showing ``away`` in it), and the one
+    compute after the same outage that none saw."""
+    b = plain("b")
+    during = decide([replace(back, head=away, action=None), b], shared, latch, {}, left)
+    seen = decide([back, b], shared, during.latch, during.startup, during.left_alone, during.kept_fan_only)
+    unseen = decide([replace(back, back=True), b], shared, latch, {}, left)
+    return seen, unseen
+
+
+@pytest.mark.parametrize("shared", [SHARED, _NO_ACCEPT, _ECO, _LOCKOUT], ids=["accept", "no_accept", "eco", "lockout"])
+@pytest.mark.parametrize("situation", list(_BACK_ROOMS))
+def test_a_head_back_from_an_outage_is_read_the_same_whether_or_not_a_compute_saw_it(
+    situation: str, shared: Shared,
+) -> None:
+    """Every head the outage can end on, with or without a run in the room's latch, the room
+    parked or left alone before it, and each way a head shows no mode."""
+    differ = []
+    for (head, action), run, was, away in product(
+        _BACK_HEADS, ("", MODE_HEAT, MODE_COOL), (None, MODE_HEAT), ("unavailable", "unknown", None),
+    ):
+        back = room(head=head, action=action, **_BACK_ROOMS[situation])
+        left = {} if was is None else {"a": was}
+        seen, unseen = _seen_and_unseen(back, shared, {"a": run, "b": ""}, left, away=away)
+        if _outcome(unseen) != _outcome(seen):
+            differ.append((head, action, run, was, away))
+    assert differ == []
+
+
+@pytest.mark.parametrize("run", ["", MODE_HEAT], ids=["parked", "run_ended"])
+@pytest.mark.parametrize("action", ["idle", "heating"])
+def test_a_parked_head_back_in_the_shared_mode_is_left_on_and_one_that_never_left_is_parked(
+    run: str, action: str,
+) -> None:
+    """The finding itself, in the planner: the room is on and at its target with its head parked,
+    and the head comes back from an outage in the shared mode. Its first report decides, so it
+    is left on. The control: the same head with no outage behind it (``back`` False) and no run
+    of its own is parked, as a head MXZ parked that shows the mode again is."""
+    on = room(head=MODE_HEAT, action=action)
+    decision = decide([replace(on, back=True)], SHARED, {"a": run}, {})
+    assert decision.left_alone == {"a": MODE_HEAT}
+    assert "a" not in decision.parked_because
+    (part,), _ = apply([on], decision)
+    assert queued(part).mode == MODE_HEAT
+    stays = decide([on], SHARED, {"a": ""}, {})
+    assert stays.left_alone == {}
+    assert stays.parked_because == {"a": "waiting_for_run"}
+    (part,), _ = apply([on], stays)
+    assert queued(part).mode == MODE_OFF
+
+
+@pytest.mark.parametrize("head", [MODE_OFF, MODE_FAN_ONLY, MODE_COOL, MODE_DRY])
+def test_a_parked_head_back_in_any_other_mode_stays_parked(head: str) -> None:
+    decision = decide([room(head=head, back=True)], SHARED, {"a": ""}, {})
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "waiting_for_run"}
+
+
+@pytest.mark.parametrize(
+    ("changes", "shared", "why"),
+    [
+        ({"enabled": False}, SHARED, "disabled"),
+        ({"sensor_ok": False}, SHARED, "no_reading"),
+        ({"paused": True}, SHARED, "paused"),
+        ({}, _ECO, "eco"),
+        ({}, _LOCKOUT, "lockout"),
+        ({}, _NO_ACCEPT, "waiting_for_run"),
+    ],
+)
+def test_a_head_back_in_the_shared_mode_is_still_parked_where_the_room_may_not_be_left(
+    changes: dict[str, Any], shared: Shared, why: str,
+) -> None:
+    """The negative side: coming back takes nothing back. A room a person turned off (decision
+    D), one with no reading, a paused one, eco, a lockout, and a room that does not accept
+    changes at the head and had no run, all park the returning head as before."""
+    decision = decide([room(head=MODE_HEAT, action="idle", back=True, **changes)], shared, {"a": ""}, {})
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": why}
