@@ -16,8 +16,10 @@ A change is written at once, so a crash loses only a write still on its way to d
 ``Store`` folds changes made together into one write. Each room's last good reading rides in
 ``rooms`` too (a start with no usable reading holds it, ``logic.dropout_hold``); a change of it
 alone is written without moving ``saved_at`` (``RoomStateStore.track``), and not at once: once,
-``READINGS_SAVE_DELAY`` after the first such change, with the newest reading. Every sensor
-report asks for a compute, so writing each one would rewrite the file every few seconds. Any
+``READINGS_SAVE_DELAY`` after the first refresh with a change, with the newest reading.
+Reports update the snapshot even between refreshes. If a reload or clean shutdown comes
+before the refresh can start a batch, ``retire`` or ``async_final_write`` hands that snapshot
+to the store. Writing every report to disk would rewrite the file every few seconds. Any
 other change is written at once and carries the newest reading with it, and a reading never
 moves a write already waiting; Home Assistant writes a reading still waiting when it stops, and
 serves it to a reload's start, so only a crash can lose up to that delay of it. The mode and
@@ -37,7 +39,7 @@ from collections.abc import Callable
 from typing import Any
 
 from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -127,6 +129,8 @@ class RoomStateStore:
         self._saved_at: float | None = None
         # A write is waiting to land (``_write``).
         self._write_due = False
+        # A report arrived before the refresh that starts a reading batch.
+        self._staged = False
 
     def track(
         self,
@@ -172,8 +176,21 @@ class RoomStateStore:
 
         A write already waiting still lands, with what it was given.
         """
+        if self._staged:
+            # The replacement coordinator reads this pending write on reload.
+            self._write(READINGS_SAVE_DELAY)
         self._live = False
         self._retired = True
+
+    def stage_reading(self) -> None:
+        """Refresh the snapshot immediately. Leave the batch timer to the normal refresh."""
+        self._save(force=False, stage=True)
+
+    async def async_final_write(self, _event: Event) -> None:
+        """HA flushes scheduled writes itself. Save a report still waiting for its first batch."""
+        if self._staged:
+            self._staged = False
+            await self._store.async_save(self._data())
 
     def changed(self) -> None:
         """Something may have changed: write it if it did."""
@@ -201,11 +218,11 @@ class RoomStateStore:
             if (value := read()) is not None
         }
 
-    def _save(self, *, force: bool) -> None:
+    def _save(self, *, force: bool, stage: bool = False) -> None:
         if not self._live or not self._writable:
             return
         record = self.record()
-        if record == self._last and not force:
+        if record == self._last and not force and not self._staged:
             return
         self._last = record
         stamped = {
@@ -217,7 +234,10 @@ class RoomStateStore:
             self._last_stamped = stamped
             self._write(0)
         elif not self._write_due:
-            self._write(READINGS_SAVE_DELAY)
+            if stage:
+                self._staged = True
+            else:
+                self._write(READINGS_SAVE_DELAY)
 
     def _write(self, delay: float) -> None:
         """Write the record ``delay`` from now, as it stands when the write lands.
@@ -227,10 +247,10 @@ class RoomStateStore:
         the newest reading, so it never pushes back a change still on its way to disk (module
         docstring).
         """
+        self._staged = False
         self._write_due = True
+        self._store.async_delay_save(self._data, delay)
 
-        def data() -> dict[str, Any]:
-            self._write_due = False
-            return {SAVED_AT_KEY: self._saved_at, UNIT_KEY: self._unit, **(self._last or {})}
-
-        self._store.async_delay_save(data, delay)
+    def _data(self) -> dict[str, Any]:
+        self._write_due = False
+        return {SAVED_AT_KEY: self._saved_at, UNIT_KEY: self._unit, **(self._last or {})}

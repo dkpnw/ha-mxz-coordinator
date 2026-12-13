@@ -31,6 +31,7 @@ from homeassistant.components.climate import (
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     EVENT_CORE_CONFIG_UPDATE,
+    EVENT_HOMEASSISTANT_FINAL_WRITE,
     EVENT_STATE_CHANGED,
     STATE_ON,
     STATE_UNAVAILABLE,
@@ -1451,6 +1452,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # Every value is settled now: the store writes it, and each change after.
         self.room_state.go_live()
         self._unsubs.append(self.async_add_listener(self.room_state.changed))
+        self._unsubs.append(
+            self.hass.bus.async_listen(EVENT_HOMEASSISTANT_FINAL_WRITE, self.room_state.async_final_write)
+        )
         self.floor.start()  # the switches have restored by now
         self.openings.start()
         self.heads.start()  # the write memory restored in __init__
@@ -2408,6 +2412,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._observe_report(zone, state, now, receipt)
         judged = self._judge_sensor(zone, state, True, now, receipt=receipt)
         loss.reading(now, judged.health, judged.fresh_until(now))
+        previous = self._last_good.get(zone.slug)
         if judged.health != HEALTH_STALE:
             self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
@@ -2416,6 +2421,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # Recovery has a witnessed cutoff to restore even if a reload
             # precedes the next compute. A repeat can move just that cutoff.
             self.room_state.changed()
+        elif judged.health != HEALTH_STALE and previous != temp:
+            self.room_state.stage_reading()
 
     def _observe_report(
         self, zone: Zone, state: Any, now: float, receipt: float | None
@@ -3425,10 +3432,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # states. Do not turn the rest of that burst into a delivery retry.
             if self.deliveries.generation == generation:
                 await self.async_request_refresh()
-            if self.deliveries.generation == generation:
-                # A deferred refresh hasn't notified the store. Include the latest
-                # reading in the normal batch even if a clean stop comes first.
-                self.room_state.changed()
 
         self.hass.async_create_task(_request_current_input(), eager_start=False)
 
