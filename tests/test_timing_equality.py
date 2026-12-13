@@ -65,6 +65,13 @@ def test_the_message_says_why_and_what_to_do():
     (TEST, "def test_late(guard):\n    assert guard.next_due('climate.a') != 5.0\n", [1]),
     (TEST, "def test_late(started_at):\n    assert started_at() == 5.0\n", [1]),
     (PRODUCT, "def late(self):\n    return self.hold.expires_mono() == self.deadline_for(1)\n", [1]),
+    (TEST, "assert coord._start_holds.get(slug) != 90.1", [0]),
+    (TEST, "assert loss.cutoff == 100.0", [0]),
+    (TEST, "assert pending.field_copies('fan') == (Copy(cleanup_at + ECHO_TIMEOUT, call),)", [0]),
+    (TEST, "assert copy != Copy(until=60.3, call=2)", [0]),
+    (TEST, "assert state.preempted == {'fan': [('high', 60.3, 1, 2)]}", [0]),
+    (TEST, "assert state.refused['fan'] != [('high', 0.3 + ECHO_TIMEOUT)]", [0]),
+    (TEST, "assert displaced(state)['fan'][0][1] == 60.3", [0]),
     (TEST, "reload_clock = time.monotonic()\nassert seeded[1] == reload_clock\n", [1]),
     (TEST, "def test_late(x):\n    assert (x.next_due(1), 'heat') == (5.0, 'heat')\n", [1]),
 ])
@@ -74,6 +81,10 @@ def test_an_exact_comparison_of_a_timing_value_is_refused(path, code, lines):
 
 
 @pytest.mark.parametrize("code", [
+    "assert copy == Copy(time_approx(60.3), 2)",
+    "assert state.preempted == {'fan': [('high', time_approx(60.3), 1, 2)]}",
+    "assert state.refused['fan'][0][0] == 72.0",
+    "assert state.preempted['fan'][0][3] == 2",
     "def test_ok(x):\n    assert x.deadline == pytest.approx(5.0, abs=1e-6)\n",
     "def test_ok(x):\n    assert x.deadline == time_approx(5.0)\n",
     "def test_ok(x):\n    assert x.deadline is None\n",

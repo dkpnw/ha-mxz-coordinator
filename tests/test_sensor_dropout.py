@@ -15,6 +15,8 @@ Every room, head, sensor and value is invented; nothing here is a hardware resul
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -44,6 +46,7 @@ from tests.cloud_heads import SENSORS, set_room
 from tests.left_on import LEAVE, TARGET, House, house
 from tests.restart import restart, stopped
 from tests.test_sensor_freshness_edges import (
+    SAMPLE_ATTR,
     SEQUENCE_ATTR,
     _iso,
     _report_marker,
@@ -826,3 +829,101 @@ async def test_a_report_between_batches_survives_a_start_without_arming_a_write_
     assert home.row()["sensor_health"] == HEALTH_HOLDING
     assert home.row()["temp"] == 18
     assert home.row()["engage"] == home.shows()[0] == "heat"
+
+
+@pytest.mark.parametrize("marker", [SAMPLE_ATTR, SEQUENCE_ATTR])
+@pytest.mark.parametrize("temp", [TARGET, 18])
+@pytest.mark.parametrize("advance", [pytest.param(True, marks=pytest.mark.never_off_refusal), False])
+async def test_marker_recovery_before_a_queued_park(
+    hass: HomeAssistant, freezer: Any, marker: str, temp: float, advance: bool,
+) -> None:
+    timestamp = marker == SAMPLE_ATTR
+    source = _sample_room() if timestamp else _sequence_room()
+    home = await house(hass, freezer, rooms=({**LEAVE, **source}, {}))
+    for number, reading in enumerate((18, 18, TARGET)):
+        sample = _iso(number - 2) if timestamp else number
+        await _report_marker(hass, reading, sample, attribute=marker, entity_id=SENSORS[0])
+        await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_HEALTHY
+    assert home.shows()[0] == "heat"
+    home.forget()
+    await _sensor_drops(home)
+    cid = home.heads[0].entity_id
+    async with home.coord.deliveries._locks[cid]:
+        freezer.tick(HOLD + 1)
+        await home.coord.async_refresh()
+        assert home.coord.deliveries.current(cid).act == "off"
+        await asyncio.sleep(0)  # let the delivery wait on the lock
+    # The report arrives after release but before the waiting delivery runs.
+    if advance:
+        sample = _iso() if timestamp else 3
+    hass.states.async_set(SENSORS[0], str(temp), {"unit_of_measurement": "°C", marker: sample})
+    await hass.async_block_till_done()
+    await home.recompute()
+    if advance:
+        assert "off" not in _modes(home.sent())
+        assert home.shows()[0] == "heat"
+        assert home.row()["sensor_health"] == HEALTH_HEALTHY
+        assert home.coord.never_off.refused == 1
+    else:
+        assert _modes(home.sent()) == ["off"]
+        assert home.shows()[0] == "off"
+        assert home.row()["sensor_health"] == HEALTH_STALE
+        assert home.coord.never_off.refused == 0
+
+
+@pytest.mark.parametrize("seconds", [9, 10])
+async def test_recovery_first_seen_at_restart(
+    hass: HomeAssistant, freezer: Any, seconds: int,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    reading = hass.states.get(SENSORS[0])
+    await _sensor_drops(home)
+    await home.later(80)
+    async with stopped(hass, home.entry):
+        hass.states.async_set(SENSORS[0], reading.state, reading.attributes)
+    assert home.row()["sensor_health"] == HEALTH_CADENCE_UNKNOWN
+    assert home.shows()[0] == "heat"
+    home.forget()
+    await home.later(seconds)
+    await _sensor_drops(home)
+    await home.later(11 - seconds)
+    await home.recompute()
+    if seconds < 10:
+        assert home.row()["sensor_health"] == HEALTH_INVALID
+        assert _modes(home.sent()) == ["off"]
+    else:
+        assert home.row()["sensor_health"] == HEALTH_HOLDING
+        assert home.shows()[0] == "heat"
+        assert "off" not in _modes(home.sent())
+        await home.later(HOLD - 1)
+        await home.recompute()
+        assert _modes(home.sent()) == ["off"]
+
+
+@pytest.mark.parametrize("running", [True, False])
+async def test_reload_logs_the_actual_startup_hold(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, running: bool,
+) -> None:
+    home = await _left_on_heat(hass, freezer, running=False)
+    await _sensor_drops(home)
+    await home.later(30 if running else 120)
+    assert home.shows()[0] == ("heat" if running else "off")
+    home.forget()
+    with caplog.at_level(logging.INFO, logger="custom_components.mxz_coordinator"):
+        caplog.clear()
+        await home.reload()
+    messages = [r.getMessage() for r in caplog.records]
+    summary, = [m for m in messages if "not retained across a reload" in m]
+    warnings = [m for m in messages if "its head parks at the idle action" in m]
+    assert len(warnings) == (0 if running else 1)
+    assert f"{int(not running)} room(s) have no usable reading and are rejected at once" in summary
+    assert home.row()["sensor_health"] == (HEALTH_HOLDING if running else HEALTH_INVALID)
+    if running:
+        assert "1 room(s) hold" in summary
+        assert "off" not in _modes(home.sent())
+        await home.later(HOLD)
+        await home.recompute()
+        assert _modes(home.sent()) == ["off"]
+        assert sum("its head parks at the idle action" in r.getMessage() for r in caplog.records) == 1

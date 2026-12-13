@@ -2222,3 +2222,56 @@ async def test_a_new_call_cancels_a_park_only_past_room_drift_or_during_a_run(
     assert home.coord._engage_latch["primary"] == prior
     await home.recompute()
     assert home.row()["engage"] == ("cool" if calling else "satisfied")
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+async def test_a_head_off_at_start_cannot_claim_a_hold_on_a_later_press(
+    hass: HomeAssistant, freezer: Any, start: str,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("sensor", "lost"))
+        await drive(home, world, ("wait", 120))
+        assert home.shows()[0] == "off"
+        loss = world.lost_at
+        await drive(home, world, ("start", start))
+        assert home.row()["sensor_health"] == "invalid"
+        await drive(home, world, ("wait", 45))
+        await drive(home, world, ("head", "heat"))
+        await drive(home, world, ("wait", 15))
+        await home.recompute()
+        assert home.row()["sensor_health"] == "invalid"
+        assert home.shows()[0] == "off"
+        assert loss is not None and world.lost_at is not None
+        assert world.lost_at.isoformat() == loss.isoformat()
+        assert [park.allowed for park in world.parks] == [True, True]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("first", ["off", "heat"])
+async def test_first_known_head_mode_decides_the_startup_hold(
+    hass: HomeAssistant, freezer: Any, first: str,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("node", "down"))
+        await drive(home, world, ("wait", 120))
+        await drive(home, world, ("start", "restart"))
+        await drive(home, world, ("wait", 45))
+        await drive(home, world, ("head", first))
+        await drive(home, world, ("node", "up"))
+        await drive(home, world, ("wait", 10))
+        if first == "off":
+            await drive(home, world, ("head", "heat"))
+        await drive(home, world, ("wait", 15))
+        await home.recompute()
+        assert home.row()["sensor_health"] == ("holding_last_reading" if first == "heat" else "invalid")
+        assert home.shows()[0] == first
+        assert all(p.allowed for p in world.parks)
+        await drive(home, world, ("wait", 21))
+        await home.recompute()
+        assert home.row()["sensor_health"] == "invalid"
+        assert home.shows()[0] == "off"
+    finally:
+        await close_house(hass, home)
