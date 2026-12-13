@@ -1806,7 +1806,9 @@ A stopped head is parked like a room without the option until Home Assistant res
 Coordinator is reloaded. MXZ logs one warning and raises a repair issue that says why, and the
 room's `control_reasons` says so too. A head that is never eligible (on another integration,
 with a low and high setpoint, or that hasn't reported `hvac_action` since MXZ started) is
-parked as usual, and `control_reasons` says why.
+parked as usual, and `control_reasons` says why. A head that has been offline since MXZ
+started has shown nothing to judge: the room keeps the option until the head's first report,
+and that report decides.
 
 **One wall controller for two heads.** Nothing tells MXZ that two heads share a wall
 controller. If the controller copies one head's mode or setpoint to the other, two rooms with

@@ -78,6 +78,12 @@ inside comprehensions, including filters and generator expressions.
 For `idle_park` and
 `rebuilt_last_run`, compare the mode exactly and the time with `time_approx`. The same
 rule applies to the time fields in `LastRun`, `ModeStamp` and `Arm`, even inside a tuple.
+A record built in a comparison is checked by its keywords: `FinishWait(mode="cool", since=100.0,
+wall=5000.0, rooms=(...))` and `SensorRecovery(lost_at=10.0, startup_until=100.0, ...)` are
+refused, and each time field takes `time_approx` (`since=time_approx(100.0)`). The check reads
+any class called by its capitalised name and any keyword named as a timing value. It cannot
+name a positional argument, so outside `Copy`, `Arm`, `ModeStamp` and `LastRun` write the
+time fields of a record you compare as keywords.
 This includes `stamp.wall`, names ending in `_wall` or `_clock`, and the time in
 `step.run`, `coord._last_active[head]` and `last_run`.
 Compare startup hold deadlines, sensor cutoffs, `Copy.until` and the second field

@@ -374,7 +374,8 @@ MXZ parked the head. Look at the room's row on `sensor.*_plan`:
   ([best practice](HOW-IT-WORKS.md#best-practice-give-the-firmware-your-room-sensor-too)).
 - **`leave_alone_status: not_eligible`.** The head isn't on ESPHome (`not_esphome`), shows a
   low and a high setpoint (`range_head`), or hasn't reported `hvac_action` since MXZ started
-  (`no_hvac_action`). It is parked as usual.
+  (`no_hvac_action`). It is parked as usual. A head that has been offline since MXZ started
+  is judged at its first report, not before.
 
 **Two heads on one wall controller.** If the controller copies one head's changes to the other,
 two rooms with different plans can turn each other off or on, and MXZ stops leaving a head on
