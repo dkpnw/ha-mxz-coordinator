@@ -276,3 +276,34 @@ def other():
     assert cutoff_values[0] == 2
 """
     assert violations({TEST: code}) == [f"{TEST}:4: {WHY}"]
+
+
+@pytest.mark.parametrize("source", [
+    "times = []\ntimes.append(time.monotonic())\nassert times[0] != 60.0",
+    "times = [time.monotonic()]\nassert [t - times[0] for t in times] == [0, 60]",
+    "samples = []\nsamples.append(loop.time())\ngaps = [b - a for a, b in pairwise(samples)]\nassert gaps == [60]",
+    """def attempts():
+    times: list[float] = []
+    async def timed():
+        times.append(time.monotonic())
+    return times
+
+async def test_retry():
+    calls = attempts()
+    gaps = [later - earlier for earlier, later in itertools.pairwise(calls)]
+    assert gaps == [60, 60, 60]""",
+])
+def test_collected_clock_samples_keep_their_units(source):
+    assert violations({TEST: source}) == [f"{TEST}:{len(source.splitlines())}: {WHY}"]
+
+
+def test_collected_clock_samples_allow_counts_and_tolerances():
+    source = """times = []
+times.append(time.monotonic())
+assert len(times) == 2
+assert [later - times[0] for later in times] == pytest.approx([0, 60], abs=1e-6)
+assert [1 for t in times] == [1, 1]
+assert t == 1
+times = [3]
+assert times[0] == 3"""
+    assert violations({TEST: source}) == []

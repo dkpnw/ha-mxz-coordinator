@@ -29,6 +29,7 @@ from custom_components.mxz_coordinator import never_off
 from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
     CONF_ACCEPT_HEAD_CHANGES,
+    CONF_MODE_HYSTERESIS,
     LEAVE_ALONE_MODE_CHANGE_WINDOW,
     LEAVE_ALONE_OVERRUN_SECONDS,
     NEVER_OFF_KEPT,
@@ -2315,3 +2316,125 @@ def test_offline_guard_rechecks_the_reason_for_a_queued_park(reason: str) -> Non
     assert not verdict("off", offline, False).allowed
     assert verdict("off", dataclasses.replace(offline, reading=False), False).allowed
     assert verdict("off", dataclasses.replace(offline, enabled=False), False).allowed
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize(("seconds", "first"), [(1, "sensor"), (1, "head"), (9, "lost"), (10, "lost")])
+async def test_start_hold_survives_a_brief_reading_before_reconnect(
+    hass: HomeAssistant, freezer: Any, start: str, seconds: int, first: str,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        for step in [("node", "down"), ("wait", 95), ("start", start)]:
+            await drive(home, world, step)
+        before = len(world.parks)
+        if first == "head":
+            await drive(home, world, ("node", "up"))
+        await drive(home, world, ("temp", 21))
+        if first == "sensor":
+            await drive(home, world, ("node", "up"))
+        await drive(home, world, ("wait", seconds))
+        await drive(home, world, ("sensor", "lost"))
+        if first == "lost":
+            await drive(home, world, ("node", "up"))
+        await drive(home, world, ("wait", 15))
+        assert home.shows()[0] == "heat"
+        assert home.row()["sensor_health"] == "holding_last_reading"
+        assert world.lost_at is not None
+        expected_age = 15 if seconds >= 10 else 15 + seconds
+        assert (dt_util.utcnow() - world.lost_at).total_seconds() == pytest.approx(expected_age, abs=1e-6)
+        await drive(home, world, ("wait", 89 - expected_age))
+        assert not world.parks[before:]
+        await drive(home, world, ("wait", 2))
+        await home.recompute()
+        assert home.shows()[0] == "off"
+        assert [p.allowed for p in world.parks[before:]] == [True]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("cause", ["ceiling", "disabled", "sensor"])
+@pytest.mark.parametrize("check", ["guard", "delivery"])
+async def test_a_queued_park_loses_its_reason_before_issue(
+    hass: HomeAssistant, freezer: Any, cause: str, check: str,
+) -> None:
+    room = {**LEAVE, "floor_high": 30.0} if cause == "ceiling" else LEAVE
+    home = await house(hass, freezer, rooms=(room, {}), options={CONF_MODE_HYSTERESIS: 600})
+    await home.left_on("heat")
+    home.forget()
+    head = home.heads[0]
+    cid = head.entity_id
+    enable = {"entity_id": home.eid("_primary_enable")}
+    unit = {"unit_of_measurement": "°C"}
+    if cause == "sensor":
+        hass.states.async_set(SENSORS[0], "unavailable")
+        await hass.async_block_till_done()
+        freezer.tick(95)
+    async with home.coord.deliveries._locks[cid]:
+        if cause != "sensor":
+            if cause == "ceiling":
+                hass.states.async_set(SENSORS[0], "31", unit)
+            await hass.services.async_call("switch", "turn_off", enable, blocking=True)
+        await home.coord.async_refresh()
+        queued = home.coord.deliveries.current(cid)
+        assert queued.act == "off"
+        assert home.coord.floor.tripped("primary") == (cause == "ceiling")
+        assert verdict("off", home.coord._park_facts(cid), False).allowed
+        if cause != "ceiling":
+            head._attr_available = False
+            head.async_write_ha_state()
+            await asyncio.sleep(0)
+        if cause != "sensor":
+            await hass.services.async_call("switch", "turn_on", enable, blocking=True)
+        hass.states.async_set(SENSORS[0], "18", unit)
+        if check == "guard":
+            assert not verdict("off", home.coord._park_facts(cid), False).allowed
+        else:
+            assert queued.superseded
+    await hass.async_block_till_done()
+    assert not [data for _, data in home.sent() if data.get("hvac_mode") in ("off", "fan_only")]
+    assert _refused(home)["refused"] == 0
+
+
+@pytest.mark.parametrize("accept", [True, False])
+@pytest.mark.parametrize("missing", ["removed", "unavailable", "heat"])
+async def test_missing_head_capabilities_do_not_end_leave_alone(
+    hass: HomeAssistant, freezer: Any, accept: bool, missing: str,
+) -> None:
+    home = await house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: accept})
+    await home.left_on("heat")
+    home.forget()
+    head = home.heads[0]
+    if missing == "removed":
+        hass.states.async_remove(head.entity_id)
+    else:
+        hass.states.async_set(head.entity_id, missing, {})
+    hass.states.async_set(SENSORS[0], "unknown")
+    await pass_time(hass, freezer, 13)
+    await home.recompute()
+    assert home.row()["sensor_health"] == "holding_last_reading"
+    assert home.row()["left_alone"] == "heat"
+    hass.states.async_set(SENSORS[0], "21", {"unit_of_measurement": "°C"})
+    head.async_write_ha_state()
+    await pass_time(hass, freezer, 30)
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    assert home.row()["left_alone"] == "heat"
+    assert not [data for _, data in home.sent() if data.get("hvac_mode") in ("off", "fan_only")]
+    assert _refused(home)["refused"] == 0
+
+
+async def test_oracle_keeps_the_start_time_when_heat_returns_during_recovery(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        for step in [("node", "down"), ("wait", 95), ("start", "reload"), ("temp", 21), ("node", "up")]:
+            await drive(home, world, step)
+        assert world.lost_at is None
+        freezer.tick(1)
+        world.lose("unknown")
+        assert world.lost_at is not None
+        assert (dt_util.utcnow() - world.lost_at).total_seconds() == pytest.approx(1, abs=1e-6)
+    finally:
+        await close_house(hass, home)
