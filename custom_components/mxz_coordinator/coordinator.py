@@ -2140,7 +2140,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # During setup the next report may already have replaced this one.
         # Check the setpoint and the first action on the same report as the press.
         head = reported if reported is not None else self.hass.states.get(cid)
-        reports_action = self._sight[cid].reports_action or (
+        sight = self._sight[cid]
+        # A head that has shown nothing since the start has given no evidence either way about
+        # its hvac_action. Its first report judges it; until then the room keeps the option,
+        # so no plan treats it as an ordinary room and parks its head (review 13, finding 2).
+        unseen = sight.last_visible is None and (head is None or head.state in UNAVAILABLE_STATES)
+        reports_action = unseen or sight.reports_action or (
             head is not None and isinstance(head.attributes.get(ATTR_HVAC_ACTION), str)
         )
         why = self.heads.leave_alone_ineligible(cid, reports_action=reports_action, reported=head)
@@ -2933,10 +2938,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             hands_off=self.hands_off_phase(zone),
             released=zone.slug in self._hands_off_released,
             busy=self.deliveries.busy(cid),
-            # A witnessed turn-on can still be waiting for adoption in a
-            # disabled room. Its first mode also decides the startup hold.
+            # The head's first mode since the start is still awaited, and the room is on or
+            # a witnessed turn-on waits for adoption in a disabled room: MXZ makes up no
+            # command for a mode it has not seen (planner._head_apply skips the head while it
+            # shows no state). A room a person turned off still parks.
             startup=zone.slug in self._startup_resume or (
-                cid in self._turn_on_waits and cid in self._awaiting_start_mode
+                cid in self._awaiting_start_mode and (zone.enable or cid in self._turn_on_waits)
             ),
             enabled=zone.enable,
             target=float(zone.target),

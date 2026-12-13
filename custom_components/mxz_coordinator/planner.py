@@ -1327,7 +1327,8 @@ class ApplyHead:
     reads the head's idle park), and a gate before either leaves both unread. ``head`` is the
     state the head shows (None for none), ``hands_off`` the room's hands-off phase,
     ``released`` whether its parking head has landed, ``busy`` whether a delivery runs on it,
-    ``startup`` whether its startup seed waits. ``floor_clear`` is a tripped floor's clear line
+    ``startup`` whether its mode at the start is still awaited (its startup seed waits, or it
+    has shown no mode since the start and its room is on or a turn-on waits). ``floor_clear`` is a tripped floor's clear line
     (None without a floor want) and ``taken_over`` the person's run a floor run took over.
     ``step`` is the room's target step (``grid.room_step``), which its setpoints and its parked
     setpoint are built on; None for the system's (``ApplyShared.settings``).
@@ -1381,10 +1382,10 @@ class HeadApply:
     """What one apply does at one head: ``steps``, performed in order.
 
     ``skip`` says why the head gets nothing more than its steps (``vane_kick``, ``settling``,
-    ``paused``: a paused head with no state, ``unavailable``: a startup seed with no state,
-    ``handback``: a released hands-off room's hand-back, if any, is all it gets, ``landed``: a
-    parking hands-off head is off, ``dry``: a person's Dry is held); None for a head that is
-    sent its command.
+    ``paused``: a paused head with no state, ``unavailable``: a head with no state whose mode
+    at the start is awaited, ``handback``: a released hands-off room's hand-back, if any, is all
+    it gets, ``landed``: a parking hands-off head is off, ``dry``: a person's Dry is held); None
+    for a head that is sent its command.
     """
 
     climate_id: str
