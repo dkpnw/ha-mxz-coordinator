@@ -136,6 +136,10 @@ class RoomInput:
     leave_alone: bool = False
     # The head's own hvac_action, read only for a leave-alone room (:func:`_seed_latch`).
     action: Any = None
+    # The head shows a mode again after showing none, and no compute has read one since: this
+    # is its first report after an outage, whether or not a compute ran during the outage
+    # (:func:`may_be_on`).
+    back: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -544,11 +548,12 @@ def head_run(head: str | None, action: Any, *, by_action: bool) -> str | None:
 
 
 def _seed_latch(
-    room: RoomInput, shared: Shared, latch: dict[str, str], startup: dict[str, str | None]
+    room: RoomInput, shared: Shared, latch: dict[str, str], startup: dict[str, str | None],
+    *, reread: bool = False,
 ) -> bool:
     """Put a resumed or retargeted room's run in the latch before its engage is decided;
-    return whether the latch was seeded from the head now (a start's seed resumed, or a
-    target write's re-seed).
+    return whether the latch was seeded from the head now (a start's seed resumed, a target
+    write's re-seed, or the first report of a head back from an outage, ``reread``).
 
     A start resumes each room's run from its head (``startup``), once the head
     reports and the room has a usable reading; missing startup evidence is kept
@@ -557,7 +562,9 @@ def _seed_latch(
     Leave the head on at target, whose latch is also forgotten by a compute that
     could not judge it (``decide``), takes it only once it has a usable reading
     and its head reports: a head with no state is no evidence of a run or of
-    none, so the latch stays forgotten until it reports. With changes at the head accepted, a
+    none, so the latch stays forgotten until it reports. ``reread`` forgets the latch here, for
+    a head back from an outage whose first report decides (:func:`may_be_on`): no compute
+    need have run while it was away to forget it. With changes at the head accepted, a
     head a person flipped off the shared mode is no run of MXZ's: its heat/cool
     isn't adopted. A leave-alone room's head may sit in heat or cool at its setpoint,
     idling: its run is read from its own hvac_action (:func:`head_run`).
@@ -576,7 +583,9 @@ def _seed_latch(
                 latch[room.slug] = seed
                 startup.pop(room.slug)
                 return True
-    elif room.slug not in latch and room.enabled and (not room.leave_alone or (room.sensor_ok and seen)):
+    elif (room.slug not in latch or reread) and room.enabled and (
+        not room.leave_alone or (room.sensor_ok and seen)
+    ):
         latch[room.slug] = (
             run
             if run is not None and (not shared.accept_head_changes or run == shared.mode)
@@ -614,6 +623,24 @@ def may_leave(room: RoomInput, shared: Shared, *, demand: str, engage: str, dry:
     (:func:`left_alone`, :func:`keeps_fan_only`): a room with its option that nothing keeps
     from it (:func:`kept_from_leaving`)."""
     return room.leave_alone and kept_from_leaving(room, shared, demand=demand, engage=engage, dry=dry) is None
+
+
+def may_be_on(shared: Shared, *, was: str | None) -> bool:
+    """Whether a parked head that shows no mode, or is back from showing none, may have been
+    turned on while it was away: changes at the head are accepted, and the room is not left
+    alone already (``was`` is the mode it was left alone in, None for none).
+
+    Such a head's first report decides whether the plan leaves it on, in a room the plan may
+    leave (:func:`may_leave`): the latch is forgotten and seeded again from that report
+    (:func:`_seed_latch`), so a head back on in the shared mode with no run is left on and any
+    other is parked. A head already left alone keeps that decision.
+
+    The outage is read from the head's reports, not from a compute that happened to run
+    during it. ``decide`` forgets the latch in a compute that finds the head away, and in the
+    first compute after the head is back (``RoomInput.back``) if none did. Either way the
+    returning head is read once, before any park is repeated.
+    """
+    return was is None and shared.accept_head_changes
 
 
 def parked_because(
@@ -749,7 +776,20 @@ def decide(
             neutral=DEMAND_NEUTRAL,
             **limits,
         )
-        seeded = _seed_latch(room, shared, latch, startup)
+        # A parked head back from an outage is read as a compute during the outage would have
+        # left it to be read (may_be_on), with the room as it is now and the latch as it stood.
+        # A run of its own that ends in this compute needs no re-read: its end with the head
+        # showing the mode leaves it on (left_alone), and it still counts as a coast.
+        held = latch.get(room.slug, "")
+        reread = (
+            room.back and held != current
+            and may_be_on(shared, was=left.get(room.slug))
+            and may_leave(
+                room, shared, demand=demand, engage=room_engage(room, held or None, limits),
+                dry=room.dry and not room.paused,
+            )
+        )
+        seeded = _seed_latch(room, shared, latch, startup, reread=reread)
         prior_engage = latch.get(room.slug, "")
         if seeded and not prior_engage and room.leave_alone and room.head == current:
             # A start forgot the memory, or a target write the latch; the seed found this head
@@ -795,10 +835,8 @@ def decide(
         was_in = left.get(room.slug)
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
             leavable.append(room.slug)
-            waiting = was_in is None and shared.accept_head_changes
-            if (prior_engage == current or waiting) and (
-                room.head is None or room.head in UNAVAILABLE_STATES
-            ):
+            away = room.head is None or room.head in UNAVAILABLE_STATES
+            if away and (prior_engage == current or may_be_on(shared, was=was_in)):
                 # A run may have ended offline, or a parked head may now be on.
                 # Read its first report before deciding whether to leave it on.
                 # Keep the existing decision for a head already left alone.
