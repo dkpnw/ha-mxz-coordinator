@@ -2275,3 +2275,43 @@ async def test_first_known_head_mode_decides_the_startup_hold(
         assert home.shows()[0] == "off"
     finally:
         await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("outage", "temp"), [(13, 21), (95, 18), (95, 21)])
+async def test_offline_safety_park_ends_at_sensor_recovery(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, outage: int, temp: int,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("node", "down"), ("wait", outage), ("temp", temp), ("wait", 30),
+        ("node", "up"), ("wait", 30),
+    ])
+    try:
+        assert [park.mode for park in world.parks] == (["off"] if outage == 95 else [])
+        assert all(park.shows == "unavailable" and park.lost_for is not None for park in world.parks)
+        assert home.shows()[0] == "heat"
+        if temp == 21:
+            assert home.row()["left_alone"] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
+async def test_oracle_rejects_offline_park_with_a_live_reading(hass: HomeAssistant, freezer: Any) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("node", "down"))
+        await drive(home, world, ("temp", 21))
+        await hass.services.async_call(
+            "climate", "set_hvac_mode", {"entity_id": world.head, "hvac_mode": "off"}, blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert [(park.shows, park.allowed) for park in world.parks] == [("unavailable", False)]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("reason", ["waiting_for_run", "no_reading"])
+def test_offline_guard_rechecks_the_reason_for_a_queued_park(reason: str) -> None:
+    offline = facts(shows="unavailable", reason=reason)
+    assert not verdict("off", offline, False).allowed
+    assert verdict("off", dataclasses.replace(offline, reading=False), False).allowed
+    assert verdict("off", dataclasses.replace(offline, enabled=False), False).allowed

@@ -947,3 +947,124 @@ async def test_a_start_with_the_head_off_preserves_the_loss_through_a_brief_retu
     await home.recompute()
     assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
     assert home.shows()[0] == ("off" if seconds < 10 else "heat")
+
+
+@pytest.mark.parametrize("cooldown", [False, True])
+@pytest.mark.parametrize("counter", [43, 44])
+async def test_marker_after_hold_expiry_is_judged_at_receipt(
+    hass: HomeAssistant, freezer: Any, cooldown: bool, counter: int,
+) -> None:
+    home = await house(hass, freezer, rooms=({**LEAVE, **_sequence_room()}, {}))
+
+    async def report(number: int) -> None:
+        await _report_marker(hass, 18, number, attribute=SEQUENCE_ATTR, entity_id=SENSORS[0])
+
+    await report(42)
+    await report(43)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_HEALTHY
+    await _sensor_drops(home)
+    await home.recompute()
+    if cooldown:
+        await home.later(85)
+        await home.switch("_secondary_enable", False)
+        await home.later(6)
+    else:
+        await home.later(91)
+    await report(counter)
+    await home.later(12)
+    await report(45)
+    await home.later(1)
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_INVALID if counter == 43 else HEALTH_HOLDING)
+    assert home.shows()[0] == ("off" if counter == 43 else "heat")
+
+
+@pytest.mark.parametrize("during_stop", [False, True])
+@pytest.mark.parametrize("seconds", [1, 9, 10])
+async def test_interrupted_return_with_head_off_at_restart(
+    hass: HomeAssistant, freezer: Any, seconds: int, during_stop: bool,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await _sensor_drops(home)
+    await home.later(120)
+    assert home.shows()[0] == "off"
+    await home.room(0, TARGET)
+    await home.later(1)
+    if not during_stop:
+        await _sensor_drops(home)
+    async with stopped(hass, home.entry):
+        if during_stop:
+            await _sensor_drops(home)
+    assert home.shows()[0] == "off"
+    await home.room(0, 18)
+    await home.later(seconds)
+    await _sensor_drops(home)
+    await home.later(40)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
+    assert home.shows()[0] == ("off" if seconds < 10 else "heat")
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("seconds", [9, 10])
+async def test_sample_expired_during_return_before_start(
+    hass: HomeAssistant, freezer: Any, start: str, seconds: int,
+) -> None:
+    room = {**LEAVE, **_sample_room(), ZONE_REPORT_INTERVAL: 1, ZONE_MAX_AGE: 1}
+    home = await house(hass, freezer, rooms=(room, {}))
+    await _report_marker(hass, 18, _iso(), entity_id=SENSORS[0])
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    await _sensor_drops(home)
+    await home.later(120)
+    assert home.shows()[0] == "off"
+    await _report_marker(hass, TARGET, _iso(-58), entity_id=SENSORS[0])
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_HEALTHY
+    await home.later(3)
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    await _report_marker(hass, 18, _iso(), entity_id=SENSORS[0])
+    await home.recompute()
+    await home.later(seconds)
+    await _sensor_drops(home)
+    await home.later(40)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
+    assert home.shows()[0] == ("off" if seconds < 10 else "heat")
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize(("after", "seconds"), [(45, 9), (61, 1), (61, 9), (61, 10)])
+async def test_startup_grace_cutoff_survives_a_brief_return(
+    hass: HomeAssistant, freezer: Any, start: str, after: int, seconds: int,
+) -> None:
+    room = {**ROOM, ZONE_MAX_AGE: 2, ZONE_STARTUP_GRACE: 1}
+    home = await house(hass, freezer, rooms=(room, {}))
+    await home.left_on("heat")
+    await _sensor_drops(home)
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    await home.later(after)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_HOLDING if after < 60 else HEALTH_INVALID)
+    assert home.shows()[0] == ("heat" if after < 60 else "off")
+    await home.room(0, 18)
+    assert home.shows()[0] == "heat"
+    await home.later(seconds)
+    await _sensor_drops(home)
+    if after < 60:
+        await home.later(59 - after - seconds)
+        await home.recompute()
+        assert home.row()["sensor_health"] == HEALTH_HOLDING
+        await home.later(1)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
+    assert home.shows()[0] == ("off" if seconds < 10 else "heat")
