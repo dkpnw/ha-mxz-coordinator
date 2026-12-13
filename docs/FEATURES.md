@@ -1618,7 +1618,11 @@ It is off by default, and stored as `leave_alone: true` only when on. The room p
 only for a local ESPHome head with one setpoint (not a low and high pair) that reports what it
 is doing (`hvac_action`). A room page that doesn't show it leaves what is stored alone, and a
 raw save that turns it on for any other head is refused. Cloud and generic heads, range heads
-and local heads on other integrations behave as before.
+and local heads on other integrations behave as before. If the head temporarily
+disappears or omits its capabilities, MXZ remembers the last setpoint support it
+reported during this session. MXZ checks a queued park against the last mode it
+saw and the room’s current needs, even while the head is offline. Turning a room
+back on cancels any pending park from the disable or its freeze or overheat run.
 
 **While the head is left on**
 
@@ -1759,7 +1763,9 @@ saved reading for up to 90 seconds from that start. A shorter startup grace ends
 the hold sooner. The previous report's age does not shorten this startup hold.
 A head that starts off gets no startup hold if you turn it on later. If the head
 is unavailable, MXZ checks its first mode when it reconnects. The 90 seconds
-still run from startup.
+still run from startup. If the sensor returns before the head and drops out
+again within ten seconds, the same startup cutoff applies as when the head
+returns first.
 For example, with a two-minute maximum age and the default startup grace, a loss
 at age 100 seconds leaves 20 seconds of control. A restart ten seconds later
 with the sensor still missing gives the running head 90 seconds from restart.

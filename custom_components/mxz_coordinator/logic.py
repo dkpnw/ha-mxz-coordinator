@@ -53,6 +53,7 @@ from .const import (
     SENSOR_DROPOUT_HOLD,
     SENSOR_RECOVERY_SECONDS,
     STALE_MISSED_REPORTS,
+    UNAVAILABLE_STATES,
     VOTE_EXPIRED,
     VOTE_LIVE,
     VOTE_STALE,
@@ -1362,6 +1363,8 @@ class HeadSight:
 
     def __init__(self, started: float, started_wall: float, settle: float = 0.0) -> None:
         self.mode: str | None = None  # the state last seen; None if never seen
+        # An unknown report ends a vote but cannot confirm a park.
+        self.last_visible: str | None = None
         # The head's own hvac_action last seen; None if it reported none.
         self.action: str | None = None
         # Whether it has reported one at all since MXZ started: a head that
@@ -1404,6 +1407,8 @@ class HeadSight:
         if now is not None and self.mode is not None and mode != self.mode:
             self.changed_at = now
         self.mode = mode
+        if mode not in UNAVAILABLE_STATES:
+            self.last_visible = mode
         self.action = action if isinstance(action, str) else None
         self.reports_action = self.reports_action or self.action is not None
         self.lost_at = None

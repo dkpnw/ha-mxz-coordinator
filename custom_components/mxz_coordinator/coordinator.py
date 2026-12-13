@@ -244,6 +244,7 @@ from .logic import (
     engage_with_latch,
     evidence_contract,
     finite_number,
+    floor_call,
     freshness_window,
     room_call,
     runs,
@@ -253,7 +254,7 @@ from .logic import (
     shift_range,
     snapped_midpoint,
 )
-from .never_off import NeverOff, ParkFacts
+from .never_off import PARKS, NeverOff, ParkFacts
 from .openings import OpeningPause, openings_store
 from .parked_setpoint import STOPPED_BECAUSE
 from .plan import Plan, RoomPlan
@@ -1960,6 +1961,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             head.state, temp, target, self._profile["leave_alone_overrun"],
         )
 
+    def _floor_live(self, zone: Zone, shows: str | None, usable: bool, temp: float) -> bool:
+        """A safety run needs a disabled room, a visible head and a live sample."""
+        if zone.enable or not usable or shows is None or shows in UNAVAILABLE_STATES:
+            return False
+        if not self.floor.tripped(zone.slug):
+            return False
+        _, found = self._plan_room(zone.climate_id)
+        prior = found[1].floor_want if found else None
+        return prior is not None and floor_call(
+            temp=temp, sensor_ok=read_room_temp(self.hass.states.get(zone.sensor_id), self.temp_unit) is not None,
+            low=zone.floor_low, high=zone.floor_high, prior=prior, margin=self.floor.margin,
+        ) == prior
+
     def _park_facts(self, climate_id: str) -> ParkFacts | None:
         """A head's room as it reads now, for the never-off guard; None for a head in no room.
 
@@ -1972,6 +1986,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return None
         head = self.hass.states.get(climate_id)
         shows = None if head is None else head.state
+        last_visible = self._sight[climate_id].last_visible
+        running = last_visible if shows is None or shows in UNAVAILABLE_STATES else shows
         mode = arbitration_mode(self.current_shared_mode)
         acts = self._leaves_alone(zone)
         usable, temp = self._reading_now(zone) if acts else (True, zone.target)
@@ -1982,6 +1998,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             room=zone.name,
             acts=acts,
             shows=shows,
+            last_visible=last_visible,
             mode=mode,
             reason=reason,
             overrun_cleared=reason == "overrun" and (head is None or not self._overrun_live(zone, head, temp)),
@@ -1991,13 +2008,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             disabled_at_head=zone.slug in self._disabled_at_head,
             turn_on_waits=climate_id in self._turn_on_waits,
             reading=usable,
-            floor=self.floor.tripped(zone.slug),
+            floor=self._floor_live(zone, shows, usable, temp),
             eco=limits.eco,
             paused=self.openings.paused(zone),
             dry=self.dry.in_dry(zone),
-            locked_out=shows in (MODE_COOL, MODE_HEAT) and locked_out(str(shows), limits),
-            calls_other=call is not None and call != shows,
-            calls_same=call is not None and call == shows,
+            locked_out=running in (MODE_COOL, MODE_HEAT) and locked_out(str(running), limits),
+            calls_other=call is not None and call != running,
+            calls_same=call is not None and call == running,
             accept=self.accept_head_changes,
         )
 
@@ -3468,6 +3485,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         for zone in self.zones:
             if zone.sensor_id == entity_id:
                 self._observe_reading(zone, event.data.get("new_state"), receipt, receipt)
+                if zone.leave_alone and self._park_reasons.get(zone.slug) == "no_reading":
+                    # The offline planner waits for a mode on recovery. Its
+                    # previous safety park must not survive that wait.
+                    head = self.hass.states.get(zone.climate_id)
+                    if (head is None or head.state in UNAVAILABLE_STATES) and self._reading_now(zone)[0]:
+                        self._cancel_park(zone)
 
     @callback
     def _on_heartbeat(self, _now: Any) -> None:
@@ -3508,6 +3531,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
         mode = new_state.state if new_state else None
+        self.heads.observe_features(entity_id, new_state)
         self.never_off.observe(entity_id, old_state.state if old_state else None, mode)
         dry_allowed = self.dry.allowed(entity_id, mode)
         zone = self._zone_of(entity_id)
@@ -4562,6 +4586,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         else:
             self._disabled_at_head.discard(zone.slug)
 
+    def _cancel_park(self, zone: Zone) -> None:
+        """Withdraw only a park still owned by this queue. The new input requests a fresh plan."""
+        active = self.deliveries.current(zone.climate_id)
+        if active is not None and active.act in PARKS:
+            self.deliveries.disown(zone.climate_id)
+
     def set_room_enable(self, zone: Zone, on: bool) -> None:
         """A person enabled or disabled a room.
 
@@ -4570,6 +4600,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """
         was_on = zone.enable
         zone.enable = on
+        if on and not was_on and zone.leave_alone:
+            # A disable and any safety run it allowed both end here.
+            self._cancel_park(zone)
         if not on and zone.leave_alone:
             # A disable ends the interval now. Reports during the refresh
             # cooldown no longer count as reversals of a head left on.

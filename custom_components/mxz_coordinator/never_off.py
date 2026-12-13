@@ -25,8 +25,8 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
   or restart gets from the start, or stale past its maximum age), or the head ran past its
   target long enough for the overrun check to trip. A live reading restores control immediately.
   A new loss gets its own hold after 10 continuous seconds of valid readings.
-  While a head is unavailable, a queued sensor park or idle retry still needs
-  a current reason. A remote turn-on can still be waiting for its first report.
+  While a head is unavailable, every park of a head last seen running
+  still needs a current reason. A remote turn-on can still be waiting for its first report.
 * The room is not left alone by its documented rules (docs/FEATURES.md "What still parks it"):
   a standby hold, eco/away, a door/window pause, Dry, the house in the other mode, a seasonal
   lockout of the head's mode, or the room calling for the other mode. Eco and lockouts
@@ -137,6 +137,7 @@ class ParkFacts:
     overrun_cleared: bool = False
     calls_same: bool = False
     turn_on_waits: bool = False
+    last_visible: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,11 +156,12 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
         return Verdict(True, "not_a_park")
     if facts is None or not facts.acts:
         return Verdict(True, "no_option")
-    # An unavailable head cannot confirm that a safety park landed. Recheck
-    # it and any idle retry until the head reports its actual mode.
+    # Losing a report cannot confirm a park. Until the first mode is
+    # known, still protect a witnessed press and pending sensor or idle retries.
     offline = facts.shows is None or facts.shows in UNAVAILABLE_STATES
+    running = facts.last_visible if offline else facts.shows
     pending = offline and (facts.turn_on_waits or facts.reason in ("waiting_for_run", "no_reading"))
-    if facts.shows not in RUNNING and not pending:
+    if running not in RUNNING and not pending:
         return Verdict(True, "not_running")
     idle = not facts.calls_same
     exits: tuple[tuple[bool, Allowed], ...] = (
@@ -172,9 +174,9 @@ def verdict(act: str | None, facts: ParkFacts | None, repeat: bool) -> Verdict:
         (idle and facts.eco, "eco"),
         (facts.paused, "paused"),
         (facts.dry, "dry"),
-        (not offline and facts.shows != facts.mode, "other_mode"),
+        (running in RUNNING and running != facts.mode, "other_mode"),
         (idle and facts.locked_out, "lockout"),
-        (not offline and facts.calls_other, "calling"),
+        (running in RUNNING and facts.calls_other, "calling"),
         # A release cannot stand in for a safety condition that has cleared.
         (idle and repeat and facts.reason not in ("no_reading", "overrun"), "repeat"),
         (idle and not facts.accept and facts.reason == "waiting_for_run", "not_accepted"),
