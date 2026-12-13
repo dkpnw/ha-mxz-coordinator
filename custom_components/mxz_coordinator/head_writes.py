@@ -38,6 +38,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import pairwise
 from typing import Any, NamedTuple
 
 from .const import MODE_OFF, UNAVAILABLE_STATES
@@ -335,6 +336,20 @@ class Copy(NamedTuple):
     call: int
 
 
+def _explicit_copies(copies: tuple[Copy, ...], deadline: float) -> bool:
+    """The write itself accounts for one restored copy through its deadline.
+
+    Keep every earlier expiry, however close, and every numbered call.
+    A later expiry is invalid and must never be silently dropped.
+    """
+    if len(copies) != 1:
+        return bool(copies)
+    copy = copies[0]
+    if copy.until > deadline:
+        raise ValueError("a copy cannot outlive its pending write")
+    return copy.call != 0 or copy.until < deadline
+
+
 @dataclass(frozen=True, slots=True)
 class PendingWrite:
     """The one write of MXZ's to a head still waiting on its echo.
@@ -381,8 +396,9 @@ class PendingWrite:
         if self.kind not in WRITE_KINDS:
             raise ValueError(f"unknown write kind {self.kind!r}")
         if not all(
-            name in self.written and copies and list(copies) == sorted(copies)
-            and copies[-1].until <= self.deadline and copies != (Copy(self.deadline, 0),)
+            name in self.written and _explicit_copies(copies, self.deadline)
+            and all(left <= right for left, right in pairwise(copies))
+            and copies[-1].until <= self.deadline
             for name, copies in self.copies.items()
         ):
             raise ValueError(f"a pending write keeps the copies of its own fields: {self!r}")
@@ -594,7 +610,7 @@ def _copies(deadline: float, copies: Mapping[str, tuple[Copy, ...]]) -> dict[str
     (``PendingWrite.copies``): sorted, and a start's one copy that ends at ``deadline`` left
     implied. A field with no copy is left out; the caller takes it out of the write."""
     return {
-        name: tuple(sorted(kept)) for name, kept in copies.items() if kept and tuple(kept) != (Copy(deadline, 0),)
+        name: tuple(sorted(kept)) for name, kept in copies.items() if _explicit_copies(kept, deadline)
     }
 
 

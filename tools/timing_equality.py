@@ -31,6 +31,8 @@ A timing value is:
   the ``.delay`` attribute of a wakeup;
 * the second field of ``idle_park`` and ``rebuilt_last_run``, including a whole pair comparison,
   and the timing fields of ``Arm``, ``ModeStamp`` and ``LastRun``, including nested wakeups;
+* startup holds and the sensor cutoff, ``Copy.until``, and the second item in preempted,
+  displaced and refused write records (the expiry, distinct from the value and call IDs);
 * arithmetic with one of these in it, which is refused whatever the other side is.
 
 Datetimes (``last_updated``, ``last_changed``) are exact and are not timing values here.
@@ -65,7 +67,7 @@ WHY = (
 
 _NAME = re.compile(
     r"(?:_at|_until|_ts|_mono|_since|_due|_elapsed|_clock|_wall)$"
-    r"|^(?:at|until|since|due|elapsed|clock|wall|now_mono)$"
+    r"|^(?:at|until|since|due|elapsed|clock|wall|now_mono|_start_holds|cutoff)$"
     r"|deadline|monotonic|expires"
 )
 # Published rows also use *_at, *_since and *_until for ISO text. Recognise
@@ -111,12 +113,7 @@ def _mode_time_pair(node: ast.AST) -> bool:
         return node.id == "last_run"
     if isinstance(node, ast.Attribute):
         return node.attr in {"run", "last_run"}
-    if isinstance(node, ast.Subscript):
-        owner = node.value
-    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
-        owner = node.func.value
-    else:
-        return False
+    owner = _lookup_owner(node)
     return isinstance(owner, ast.Attribute) and owner.attr == "_last_active"
 
 
@@ -126,6 +123,8 @@ def _time_fields(node: ast.AST) -> list[ast.AST] | None:
         return None
     keywords = {kw.arg: kw.value for kw in node.keywords}
     match _call_name(node):
+        case "Copy":
+            return [keywords["until"]] if "until" in keywords else node.args[:1]
         case "Arm":
             return [keywords["delay"]] if "delay" in keywords else node.args[2:]
         case "ModeStamp":
@@ -163,8 +162,74 @@ def _clock_read(node: ast.AST) -> bool:
     return func.attr == "time" and (owner == "time" or owner.endswith("loop"))
 
 
+def _lookup_owner(node: ast.AST) -> ast.AST | None:
+    if isinstance(node, ast.Subscript):
+        return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+        return node.func.value
+    return None
+
+
+def _expiry_index(mapping: ast.AST | None) -> int | None:
+    """The deadline's position in each row of a write record, by field map."""
+    if isinstance(mapping, ast.Attribute):
+        if mapping.attr == "copies":
+            return 0
+        if mapping.attr in {"preempted", "refused"}:
+            return 1
+    return 1 if isinstance(mapping, ast.Call) and _call_name(mapping) == "displaced" else None
+
+
+def _row_expiry(rows: ast.AST) -> int | None:
+    """A single field's rows, retrieved through a method or the field map."""
+    return 0 if _call_name(rows) == "field_copies" else _expiry_index(_lookup_owner(rows))
+
+
+def _history_comparison(result: ast.AST, expected: ast.AST) -> bool:
+    """Check literal write records, including projections that keep the expiry."""
+    if isinstance(result, ast.ListComp) and len(result.generators) == 1:
+        source = result.generators[0]
+        index = _row_expiry(source.iter)
+        item = result.elt
+        if not (
+            index is not None and isinstance(item, ast.Subscript)
+            and isinstance(source.target, ast.Name) and isinstance(item.value, ast.Name)
+            and item.value.id == source.target.id
+        ):
+            return False
+        if isinstance(item.slice, ast.Constant):
+            return item.slice.value == index and not _inexact_free(expected)
+        # entry[:2] retains the value and deadline but drops the group and call.
+        if not (
+            isinstance(item.slice, ast.Slice) and item.slice.lower is None
+            and isinstance(item.slice.upper, ast.Constant) and item.slice.upper.value == 2
+        ):
+            return False
+    else:
+        index = _expiry_index(result)
+        if index is None:
+            index = _row_expiry(result)
+        if index is None and isinstance(result, ast.Subscript):
+            index = _row_expiry(result.value)
+    if index is None:
+        return False
+    # A tuple of copies can itself contain tuples. Only inspect scalar fields
+    # of a row. Copy(...) handles its own arguments in _time_fields.
+    return any(
+        isinstance(row, ast.Tuple) and len(row.elts) >= 2
+        and not isinstance(row.elts[0], ast.Tuple) and _call_name(row.elts[0]) != "Copy"
+        and not _inexact_free(row.elts[index])
+        for row in ast.walk(expected)
+    )
+
+
 def _timed_item(container: ast.AST, key: ast.AST) -> bool:
     """Subscriptions and get() read the same values."""
+    if (
+        isinstance(container, ast.Subscript) and isinstance(key, ast.Constant)
+        and (index := _row_expiry(container.value)) is not None
+    ):
+        return key.value == index
     if _mode_time_pair(container) and isinstance(key, ast.Constant):
         return key.value == 1
     return timing(container) or (
@@ -274,6 +339,8 @@ def refused(left: ast.AST, right: ast.AST) -> bool:
     if _approx(left) or _approx(right):
         return False
     for result, expected in ((left, right), (right, left)):
+        if _history_comparison(result, expected):
+            return True
         if _mode_time_pair(result):
             return not _inexact_free(_pair_time(expected))
         if _call_name(result) in _TIMED_RECORDS:

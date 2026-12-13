@@ -72,6 +72,9 @@ wakeup `.delay` values and numeric deadline and recovery keys (`lost_at`, `valid
 rule applies to the time fields in `LastRun`, `ModeStamp` and `Arm`, even inside a tuple.
 This includes `stamp.wall`, names ending in `_wall` or `_clock`, and the time in
 `step.run`, `coord._last_active[head]` and `last_run`.
+Compare startup hold deadlines, sensor cutoffs, `Copy.until` and the second field
+of preempted, displaced and refused write records with `time_approx`. Keep the
+written value, group and call number exact.
 A string key alone tells us nothing about the value's type. Use an `_iso`
 suffix for variables that hold published timestamp strings. Two float times built by
 different arithmetic need not be equal: `(sent_at + wait) - sent_at` is not `wait` once

@@ -138,8 +138,8 @@ def test_legacy_writes_behind_the_last_and_refused_values_carry_over() -> None:
     }}))
     assert state.confirmed == HeadSnapshot(hvac_mode="off", temperature=72.0)
     assert state.pending is not None and dict(state.pending.written) == {"temperature": 74.0}
-    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, LOCAL_DEADLINE)]
-    assert state.refused == {"hvac_mode": [("heat", LOCAL_DEADLINE)]}
+    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, time_approx(LOCAL_DEADLINE))]
+    assert state.refused == {"hvac_mode": [("heat", time_approx(LOCAL_DEADLINE))]}
     assert not state.mode_owed()
 
 
@@ -178,8 +178,8 @@ def test_a_heads_record_is_read_back_whole() -> None:
     assert pending.baseline == HeadSnapshot(hvac_mode="cool", temperature=72.0)
     assert (pending.sent_wall, pending.unsent_fields, pending.from_restart) == (time_approx(WALL - 90), ESPHOME_TEMP, True)
     assert pending.deadline == time_approx(LOCAL_DEADLINE)
-    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, LOCAL_DEADLINE)]
-    assert state.refused == {"hvac_mode": [("heat", LOCAL_DEADLINE)]}
+    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, time_approx(LOCAL_DEADLINE))]
+    assert state.refused == {"hvac_mode": [("heat", time_approx(LOCAL_DEADLINE))]}
     # The record keeps no fan memory: the fan record the start restored does.
     assert state.fan == FanEchoState("high", "auto")
 
