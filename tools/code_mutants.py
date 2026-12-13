@@ -654,6 +654,22 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
         also=(Edit('_async_issue', 'if not self._host.never_off.allows(climate_id, payload, service):', 'if False:'),),
     ),
+    'C87': Mutant(
+        "a parked head back in the shared mode from an outage no compute saw is not read at its "
+        "first report: the plan parks it again and only the never-off guard stops the off "
+        "(review 14)", 'decide',
+        'room.back and held != current',
+        'False and held != current',
+        'tests/test_never_off.py::test_a_head_back_in_heat_is_left_on_whether_or_not_a_compute_saw_it_offline[4-4-enabled_again]',
+    ),
+    'C88': Mutant(
+        "a compute that finds a head away forgets that it showed no mode, so a head that comes "
+        "back before the next compute, in a room that compute could not leave, is parked again "
+        "(review 14)", '_back',
+        'if head is None or head.state in UNAVAILABLE_STATES:\n            return False',
+        'if head is None or head.state in UNAVAILABLE_STATES:\n            self._away.discard(climate_id)\n            return False',
+        'tests/test_never_off.py::test_a_head_back_in_heat_is_left_on_when_the_compute_that_saw_it_offline_could_not_leave_it[2-2]',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',
