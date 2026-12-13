@@ -2401,7 +2401,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if judged.health != HEALTH_STALE:
             self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
-        self._awaiting_start_mode.pop(zone.climate_id, None)
+        # A live reading restores control immediately. The first visible
+        # mode still decides the cutoff if this recovery proves brief.
         if loss.lost_at is not None:
             # Recovery has a witnessed cutoff to restore even if a reload
             # precedes the next compute. A repeat can move just that cutoff.

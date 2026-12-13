@@ -498,8 +498,14 @@ class SensorDropout:
 
     def start_hold(self, started: float, grace: float | None) -> None:
         """A running head with a saved reading gets one hold from startup."""
+        # A later loss means the sensor already earned a new hold before
+        # the head returned. Otherwise date the original loss from startup
+        # without replacing the health or expiry of an intervening sample.
+        if self.lost_at is not None and self.lost_at > started:
+            return
         self.lost_at = started
-        self.health = HEALTH_HOLDING
+        if self.health not in HEALTH_ELIGIBLE:
+            self.health = HEALTH_HOLDING
         duration = SENSOR_DROPOUT_HOLD if grace is None else min(SENSOR_DROPOUT_HOLD, grace)
         self.startup_until = started + duration
 

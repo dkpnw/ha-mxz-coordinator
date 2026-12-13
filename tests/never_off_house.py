@@ -206,7 +206,12 @@ class World:
         self.waiting_for_mode = None
         self.no_start_hold = mode not in RUNNING
         if not self.no_start_hold:
-            self.lost_at = start
+            if self.lost_at is None:
+                # The sensor is live. Only a relapse before ten seconds
+                # will use the startup time.
+                self.prior_loss = start
+            else:
+                self.lost_at = start
 
     def started(self, *, restart: bool = False) -> None:
         """Judge an ongoing loss from the head at startup and reset the mode count."""
@@ -232,6 +237,9 @@ class World:
             self.lost_at = now
             if self.prior_loss is not None and self.back_at is not None and now - self.back_at < timedelta(seconds=10):
                 self.lost_at = self.prior_loss
+            else:
+                self.waiting_for_mode = None
+                self.no_start_hold = False
         self.hass.states.async_set(SENSORS[0], state)
 
     def read(self, state: str | None = None) -> None:
@@ -245,8 +253,6 @@ class World:
             if self.calling:
                 self.departed_at = None
         if self.lost_at is not None:
-            self.waiting_for_mode = None
-            self.no_start_hold = False
             self.prior_loss, self.back_at = self.lost_at, dt_util.utcnow()
             self.lost_at = None
         self.hass.states.async_set(SENSORS[0], *self.reading)
