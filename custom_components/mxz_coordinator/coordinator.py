@@ -452,7 +452,7 @@ class _SensorJudgement:
 def _without_readings(rooms: dict[str, Any]) -> dict[str, Any]:
     """The rooms record without each room's last good reading: the part whose change moves the
     store's ``saved_at`` (``RoomStateStore.track``). A reading has no restore data to weigh."""
-    sensor_fields = {"reading", "lost_at", "valid_since", "recovery_until", "startup_until"}
+    sensor_fields = {"reading", "lost_at", "valid_since", "recovery_until", "startup_until", "pending_start_at"}
     return {cid: {k: v for k, v in room.items() if k not in sensor_fields} for cid, room in rooms.items()}
 
 
@@ -2408,6 +2408,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         temp = read_room_temp(state, self.temp_unit)
         if temp is None:
             loss.lost(now)
+            if loss.pending_start_at is None:
+                self._awaiting_start_mode.pop(zone.climate_id, None)
             if zone.slug in self._last_good:
                 self.room_state.stage_reading()
             return
@@ -2424,7 +2426,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # Recovery has a witnessed cutoff to restore even if a reload
             # precedes the next compute. A repeat can move just that cutoff.
             self.room_state.changed()
-        elif judged.health != HEALTH_STALE and previous != temp:
+        elif judged.health != HEALTH_STALE and (previous != temp or loss.cutoff is not None):
             self.room_state.stage_reading()
 
     def _observe_report(
@@ -4492,14 +4494,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     def _resume_sensor(self, zone: Zone, room: RoomResume) -> None:
         """Settle the reading before the seed plan classifies or logs this room."""
+        loss = self._dropouts[zone.slug]
         if room.recovery is not None:
-            loss = self._dropouts[zone.slug]
             loss.resume_recovery(room.recovery, self._started_ts, self._grace_until.get(zone.slug))
             if loss.resumed_until is not None and room.reading is not None:
                 # Only the witnessed pre-start value can be held while awaiting a report.
                 self._last_good[zone.slug] = room.reading
         if room.reading is not None and zone.slug not in self._last_good:
             self._last_good[zone.slug] = room.reading
+            loss.pending_start_at = self._started_ts
+        # A start during a brief return inherits the earlier decision.
+        if loss.pending_start_at is not None:
             self._start_mode(zone, self.hass.states.get(zone.climate_id))
 
     def _start_mode(self, zone: Zone, head: State | None) -> None:
@@ -4508,9 +4513,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._awaiting_start_mode[zone.climate_id] = zone
             return
         self._awaiting_start_mode.pop(zone.climate_id, None)
-        if head.state in (MODE_HEAT, MODE_COOL):
+        loss = self._dropouts[zone.slug]
+        started, loss.pending_start_at = loss.pending_start_at, None
+        if started is not None and head.state in (MODE_HEAT, MODE_COOL):
             window = self._freshness.get(zone.slug)
-            self._dropouts[zone.slug].start_hold(self._started_ts, None if window is None else window[1])
+            loss.start_hold(started, None if window is None else window[1])
+        self.room_state.stage_reading()
 
     def _resume_write_state(
         self, saved: SavedState, zone: Zone, fan: FanRecord | None, unsent: frozenset[str],

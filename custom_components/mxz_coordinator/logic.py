@@ -430,9 +430,10 @@ def sensor_health(
 
 @dataclass(frozen=True, slots=True)
 class SensorRecovery:
-    """A saved loss and the separate limits on its hold and on the returning sample."""
+    """The saved sample, any loss, and a startup decision waiting for a head report."""
 
-    lost_at: float
+    lost_at: float | None
+    pending_start_at: float | None
     startup_until: float | None
     valid_since: float | None
     recovery_until: float | None
@@ -447,6 +448,7 @@ class SensorDropout:
     """
 
     lost_at: float | None = None
+    pending_start_at: float | None = None
     startup_until: float | None = None
     valid_since: float | None = None
     health: str | None = None
@@ -457,16 +459,18 @@ class SensorDropout:
 
     def recovery(self) -> dict[str, float]:
         """Keep the recovery interval and the latest report's absolute hold limit."""
-        if self.lost_at is None:
-            return {}
-        record = {"lost_at": self.lost_at}
-        if self.startup_until is not None:
-            record["startup_until"] = self.startup_until
-        if self.valid_since is None:
-            return record
-        record["valid_since"] = self.valid_since
-        if (limit := self.cutoff) is not None:
-            record["recovery_until"] = limit
+        record: dict[str, float] = {}
+        if self.lost_at is not None:
+            record["lost_at"] = self.lost_at
+            if self.pending_start_at is not None:
+                record["pending_start_at"] = self.pending_start_at
+            if self.startup_until is not None:
+                record["startup_until"] = self.startup_until
+        # A witnessed sample can outlive this start even before the first loss.
+        if self.valid_since is not None and (self.lost_at is not None or self.cutoff is not None):
+            record["valid_since"] = self.valid_since
+            if (limit := self.cutoff) is not None:
+                record["recovery_until"] = limit
         return record
 
     @property
@@ -478,17 +482,22 @@ class SensorDropout:
         self, recovery: SensorRecovery, started: float, grace_until: float | None,
     ) -> None:
         """Restore the loss even when the return did not survive the start."""
-        if recovery.lost_at > started:
-            return
-        self.lost_at = recovery.lost_at
-        self.startup_until = recovery.startup_until
+        lost = recovery.lost_at
+        if lost is not None:
+            if lost > started:
+                return
+            self.lost_at = lost
+            self.startup_until = recovery.startup_until
+            if (pending := recovery.pending_start_at) is not None and lost <= pending <= started:
+                self.pending_start_at = pending
         back, limit = recovery.valid_since, recovery.recovery_until
-        if back is None or not self.lost_at <= back <= started:
+        if back is None or back > started or (lost is not None and back < lost):
             return
         if limit is not None and started >= limit:
             # The previous sample expired. Count only the interval it covered.
-            if limit >= back + SENSOR_RECOVERY_SECONDS:
+            if lost is not None and limit >= back + SENSOR_RECOVERY_SECONDS:
                 self.lost_at = limit
+                self.pending_start_at = None
                 self.startup_until = None
             return
         if self.health == HEALTH_AWAITING and limit is not None and grace_until is not None:
@@ -551,6 +560,7 @@ class SensorDropout:
         lost_at = self.loss_time(at)
         if self.lost_at is None or lost_at > self.lost_at:
             self.startup_until = None
+            self.pending_start_at = None
         self.lost_at = lost_at
         self.valid_since = None
 

@@ -379,12 +379,15 @@ def resume(
                 enable_record["disabled_at_head"] = True
             resumed.add(("enable", slug))
         recovery = None
-        if (lost := _saved_time(room.get("lost_at"))) is not None:
+        lost = _saved_time(room.get("lost_at"))
+        cutoff = _saved_time(room.get("recovery_until"))
+        if lost is not None or cutoff is not None:
             recovery = SensorRecovery(
                 lost_at=lost,
+                pending_start_at=_saved_time(room.get("pending_start_at")),
                 startup_until=_saved_time(room.get("startup_until")),
                 valid_since=_saved_time(room.get("valid_since")),
-                recovery_until=_saved_time(room.get("recovery_until")),
+                recovery_until=cutoff,
             )
         stored_reading: Any = room.get("reading")
         # A reading is converted, never put on a step (a step of 0 leaves it as it is).
