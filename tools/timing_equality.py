@@ -31,6 +31,12 @@ A timing value is:
   the ``.delay`` attribute of a wakeup;
 * the second field of ``idle_park`` and ``rebuilt_last_run``, including a whole pair comparison,
   and the timing fields of ``Arm``, ``ModeStamp`` and ``LastRun``, including nested wakeups;
+* a record literal with a time field: a class called by its capitalised name with a keyword
+  argument named as a timing value above or as a numeric stored key (``FinishWait(since=100.0,
+  wall=5000.0)``, ``SensorRecovery(lost_at=10.0, startup_until=100.0)``). A record compares
+  field by field, so the field is compared exactly unless its value is a tolerance, text or
+  None. A positional argument has no name at the call and is read only for the four records
+  listed here (``Copy``, ``Arm``, ``ModeStamp``, ``LastRun``);
 * startup holds and the sensor cutoff, ``Copy.until``, and the second item in preempted,
   displaced and refused write records (the expiry, distinct from the value and call IDs);
 * arithmetic, min or max with one of these in it, including hold deadlines calculated from
@@ -125,12 +131,20 @@ def _mode_time_pair(node: ast.AST) -> bool:
     return isinstance(owner, ast.Attribute) and owner.attr == "_last_active"
 
 
+def timing_field(name: str) -> bool:
+    """Whether a record's field of this name holds a timing value, by MXZ's naming: the names a
+    variable or attribute is read by, and the numeric keys of a stored record."""
+    return _named(name) or bool(_TIME_KEY.search(name))
+
+
 def _time_fields(node: ast.AST) -> list[ast.AST] | None:
-    """Timing arguments of literal records, in positional or keyword form."""
+    """Timing arguments of literal records: the four whose fields are known by position, and
+    any other record by its keywords. None for a call that is no record with a time field."""
     if not isinstance(node, ast.Call):
         return None
     keywords = {kw.arg: kw.value for kw in node.keywords}
-    match _call_name(node):
+    called = _call_name(node)
+    match called:
         case "Copy":
             return [keywords["until"]] if "until" in keywords else node.args[:1]
         case "Arm":
@@ -139,7 +153,11 @@ def _time_fields(node: ast.AST) -> list[ast.AST] | None:
             return [*node.args, *keywords.values()]
         case "LastRun":
             return [_pair_time(arg) for arg in (*node.args, *keywords.values())]
-    return None
+    if called is None or not called.lstrip("_")[:1].isupper():
+        # A function told a time returns what it returns. Only a class, called by its
+        # capitalised name, builds a record that carries the field into the comparison.
+        return None
+    return [value for name, value in keywords.items() if name is not None and timing_field(name)] or None
 
 
 def _lookup_owner(node: ast.AST) -> ast.AST | None:
@@ -383,10 +401,10 @@ class _Comparisons(ast.NodeVisitor):
         called = _call_name(node)
         if called in _MODE_TIME or called in _TIMED_RECORDS:
             return True
-        if (fields := _time_fields(node)) is not None:
-            return any(not _inexact_free(field) for field in fields)
         if called is not None and (_named(called) or called in _TIMERS):
             return True
+        if (fields := _time_fields(node)) is not None:
+            return any(not _inexact_free(field) for field in fields)
         if isinstance(func, ast.Name):
             return func.id in _CLOCK_CALLS or func.id in self.helpers
         if not isinstance(func, ast.Attribute):

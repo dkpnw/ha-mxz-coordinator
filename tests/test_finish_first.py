@@ -323,7 +323,7 @@ def test_an_eco_call_waits_like_any_call_whatever_the_lockouts(lockout: bool) ->
 
 def test_the_wait_clock_starts_runs_and_clears() -> None:
     started = track_wait(None, waiting=True, standing=True, rooms=("studio",), mode=MODE_COOL, clock=100.0, wall=5000.0)
-    assert started == FinishWait(mode=MODE_COOL, since=100.0, wall=5000.0, rooms=("studio",))
+    assert started == FinishWait(mode=MODE_COOL, since=time_approx(100.0), wall=time_approx(5000.0), rooms=("studio",))
     assert track_wait(
         started, waiting=True, standing=True, rooms=("studio",), mode=MODE_COOL, clock=900.0, wall=5800.0,
     ) is started
@@ -390,7 +390,9 @@ def test_the_wait_clock_resets_for_the_room_newly_served() -> None:
     new = track_wait(
         old, waiting=True, standing=True, rooms=("studio",), mode=MODE_HEAT, clock=WAIT + 10, wall=5000.0 + WAIT + 10,
     )
-    assert new == FinishWait(mode=MODE_HEAT, since=WAIT + 10, wall=5000.0 + WAIT + 10, rooms=("studio",))
+    assert new == FinishWait(
+        mode=MODE_HEAT, since=time_approx(WAIT + 10), wall=time_approx(5000.0 + WAIT + 10), rooms=("studio",),
+    )
     assert new.waited(MODE_HEAT, WAIT + 10) == time_approx(0.0)
 
 
@@ -401,15 +403,17 @@ def test_the_wait_clock_keeps_the_rooms_it_waits_for() -> None:
     started = track_wait(
         None, waiting=True, standing=True, rooms=("studio",), mode=MODE_COOL, clock=100.0, wall=5000.0,
     )
-    assert started == FinishWait(mode=MODE_COOL, since=100.0, wall=5000.0, rooms=("studio",))
+    assert started == FinishWait(mode=MODE_COOL, since=time_approx(100.0), wall=time_approx(5000.0), rooms=("studio",))
     both = track_wait(
         started, waiting=True, standing=True, rooms=("studio", "loft"), mode=MODE_COOL,
         clock=200.0, wall=5100.0,
     )
-    assert both == FinishWait(mode=MODE_COOL, since=100.0, wall=5000.0, rooms=("studio", "loft"))
+    assert both == FinishWait(
+        mode=MODE_COOL, since=time_approx(100.0), wall=time_approx(5000.0), rooms=("studio", "loft"),
+    )
     assert track_wait(
         both, waiting=False, standing=True, rooms=("loft",), mode=MODE_COOL, clock=300.0, wall=5200.0,
-    ) == FinishWait(mode=MODE_COOL, since=100.0, wall=5000.0, rooms=("loft",))
+    ) == FinishWait(mode=MODE_COOL, since=time_approx(100.0), wall=time_approx(5000.0), rooms=("loft",))
     house = _waiting_house()
     waiting = house.decide([room("studio", 72.9), room("den", 66.0)])
     assert waiting.running_rooms == waiting.waiting_for == ("studio",)
