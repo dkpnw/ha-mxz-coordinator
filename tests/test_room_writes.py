@@ -113,3 +113,27 @@ def test_a_ranges_target_is_its_middle() -> None:
     assert range_target(66.0, 74.0) == 70.0
     assert range_target(20.5, 23.0) == 21.75
     assert range_target(68.0, 71.0) == 69.5
+
+
+def test_turning_off_a_room_whose_head_already_shows_off_records_the_off_as_seen() -> None:
+    """Review 13, finding 1: an off pressed at the head that no adopt hold took (pressed while
+    Home Assistant started, or its hold cut short by a start), then the room turned off. MXZ
+    sends an off head no park, so the disable is the last chance to record what the head shows:
+    the mode is seen, and the person's next turn-on is not read as MXZ's own."""
+    seen = HeadReport(
+        pending=None, hold=Arm("heal", (HEAD, "adopt"), None), disown=False, replan=False, seen=(HEAD_WRITE_MODE,),
+    )
+    for was_on in (True, False):
+        assert enable_written(HEAD, was_on=was_on, on=False, leave_alone=True, off=True) == (*FRESH, seen)
+    # With a press still held, the off is recorded once, beside the held setpoint.
+    both = enable_written(
+        HEAD, was_on=True, on=False, leave_alone=True, off=True, held={"mode", "setpoint"}, field="temperature",
+    )
+    assert both[-1].seen == (HEAD_WRITE_MODE, "temperature")
+
+
+def test_only_a_disable_records_the_off_a_head_shows() -> None:
+    """The negative: a head that shows anything else, and a room turned on, record nothing."""
+    assert enable_written(HEAD, was_on=True, on=False, leave_alone=True, off=False) == (*FRESH, DROP)
+    assert enable_written(HEAD, was_on=False, on=True, leave_alone=True, off=True) == (ReleaseEnded(), *FORGOTTEN, DROP)
+    assert enable_written(HEAD, was_on=True, on=True, leave_alone=True, off=True) == (ReleaseEnded(), DROP)

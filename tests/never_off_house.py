@@ -25,7 +25,9 @@ off at the head, a restart, then the head on again):
 * ``("wait", s)``: time passes, timer by timer.
 
 An event changes the house and lets what it starts settle; only a wait moves the clock.
-``run_steps`` ends every sequence with a wait long enough for any compute it asked for.
+``run_steps`` ends every sequence with a wait long enough for any compute it asked for, and
+every drawn sequence ends with one that outlasts startup quiet and the adopt hold after it
+(``OUTLAST``), so a turn-on made while Home Assistant starts is judged inside the example.
 ``SEQUENCES`` draws them as moves: an event and a wait after it, or both halves of a pair with
 their own waits, and sometimes another event, between them (review 2 of this lane: without
 waits between paired events the property never ran #198's 300 s or a dropout around 90 s).
@@ -325,6 +327,11 @@ async def _person(hass: HomeAssistant) -> Context:
 
 # Long enough for anything an event asks for: an adopt hold and a refresh after it.
 SETTLE = max(ADOPT_DELAY, REFRESH_COOLDOWN) + 1
+# What a drawn sequence waits after its last event, before ``run_steps``'s own ``SETTLE``: the
+# whole of startup quiet and the adopt hold that ends after it. A turn-on at the head while Home
+# Assistant starts is judged only then, and the park it must not get went out about 40 s after
+# the restart, past the 6 s a sequence used to end with (review 13, finding 1).
+OUTLAST = STARTUP_RECOVER_DELAY + ADOPT_DELAY
 
 
 async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
@@ -455,8 +462,10 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
     return steps + _then_wait(second, draw(WAITS))
 
 
-# A sequence of events for ``run_steps``: one to four moves.
-SEQUENCES = st.lists(_move(), min_size=1, max_size=4).map(lambda moves: [step for move in moves for step in move])
+# A sequence of events for ``run_steps``: one to four moves, then the wait that outlasts a start.
+SEQUENCES = st.lists(_move(), min_size=1, max_size=4).map(
+    lambda moves: [*(step for move in moves for step in move), ("wait", OUTLAST)],
+)
 
 
 def spans(

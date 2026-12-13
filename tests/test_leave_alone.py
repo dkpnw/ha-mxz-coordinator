@@ -41,6 +41,7 @@ from custom_components.mxz_coordinator.const import (
     LEAVE_ALONE_OVERRUN_SECONDS,
     OFF_WHILE_ENABLED_DELAY,
     SENSOR_DROPOUT_HOLD,
+    STARTUP_RECOVER_DELAY,
     ZONE_ALLOW_DRY,
     ZONE_DRIFT_COOLER_BY,
     ZONE_DRIFT_WARMER_BY,
@@ -64,6 +65,7 @@ from tests.clocks import time_approx
 from tests.cloud_heads import COMFORT, ESPHOME, SENSORS, past_startup, set_room
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import COLD, HOT, LEAVE, TARGET, House, LeftOnHead, house
+from tests.restart import restart
 from tests.test_drive import MockHead, _set_target
 
 HOLD = "binary_sensor.invented_hold"
@@ -1097,6 +1099,48 @@ async def test_a_head_that_reports_no_action_is_not_eligible(hass: HomeAssistant
     assert _status(home) == (None, "not_eligible", "no_hvac_action")
     assert "Leave the head on at target" in _reasons(home)
     assert "leave_alone" not in home.row(1)
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("reports_action", [True, False])
+async def test_a_head_not_seen_since_the_start_is_judged_at_its_first_report(
+    hass: HomeAssistant, freezer: Any, start: str, reports_action: bool,
+) -> None:
+    """Review 13, finding 2: a head that is unavailable when MXZ starts has reported no
+    hvac_action since the start because it has reported nothing. That is not a head that may
+    not be left on: MXZ waits for its first report, sends it nothing meanwhile, and judges it
+    then. A head that comes back on and reports what it is doing is left on; one that reports
+    no action is not eligible and is parked as usual (the negative)."""
+    heads = [LeftOnHead("a"), LeftOnHead("b")]
+    home = await house(hass, freezer, heads=heads)
+    await home.left_on("heat")
+    heads[0]._attr_available = False
+    heads[0].async_write_ha_state()
+    await hass.async_block_till_done()
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    home.forget()
+    await home.later(STARTUP_RECOVER_DELAY + 1)
+    await home.recompute()
+    assert _status(home)[1:] == ("parked", "waiting_for_run")
+    assert "Leave the head on at target" not in _reasons(home)
+    assert home.sent() == []
+    heads[0].reports_action = reports_action
+    heads[0]._attr_available = True
+    heads[0].async_write_ha_state()
+    await hass.async_block_till_done()
+    await home.later(REFRESH_COOLDOWN + 1)
+    await home.recompute()
+    if reports_action:
+        assert _status(home) == ("heat", "left_alone", None)
+        assert home.shows()[0] == "heat"
+        assert _modes(home.sent()) == []
+    else:
+        assert _status(home) == (None, "not_eligible", "no_hvac_action")
+        assert home.shows()[0] == "off"
+        assert _modes(home.sent()) == ["off"]
 
 
 # -- PR 5: a parked head a person turns on at the wall in the shared mode stays on --------------

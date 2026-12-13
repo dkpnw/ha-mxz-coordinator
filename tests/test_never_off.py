@@ -53,6 +53,7 @@ from tests.cloud_heads import SENSORS
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import LEAVE, TARGET, LeftOnHead, house
 from tests.never_off_house import (
+    OUTLAST,
     SETTLE,
     Park,
     World,
@@ -1147,6 +1148,10 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     start (decision B-hold); a node down and up again a few seconds later (#199)."""
     drawn = committed_draw()
     assert len(drawn) == COMMITTED
+    # Review 13, finding 1: every sequence ends with a wait past startup quiet and the adopt hold
+    # after it, so what a turn-on during a start leads to happens inside the example.
+    assert OUTLAST >= STARTUP_RECOVER_DELAY + ADOPT_DELAY
+    assert all(steps[-1] == ("wait", OUTLAST) for steps in drawn)
     off_on = [span for steps in drawn for span in spans(steps, ("head", "off"), ("head", "heat"), "head", ends=())]
     dropouts = [span for steps in drawn
                 for span in spans(steps, ("sensor", "lost"), ("sensor", "back"), "sensor", ends=("temp", "node"))]
@@ -2504,3 +2509,84 @@ async def test_queued_overrun_rechecks_the_run_after_reconnect(
         assert _refused(home)["refused"] == 0
     else:
         assert home.row()["left_alone"] == "heat"
+
+
+# A turn-on made while Home Assistant starts is judged at the first end of its adopt hold after
+# startup quiet, and the room it enables is left on by the compute that asks for.
+_JUDGED = OUTLAST + SETTLE
+
+
+@pytest.mark.parametrize("start", ["restart", "reload"])
+@pytest.mark.parametrize(("gap", "with_context"), [(0, False), (6, True), (0, True), (6, False)])
+@pytest.mark.parametrize(("before", "then"), [(4, 0), (0, 0), (30, 0), (4, 50)])
+async def test_an_off_a_disable_and_a_turn_on_during_startup_quiet_leave_the_head_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    start: str, gap: int, with_context: bool, before: int, then: int,
+) -> None:
+    """Review 13, finding 1 (decision A-judge): inside startup quiet a person turns the head off
+    at the remote, turns the room off in Home Assistant and turns the head on again (``then``
+    seconds later: inside the quiet, or after it). Nothing is adopted during the quiet, so the
+    off at the remote is never taken; the turn-on is still the person's. It enables the room
+    once the quiet is over, and the head stays on. A reload has no quiet: the control."""
+    steps = [("start", start), ("wait", before), ("head", "off"), ("wait", gap), ("enable", False, with_context),
+             ("wait", then), ("head", "heat"), ("wait", _JUDGED)]
+    home, world = await run_steps(hass, freezer, caplog, [step for step in steps if step != ("wait", 0)])
+    try:
+        assert world.parks == []
+        assert home.shows()[0] == "heat"
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        assert home.row()["left_alone"] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", ["restart", "reload"])
+@pytest.mark.parametrize("with_context", [True, False], ids=["person", "bare"])
+@pytest.mark.parametrize(("after", "then"), [(0, 0), (4, 4), (2, 20), (30, 20)])
+async def test_an_off_a_start_cuts_short_then_a_disable_and_a_turn_on_leave_the_head_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    start: str, with_context: bool, after: int, then: int,
+) -> None:
+    """The same gap by another road: a person presses off at the head and the entry starts again
+    1 s later, inside that off's adopt hold, so the off is never taken. The person turns the
+    room off (the head is off already, so MXZ sends it nothing) and then turns the head on:
+    their turn-on enables the room and the head stays on."""
+    steps = [("head", "off"), ("wait", 1), ("start", start), ("wait", after), ("enable", False, with_context),
+             ("wait", then), ("head", "heat"), ("wait", _JUDGED)]
+    home, world = await run_steps(hass, freezer, caplog, [step for step in steps if step != ("wait", 0)])
+    try:
+        assert world.parks == []
+        assert home.shows()[0] == "heat"
+        assert hass.states.get(home.eid("_primary_enable")).state == "on"
+        assert home.row()["left_alone"] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("sensor", ["node", "reading"])
+@pytest.mark.parametrize("up_after", [30, 0])
+@pytest.mark.parametrize("order", ["disable_first", "start_first"])
+async def test_enabling_a_room_whose_head_is_offline_after_a_start_sends_no_off(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    start: str, sensor: str, up_after: int, order: str,
+) -> None:
+    """Review 13, finding 2: the head goes offline, a person turns the room off, the entry
+    starts again and the person turns the room back on while the head is still offline. The
+    head was last seen running and nothing parked it, so enabling the room sends it no off,
+    while it is offline or when it reconnects in heat, and the guard has nothing to refuse."""
+    middle = [("enable", False, True), ("wait", 4), ("start", start)]
+    steps = [("node", "down"), ("wait", 4), *(middle if order == "disable_first" else middle[::-1]), ("wait", 13)]
+    if sensor == "reading":
+        steps.insert(1, ("sensor", "back"))
+    steps += [("enable", True, True)] + ([("wait", up_after)] if up_after else []) + [("node", "up"), ("wait", 30)]
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        # The person's disable may park the head; nothing parks it once the room is on again.
+        assert [park for park in world.parks if not park.person_off] == []
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == "heat"
+        assert home.row()["enabled"]
+        assert home.row()["left_alone"] == "heat"
+    finally:
+        await close_house(hass, home)

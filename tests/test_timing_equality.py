@@ -6,6 +6,9 @@ marker with a reason) is checked both ways: it allows the line it is on, and it 
 when it has no reason or allows nothing.
 """
 
+import ast
+import re
+
 import pytest
 
 from tools import timing_equality
@@ -341,4 +344,93 @@ assert all(b - a == time_approx(60) for a, b in pairwise(stamps))
 assert b - a == 60
 assert max(len(stamps), 1) == 1
 assert min(scores, key=lambda score: score.deadline) == winner"""
+    assert violations({TEST: source}) == []
+
+
+# The rule's naming, stated here on its own (docs/ARCHITECTURE-RULES.md): a field so named holds
+# a clock reading or a deadline.
+_TIME_FIELD = re.compile(
+    r"(?:_at|_until|_ts|_mono|_since|_due|_elapsed|_clock|_wall)$"
+    r"|^(?:at|until|since|due|elapsed|clock|wall|hold_left)$|deadline|monotonic|expires"
+)
+
+
+def _timed_records():
+    """Every record class the integration defines with a field named as a timing value, and
+    those fields: read from the class bodies, so a record added later is checked too."""
+    found = {}
+    for path, text in SOURCES.items():
+        if not path.startswith("custom_components/"):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            fields = [
+                item.target.id for item in node.body
+                if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+            ]
+            timed = [name for name in fields if _TIME_FIELD.search(name)]
+            if timed and node.name.lstrip("_")[:1].isupper():
+                found.setdefault(node.name, set()).update(timed)
+    return sorted((name, field) for name, fields in found.items() for field in sorted(fields))
+
+
+TIMED_RECORDS = _timed_records()
+
+
+def test_the_records_with_time_fields_are_found():
+    """Review 13, finding 3: the two records it named are among them, with their time fields."""
+    assert {("FinishWait", "since"), ("FinishWait", "wall")} <= set(TIMED_RECORDS)
+    assert {
+        ("SensorRecovery", field)
+        for field in ("lost_at", "pending_start_at", "startup_until", "valid_since", "recovery_until")
+    } <= set(TIMED_RECORDS)
+    assert len({name for name, _ in TIMED_RECORDS}) >= 20
+
+
+@pytest.mark.parametrize(("record", "field"), TIMED_RECORDS)
+@pytest.mark.parametrize("value", ["100.1", "WAIT + 10", "started", "5000.0 + WAIT + 10"])
+def test_a_record_literal_with_an_exact_time_field_is_refused(record, field, value):
+    for source in (
+        f"assert found == {record}({field}={value})",
+        f"assert {record}(mode='cool', {field}={value}, rooms=('studio',)) != found",
+        f"assert results == [{record}({field}={value})]",
+    ):
+        assert violations({TEST: source}) == [f"{TEST}:1: {WHY}"], source
+
+
+@pytest.mark.parametrize(("record", "field"), TIMED_RECORDS)
+def test_a_record_literal_with_a_tolerant_or_empty_time_field_passes(record, field):
+    for source in (
+        f"assert found == {record}({field}=time_approx(100.1))",
+        f"assert found == {record}({field}=pytest.approx(100.1, abs=1e-6))",
+        f"assert found == {record}({field}=None)",
+        f"assert found == {record}(mode='cool', rooms=('studio',))",
+        f"assert found.mode == {record}({field}=100.1).mode",
+    ):
+        assert violations({TEST: source}) == [], source
+
+
+@pytest.mark.parametrize("source", [
+    "assert started == FinishWait(mode='cool', since=100.1, wall=5000.0, rooms=('studio',))",
+    "assert new == FinishWait(mode=MODE_HEAT, since=WAIT + 10, wall=5000.0 + WAIT + 10, rooms=('studio',))",
+    ("assert r == SensorRecovery(lost_at=10.0, pending_start_at=None, startup_until=100.0, "
+     "valid_since=None, recovery_until=None)"),
+    "assert track_wait(both, clock=300.0) == FinishWait(mode='cool', since=100.0, wall=5000.0, rooms=())",
+    "assert found == FinishWait(mode='cool', since=time_approx(100.0), wall=5000.0, rooms=())",
+])
+def test_the_reviewed_record_comparisons_are_refused(source):
+    assert violations({TEST: source}) == [f"{TEST}:1: {WHY}"]
+
+
+@pytest.mark.parametrize("source", [
+    "assert track(clock=100.0, wall=5000.0) == 'started'",
+    "assert guard.status(head, since=100.0) == 3",
+    "assert Context(user_id=user) == context",
+    "assert Plan(state='cool', rooms=rooms) == plan",
+    "assert found == FinishWait(mode='cool', since=time_approx(100.0), wall=time_approx(5000.0), rooms=())",
+])
+def test_a_call_given_a_time_or_a_record_without_one_passes(source):
+    """A function told a time returns what it returns; only a record literal carries the field
+    into the comparison."""
     assert violations({TEST: source}) == []
