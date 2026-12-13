@@ -33,7 +33,10 @@ A timing value is:
   and the timing fields of ``Arm``, ``ModeStamp`` and ``LastRun``, including nested wakeups;
 * startup holds and the sensor cutoff, ``Copy.until``, and the second item in preempted,
   displaced and refused write records (the expiry, distinct from the value and call IDs);
-* arithmetic with one of these in it, which is refused whatever the other side is.
+* arithmetic with one of these in it, including hold deadlines calculated from
+  ``hold_left``, and simple local assignments of clock reads, timer results and
+  lists of calculated deadlines. This tracks the source of ``now`` and ``ends``
+  within each function because both names also occur on non-timing data.
 
 Datetimes (``last_updated``, ``last_changed``) are exact and are not timing values here.
 
@@ -50,7 +53,7 @@ import io
 import re
 import sys
 import tokenize
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,10 +77,11 @@ _NAME = re.compile(
 # unambiguous numeric keys, including the stored wait and evidence timestamps.
 _TIME_KEY = re.compile(
     r"deadline|monotonic|expires|_mono$|_ts$"
-    r"|^(?:finish_wait_since|evidence_at|lost_at|valid_since|recovery_until)$"
+    r"|^(?:finish_wait_since|evidence_at|lost_at|valid_since|recovery_until|startup_until|hold_left)$"
 )
 _TIMERS = {
     "wait_for_slot", "mode_hold_remaining", "hold", "hold_ends_in", "settles_in", "waited", "finish_left", "nearest",
+    "_waited", "loss_time", "hold_left",
     "fresh_delay", "hold_end_delay", "dwell_delay", "coil_dry_delay", "cloud_delay",
     "opening_delay", "_delay", "_dwell", "dropout_hold", "mode_change_stamp", "comfort_stale_in",
 }
@@ -132,34 +136,6 @@ def _time_fields(node: ast.AST) -> list[ast.AST] | None:
         case "LastRun":
             return [_pair_time(arg) for arg in (*node.args, *keywords.values())]
     return None
-
-
-def _clock_read(node: ast.AST) -> bool:
-    """A clock read, or a call of a function or method named like a timing value (module
-    docstring)."""
-    if not isinstance(node, ast.Call):
-        return False
-    func = node.func
-    called = _call_name(node)
-    if called in _MODE_TIME or called in _TIMED_RECORDS:
-        return True
-    if (fields := _time_fields(node)) is not None:
-        return any(not _inexact_free(field) for field in fields)
-    if called is not None and (_named(called) or called in _TIMERS):
-        return True
-    if isinstance(func, ast.Name):
-        return func.id in _CLOCK_CALLS
-    if not isinstance(func, ast.Attribute):
-        return False
-    if func.attr in _CLOCK_CALLS:
-        return True
-    receiver = func.value
-    if func.attr == "get" and node.args:
-        return _timed_item(receiver, node.args[0])
-    if isinstance(receiver, ast.Call):
-        receiver = receiver.func
-    owner = receiver.id if isinstance(receiver, ast.Name) else receiver.attr if isinstance(receiver, ast.Attribute) else ""
-    return func.attr == "time" and (owner == "time" or owner.endswith("loop"))
 
 
 def _lookup_owner(node: ast.AST) -> ast.AST | None:
@@ -223,39 +199,6 @@ def _history_comparison(result: ast.AST, expected: ast.AST) -> bool:
     )
 
 
-def _timed_item(container: ast.AST, key: ast.AST) -> bool:
-    """Subscriptions and get() read the same values."""
-    if (
-        isinstance(container, ast.Subscript) and isinstance(key, ast.Constant)
-        and (index := _row_expiry(container.value)) is not None
-    ):
-        return key.value == index
-    if _mode_time_pair(container) and isinstance(key, ast.Constant):
-        return key.value == 1
-    return timing(container) or (
-        isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_TIME_KEY.search(key.value))
-    )
-
-
-def timing(node: ast.AST) -> bool:
-    """Whether ``node`` reads a timing value (module docstring), arithmetic included."""
-    if isinstance(node, ast.BinOp):
-        return isinstance(node.op, _ARITHMETIC) and (timing(node.left) or timing(node.right))
-    if isinstance(node, ast.UnaryOp):
-        return timing(node.operand)
-    if isinstance(node, ast.Name):
-        return _named(node.id)
-    if isinstance(node, ast.Attribute):
-        return node.attr == "delay" or _named(node.attr)
-    if isinstance(node, ast.Subscript):
-        return _timed_item(node.value, node.slice)
-    return _clock_read(node)
-
-
-def _arithmetic(node: ast.AST) -> bool:
-    return isinstance(node, (ast.BinOp, ast.UnaryOp)) and timing(node)
-
-
 def _approx(node: ast.AST) -> bool:
     return _call_name(node) in {"approx", "time_approx"}
 
@@ -277,12 +220,6 @@ def _items(node: ast.AST) -> list[ast.AST] | None:
     if isinstance(node, ast.Dict):
         return list(node.values)
     return None
-
-
-def _holds_timing(node: ast.AST) -> bool:
-    """Whether ``node`` is, or is a container literal holding, a timing value."""
-    items = _items(node)
-    return timing(node) if items is None else any(_holds_timing(item) for item in items)
 
 
 def _paired(left: ast.AST, right: ast.AST) -> list[tuple[ast.AST, ast.AST]] | None:
@@ -307,22 +244,6 @@ def _constant_key(key: ast.AST | None) -> tuple[object] | None:
     return (key.value,) if isinstance(key, ast.Constant) else None
 
 
-def _container_refused(left: ast.AST, right: ast.AST) -> bool:
-    """Whether a comparison with a container literal on at least one side compares a timing
-    value exactly (module docstring)."""
-    if (pairs := _paired(left, right)) is not None:
-        return any(refused(mine, theirs) for mine, theirs in pairs)
-    for literal, other in ((left, right), (right, left)):
-        items = _items(literal)
-        if items is None:
-            continue
-        if _holds_timing(literal):
-            return True
-        if _holds_timing(other) and not all(_inexact_free(item) for item in items):
-            return True
-    return False
-
-
 def _inexact_free(node: ast.AST) -> bool:
     """Whether a container item compares to a timing value without exact float equality: text or
     nothing, a tolerance (``approx``), or a container literal of those."""
@@ -334,37 +255,142 @@ def _inexact_free(node: ast.AST) -> bool:
     return _text_or_nothing(node) or _approx(node)
 
 
-def refused(left: ast.AST, right: ast.AST) -> bool:
-    """Whether ``left == right`` (or ``!=``) compares a timing value exactly."""
-    if _approx(left) or _approx(right):
-        return False
-    for result, expected in ((left, right), (right, left)):
-        if _history_comparison(result, expected):
-            return True
-        if _mode_time_pair(result):
-            return not _inexact_free(_pair_time(expected))
-        if _call_name(result) in _TIMED_RECORDS:
-            return not _inexact_free(expected)
-    if _items(left) is not None or _items(right) is not None:
-        return _container_refused(left, right)
-    if any(isinstance(side, ast.Constant) and not isinstance(side.value, (int, float)) for side in (left, right)):
-        return False
-    if _arithmetic(left) or _arithmetic(right):
-        return True
-    if not (timing(left) or timing(right)):
-        return False
-    return not (_text_or_nothing(left) or _text_or_nothing(right))
+class _Comparisons(ast.NodeVisitor):
+    """Check comparisons in source order, following local names for timing calculations."""
 
+    def __init__(self) -> None:
+        self.aliases: set[str] = set()
+        self.hits: set[int] = set()
 
-def _comparisons(tree: ast.AST) -> Iterator[int]:
-    """The line of each refused ``==`` or ``!=`` in ``tree``."""
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Compare):
-            continue
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+        outer, self.aliases = self.aliases, set()
+        self.generic_visit(node)
+        self.aliases = outer
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+    visit_ClassDef = visit_FunctionDef
+
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if node.value is None:
+            return
+        timed = self.timing(node.value)
+        for target in targets:
+            if isinstance(target, ast.Name):
+                if timed:
+                    self.aliases.add(target.id)
+                else:
+                    self.aliases.discard(target.id)
+
+    visit_AnnAssign = visit_Assign
+
+    def visit_Compare(self, node: ast.Compare) -> None:
         sides = [node.left, *node.comparators]
         for i, op in enumerate(node.ops):
-            if isinstance(op, (ast.Eq, ast.NotEq)) and refused(sides[i], sides[i + 1]):
-                yield sides[i].lineno
+            if isinstance(op, (ast.Eq, ast.NotEq)) and self.refused(sides[i], sides[i + 1]):
+                self.hits.add(sides[i].lineno)
+        self.generic_visit(node)
+
+    def _clock_read(self, node: ast.AST) -> bool:
+        """A clock read, or a call of a function or method named like a timing value (module
+        docstring)."""
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        called = _call_name(node)
+        if called in _MODE_TIME or called in _TIMED_RECORDS:
+            return True
+        if (fields := _time_fields(node)) is not None:
+            return any(not _inexact_free(field) for field in fields)
+        if called is not None and (_named(called) or called in _TIMERS):
+            return True
+        if isinstance(func, ast.Name):
+            return func.id in _CLOCK_CALLS
+        if not isinstance(func, ast.Attribute):
+            return False
+        if func.attr in _CLOCK_CALLS:
+            return True
+        receiver = func.value
+        if func.attr == "get" and node.args:
+            return self._timed_item(receiver, node.args[0])
+        if isinstance(receiver, ast.Call):
+            receiver = receiver.func
+        owner = receiver.id if isinstance(receiver, ast.Name) else receiver.attr if isinstance(receiver, ast.Attribute) else ""
+        return func.attr == "time" and (owner == "time" or owner.endswith("loop"))
+
+    def _timed_item(self, container: ast.AST, key: ast.AST) -> bool:
+        """Subscriptions and get() read the same values."""
+        if (
+            isinstance(container, ast.Subscript) and isinstance(key, ast.Constant)
+            and (index := _row_expiry(container.value)) is not None
+        ):
+            return key.value == index
+        if _mode_time_pair(container) and isinstance(key, ast.Constant):
+            return key.value == 1
+        return self.timing(container) or (
+            isinstance(key, ast.Constant) and isinstance(key.value, str) and bool(_TIME_KEY.search(key.value))
+        )
+
+    def timing(self, node: ast.AST) -> bool:
+        """Whether ``node`` reads a timing value (module docstring), arithmetic included."""
+        if isinstance(node, ast.ListComp):
+            return self.timing(node.elt)
+        if isinstance(node, ast.BinOp):
+            return isinstance(node.op, _ARITHMETIC) and (self.timing(node.left) or self.timing(node.right))
+        if isinstance(node, ast.UnaryOp):
+            return self.timing(node.operand)
+        if isinstance(node, ast.Name):
+            return node.id in self.aliases or _named(node.id)
+        if isinstance(node, ast.Attribute):
+            return node.attr == "delay" or _named(node.attr)
+        if isinstance(node, ast.Subscript):
+            return self._timed_item(node.value, node.slice)
+        return self._clock_read(node)
+
+    def _arithmetic(self, node: ast.AST) -> bool:
+        return isinstance(node, (ast.BinOp, ast.UnaryOp)) and self.timing(node)
+
+    def _holds_timing(self, node: ast.AST) -> bool:
+        """Whether ``node`` is, or is a container literal holding, a timing value."""
+        items = _items(node)
+        return self.timing(node) if items is None else any(self._holds_timing(item) for item in items)
+
+    def _container_refused(self, left: ast.AST, right: ast.AST) -> bool:
+        """Whether a comparison with a container literal on at least one side compares a timing
+        value exactly (module docstring)."""
+        if (pairs := _paired(left, right)) is not None:
+            return any(self.refused(mine, theirs) for mine, theirs in pairs)
+        for literal, other in ((left, right), (right, left)):
+            items = _items(literal)
+            if items is None:
+                continue
+            if self._holds_timing(literal):
+                return True
+            if self._holds_timing(other) and not all(_inexact_free(item) for item in items):
+                return True
+        return False
+
+    def refused(self, left: ast.AST, right: ast.AST) -> bool:
+        """Whether ``left == right`` (or ``!=``) compares a timing value exactly."""
+        if _approx(left) or _approx(right):
+            return False
+        for result, expected in ((left, right), (right, left)):
+            if _history_comparison(result, expected):
+                return True
+            if _mode_time_pair(result):
+                return not _inexact_free(_pair_time(expected))
+            if _call_name(result) in _TIMED_RECORDS:
+                return not _inexact_free(expected)
+        if _items(left) is not None or _items(right) is not None:
+            return self._container_refused(left, right)
+        if any(isinstance(side, ast.Constant) and not isinstance(side.value, (int, float)) for side in (left, right)):
+            return False
+        if self._arithmetic(left) or self._arithmetic(right):
+            return True
+        if not (self.timing(left) or self.timing(right)):
+            return False
+        return not (_inexact_free(left) or _inexact_free(right))
 
 
 def _markers(text: str) -> dict[int, str]:
@@ -381,7 +407,9 @@ def violations(sources: Mapping[str, str]) -> list[str]:
     found: list[str] = []
     for path in sorted(sources):
         text = sources[path]
-        hits = set(_comparisons(ast.parse(text, filename=path)))
+        check = _Comparisons()
+        check.visit(ast.parse(text, filename=path))
+        hits = check.hits
         marked = _markers(text)
         for number in sorted(hits):
             if number in marked:

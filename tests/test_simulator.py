@@ -25,6 +25,7 @@ from homeassistant.exceptions import ServiceValidationError
 from custom_components.mxz_coordinator.const import (
     DEFAULT_DEMAND_THRESHOLD as THRESHOLD,
 )
+from tests.clocks import time_approx
 from tests.simlab_parity import WALL, Lab, climate_id, run_page, store
 from tests.test_drive import _eid
 
@@ -1833,7 +1834,8 @@ def test_restart_preset_carries_the_wait_and_the_pick(presets: dict[str, list[di
     before, after = (next(view for view in views if view["now"] == now) for now in (270.0, 300.0))
     assert (before["mxz"]["restarts"], after["mxz"]["restarts"]) == (0, 1)
     ends = [view["now"] + view["mxz"]["hold_left"] for view in (before, after)]
-    assert ends[0] == ends[1] > after["now"]
+    assert ends[0] == time_approx(ends[1])
+    assert ends[1] > after["now"]
     assert _room(before, "mxz", "studio")["fan_held"] and _room(after, "mxz", "studio")["fan_held"]
     assert all(view["mxz"]["restarts"] == 1 for view in views[views.index(after):])
 

@@ -261,3 +261,18 @@ def test_exact_modes_and_approximate_wakeup_times_pass(expression):
 ])
 def test_recovery_and_hold_deadlines_cannot_be_compared_exactly(source):
     assert violations({TEST: source}) == [f"{TEST}:{len(source.splitlines())}: {WHY}"]
+
+
+def test_timing_assignments_stay_local_and_end_at_reassignment():
+    code = """def timed(coord):
+    now: float = coord.clock()
+    cutoff_values = [now + row["hold_left"] for row in rows]
+    assert cutoff_values[0] != 599.9
+    assert now == time_approx(0.1)
+    now = {"head": 1}
+    assert now["head"] == 1
+
+def other():
+    assert cutoff_values[0] == 2
+"""
+    assert violations({TEST: code}) == [f"{TEST}:4: {WHY}"]

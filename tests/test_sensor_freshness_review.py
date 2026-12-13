@@ -481,9 +481,12 @@ async def test_new_unchanged_report_reconsiders_previously_future_marker(
     now = dt_util.utcnow().timestamp()
     sample_time = dt_util.parse_datetime(marker).timestamp()
     assert sample_time > last_accepted and 0 <= now - sample_time < 180
-    assert sample_evidence(
+    accepted, evidence = sample_evidence(
         marker=sample_time, last=last_accepted, now=now, receipt=now, marker_is_a_time=True
-    ) == (sample_time, sample_time)
+    )
+    # A sample time is itself the evidence. Neither value needs conversion.
+    assert accepted is sample_time
+    assert evidence is sample_time
     with caplog.at_level(logging.INFO, logger="custom_components.mxz_coordinator"):
         caplog.clear()
         await _report_marker(hass, HOT[False], marker)
