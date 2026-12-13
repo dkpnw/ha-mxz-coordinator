@@ -76,6 +76,8 @@ def test_the_message_says_why_and_what_to_do():
     (TEST, "assert [entry[:2] for entry in state.preempted['fan']] == [('high', 60.0)]", [0]),
     (TEST, "assert [entry[1] for entry in state.refused['fan']] == [60.0]", [0]),
     (TEST, "assert pending.field_copies('fan')[0][0] != 60.0", [0]),
+    (TEST, "assert state.preempted['t'][0] == (70, 60, 1, 2)", [0]),
+    (TEST, "assert pending.field_copies('t') == ((60, 1),)", [0]),
     (TEST, "reload_clock = time.monotonic()\nassert seeded[1] == reload_clock\n", [1]),
     (TEST, "def test_late(x):\n    assert (x.next_due(1), 'heat') == (5.0, 'heat')\n", [1]),
 ])
@@ -87,6 +89,8 @@ def test_an_exact_comparison_of_a_timing_value_is_refused(path, code, lines):
 @pytest.mark.parametrize("code", [
     "assert pending.field_copies('fan')[0][1] == 2",
     "assert [entry[0] for entry in state.preempted['temperature']] == [70.0]",
+    "assert state.preempted['t'][1] == (70, time_approx(60), 1, 2)",
+    "assert pending.copies['t'][0] == Copy(time_approx(60), 0)",
     "assert copy == Copy(time_approx(60.3), 2)",
     "assert state.preempted == {'fan': [('high', time_approx(60.3), 1, 2)]}",
     "assert state.refused['fan'][0][0] == 72.0",
