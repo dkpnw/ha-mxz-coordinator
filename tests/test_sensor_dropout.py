@@ -802,3 +802,27 @@ async def test_first_loss_preserves_the_last_report_when_the_sensor_loads_late(
     assert home.row()["sensor_health"] == HEALTH_HOLDING
     assert home.row()["temp"] == 18
     assert home.row()["engage"] == home.shows()[0] == "heat"
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+async def test_a_report_between_batches_survives_a_start_without_arming_a_write_early(
+    hass: HomeAssistant, freezer: Any, start: str,
+) -> None:
+    """Only a refresh starts the ordinary reading batch. A start can precede it."""
+    home = await _left_on_heat(hass, freezer, running=False)
+    await home.later(301)
+    await home.coord.async_request_refresh()
+    await home.later(1)
+    assert not home.coord.room_state._write_due
+    await set_room(hass, SENSORS[0], 18)
+    assert home.row()["temp"] == TARGET
+    assert not home.coord.room_state._write_due
+    if start == "reload":
+        await _sensor_drops(home)
+        await home.reload()
+    else:
+        async with stopped(hass, home.entry):
+            hass.states.async_remove(SENSORS[0])
+    assert home.row()["sensor_health"] == HEALTH_HOLDING
+    assert home.row()["temp"] == 18
+    assert home.row()["engage"] == home.shows()[0] == "heat"
