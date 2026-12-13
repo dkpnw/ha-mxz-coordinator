@@ -143,7 +143,6 @@ from .const import (
     OFFSET_HEAD_TYPES,
     OPENING_CLOSE_DELAY_BOUNDS,
     OPENING_OPEN_DELAY_BOUNDS,
-    SENSOR_DROPOUT_HOLD,
     STARTUP_RECOVER_DELAY,
     TARGET_SOURCE_HEAD,
     TARGET_SOURCE_HOME_ASSISTANT,
@@ -242,7 +241,6 @@ from .logic import (
     bounded,
     call_edges,
     comfort_priority,
-    dropout_hold,
     engage_with_latch,
     evidence_contract,
     finite_number,
@@ -453,7 +451,7 @@ class _SensorJudgement:
 def _without_readings(rooms: dict[str, Any]) -> dict[str, Any]:
     """The rooms record without each room's last good reading: the part whose change moves the
     store's ``saved_at`` (``RoomStateStore.track``). A reading has no restore data to weigh."""
-    sensor_fields = {"reading", "lost_at", "valid_since", "recovery_until"}
+    sensor_fields = {"reading", "lost_at", "valid_since", "recovery_until", "startup_until"}
     return {cid: {k: v for k, v in room.items() if k not in sensor_fields} for cid, room in rooms.items()}
 
 
@@ -1271,12 +1269,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # A short dropout mid-run (logic.dropout_hold): each room's last good reading, and the
         # end of a hold of it under way. The room state store keeps the last good reading, so
         # a room with no usable reading at a reload or restart, whose head is running, holds it
-        # from the start (``_start_holds``, by room: when that hold ends) until a usable reading
-        # comes; ``_resume`` takes them from the store.
+        # from the start. SensorDropout keeps that cutoff through brief returns.
         self._dropouts = {zone.slug: SensorDropout() for zone in self.zones}
         self._last_good: dict[str, float] = {}
         self._held_until: dict[str, float] = {}
-        self._start_holds: dict[str, float] = {}
         self._awaiting_start_mode: dict[str, Zone] = {}
         # Set up before HA is running, a room sensor can be missing, unavailable
         # or unknown only because its integration is still loading. The room is
@@ -2317,22 +2313,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
         grace_until = self._grace_until.get(zone.slug)
         loss = self._dropouts[zone.slug]
-        lost_at = loss.lost_at
         if not valid and loss.valid_since is not None:
             # A head refresh can see the changed state before the sensor
             # callback. Use the write's time. A removed entity has no state
             # until its removal event supplies the time and ends valid_since.
-            lost_at = loss.loss_time(state.last_updated.timestamp() if state is not None else now)
-        held = None if valid else dropout_hold(
-            previous=loss.health,
-            until=self._held_until.get(zone.slug),
-            lost_at=lost_at,
-            fresh_until=loss.fresh_until,
-            resumed_until=loss.resumed_until,
-            hold=SENSOR_DROPOUT_HOLD,
-            now=now,
-            started=self._start_holds.get(zone.slug),
-        )
+            loss = copy.copy(loss)
+            loss.lost(state.last_updated.timestamp() if state is not None else now)
+        held = None if valid else loss.hold_until(now, self._held_until.get(zone.slug))
         health = sensor_health(
             valid=valid,
             max_age=max_age,
@@ -2414,7 +2401,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if judged.health != HEALTH_STALE:
             self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
-        self._start_holds.pop(zone.slug, None)
         self._awaiting_start_mode.pop(zone.climate_id, None)
         if loss.lost_at is not None:
             # Recovery has a witnessed cutoff to restore even if a reload
@@ -2457,6 +2443,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         contract = self._evidence.get(zone.slug)
         if contract is None or contract[0] == EVIDENCE_HA_WRITE:
             return
+        # Judge the preceding gap before this write replaces the missing state.
+        # The refresh at hold expiry may still be waiting on its cooldown.
+        loss = self._dropouts[zone.slug]
+        if loss.valid_since is None and loss.hold_until(now, self._held_until.get(zone.slug)) is None:
+            self._evidence_spent.add(zone.slug)
         _basis, attribute, marker_is_a_time = contract
         accepted, evidence_ts = sample_evidence(
             marker=_read_marker(
@@ -2902,12 +2893,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             climate_id=cid,
             vane_kick=cid in self._vane_kicks,
             settling=partial(self._head_change_settling, cid),
+            turn_on_waits=cid in self._turn_on_waits,
             paused=self.openings.paused(zone),
             head=None if head is None else head.state,
             hands_off=self.hands_off_phase(zone),
             released=zone.slug in self._hands_off_released,
             busy=self.deliveries.busy(cid),
-            startup=zone.slug in self._startup_resume,
+            # A witnessed turn-on can still be waiting for adoption in a
+            # disabled room. Its first mode also decides the startup hold.
+            startup=zone.slug in self._startup_resume or (
+                cid in self._turn_on_waits and cid in self._awaiting_start_mode
+            ),
             enabled=zone.enable,
             target=float(zone.target),
             heat_target=float(heat_target),
@@ -4488,12 +4484,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return
         self._awaiting_start_mode.pop(zone.climate_id, None)
         if head.state in (MODE_HEAT, MODE_COOL):
-            # Only this grant can restart an ongoing loss without a stable recovery.
-            self._dropouts[zone.slug].lost_at = self._started_ts
-            until = self._started_ts + SENSOR_DROPOUT_HOLD
-            if (window := self._freshness.get(zone.slug)) is not None:
-                until = min(until, self._started_ts + window[1])
-            self._start_holds[zone.slug] = until
+            window = self._freshness.get(zone.slug)
+            self._dropouts[zone.slug].start_hold(self._started_ts, None if window is None else window[1])
 
     def _resume_write_state(
         self, saved: SavedState, zone: Zone, fan: FanRecord | None, unsent: frozenset[str],

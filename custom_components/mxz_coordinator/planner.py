@@ -35,6 +35,7 @@ from .const import (
     DEMAND_NEUTRAL,
     ENGAGE_SATISFIED,
     FINISH_DISTANCE_THRESHOLDS,
+    HEALTH_UNHEALTHY,
     IDLE_ACTION_FAN_ONLY,
     IDLE_ACTION_OFF,
     IDLE_ACTION_OFF_AFTER_DRY,
@@ -1349,6 +1350,7 @@ class ApplyHead:
     taken_over: tuple[str, float, float] | None
     coil_dry: Callable[[], CoilDryMemory]
     step: float | None = None
+    turn_on_waits: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1448,7 +1450,13 @@ def _head_apply(
     steps: list[HeadStep] = []
     left = room.left_alone == state
     calling = room.leave_alone_status == "parked" and room.engage == state and room.floor_want is None
-    if (left or calling) and (head.head is None or head.head in UNAVAILABLE_STATES):
+    # When the reading recovers at target, the earlier safety park no
+    # longer applies. Wait for the same report that will seed the latch.
+    waiting = room.leave_alone_reason == "waiting_for_run"
+    # A witnessed turn-on supersedes the old disable even if the timer
+    # has ended and the press must wait for a report before adoption.
+    press = head.turn_on_waits and room.floor_want is None and room.sensor_health not in HEALTH_UNHEALTHY
+    if (left or calling or waiting or press) and (head.head is None or head.head in UNAVAILABLE_STATES):
         # HA drops a run command to an unavailable head. Counting it as a
         # write would hide a later remote turn-on as an echo. The reconnect
         # requests a new plan with the real mode, setpoint and fan speed.

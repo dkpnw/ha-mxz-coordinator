@@ -45,7 +45,7 @@ from .head_writes import (
     write_state_record,
     write_state_restored,
 )
-from .logic import HeadWriteMemory, finite_number
+from .logic import HeadWriteMemory, SensorRecovery, finite_number
 from .parked_setpoint import ECHO_TIMEOUT
 from .units import offset_in_unit, snap_to_step, target_in_unit
 
@@ -277,7 +277,7 @@ class RoomResume:
     fan: FanRecord | None = None
     head_writes: dict[str, HeadWriteMemory] = field(default_factory=dict)
     reading: float | None = None
-    recovery: tuple[float, float | None, float | None] | None = None
+    recovery: SensorRecovery | None = None
     turn_on_waits: bool = False
 
 
@@ -292,6 +292,11 @@ class Resume:
     switches: dict[str, bool]
     rooms: tuple[RoomResume, ...]
     resumed: frozenset[tuple[str, str]]
+
+
+def _saved_time(value: Any) -> float | None:
+    """A finite wall time from the room record."""
+    return float(value) if finite_number(value) else None
 
 
 def saved_temperature(value: Any, saved_in: str | None, unit: str, step: float) -> float | None:
@@ -373,15 +378,14 @@ def resume(
             if not on and room.get("disabled_at_head") is True:
                 enable_record["disabled_at_head"] = True
             resumed.add(("enable", slug))
-        lost, back = room.get("lost_at"), room.get("valid_since")
-        recovery: tuple[float, float | None, float | None] | None = None
-        if lost is not None and finite_number(lost):
-            if "valid_since" not in room:
-                recovery = (float(lost), None, None)
-            elif back is not None and finite_number(back):
-                until = room.get("recovery_until")
-                limit = float(until) if until is not None and finite_number(until) else None
-                recovery = (float(lost), float(back), limit)
+        recovery = None
+        if (lost := _saved_time(room.get("lost_at"))) is not None:
+            recovery = SensorRecovery(
+                lost_at=lost,
+                startup_until=_saved_time(room.get("startup_until")),
+                valid_since=_saved_time(room.get("valid_since")),
+                recovery_until=_saved_time(room.get("recovery_until")),
+            )
         stored_reading: Any = room.get("reading")
         # A reading is converted, never put on a step (a step of 0 leaves it as it is).
         reading = (

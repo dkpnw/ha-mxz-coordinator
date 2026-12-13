@@ -1746,7 +1746,9 @@ to park an offline head when you disable the room or the sensor hold expires.
 If the head reconnects in heat or cool, MXZ can recognize your next remote
 off even if that earlier park never reached the head.
 With Accept changes made at the head on, an enabled room at target checks
-the returning head before repeating an idle park. A head back in the shared
+the returning head before repeating an idle park. If the sensor recovers
+while the head is offline, MXZ stops sending the sensor failure park.
+A head back in the shared
 mode stays on while the room can still use its last good reading.
 
 **A room sensor that drops out.** During normal operation MXZ holds the last good
@@ -1766,7 +1768,10 @@ MXZ uses a valid reading as soon as it returns. The sensor must stay valid for *
 before another dropout gets a fresh 90 seconds. A reload or restart while the reading
 is valid keeps that same ten-second interval. If MXZ first sees the recovery at
 startup, the ten seconds begin then. An earlier dropout still counts if the
-reading fails again inside those ten seconds. If a sample expires before the next one
+reading fails again inside those ten seconds. This includes the shorter cutoff
+set by startup grace, even if the reading comes back after that cutoff.
+If the room uses sample times or counters, replaying the last sample after
+the hold ends cannot start recovery. If a sample expires before the next one
 arrives, the ten seconds start over with the next fresh sample. MXZ checks the gap
 even if it never ran a refresh while the sample was stale.
 MXZ tracks reports during setup, too. While waiting for the first new report after

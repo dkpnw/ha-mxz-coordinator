@@ -596,7 +596,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C79': Mutant(
         "a room's last good reading is not held through a dropout, so a few seconds without a "
-        "reading park a head left on (#199)", '_judge_sensor',
+        "reading park a head left on (#199)", 'hold_until',
         'hold=SENSOR_DROPOUT_HOLD,',
         'hold=0.0,',
         'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
@@ -632,8 +632,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C84': Mutant(
         "a reading missing at a start gets no hold, and a running head is parked at once "
-        "(owner decision B-hold)", '_judge_sensor',
-        'self._start_holds.get(zone.slug)',
+        "(owner decision B-hold)", 'hold_until',
+        'self.startup_until if self.health == HEALTH_HOLDING else None',
         'None',
         'tests/test_never_off.py::test_a_dropout_across_a_start_keeps_the_hold[restart]',
     ),
