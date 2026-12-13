@@ -1068,3 +1068,22 @@ async def test_startup_grace_cutoff_survives_a_brief_return(
     await home.recompute()
     assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
     assert home.shows()[0] == ("off" if seconds < 10 else "heat")
+
+
+@pytest.mark.parametrize("seconds", [9, 10])
+async def test_reload_mid_return_preserves_shorter_grace(seconds: int, hass: HomeAssistant, freezer: Any) -> None:
+    room = {**ROOM, ZONE_MAX_AGE: 2, ZONE_STARTUP_GRACE: 1}
+    home = await house(hass, freezer, rooms=(room, {}))
+    await home.left_on("heat")
+    await _sensor_drops(home)
+    await home.reload()
+    await home.later(45)
+    await home.room(0, 18)
+    await home.later(2)
+    await home.reload()
+    await home.later(seconds - 2)
+    await _sensor_drops(home)
+    await home.later(15 - seconds)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
+    assert home.shows()[0] == ("off" if seconds < 10 else "heat")
