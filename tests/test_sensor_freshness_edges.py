@@ -746,19 +746,19 @@ async def test_third_due_instant_requests_refresh_without_one_second_allowance(
     await _drain_startup(hass, freezer)
     await _report(hass, SENSOR_A, HOT[False])
     await _recompute(hass, entry)
-    deadline = hass.states.get(SENSOR_A).last_reported.timestamp() + 180
+    expected = hass.states.get(SENSOR_A).last_reported + timedelta(seconds=180)
     await _advance(hass, freezer, timedelta(seconds=30))
-    calls: list[float] = []
+    calls: list[datetime] = []
     orig = coord.async_request_refresh
 
     async def record() -> None:
-        calls.append(_now() - deadline)
+        calls.append(dt_util.utcnow())
         await orig()
 
     monkeypatch.setattr(coord, "async_request_refresh", record)
-    await _exact(hass, freezer, timedelta(seconds=deadline - _now()))
+    await _exact(hass, freezer, expected - dt_util.utcnow())
     assert calls, "No freshness reconsideration was scheduled at the third due time"
-    assert calls == [0.0], "and none of it is a jitter allowance"
+    assert calls == [expected], "and none of it is a jitter allowance"
     assert _health(coord) == HEALTH_STALE
     assert hass.states.get(head).state == MODE_FAN_ONLY
 

@@ -37,6 +37,9 @@ A timing value is:
   ``hold_left``, and simple local assignments of clock reads, timer results and
   lists of calculated deadlines. This tracks the source of ``now`` and ``ends``
   within each function because both names also occur on non-timing data.
+  A list of clock samples retains its units through append (including in a
+  nested callback), a local helper returning it, indexing and comprehensions
+  over samples or pairwise samples. Counts and unrelated elements stay exact.
 
 Datetimes (``last_updated``, ``last_changed``) are exact and are not timing values here.
 
@@ -261,11 +264,26 @@ class _Comparisons(ast.NodeVisitor):
     def __init__(self) -> None:
         self.aliases: set[str] = set()
         self.hits: set[int] = set()
+        # A callback can append to a list owned by an enclosing function.
+        self.lists: dict[str, set[str]] = {}
+        self.helpers: set[str] = set()
+        self.returns_samples = False
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        outer, self.aliases = self.aliases, set()
+        outer = self.aliases, self.lists, self.helpers, self.returns_samples
+        self.aliases, self.lists = set(), self.lists.copy()
+        self.helpers, self.returns_samples = self.helpers.copy(), False
+        if not isinstance(node, ast.ClassDef):
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                self.lists.pop(arg.arg, None)
+                self.helpers.discard(arg.arg)
         self.generic_visit(node)
-        self.aliases = outer
+        returns_samples = self.returns_samples
+        self.aliases, self.lists, self.helpers, self.returns_samples = outer
+        if returns_samples:
+            self.helpers.add(node.name)
+        else:
+            self.helpers.discard(node.name)
 
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_ClassDef = visit_FunctionDef
@@ -278,12 +296,52 @@ class _Comparisons(ast.NodeVisitor):
         timed = self.timing(node.value)
         for target in targets:
             if isinstance(target, ast.Name):
+                self.helpers.discard(target.id)
+                if isinstance(node.value, (ast.List, ast.ListComp)):
+                    self.lists[target.id] = self.aliases
+                else:
+                    self.lists.pop(target.id, None)
                 if timed:
                     self.aliases.add(target.id)
                 else:
                     self.aliases.discard(target.id)
 
     visit_AnnAssign = visit_Assign
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.generic_visit(node)
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute) and func.attr == "append" and isinstance(func.value, ast.Name)
+            and node.args and self.timing(node.args[0])
+        ):
+            name = func.value.id
+            self.lists.get(name, self.aliases).add(name)
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self.generic_visit(node)
+        if isinstance(node.value, ast.Name):
+            name = node.value.id
+            if name in self.lists and name in self.aliases:
+                self.returns_samples = True
+        elif isinstance(node.value, (ast.List, ast.ListComp)) and self.timing(node.value):
+            self.returns_samples = True
+
+    def _iteration(self, target: ast.AST, source: ast.AST) -> None:
+        """Both elements of a pairwise sample have the units of the input."""
+        if isinstance(source, ast.Call) and _call_name(source) == "pairwise" and source.args:
+            source = source.args[0]
+        timed = self.timing(source)
+        for name in ast.walk(target):
+            if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                if timed:
+                    self.aliases.add(name.id)
+                else:
+                    self.aliases.discard(name.id)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._iteration(node.target, node.iter)
+        self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
         sides = [node.left, *node.comparators]
@@ -306,7 +364,7 @@ class _Comparisons(ast.NodeVisitor):
         if called is not None and (_named(called) or called in _TIMERS):
             return True
         if isinstance(func, ast.Name):
-            return func.id in _CLOCK_CALLS
+            return func.id in _CLOCK_CALLS or func.id in self.helpers
         if not isinstance(func, ast.Attribute):
             return False
         if func.attr in _CLOCK_CALLS:
@@ -334,8 +392,15 @@ class _Comparisons(ast.NodeVisitor):
 
     def timing(self, node: ast.AST) -> bool:
         """Whether ``node`` reads a timing value (module docstring), arithmetic included."""
+        if isinstance(node, ast.List):
+            return any(self.timing(item) for item in node.elts)
         if isinstance(node, ast.ListComp):
-            return self.timing(node.elt)
+            outer, self.aliases = self.aliases, self.aliases.copy()
+            for generator in node.generators:
+                self._iteration(generator.target, generator.iter)
+            result = self.timing(node.elt)
+            self.aliases = outer
+            return result
         if isinstance(node, ast.BinOp):
             return isinstance(node.op, _ARITHMETIC) and (self.timing(node.left) or self.timing(node.right))
         if isinstance(node, ast.UnaryOp):

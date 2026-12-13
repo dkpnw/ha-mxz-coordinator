@@ -70,7 +70,10 @@ wakeup `.delay` values and numeric deadline and recovery keys (`lost_at`, `valid
 `recovery_until`, `startup_until`). Both indexing and `.get()` count as lookups.
 The check follows simple assignments within a function, including `now = coord.clock()`,
 `coord._waited()`, `loss.loss_time(...)` and `row.hold_left()`. It also checks lists
-of deadlines calculated from the simulator’s `hold_left` field. For `idle_park` and
+of deadlines calculated from the simulator’s `hold_left` field. Clock samples keep
+their units when a callback appends them to a list and a helper returns it. Compare
+elapsed times from indexing or `pairwise` with a tolerance and check counts exactly.
+For `idle_park` and
 `rebuilt_last_run`, compare the mode exactly and the time with `time_approx`. The same
 rule applies to the time fields in `LastRun`, `ModeStamp` and `Arm`, even inside a tuple.
 This includes `stamp.wall`, names ending in `_wall` or `_clock`, and the time in
