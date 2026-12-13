@@ -1750,7 +1750,8 @@ to park an offline head when you disable the room or the sensor hold expires.
 If the head reconnects in heat or cool, MXZ can recognize your next remote
 off even if that earlier park never reached the head.
 With Accept changes made at the head on, an enabled room at target checks
-the returning head before repeating an idle park. If the sensor recovers
+the returning head before repeating an idle park, however short the outage
+was. If the sensor recovers
 while the head is offline, MXZ stops sending the sensor failure park.
 A head back in the shared
 mode stays on while the room can still use its last good reading.
