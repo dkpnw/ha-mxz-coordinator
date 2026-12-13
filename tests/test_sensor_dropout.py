@@ -927,3 +927,23 @@ async def test_reload_logs_the_actual_startup_hold(
         await home.recompute()
         assert _modes(home.sent()) == ["off"]
         assert sum("its head parks at the idle action" in r.getMessage() for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("seconds", [9, 10])
+async def test_a_start_with_the_head_off_preserves_the_loss_through_a_brief_return(
+    hass: HomeAssistant, freezer: Any, seconds: int,
+) -> None:
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await _sensor_drops(home)
+    await home.later(120)
+    assert home.shows()[0] == "off"
+    await home.reload()
+    await home.later(2)
+    await home.room(0, 18)
+    assert home.shows()[0] == "heat"
+    await home.later(seconds)
+    await _sensor_drops(home)
+    await home.recompute()
+    assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
+    assert home.shows()[0] == ("off" if seconds < 10 else "heat")
