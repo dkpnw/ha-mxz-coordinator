@@ -2438,3 +2438,69 @@ async def test_oracle_keeps_the_start_time_when_heat_returns_during_recovery(
         assert (dt_util.utcnow() - world.lost_at).total_seconds() == pytest.approx(1, abs=1e-6)
     finally:
         await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("recovery", [1, 9, 10])
+async def test_reload_while_waiting_for_heat_keeps_the_first_start_deadline(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, start: str, recovery: int,
+) -> None:
+    steps = [
+        ("node", "down"), ("wait", 95), ("start", start), ("temp", 21), ("wait", 1),
+        ("start", "reload"), ("node", "up"), ("wait", recovery - 1), ("sensor", "lost"), ("wait", 13),
+    ]
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.shows()[0] == "heat"
+        assert home.row()["sensor_health"] == "holding_last_reading"
+        assert world.lost_at is not None
+        age = (dt_util.utcnow() - world.lost_at).total_seconds()
+        assert age == pytest.approx(13 + SETTLE + (recovery if recovery < 10 else 0), abs=1e-6)
+        before = len(world.parks)
+        await home.later(89 - age)
+        await home.recompute()
+        assert home.shows()[0] == "heat"
+        await home.later(1)
+        await home.recompute()
+        assert home.shows()[0] == "off"
+        assert [p.allowed for p in world.parks[before:]] == [True]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("outage", "refresh", "running"), [
+    (None, False, True), ("unavailable", False, True), ("unknown", True, True),
+    ("unavailable", False, False), ("unknown", True, False),
+])
+async def test_queued_overrun_rechecks_the_run_after_reconnect(
+    hass: HomeAssistant, freezer: Any, outage: str | None, refresh: bool, running: bool,
+) -> None:
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_DRIFT_WARMER_BY: 2.0}, {}))
+    await home.left_on("heat")
+    head = home.heads[0]
+    head.run(True)
+    await home.later(16)
+    await home.room(0, TARGET + 1.0)
+    home.forget()
+    cid = head.entity_id
+    async with home.coord.deliveries._locks[cid]:
+        freezer.tick(LEAVE_ALONE_OVERRUN_SECONDS + 1)
+        await home.coord.async_refresh()
+        assert home.row()["leave_alone_reason"] == "overrun"
+        assert home.coord.deliveries.current(cid).act == "off"
+        if outage:
+            hass.states.async_set(cid, outage)
+            await asyncio.sleep(0)
+            if refresh:
+                await home.coord.async_refresh()
+            head.run(running)
+            await asyncio.sleep(0)
+    await hass.async_block_till_done()
+    await home.later(30)
+    await home.recompute()
+    assert [data["hvac_mode"] for _, data in home.sent() if "hvac_mode" in data] == (["off"] if running else [])
+    assert home.shows()[0] == ("off" if running else "heat")
+    if running:
+        assert _refused(home)["refused"] == 0
+    else:
+        assert home.row()["left_alone"] == "heat"

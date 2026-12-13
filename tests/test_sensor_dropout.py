@@ -1087,3 +1087,35 @@ async def test_reload_mid_return_preserves_shorter_grace(seconds: int, hass: Hom
     await home.recompute()
     assert home.row()["sensor_health"] == (HEALTH_INVALID if seconds < 10 else HEALTH_HOLDING)
     assert home.shows()[0] == ("off" if seconds < 10 else "heat")
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+async def test_first_dropout_after_start_keeps_the_witnessed_sample_until_its_original_cutoff(
+    hass: HomeAssistant, freezer: Any, start: str,
+) -> None:
+    home = await house(hass, freezer, rooms=({**ROOM, ZONE_MAX_AGE: 1}, {}))
+    await home.left_on("heat")
+    home.forget()
+    await home.room(0, 20.75)
+    assert home.row()["sensor_health"] == HEALTH_HEALTHY
+    await home.later(20)
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    await home.later(1)
+    assert home.row()["sensor_health"] == HEALTH_AWAITING
+    await _sensor_drops(home)
+    await home.later(13)
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    assert home.row()["sensor_health"] == HEALTH_HOLDING
+    assert home.row()["temp"] == 20.75
+    await home.later(25)
+    await home.recompute()
+    assert home.shows()[0] == "heat"
+    assert _modes(home.sent()) == []
+    await home.later(1)
+    await home.recompute()
+    assert home.row()["sensor_health"] == HEALTH_INVALID
+    assert _modes(home.sent()) == ["off"]

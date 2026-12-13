@@ -321,3 +321,24 @@ def test_clock_samples_are_timed_only_inside_their_scope():
 def other(samples):
     assert samples()[0] == 7"""
     assert violations({TEST: source}) == [f"{TEST}:7: {WHY}"]
+
+
+@pytest.mark.parametrize("source", [
+    "assert min(deadlines, default=None) == 60.3",
+    "if min(end, self.startup_until) != 60.3: pass",
+    "assert max(0.0, hold - (clock() - at)) == 599.9",
+    "stamps = [coord.clock()]\nassert all(b - a == 60 for a, b in pairwise(stamps))",
+    "stamps = [coord.clock()]\nassert [b for a, b in pairwise(stamps) if b - a != 60]",
+    "stamps = [coord.clock()]\nassert min(b - a for a, b in pairwise(stamps)) == 60",
+])
+def test_exact_deadline_extrema_and_pairwise_comparisons_are_refused(source):
+    assert violations({TEST: source}) == [f"{TEST}:{len(source.splitlines())}: {WHY}"]
+
+
+def test_sample_aliases_stay_inside_the_comprehension():
+    source = """stamps = [coord.clock()]
+assert all(b - a == time_approx(60) for a, b in pairwise(stamps))
+assert b - a == 60
+assert max(len(stamps), 1) == 1
+assert min(scores, key=lambda score: score.deadline) == winner"""
+    assert violations({TEST: source}) == []
