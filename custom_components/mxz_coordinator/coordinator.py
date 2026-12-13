@@ -4641,9 +4641,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         else:
             self._disabled_at_head.discard(zone.slug)
         held, field = self._held_press(zone.climate_id)
+        leaves = self._leaves_alone(zone)
+        # A head left on that already shows off gets no park at a disable, so the off it
+        # shows is recorded here (planner.enable_written).
+        head = self.hass.states.get(zone.climate_id)
         self._perform_room_steps(zone, enable_written(
-            zone.climate_id, was_on=was_on, on=on, leave_alone=self._leaves_alone(zone),
+            zone.climate_id, was_on=was_on, on=on, leave_alone=leaves,
             kept=self._kept_turn_on(zone.climate_id), held=held, field=field,
+            off=leaves and head is not None and head.state == MODE_OFF,
         ))
 
     def _rooms_record(self) -> dict[str, Any]:

@@ -2218,7 +2218,7 @@ def target_written(
 
 def enable_written(
     head: Hashable, *, was_on: bool, on: bool, leave_alone: bool, kept: Collection[str] = (),
-    held: Collection[str] = (), field: str | None = None,
+    held: Collection[str] = (), field: str | None = None, off: bool = False,
 ) -> tuple[RoomStep, ...]:
     """A person turned a room on or off (``on``; it was ``was_on``). What it does, in order,
     once the room's enable is ``on``.
@@ -2234,12 +2234,20 @@ def enable_written(
     turn-on it still judges (``kept``) holds on through an enable turned on; a disable is the
     person's later change, and drops it. A press it drops (``held``, ``field``) is still what the
     head shows (:func:`head_dropped`).
+
+    ``off``: the room has Leave the head on at target acting and its head already shows off as
+    the room is turned off. MXZ then sends it no park, so no write of its own would record that
+    the head is off. The off is what the head shows, like a press the hold held: an off pressed
+    at the head that no hold took (pressed while Home Assistant started, or its hold cut short
+    by a reload or restart) would otherwise leave MXZ's memory on the mode it last wrote, and
+    the person's next turn-on would read as MXZ's own and enable nothing (review 13, finding 1).
     """
     latch = Latch(None if on and leave_alone else "")
+    shown = {*held, "mode"} if off and not on else held
     return (
         *((ReleaseEnded(),) if on else ()),
         *((SeedDropped(), latch) if not was_on or not on else ()),
-        head_dropped((head, "adopt"), kept if on else (), held=held, field=field),
+        head_dropped((head, "adopt"), kept if on else (), held=shown, field=field),
     )
 
 
