@@ -1765,7 +1765,8 @@ A head that starts off gets no startup hold if you turn it on later. If the head
 is unavailable, MXZ checks its first mode when it reconnects. The 90 seconds
 still run from startup. If the sensor returns before the head and drops out
 again within ten seconds, the same startup cutoff applies as when the head
-returns first.
+returns first. A reload during that brief recovery keeps the original cutoff
+even if the head has yet to report a mode.
 For example, with a two-minute maximum age and the default startup grace, a loss
 at age 100 seconds leaves 20 seconds of control. A restart ten seconds later
 with the sensor still missing gives the running head 90 seconds from restart.
@@ -1781,9 +1782,9 @@ the hold ends cannot start recovery. If a sample expires before the next one
 arrives, the ten seconds start over with the next fresh sample. MXZ checks the gap
 even if it never ran a refresh while the sample was stale.
 MXZ tracks reports during setup, too. While waiting for the first new report after
-a reload, it can still hold the last reading it witnessed before the reload, up to
-that reading's original maximum age. This also applies when the reload happens
-after ten seconds of recovery. For example, if the sensor returns
+a reload or restart, it can still hold the last reading it witnessed, up to
+that reading's original maximum age. This applies even before the first dropout
+and after ten seconds of recovery. A cached value alone earns no hold. For example, if the sensor returns
 after 80 seconds and drops out again 5 seconds later, only 5 seconds remain. If the reading
 is still missing when the hold ends, MXZ parks the head. The freeze floor and overheat
 ceiling always need a live reading.
@@ -1793,7 +1794,9 @@ ceiling always need a live reading.
 - the room reads 2 °F (1 °C) past its target on the far side for 5 minutes while the head
   reports it is still heating or cooling that way. The head is parked then and left on again
   after its next run ends. MXZ checks that the head is still running past the limit
-  before sending a delayed park. Three trips in 24 hours stop the option for that head;
+  before sending a delayed park. If the head goes offline, MXZ checks again when it
+  reconnects. A head still running in the same direction past the limit parks
+  without another five-minute wait. Three trips in 24 hours stop the option for that head;
 - the head changes mode without MXZ and is put back, three times in an hour. That also stops
   the option for that head. A change counts only if the head leaves and returns to
   its mode while MXZ keeps leaving it on. Once MXZ adopts an off, turning the head

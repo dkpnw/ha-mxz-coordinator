@@ -1098,8 +1098,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # begins, so neither relights a head.
         self._left_alone: dict[str, str] = {}
         self._kept_fan_only: frozenset[str] = frozenset()
-        # Why the latest compute parks each room with the option (planner.Decision.parked_because,
-        # or "overrun"), for the never-off guard; no entry while a room is left alone.
+        # The plan may wait for a missing head. A trip still belongs to the
+        # run that triggered it until a visible report settles that run.
+        self._overrun_modes: dict[str, str] = {}
         self._park_reasons: dict[str, str] = {}
         # Rooms disabled only by MXZ's own mirror of an off pressed at their head (Accept changes
         # made at the head), until their enable is written again (set_room_enable).
@@ -1760,13 +1761,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # A trip ends the timing interval immediately. The park can still be
             # queued or lost. Until the head changes mode, keep judging that trip
             # against the current run without counting a second trip.
-            pending = self._park_reasons.get(zone.slug) == "overrun"
-            if pending and leave and ok and head is not None and head.state in (MODE_HEAT, MODE_COOL):
-                if self._overrun_live(zone, head, temp):
+            if zone.slug in self._overrun_modes:
+                if not leave or not ok:
+                    self._overrun_modes.pop(zone.slug)
+                elif self._check_overrun(zone, head, temp):
                     overran.add(zone.slug)
-                else:
-                    # The head never parked and the trip cleared before delivery.
-                    self._left_alone[zone.slug] = head.state
             if leave and alone is not None and ok and (
                 self.heads.leave_alone_overrun(
                     zone.climate_id, temp=temp,
@@ -1777,6 +1776,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 # The head ran past the target for too long: this compute takes the room out
                 # of left alone, as a stop does, so decide parks it and arms the coast
                 # follow-up (design 2.8).
+                self._overrun_modes[zone.slug] = alone
                 overran.add(zone.slug)
             if zone.slug in overran:
                 leave = False
@@ -1845,7 +1845,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         waiting_until = self._track_finish_wait(decision, effects)
         self._left_alone = decision.left_alone
         self._kept_fan_only = decision.kept_fan_only
-        self._park_reasons = {**decision.parked_because, **dict.fromkeys(overran, "overrun")}
+        self._park_reasons = dict(decision.parked_because)
         for zone in self.zones:
             if zone.leave_alone:
                 self.heads.leave_alone_left(zone.climate_id, decision.left_alone.get(zone.slug))
@@ -1953,8 +1953,21 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
 
     # -- the never-off guard (never_off.py) --------------------------------------
+    def _check_overrun(self, zone: Zone, head: State | None, temp: float) -> bool:
+        """Settle a pending trip only when the head reports a mode."""
+        if head is None or head.state in UNAVAILABLE_STATES:
+            return False
+        if self._overrun_live(zone, head, temp):
+            return True
+        if self._overrun_modes.pop(zone.slug) == head.state:
+            # The head never parked and the trip cleared before delivery.
+            self._left_alone[zone.slug] = head.state
+        return False
+
     def _overrun_live(self, zone: Zone, head: State, temp: float) -> bool:
-        """Does the head still report running past the trip line?"""
+        """Does the head still report the same run past the trip line?"""
+        if head.state != self._overrun_modes.get(zone.slug):
+            return False
         heat, cool = self.zone_side_targets(zone)
         target = heat if head.state == MODE_HEAT else cool
         return runs(head.state, head.attributes.get(ATTR_HVAC_ACTION)) and past(
@@ -1992,7 +2005,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         acts = self._leaves_alone(zone)
         usable, temp = self._reading_now(zone) if acts else (True, zone.target)
         limits = self._call_limits()
-        reason = self._park_reasons.get(zone.slug)
+        reason = "overrun" if zone.slug in self._overrun_modes else self._park_reasons.get(zone.slug)
         call = self._park_call(zone, temp, limits) if acts and usable else None
         return ParkFacts(
             room=zone.name,
@@ -2057,6 +2070,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         compute keeps it on, or parks it for a reason that holds then."""
         if (zone := self._zone_of(climate_id)) is not None:
             self._left_alone = {**self._left_alone, zone.slug: mode}
+            self._overrun_modes.pop(zone.slug, None)
             self._park_reasons.pop(zone.slug, None)
 
     # -- finish-first's wait clock ----------------------------------------------
@@ -3538,10 +3552,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         dry_allowed = self.dry.allowed(entity_id, mode)
         zone = self._zone_of(entity_id)
         if (
-            zone is not None and self._park_reasons.get(zone.slug) == "overrun"
-            and (old_state is None or old_state.state != mode)
+            zone is not None and zone.slug in self._overrun_modes
+            and mode is not None and mode not in UNAVAILABLE_STATES
         ):
-            self._park_reasons.pop(zone.slug)
+            if mode != self._overrun_modes[zone.slug]:
+                self._overrun_modes.pop(zone.slug)
+            else:
+                usable, temp = self._reading_now(zone)
+                if usable and not self._check_overrun(zone, new_state, temp):
+                    self._cancel_park(zone)
         woke = self.heads.observe_parked(
             entity_id, new_state, self.clock(), held=dry_allowed, before=old_state,
             idle=zone is not None and wants_no_setpoint(
