@@ -256,8 +256,8 @@ def test_exact_modes_and_approximate_wakeup_times_pass(expression):
     "assert loss.loss_time(90.1) != 0.1",
     "assert row.hold_left() == 599.9",
     "now = coord.clock()\nassert now == 1000.1",
-    "ends = [view['now'] + view['mxz']['hold_left'] for view in (before, after)]\n"
-    "assert ends[0] == ends[1] > after['now']",
+    ("ends = [view['now'] + view['mxz']['hold_left'] for view in (before, after)]\n"
+     "assert ends[0] == ends[1] > after['now']"),
 ])
 def test_recovery_and_hold_deadlines_cannot_be_compared_exactly(source):
     assert violations({TEST: source}) == [f"{TEST}:{len(source.splitlines())}: {WHY}"]

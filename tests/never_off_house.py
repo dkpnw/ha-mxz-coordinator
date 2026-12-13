@@ -87,6 +87,7 @@ class Park:
     lost_for: float | None
     stopped: bool = False
     no_start_hold: bool = False
+    last_visible: str | None = None
 
     @property
     def allowed(self) -> bool:
@@ -94,8 +95,11 @@ class Park:
         limit, or once repeated turn-ons have stopped the option. A start with
         no reading grants time only to a head found running. A live reading always ends the safety exit,
         but must last ten seconds to reset the limit for the next loss."""
+        # A dropped service call still counts. While the head is offline
+        # use its last actual report, independent of the coordinator's latch.
+        mode = self.last_visible if self.shows in (None, "unavailable", "unknown", "none", "") else self.shows
         return (
-            self.shows not in RUNNING
+            mode not in RUNNING
             or self.person_off
             or (self.lost_for is not None and (self.no_start_hold or self.lost_for >= SENSOR_DROPOUT_HOLD))
             or self.stopped
@@ -122,6 +126,7 @@ class World:
     calling: bool = False
     # open_house has witnessed heat. Each new start needs its own report.
     reported_heat: bool = True
+    last_visible: str = "heat"
     departed_at: datetime | None = None
     # An adopted off survives a restart. A press takes back the off at once,
     # but the room cannot be left on again until the adoption can finish.
@@ -167,6 +172,8 @@ class World:
         before, after = event.data["old_state"], event.data["new_state"]
         if self.waiting_for_mode is not None and after is not None:
             self.start_mode(after.state, self.waiting_for_mode)
+        if after is not None and after.state not in ("unavailable", "unknown", "none", ""):
+            self.last_visible = after.state
         self.reported_heat = after is not None and after.state == "heat"
         if self.departed_at is None:
             return
@@ -260,7 +267,9 @@ class World:
         state = self.hass.states.get(self.head)
         shows = None if state is None else state.state
         lost_for = None if self.lost_at is None else (now - self.lost_at).total_seconds()
-        self.parks.append(Park(now, service, mode, shows, self.person_off, lost_for, self.stopped, self.no_start_hold))
+        self.parks.append(Park(
+            now, service, mode, shows, self.person_off, lost_for, self.stopped, self.no_start_hold, self.last_visible,
+        ))
 
 
 async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
