@@ -261,7 +261,7 @@ class RoomResume:
     MXZ's mirror of an off at the head (``disabled_at_head``) that go with a stored enable.
     ``reading`` is the room's last good reading, in the system unit as it was read (not on a
     step): a start whose room has no usable reading holds it (``logic.dropout_hold``).
-    ``recovery``: the loss, the return and any limit on holding the last report, in wall seconds.
+    ``recovery``: the loss, any return and any limit on holding the last report, in wall seconds.
     ``turn_on_waits``: a person's turn-on of the room's head was waiting in its adopt hold
     (``planner.kept_turn_on``); the start arms the hold again, so the turn-on is still judged.
     """
@@ -277,7 +277,7 @@ class RoomResume:
     fan: FanRecord | None = None
     head_writes: dict[str, HeadWriteMemory] = field(default_factory=dict)
     reading: float | None = None
-    recovery: tuple[float, float, float | None] | None = None
+    recovery: tuple[float, float | None, float | None] | None = None
     turn_on_waits: bool = False
 
 
@@ -374,11 +374,14 @@ def resume(
                 enable_record["disabled_at_head"] = True
             resumed.add(("enable", slug))
         lost, back = room.get("lost_at"), room.get("valid_since")
-        recovery = None
-        if lost is not None and back is not None and finite_number(lost) and finite_number(back):
-            until = room.get("recovery_until")
-            limit = float(until) if until is not None and finite_number(until) else None
-            recovery = (float(lost), float(back), limit)
+        recovery: tuple[float, float | None, float | None] | None = None
+        if lost is not None and finite_number(lost):
+            if "valid_since" not in room:
+                recovery = (float(lost), None, None)
+            elif back is not None and finite_number(back):
+                until = room.get("recovery_until")
+                limit = float(until) if until is not None and finite_number(until) else None
+                recovery = (float(lost), float(back), limit)
         stored_reading: Any = room.get("reading")
         # A reading is converted, never put on a step (a step of 0 leaves it as it is).
         reading = (

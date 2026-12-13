@@ -1755,13 +1755,18 @@ reading until 90 seconds after the loss or the reading's maximum age, whichever 
 If a reload or restart finds the head running and the sensor missing, MXZ holds the
 saved reading for up to 90 seconds from that start. A shorter startup grace ends
 the hold sooner. The previous report's age does not shorten this startup hold.
+A head that starts off gets no startup hold if you turn it on later. If the head
+is unavailable, MXZ checks its first mode when it reconnects. The 90 seconds
+still run from startup.
 For example, with a two-minute maximum age and the default startup grace, a loss
 at age 100 seconds leaves 20 seconds of control. A restart ten seconds later
 with the sensor still missing gives the running head 90 seconds from restart.
 
 MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
 before another dropout gets a fresh 90 seconds. A reload or restart while the reading
-is valid keeps that same ten-second interval. If a sample expires before the next one
+is valid keeps that same ten-second interval. If MXZ first sees the recovery at
+startup, the ten seconds begin then. An earlier dropout still counts if the
+reading fails again inside those ten seconds. If a sample expires before the next one
 arrives, the ten seconds start over with the next fresh sample. MXZ checks the gap
 even if it never ran a refresh while the sample was stale.
 MXZ tracks reports during setup, too. While waiting for the first new report after

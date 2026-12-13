@@ -20,7 +20,7 @@ off at the head, a restart, then the head on again):
   context or as a bare call (#198's calls had none);
 * ``("start", "reload" | "restart")``: the entry reloads, or Home Assistant restarts (its
   startup quiet window is then open for ``STARTUP_RECOVER_DELAY``); a reading lost across it
-  is held from the start;
+  is held from the start if the first visible mode is running;
 * ``("temp", t)``: the room reads ``t`` (calling, or at its target);
 * ``("wait", s)``: time passes, timer by timer.
 
@@ -86,17 +86,18 @@ class Park:
     person_off: bool
     lost_for: float | None
     stopped: bool = False
+    no_start_hold: bool = False
 
     @property
     def allowed(self) -> bool:
         """A running head may park on a disable, after a loss reaches the hold
         limit, or once repeated turn-ons have stopped the option. A start with
-        no reading resets the limit. A live reading always ends the safety exit,
+        no reading grants time only to a head found running. A live reading always ends the safety exit,
         but must last ten seconds to reset the limit for the next loss."""
         return (
             self.shows not in RUNNING
             or self.person_off
-            or (self.lost_for is not None and self.lost_for >= SENSOR_DROPOUT_HOLD)
+            or (self.lost_for is not None and (self.no_start_hold or self.lost_for >= SENSOR_DROPOUT_HOLD))
             or self.stopped
         )
 
@@ -109,6 +110,8 @@ class World:
     head: str
     person_off: bool = False
     lost_at: datetime | None = None
+    waiting_for_mode: datetime | None = None
+    no_start_hold: bool = False
     # While live, remember the preceding loss in case this recovery lasts under 10 s.
     back_at: datetime | None = None
     prior_loss: datetime | None = None
@@ -162,6 +165,8 @@ class World:
         if event.data["entity_id"] != self.head:
             return
         before, after = event.data["old_state"], event.data["new_state"]
+        if self.waiting_for_mode is not None and after is not None:
+            self.start_mode(after.state, self.waiting_for_mode)
         self.reported_heat = after is not None and after.state == "heat"
         if self.departed_at is None:
             return
@@ -186,13 +191,23 @@ class World:
         ] + [now]
         self.stopped = self.stopped or len(self.turned_on_at) >= LEAVE_ALONE_MODE_CHANGES
 
+    def start_mode(self, mode: str | None, start: datetime) -> None:
+        """A missing head can report later. Only its first mode counts."""
+        if mode in (None, "unavailable", "unknown", "none", ""):
+            self.waiting_for_mode = start
+            return
+        self.waiting_for_mode = None
+        self.no_start_hold = mode not in RUNNING
+        if not self.no_start_hold:
+            self.lost_at = start
+
     def started(self, *, restart: bool = False) -> None:
-        """A reload or restart: a reading lost across it is held from now (B-hold), and a new
-        coordinator counts the head's mode changes afresh."""
-        if self.lost_at is not None:
-            self.lost_at = dt_util.utcnow()
-            self.prior_loss = self.back_at = None
+        """Judge an ongoing loss from the head at startup and reset the mode count."""
         now = dt_util.utcnow()
+        if self.lost_at is not None:
+            head = self.hass.states.get(self.head)
+            self.start_mode(head.state if head else None, now)
+            self.prior_loss = self.back_at = None
         if self.departed_at is not None and now - self.departed_at >= timedelta(seconds=ADOPT_DELAY):
             self.mirrored_off = True
         self.quiet_until = now + timedelta(seconds=STARTUP_RECOVER_DELAY) if restart else None
@@ -223,6 +238,8 @@ class World:
             if self.calling:
                 self.departed_at = None
         if self.lost_at is not None:
+            self.waiting_for_mode = None
+            self.no_start_hold = False
             self.prior_loss, self.back_at = self.lost_at, dt_util.utcnow()
             self.lost_at = None
         self.hass.states.async_set(SENSORS[0], *self.reading)
@@ -243,7 +260,7 @@ class World:
         state = self.hass.states.get(self.head)
         shows = None if state is None else state.state
         lost_for = None if self.lost_at is None else (now - self.lost_at).total_seconds()
-        self.parks.append(Park(now, service, mode, shows, self.person_off, lost_for, self.stopped))
+        self.parks.append(Park(now, service, mode, shows, self.person_off, lost_for, self.stopped, self.no_start_hold))
 
 
 async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:

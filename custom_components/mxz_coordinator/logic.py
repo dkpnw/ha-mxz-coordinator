@@ -444,9 +444,12 @@ class SensorDropout:
 
     def recovery(self) -> dict[str, float]:
         """Keep the recovery interval and the latest report's absolute hold limit."""
-        if self.lost_at is None or self.valid_since is None:
+        if self.lost_at is None:
             return {}
-        record = {"lost_at": self.lost_at, "valid_since": self.valid_since}
+        record = {"lost_at": self.lost_at}
+        if self.valid_since is None:
+            return record
+        record["valid_since"] = self.valid_since
         if (limit := self.cutoff) is not None:
             record["recovery_until"] = limit
         return record
@@ -457,10 +460,17 @@ class SensorDropout:
         return self.resumed_until if self.resumed_until is not None else self.fresh_until
 
     def resume_recovery(
-        self, recovery: tuple[float, float, float | None], started: float, grace_until: float | None,
+        self, recovery: tuple[float, float | None, float | None], started: float, grace_until: float | None,
     ) -> None:
         """Join a still-valid recovery. A missing reading gets the ordinary startup hold."""
         lost, back, limit = recovery
+        if back is None:
+            # The sensor was still missing at shutdown. Count only the valid
+            # time we can observe, starting with the reading at this start.
+            # A provisional reading still needs a witnessed report.
+            if lost <= started:
+                self.lost_at = lost
+            return
         # Ten seconds decides which loss to use, never when the reading expires.
         if not lost <= back <= started:
             return

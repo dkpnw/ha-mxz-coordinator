@@ -33,6 +33,7 @@ from homeassistant.const import (
     EVENT_CORE_CONFIG_UPDATE,
     EVENT_HOMEASSISTANT_FINAL_WRITE,
     EVENT_STATE_CHANGED,
+    EVENT_STATE_REPORTED,
     STATE_ON,
     STATE_UNAVAILABLE,
     UnitOfTemperature,
@@ -43,7 +44,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
     async_track_state_change_event,
-    async_track_state_report_event,
     async_track_time_interval,
 )
 from homeassistant.helpers.start import async_at_start
@@ -349,6 +349,7 @@ from .resume import (
     SECTION_SWITCHES,
     SWITCH_KEYS,
     ModeRecord,
+    RoomResume,
     RoomSlot,
     SavedState,
     finish_wait_record,
@@ -1276,6 +1277,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._last_good: dict[str, float] = {}
         self._held_until: dict[str, float] = {}
         self._start_holds: dict[str, float] = {}
+        self._awaiting_start_mode: dict[str, Zone] = {}
         # Set up before HA is running, a room sensor can be missing, unavailable
         # or unknown only because its integration is still loading. The room is
         # out of demand at once, as always; only its "no usable reading"
@@ -1310,31 +1312,21 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # A turn-on witnessed before the head went offline still needs a decision.
         # The timer may expire while it is away. Its next report resumes the wait.
         self._turn_on_waits: set[str] = set()
-        # Seed data so entities have something to read before the first refresh.
-        # Only a cloud head already out of MXZ's control has an effect here.
-        self.data, effects = self._compute()
-        for effect in effects:
-            effect()
         self._resume(saved)
         if self._freshness:
-            # That first compute classified every room from what HA holds
-            # now; the notice reports its result rather than estimating it. A
-            # room with a valid reading and a sample TIME inside its maximum
-            # age starts healthy (the sample dates itself); every other room
-            # with a valid reading is provisional, because a sequence found
-            # at startup is a baseline only and a contracted HA write needs a
-            # write made after this start; a room with no usable reading is
-            # invalid at once and gets no grace.
+            # The seed plan includes any startup hold from the room store.
             starts = [self._health[slug] for slug in self._freshness]
             _LOGGER.info(
                 "MXZ: sensor health is not retained across a reload; %d room(s) "
                 "are provisionally eligible until their first witnessed report "
                 "or the end of their startup grace, %d room(s) start healthy "
                 "on a sample time already in Home Assistant that is inside their "
-                "maximum age, and %d room(s) have no usable reading and are "
+                "maximum age, %d room(s) hold their last reading, and "
+                "%d room(s) have no usable reading and are "
                 "rejected at once, with no grace",
                 starts.count(HEALTH_AWAITING),
                 starts.count(HEALTH_HEALTHY),
+                starts.count(HEALTH_HOLDING),
                 starts.count(HEALTH_INVALID),
             )
 
@@ -1400,39 +1392,48 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         The first plan reads these observations after restore. The entry owns the
         listeners so they also go away if platform setup fails.
         """
-        # Some HA versions defer async_track_state_change_event by one loop
-        # turn. A queued park can then acquire the delivery lock before a press
-        # disowns it. Handle these heads in the same turn as the state write.
+        # Some versions defer the keyed state helpers by one loop turn.
+        # Observe presses and sensor evidence in write order, before delivery
+        # can acquire a lock and judge a new state with the previous evidence.
         heads = {z.climate_id for z in self.zones if z.leave_alone}
-        if heads:
-            @callback
-            def watched(data: Mapping[str, Any]) -> bool:
-                return data["entity_id"] in heads
+        sensors = {z.sensor_id for z in self.zones}
 
-            @callback
-            def reported(event: Event[EventStateChangedData]) -> None:
+        @callback
+        def sensor(data: Mapping[str, Any]) -> bool:
+            return data["entity_id"] in sensors
+
+        @callback
+        def watched(data: Mapping[str, Any]) -> bool:
+            entity_id = data["entity_id"]
+            return entity_id in heads or entity_id in self._awaiting_start_mode or entity_id in sensors
+
+        @callback
+        def changed(event: Event[EventStateChangedData]) -> None:
+            entity_id = event.data["entity_id"]
+            if self.retired:
+                return
+            if entity_id in sensors:
+                self._observe_input(event)
+            if entity_id in self._awaiting_start_mode:
+                self._start_mode(self._awaiting_start_mode[entity_id], event.data.get("new_state"))
+            if entity_id in heads:
                 if self._setup_reports is None:
                     self._on_head_change(event)
                 else:
                     self._setup_reports.append(event)
 
-            self.config_entry.async_on_unload(
-                self.hass.bus.async_listen(EVENT_STATE_CHANGED, reported, event_filter=watched)
-            )
-        sensors = _distinct(z.sensor_id for z in self.zones)
+        self.config_entry.async_on_unload(
+            self.hass.bus.async_listen(EVENT_STATE_CHANGED, changed, event_filter=watched)
+        )
+        # Keep HA's normal refresh scheduling separate from the observation.
+        # A queued delivery may still be publishing the plan that it just applied.
         self.config_entry.async_on_unload(
             async_track_state_change_event(self.hass, sensors, self._on_input_change)
         )
         if self._freshness:
-            # Only where a cutoff can actually apply, and only for OUR sensors:
-            # an unchanged write fires no state_change, so a room that reports
-            # the same temperature forever would otherwise look silent. Ignored
-            # entirely while every configured room's cadence is unknown, so no
-            # install pays for this stream without a use for it.
+            # Only rooms with a cutoff need unchanged reports.
             self.config_entry.async_on_unload(
-                async_track_state_report_event(
-                    self.hass, sensors, self._on_input_report
-                )
+                self.hass.bus.async_listen(EVENT_STATE_REPORTED, self._on_input_report, event_filter=sensor)
             )
 
     async def async_setup(self) -> None:
@@ -2315,7 +2316,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             else None
         )
         grace_until = self._grace_until.get(zone.slug)
-        head = self.hass.states.get(zone.climate_id)
         loss = self._dropouts[zone.slug]
         lost_at = loss.lost_at
         if not valid and loss.valid_since is not None:
@@ -2331,11 +2331,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             resumed_until=loss.resumed_until,
             hold=SENSOR_DROPOUT_HOLD,
             now=now,
-            # The start's hold is for a head the start finds running.
-            started=(
-                self._start_holds.get(zone.slug)
-                if head is not None and head.state in (MODE_COOL, MODE_HEAT) else None
-            ),
+            started=self._start_holds.get(zone.slug),
         )
         health = sensor_health(
             valid=valid,
@@ -2408,6 +2404,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         temp = read_room_temp(state, self.temp_unit)
         if temp is None:
             loss.lost(now)
+            if zone.slug in self._last_good:
+                self.room_state.stage_reading()
             return
         self._observe_report(zone, state, now, receipt)
         judged = self._judge_sensor(zone, state, True, now, receipt=receipt)
@@ -2417,6 +2415,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._last_good[zone.slug] = temp
         self._held_until.pop(zone.slug, None)
         self._start_holds.pop(zone.slug, None)
+        self._awaiting_start_mode.pop(zone.climate_id, None)
         if loss.lost_at is not None:
             # Recovery has a witnessed cutoff to restore even if a reload
             # precedes the next compute. A repeat can move just that cutoff.
@@ -3414,16 +3413,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     # -- triggers -----------------------------------------------------------
     @callback
-    def _on_input_change(self, event: Event[EventStateChangedData]) -> None:
-        """A temp sensor changed -> observe the write, then recompute.
-
-        Every write that can carry a new sample marker lands here: a marker
-        that moved is an attribute that changed, whatever the temperature did.
-        """
-        if self.retired:
-            return
-        self._observe_input(event)
-        if not self.plan_ready:
+    def _on_input_change(self, _event: Event[EventStateChangedData]) -> None:
+        """Request a refresh for the reading already recorded at the state write."""
+        if self.retired or not self.plan_ready:
             return
         generation = self.deliveries.generation
 
@@ -4441,6 +4433,13 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             celsius=self.celsius,
             engage_bounds=cast("tuple[float, float]", self._profile["engage_bounds"]),
         )
+        for zone, room in zip(self.zones, stored.rooms, strict=True):
+            self._resume_sensor(zone, room)
+        # Seed data so entities have something to read before the first refresh.
+        # Only a cloud head already out of MXZ's control has an effect here.
+        self.data, effects = self._compute()
+        for effect in effects:
+            effect()
         for key, on in stored.switches.items():
             self.restore_switch(key, on)
         for zone, room in zip(self.zones, stored.rooms, strict=True):
@@ -4453,22 +4452,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 zone.drift = room.drift
             if room.enable is not None:
                 self.restore_room_enable(zone, room.enable, room.enable_record)
-            if room.recovery is not None:
-                loss = self._dropouts[zone.slug]
-                loss.resume_recovery(room.recovery, self._started_ts, self._grace_until.get(zone.slug))
-                if loss.resumed_until is not None and room.reading is not None:
-                    # Until a report arrives, only the witnessed pre-start value can be held.
-                    self._last_good[zone.slug] = room.reading
-            if room.reading is not None and zone.slug not in self._last_good:
-                # No usable reading at this start (the seed compute kept none): the last good
-                # one from before it is held from the start, as a dropout's is, for a head the
-                # start finds running (logic.dropout_hold); never past the startup grace of a
-                # sensor with a maximum age, which a held reading must not stretch.
-                self._last_good[zone.slug] = room.reading
-                until = self._started_ts + SENSOR_DROPOUT_HOLD
-                if (window := self._freshness.get(zone.slug)) is not None:
-                    until = min(until, self._started_ts + window[1])
-                self._start_holds[zone.slug] = until
             if room.turn_on_waits and self.accept_head_changes:
                 # A person's turn-on was waiting in its adopt hold when MXZ stopped: the hold
                 # starts over, and its end judges the head as it is then (owner decision
@@ -4485,6 +4468,32 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             with shadow_step(self, zone.climate_id, "resume"):
                 self._resume_write_state(saved, zone, room.fan, frozenset(apart))
         self._resumed |= stored.resumed
+
+    def _resume_sensor(self, zone: Zone, room: RoomResume) -> None:
+        """Settle the reading before the seed plan classifies or logs this room."""
+        if room.recovery is not None:
+            loss = self._dropouts[zone.slug]
+            loss.resume_recovery(room.recovery, self._started_ts, self._grace_until.get(zone.slug))
+            if loss.resumed_until is not None and room.reading is not None:
+                # Only the witnessed pre-start value can be held while awaiting a report.
+                self._last_good[zone.slug] = room.reading
+        if room.reading is not None and zone.slug not in self._last_good:
+            self._last_good[zone.slug] = room.reading
+            self._start_mode(zone, self.hass.states.get(zone.climate_id))
+
+    def _start_mode(self, zone: Zone, head: State | None) -> None:
+        """Only the first visible mode decides eligibility. Waiting costs hold time."""
+        if head is None or head.state in UNAVAILABLE_STATES:
+            self._awaiting_start_mode[zone.climate_id] = zone
+            return
+        self._awaiting_start_mode.pop(zone.climate_id, None)
+        if head.state in (MODE_HEAT, MODE_COOL):
+            # Only this grant can restart an ongoing loss without a stable recovery.
+            self._dropouts[zone.slug].lost_at = self._started_ts
+            until = self._started_ts + SENSOR_DROPOUT_HOLD
+            if (window := self._freshness.get(zone.slug)) is not None:
+                until = min(until, self._started_ts + window[1])
+            self._start_holds[zone.slug] = until
 
     def _resume_write_state(
         self, saved: SavedState, zone: Zone, fan: FanRecord | None, unsent: frozenset[str],
