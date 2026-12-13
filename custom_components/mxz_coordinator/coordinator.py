@@ -1276,9 +1276,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._last_good: dict[str, float] = {}
         self._held_until: dict[str, float] = {}
         self._awaiting_start_mode: dict[str, Zone] = {}
-        # The heads a report showed with no mode and whose mode no compute has read since.
+        # The heads a report showed with no mode and whose mode no decision has read since.
         # The compute that next reads a mode knows the head is back from an outage, however
-        # short (``RoomInput.back``), and takes it out.
+        # short (``RoomInput.back``), and its decision takes the head out.
         self._away: set[str] = set()
         # Set up before HA is running, a room sensor can be missing, unavailable
         # or unknown only because its integration is still loading. The room is
@@ -1847,6 +1847,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
         self._engage_latch = decision.latch
         self._startup_resume = decision.startup
+        # The decision read every head that shows a mode. A head still away keeps its mark
+        # for the compute that finds it back.
+        self._away -= {
+            zone.climate_id for zone, room in zip(self.zones, inputs, strict=True)
+            if room.head is not None and room.head not in UNAVAILABLE_STATES
+        }
         waiting_until = self._track_finish_wait(decision, effects)
         self._left_alone = decision.left_alone
         self._kept_fan_only = decision.kept_fan_only
@@ -1946,14 +1952,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         ), effects
 
     def _back(self, climate_id: str, head: State | None) -> bool:
-        """Whether this compute is the first to read the head's mode since a report showed it
-        with none (``RoomInput.back``). Reading a mode takes the head out of ``_away``; a compute
-        that finds it still away leaves it in, for the compute that finds it back."""
-        if head is None or head.state in UNAVAILABLE_STATES:
-            return False
-        back = climate_id in self._away
-        self._away.discard(climate_id)
-        return back
+        """Whether the head shows a mode again and no decision has read one since a report
+        showed it with none (``RoomInput.back``): it is back from an outage, whether or not a
+        compute ran during it."""
+        return climate_id in self._away and head is not None and head.state not in UNAVAILABLE_STATES
 
     def _call_limits(self) -> CallLimits:
         """Eco and the seasonal lockouts as every room's call reads them now."""

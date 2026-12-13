@@ -665,9 +665,9 @@ MUTANTS: dict[str, Mutant] = {
     'C88': Mutant(
         "a compute that finds a head away forgets that it showed no mode, so a head that comes "
         "back before the next compute, in a room that compute could not leave, is parked again "
-        "(review 14)", '_back',
-        'if head is None or head.state in UNAVAILABLE_STATES:\n            return False',
-        'if head is None or head.state in UNAVAILABLE_STATES:\n            self._away.discard(climate_id)\n            return False',
+        "(review 14)", '_compute',
+        'if room.head is not None and room.head not in UNAVAILABLE_STATES\n        }',
+        '}',
         'tests/test_never_off.py::test_a_head_back_in_heat_is_left_on_when_the_compute_that_saw_it_offline_could_not_leave_it[2-2]',
     ),
     'H1': Mutant(
