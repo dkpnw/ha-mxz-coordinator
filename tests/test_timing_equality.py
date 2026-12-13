@@ -307,3 +307,17 @@ assert t == 1
 times = [3]
 assert times[0] == 3"""
     assert violations({TEST: source}) == []
+
+
+def test_clock_samples_are_timed_only_inside_their_scope():
+    source = """def outer():
+    def samples():
+        stamps = []
+        stamps.append(time.monotonic())
+        return stamps
+    for before, after in itertools.pairwise(samples()):
+        assert after - before == 60.0
+
+def other(samples):
+    assert samples()[0] == 7"""
+    assert violations({TEST: source}) == [f"{TEST}:7: {WHY}"]
