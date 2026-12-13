@@ -1365,14 +1365,20 @@ def _outcome(decision: Decision) -> tuple[Any, ...]:
 
 
 def _seen_and_unseen(
-    back: RoomInput, shared: Shared, latch: dict[str, str], left: dict[str, str], *, away: str | None,
+    back: RoomInput, shared: Shared, latch: dict[str, str], left: dict[str, str], *,
+    before: tuple[str, str], away: str | None,
 ) -> tuple[Decision, Decision]:
     """The compute after an outage a compute saw (the head showing ``away`` in it), and the one
-    compute after the same outage that none saw."""
+    compute after the same outage that none saw. Both start from what a compute before the
+    outage left, the head showing ``before`` (its mode and action) in it, so the only thing
+    that differs between them is whether a compute ran while the head was away."""
     b = plain("b")
-    during = decide([replace(back, head=away, action=None), b], shared, latch, {}, left)
+    mode, action = before
+    settled = decide([replace(back, head=mode, action=action), b], shared, latch, {}, left)
+    memory = (settled.latch, settled.startup, settled.left_alone, settled.kept_fan_only)
+    during = decide([replace(back, head=away, action=None), b], shared, *memory)
     seen = decide([back, b], shared, during.latch, during.startup, during.left_alone, during.kept_fan_only)
-    unseen = decide([replace(back, back=True), b], shared, latch, {}, left)
+    unseen = decide([replace(back, back=True), b], shared, *memory)
     return seen, unseen
 
 
@@ -1381,17 +1387,17 @@ def _seen_and_unseen(
 def test_a_head_back_from_an_outage_is_read_the_same_whether_or_not_a_compute_saw_it(
     situation: str, shared: Shared,
 ) -> None:
-    """Every head the outage can end on, with or without a run in the room's latch, the room
-    parked or left alone before it, and each way a head shows no mode."""
+    """Every head the outage can begin and end on, with or without a run in the room's latch,
+    the room parked or left alone before it, and each way a head shows no mode."""
     differ = []
-    for (head, action), run, was, away in product(
-        _BACK_HEADS, ("", MODE_HEAT, MODE_COOL), (None, MODE_HEAT), ("unavailable", "unknown", None),
+    for before, (head, action), run, was, away in product(
+        _BACK_HEADS[:3], _BACK_HEADS, ("", MODE_HEAT, MODE_COOL), (None, MODE_HEAT), ("unavailable", "unknown", None),
     ):
         back = room(head=head, action=action, **_BACK_ROOMS[situation])
         left = {} if was is None else {"a": was}
-        seen, unseen = _seen_and_unseen(back, shared, {"a": run, "b": ""}, left, away=away)
+        seen, unseen = _seen_and_unseen(back, shared, {"a": run, "b": ""}, left, before=before, away=away)
         if _outcome(unseen) != _outcome(seen):
-            differ.append((head, action, run, was, away))
+            differ.append((before, head, action, run, was, away))
     assert differ == []
 
 

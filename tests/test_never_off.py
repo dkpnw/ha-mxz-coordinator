@@ -62,6 +62,7 @@ from tests.never_off_house import (
     disables_in_hold,
     drive,
     open_house,
+    refusals,
     run_steps,
     spans,
 )
@@ -2682,5 +2683,37 @@ async def test_a_disabled_rooms_head_back_in_heat_is_parked_again_however_short_
         assert home.coord.never_off.refused == 0
         assert home.shows()[0] == "off"
         assert not home.row()["enabled"]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("before", "after"), [(2, 2), (2, 5), (2, 10), (2, 28)])
+async def test_a_head_back_in_heat_is_left_on_when_the_compute_that_saw_it_offline_could_not_leave_it(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, before: int, after: int,
+) -> None:
+    """The same rule where a compute did run during the outage, but under eco, which parks
+    every head and leaves the first report nothing to decide. Eco is turned off and the head
+    comes back in heat ``after`` seconds later: inside one refresh cooldown, so the next
+    compute is the first to find the room one it may leave, or past it. Either way that
+    compute reads the returning head before it parks anything."""
+    home, world = await open_house(hass, freezer)
+    try:
+        with caplog.at_level(logging.WARNING):
+            for step in _PARKED_AT_TARGET["enabled_again"]:
+                await drive(home, world, step)
+            await home.switch("_eco_idle", True)
+            for step in [("wait", 30), ("node", "down"), ("sensor", "back"), ("wait", before)]:
+                await drive(home, world, step)
+            assert home.row()["leave_alone_reason"] == "eco"
+            await home.switch("_eco_idle", False)
+            seen = len(world.parks)
+            for step in [("head", "heat"), ("wait", after), ("node", "up"), ("wait", OUTLAST + SETTLE)]:
+                await drive(home, world, step)
+        assert world.parks[seen:] == []
+        assert refusals(caplog) == []
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == "heat"
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"]) == ("heat", "left_alone")
     finally:
         await close_house(hass, home)
