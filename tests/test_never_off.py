@@ -2820,3 +2820,33 @@ async def test_a_cool_press_on_a_head_left_in_heat_must_still_be_showing_at_the_
         assert [(p.mode, p.shows) for p in world.parks] == ([] if final == "cool" else [("off", "heat")])
     finally:
         await close_house(hass, home)
+
+
+async def test_a_head_already_left_on_can_follow_the_switch_without_adopting_a_turn_on(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home = await house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
+    await home.left_on("heat")
+    home.forget()
+    home.heads[0].person(mode=HVACMode.COOL)
+    await home.room(1, 24.0)
+    assert home.coord.data.state == "cool"
+    assert home.coord.never_off.refused == 0
+    assert home.row()["left_alone"] == home.shows()[0] == "cool"
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+
+
+async def test_the_oracle_counts_returns_from_cool_while_the_house_stays_in_heat(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Unlike off, a change to cool does not disable the room after five seconds.
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "cool"), ("wait", 60), ("head", "heat"), ("wait", 30),
+    ] * 3)
+    try:
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == 3
+        assert len(world.turned_on_at) == 3
+        assert home.row()["leave_alone_reason"] == "mode_changes"
+        assert [(p.mode, p.stopped, p.allowed) for p in world.parks] == [("off", True, True)]
+    finally:
+        await close_house(hass, home)
