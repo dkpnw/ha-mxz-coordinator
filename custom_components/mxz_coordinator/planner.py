@@ -140,6 +140,9 @@ class RoomInput:
     # is its first report after an outage, whether or not a compute ran during the outage
     # (:func:`may_be_on`).
     back: bool = False
+    # The previous plan parked this room. An empty run latch alone says nothing
+    # about whether the plan has ever controlled the head.
+    was_parked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -644,28 +647,30 @@ def may_be_on(shared: Shared, *, was: str | None) -> bool:
 
 
 def parked_because(
-    shared: Shared, *, kept: ParkedBecause | None, fan_only: bool, was: str | None,
+    shared: Shared, *, kept: ParkedBecause | None, fan_only: bool, mode: str | None,
 ) -> ParkedBecause:
     """Why a room with the option that :func:`left_alone` does not leave alone this compute is
     parked.
 
     ``kept`` is what kept it from being left (:func:`kept_from_leaving`), if anything did;
-    ``fan_only`` whether its head is kept in a person's fan_only (:func:`keeps_fan_only`); ``was``
-    the mode it was left alone in going in (None for none). Otherwise a head in its mode's
-    lockout is held off, and any other room waits for its next run to end (or for a person to
-    turn its head on in the shared mode). A room :func:`left_alone` would leave in a mode
-    arbitration does not decide is parked for the other mode (``decide``).
+    ``fan_only`` whether its head is kept in a person's fan_only (:func:`keeps_fan_only`); ``mode``
+    the mode to check for lockout (None defaults to the previous shared mode).
+    A lockout holds the head off. Otherwise the room waits for its next run to end or
+    for a person to turn its head on in the shared mode. If :func:`left_alone` returns
+    a different mode from the one arbitration chose, ``decide`` reports ``other_mode``.
     """
     if kept is not None:
         return kept
     if fan_only:
         return "fan_only"
-    if locked_out(was if was in (MODE_COOL, MODE_HEAT) else arbitration_mode(shared.mode), shared.limits):
+    if locked_out(mode if mode in (MODE_COOL, MODE_HEAT) else arbitration_mode(shared.mode), shared.limits):
         return "lockout"
     return "waiting_for_run"
 
 
-def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, seeded: bool) -> str | None:
+def left_alone(
+    room: RoomInput, shared: Shared, *, state: str, was: str | None, ended: str, seeded: bool,
+) -> str | None:
     """The mode a room the plan may leave (:func:`may_leave`) is left alone in this compute, if
     the shared mode is decided to be that mode; None when it parks as any room does.
 
@@ -673,8 +678,12 @@ def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, 
     run its latch held before this compute (``""`` for none) and ``seeded`` whether its latch
     was seeded from the head now (:func:`_seed_latch`).
 
-    Never under that mode's lockout, and never a head in fan_only. One left alone stays so. Any
-    other becomes so only when its own run in the shared mode ends with its head showing that
+    On a switch, a head already showing the decided mode ``state`` can stay in it.
+    A previously parked head needs Accept changes at the head for that turn-on.
+    A head already left on, a run ending now or a fresh seed needs no turn-on.
+
+    Never under that mode's lockout, and never a head in fan_only. Without a switch,
+    a head left alone stays so. Another can enter when its run ends with its head showing that
     mode, or when a seed from the head (a resumed start, or a target write that forgot its
     latch) finds its head on in the shared mode with no run. So after a park it waits for its
     next run to end, or for a target write whose re-seed finds its head on in the shared mode
@@ -686,7 +695,11 @@ def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, 
         # A person's fan_only at the head takes it out (:func:`keeps_fan_only`).
         return None
     current = arbitration_mode(shared.mode)
-    if was in (MODE_COOL, MODE_HEAT):
+    if state != current and room.head == state and (
+        was is not None or ended == current or seeded or (room.was_parked and shared.accept_head_changes)
+    ):
+        mode = state
+    elif was in (MODE_COOL, MODE_HEAT):
         mode = was
     elif room.head == current and (ended == current or seeded):
         mode = current
@@ -758,11 +771,10 @@ def decide(
     # The rooms running in the shared mode (runs_on), by slug in room order.
     running_rooms: list[str] = []
     coasted = False
-    # The mode each leave-alone room may be left alone in (left_alone), kept if arbitration
-    # decides it.
-    alone: dict[str, str] = {}
     found: dict[str, str] = {}
-    leavable: list[str] = []
+    # A satisfied room casts no vote. Decide what to leave on once we know
+    # which mode the other rooms chose, retaining the run before its latch changed.
+    leavable: dict[str, tuple[RoomInput, str, bool]] = {}
     parked: dict[str, ParkedBecause] = {}
     current = arbitration_mode(shared.mode)
     for i, room in enumerate(rooms):
@@ -834,26 +846,17 @@ def decide(
             coasted = True
         was_in = left.get(room.slug)
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
-            leavable.append(room.slug)
+            leavable[room.slug] = room, prior_engage, seeded
             away = room.head is None or room.head in UNAVAILABLE_STATES
             if away and (prior_engage == current or may_be_on(shared, was=was_in)):
                 # A run may have ended offline, or a parked head may now be on.
                 # Read its first report before deciding whether to leave it on.
                 # Keep the existing decision for a head already left alone.
                 latch.pop(room.slug, None)
-            alone_in = left_alone(room, shared, was=was_in, ended=prior_engage, seeded=seeded)
-            if alone_in is not None:
-                alone[room.slug] = alone_in
-            elif keeps_fan_only(room, was=was_in, kept=room.slug in kept_fan_only):
-                fan_only.add(room.slug)
-            if alone_in is None:
-                parked[room.slug] = parked_because(
-                    shared, kept=None, fan_only=room.slug in fan_only, was=was_in,
-                )
         elif room.leave_alone:
             parked[room.slug] = parked_because(
                 shared, kept=kept_from_leaving(room, shared, demand=demand, engage=engage, dry=dry),
-                fan_only=False, was=was_in,
+                fan_only=False, mode=was_in,
             )
         # A tripped floor is this disabled room's engage (the latch stays
         # untouched: it belongs to the room's own enabled runs).
@@ -931,9 +934,21 @@ def decide(
         )
     ):
         by_votes = True
-    kept = {slug: mode for slug, mode in alone.items() if mode == state}
-    for slug in alone.keys() - kept.keys():
-        parked[slug] = "other_mode"
+    kept: dict[str, str] = {}
+    for slug, (room, prior_engage, seeded) in leavable.items():
+        was_in = left.get(slug)
+        alone_in = left_alone(room, shared, state=state, was=was_in, ended=prior_engage, seeded=seeded)
+        if alone_in is not None:
+            if alone_in == state:
+                kept[slug] = state
+            else:
+                parked[slug] = "other_mode"
+            continue
+        if keeps_fan_only(room, was=was_in, kept=slug in kept_fan_only):
+            fan_only.add(slug)
+        parked[slug] = parked_because(
+            shared, kept=None, fan_only=slug in fan_only, mode=state if room.head == state else was_in,
+        )
     # The rooms left alone going into this compute, a head a seed found left on included.
     was = {**found, **{room.slug: left[room.slug] for room in rooms if room.slug in left}}
     ended = frozenset(slug for slug in was if slug not in kept)

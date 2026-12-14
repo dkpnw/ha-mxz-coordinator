@@ -1643,7 +1643,8 @@ back on cancels any pending park from the disable or its freeze or overheat run.
 **What still parks it.** MXZ parks the head with **When a room reaches target**, as it would
 without the option, when:
 
-- the house changes between heat and cool, for another room's demand, Resting mode or a vote;
+- the house switches between heat and cool for another room, Resting mode or a vote,
+  and the head still shows the old mode
 - the room needs the other mode and waits for it;
 - the room sensor goes stale or invalid;
 - eco/away, a standby hold, a door/window pause, a freeze floor or overheat ceiling run, or a
@@ -1666,7 +1667,13 @@ MXZ checks the room's own drift even if the house has no reason to switch modes.
 An eco or seasonal lockout park also stops if the temperature crosses the limit
 that calls for the running mode.
 When the house switches modes and the head already runs the new mode that the room needs,
-MXZ keeps it running through the switch. Turning the head off at the remote disables
+MXZ keeps it running through the switch. At target, a head already left on that shows the
+new mode stays on too. With **Accept changes made at the head** on, you can turn a
+parked head on in heat while the house is cooling. If the next decision switches the house
+to heat and the head still shows heat, the room reads `left_alone` immediately. The same
+applies when switching to cool. A head still off stays off.
+
+Turning the head off at the remote disables
 the room when **Accept changes made at the head** is on. With that setting on, turning
 the head back on at the remote enables the room again. If you switch the setting off
 while the room is disabled, the room stays disabled and MXZ parks the head again.
@@ -1683,13 +1690,13 @@ is and sends it no mode. It sends no setpoint either, unless the head's setpoint
 room's target: then it sends the target once. A head parked
 in `fan_only` can show another setpoint, because MXZ sends no setpoint with that park. Its fan goes back to `auto`, as after a run, unless you pick
 a speed as you turn it on: that speed is held. A setpoint you set as you turn it on becomes the
-room's target. This needs **Accept changes made at the head** on. In any other case the head is
-parked again, as without the option: turned on in the other mode, `fan_only`, `dry` or `auto`;
-while the room waits for the other mode; during eco/away, a standby hold or a
-door/window pause; with a stale or invalid room sensor or **Coordinator enable** off; in a
-seasonal lockout of that mode; or on a head that isn't eligible or that the per-head checks
-stopped. In a disabled room the turn-on enables the room, as it does without the option, and the
-enabled room then reads its head. If the head is in the shared mode and the room is at target,
+room's target. This needs **Accept changes made at the head** on. MXZ parks the head again
+if it still shows the other mode when MXZ decides, or if it shows `fan_only`, `dry` or `auto`.
+The usual parks also apply while the room waits for the other mode, during eco/away, a
+standby hold or a door/window pause, with a stale or invalid room sensor or **Coordinator
+enable** off, or in a seasonal lockout of that mode. A head that isn't eligible or that
+the per-head checks stopped also parks. In a disabled room the turn-on enables the room,
+as it does without the option, and the enabled room then reads its head. If the head is in the shared mode and the room is at target,
 MXZ leaves it on (#198). This also applies when you turn the head back on while the earlier
 off command is still waiting to go out. Changing the room's target, or turning
 its enable on, in Home Assistant within those 5 seconds doesn't undo the turn-on; turning the room

@@ -670,6 +670,14 @@ MUTANTS: dict[str, Mutant] = {
         '}',
         'tests/test_never_off.py::test_a_head_back_in_heat_is_left_on_when_the_compute_that_saw_it_offline_could_not_leave_it[2-2]',
     ),
+    'C89': Mutant(
+        "the plan ignores the new shared mode and the guard lets the park out (review 15)",
+        'left_alone',
+        'if state != current and room.head == state and (',
+        'if False and (',
+        'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
+        also=(Edit('_async_issue', 'if not self._host.never_off.allows(climate_id, payload, service):', 'if False:'),),
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',
@@ -824,8 +832,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H26': Mutant(
         'a room stays left alone in the old mode after a flip (AloneInSharedMode)', 'decide',
-        'kept = {slug: mode for slug, mode in alone.items() if mode == state}',
-        'kept = dict(alone)',
+        'if alone_in == state:\n                kept[slug] = state',
+        'if True:\n                kept[slug] = alone_in',
         'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
     ),
     'H27': Mutant(
