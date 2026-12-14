@@ -2817,6 +2817,8 @@ async def test_a_cool_press_on_a_head_left_in_heat_must_still_be_showing_at_the_
         assert home.coord.never_off.refused == 0
         assert home.shows()[0] == final
         assert home.row()["left_alone"] == ("cool" if final == "cool" else None)
+        assert world.return_to is None
+        assert len(world.turned_on_at) == (0 if final == "cool" else 1)
         assert [(p.mode, p.shows) for p in world.parks] == ([] if final == "cool" else [("off", "heat")])
     finally:
         await close_house(hass, home)
@@ -2848,5 +2850,23 @@ async def test_the_oracle_counts_returns_from_cool_while_the_house_stays_in_heat
         assert len(world.turned_on_at) == 3
         assert home.row()["leave_alone_reason"] == "mode_changes"
         assert [(p.mode, p.stopped, p.allowed) for p in world.parks] == [("off", True, True)]
+    finally:
+        await close_house(hass, home)
+
+
+async def test_the_oracle_counts_a_return_command_after_the_off_hold_at_a_switch(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    home, world = await open_house(hass, freezer)
+    try:
+        for step in [*_TO_COOL, ("head", "heat"), ("wait", 120), ("temp2", 18.0),
+                     ("head", "off"), ("wait", 120)]:
+            await drive(home, world, step)
+        # No one turned the head back on. MXZ restored heat with the room
+        # continuously enabled, so the return counts even after five seconds.
+        assert home.row()["enabled"]
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == 1
+        assert len(world.turned_on_at) == 1
     finally:
         await close_house(hass, home)

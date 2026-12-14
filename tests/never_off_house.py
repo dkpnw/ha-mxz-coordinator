@@ -98,8 +98,8 @@ class Park:
 
     @property
     def allowed(self) -> bool:
-        """A running head may park on a disable, after a loss reaches the hold
-        limit, or once repeated turn-ons have stopped the option. A start with
+        """A running head can park for the opposite shared mode or room call,
+        a disable, loss past the hold or repeated mode changes. A start with
         no reading grants time only to a head found running. A live reading always ends the safety exit,
         but must last ten seconds to reset the limit for the next loss."""
         # A dropped service call still counts. While the head is offline
@@ -138,6 +138,8 @@ class World:
     reported_mode: str | None = "heat"
     last_visible: str = "heat"
     departed_at: datetime | None = None
+    # A direct heat/cool change does not start the five-second off hold.
+    return_to: str | None = None
     # An adopted off survives a restart. A press takes back the off at once,
     # but the room cannot be left on again until the adoption can finish.
     mirrored_off: bool = False
@@ -152,7 +154,7 @@ class World:
         state = self.hass.states.get(self.shared_select) if self.shared_select else None
         return state.state if state else None
 
-    def departed(self) -> None:
+    def departed(self, *, off: bool) -> None:
         """Only a head already left on can leave that mode."""
         now = dt_util.utcnow()
         if self.person_off or self.calling:
@@ -161,7 +163,10 @@ class World:
             return
         if self.enabling_until is not None and now < self.enabling_until:
             return
-        self.departed_at = now
+        if off:
+            self.departed_at = now
+        else:
+            self.return_to = self.reported_mode
 
     def pressed_on(self) -> None:
         """A witnessed turn-on takes back a disable, even if the head then goes offline.
@@ -184,6 +189,10 @@ class World:
     @callback
     def reported(self, event: Event) -> None:
         """Count the head's return whether the remote or a service put it back."""
+        if event.data["entity_id"] == self.shared_select:
+            if self.shared_mode() != self.return_to:
+                self.return_to = None
+            return
         if event.data["entity_id"] != self.head:
             return
         before, after = event.data["old_state"], event.data["new_state"]
@@ -192,6 +201,11 @@ class World:
         if after is not None and after.state not in ("unavailable", "unknown", "none", ""):
             self.last_visible = after.state
         self.reported_mode = after.state if after is not None else None
+        if self.reported_mode not in RUNNING:
+            self.return_to = None
+        elif self.return_to == self.reported_mode:
+            self.return_to = None
+            self.turned_on()
         if self.departed_at is None:
             return
         if before is None or after is None or before.state != "off" or after.state not in RUNNING:
@@ -247,6 +261,7 @@ class World:
             self.wait_for_enable(now)
         self.departed_at = None
         self.reported_mode = None
+        self.return_to = None
         self.turned_on_at = []
         self.stopped = False
 
@@ -272,6 +287,7 @@ class World:
             self.calling = temp <= COLD or (self.calling and temp < TARGET)
             if self.calling:
                 self.departed_at = None
+                self.return_to = None
         if self.lost_at is not None:
             self.prior_loss, self.back_at = self.lost_at, dt_util.utcnow()
             self.lost_at = None
@@ -381,10 +397,11 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             head.async_write_ha_state()
         case ("head", "off"):
             if head.available and head.hvac_mode in RUNNING:
-                world.departed()
+                world.departed(off=True)
             head.person(mode=HVACMode.OFF)
         case ("head", ("heat" | "cool") as mode):
             if head.available and head.hvac_mode != mode:
+                world.departed(off=False)
                 world.pressed_on()
             head.person(mode=HVACMode(mode))
         case ("enable", on, with_context):
@@ -396,6 +413,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             # departure. A disable always does, even during the off hold.
             if not on:
                 world.departed_at = None
+                world.return_to = None
             world.mirrored_off = False
             world.enabling_until = None
             await hass.services.async_call(
