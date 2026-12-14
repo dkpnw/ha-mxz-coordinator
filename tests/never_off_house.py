@@ -175,6 +175,11 @@ class World:
         cannot undo a deliberate disable (decision D).
         """
         now = dt_util.utcnow()
+        # Only a person's later turn-on needs adoption. If the head comes
+        # back without a press, the room stayed enabled and restored its mode.
+        if self.departed_at is not None and now - self.departed_at >= timedelta(seconds=ADOPT_DELAY):
+            self.departed_at = None
+            self.mirrored_off = True
         if self.person_off or self.mirrored_off or (self.enabling_until is not None and now < self.enabling_until):
             self.wait_for_enable(now)
         self.mirrored_off = self.person_off = False
@@ -213,14 +218,7 @@ class World:
         if after.state != self.shared_mode():
             self.departed_at = None
             return
-        now = dt_util.utcnow()
-        hold = timedelta(seconds=ADOPT_DELAY)
-        if now - self.departed_at < hold:
-            self.turned_on()
-        else:
-            # After an adopted off, the turn-on must itself be adopted before
-            # a new departure can count.
-            self.wait_for_enable(now)
+        self.turned_on()
         self.departed_at = None
 
     def turned_on(self) -> None:
