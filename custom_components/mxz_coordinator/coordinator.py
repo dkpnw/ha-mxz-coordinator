@@ -1807,6 +1807,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     action=head.attributes.get(ATTR_HVAC_ACTION) if leave and head is not None else None,
                     back=self._back(zone.climate_id, head),
                     was_parked=zone.slug in self._park_reasons,
+                    last_visible=sight.last_visible,
                 )
             )
             statuses.append(status)

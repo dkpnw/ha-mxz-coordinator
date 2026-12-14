@@ -1672,6 +1672,9 @@ new mode stays on too. With **Accept changes made at the head** on, you can turn
 parked head on in heat while the house is cooling. If the next decision switches the house
 to heat and the head still shows heat, the room reads `left_alone` immediately. The same
 applies when switching to cool. A head still off stays off.
+If the head reports the new mode just before going offline, MXZ waits for
+its first report after reconnecting. It leaves the head on if it still
+shows the new mode and the room is still at target.
 
 Turning the head off at the remote disables
 the room when **Accept changes made at the head** is on. With that setting on, turning

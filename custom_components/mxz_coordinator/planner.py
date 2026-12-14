@@ -143,6 +143,9 @@ class RoomInput:
     # The previous plan parked this room. An empty run latch alone says nothing
     # about whether the plan has ever controlled the head.
     was_parked: bool = False
+    # Last actual mode before an outage. It can rule out an other-mode
+    # park but cannot establish a run on reconnect.
+    last_visible: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -844,19 +847,12 @@ def decide(
         # room (MODE_OFF) is not coasting.
         if prior_engage and engage == ENGAGE_SATISFIED:
             coasted = True
-        was_in = left.get(room.slug)
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
             leavable[room.slug] = room, prior_engage, seeded
-            away = room.head is None or room.head in UNAVAILABLE_STATES
-            if away and (prior_engage == current or may_be_on(shared, was=was_in)):
-                # A run may have ended offline, or a parked head may now be on.
-                # Read its first report before deciding whether to leave it on.
-                # Keep the existing decision for a head already left alone.
-                latch.pop(room.slug, None)
         elif room.leave_alone:
             parked[room.slug] = parked_because(
                 shared, kept=kept_from_leaving(room, shared, demand=demand, engage=engage, dry=dry),
-                fan_only=False, mode=was_in,
+                fan_only=False, mode=left.get(room.slug),
             )
         # A tripped floor is this disabled room's engage (the latch stays
         # untouched: it belongs to the room's own enabled runs).
@@ -937,6 +933,18 @@ def decide(
     kept: dict[str, str] = {}
     for slug, (room, prior_engage, seeded) in leavable.items():
         was_in = left.get(slug)
+        away = room.head is None or room.head in UNAVAILABLE_STATES
+        if away:
+            # A head left on in the old mode may have reported the new one
+            # just before going offline. The old mode no longer warrants a
+            # park. Read the first fresh report before leaving it on again.
+            if was_in is not None and state != current and room.last_visible == state:
+                latch.pop(slug, None)
+                parked[slug] = parked_because(shared, kept=None, fan_only=False, mode=state)
+                continue
+            if prior_engage == current or may_be_on(shared, was=was_in):
+                # A run may have ended offline, or a parked head may now be on.
+                latch.pop(slug, None)
         alone_in = left_alone(room, shared, state=state, was=was_in, ended=prior_engage, seeded=seeded)
         if alone_in is not None:
             if alone_in == state:
