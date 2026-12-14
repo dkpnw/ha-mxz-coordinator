@@ -1486,3 +1486,16 @@ def test_a_switch_cannot_undo_an_independent_reason_to_park(change: str) -> None
     assert decision.left_alone == {}
     parts, _ = apply(rooms, decision, shared=shared)
     assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_switch_to_the_heads_locked_out_mode_reports_the_lockout(mode: str) -> None:
+    # Room b is beyond the lockout limit. The satisfied room is still subject to it.
+    limits = replace(LIMITS, heat_lockout=mode == MODE_HEAT, cool_lockout=mode == MODE_COOL)
+    shared = replace(SHARED, mode=OTHER[mode], limits=limits)
+    rooms = [room(head=mode, was_parked=True), plain("b", 50.0 if mode == MODE_HEAT else 90.0)]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.state == mode
+    assert decision.left_alone == {}
+    assert decision.parked_because["a"] == "lockout"
+    assert "a" not in decision.alone_if_turned_on
