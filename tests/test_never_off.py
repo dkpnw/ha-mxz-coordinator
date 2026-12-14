@@ -1171,6 +1171,14 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     # Review 3, finding 2: an off at the head, the person's disable inside its adopt hold, then a
     # turn-on at the head.
     assert any(disables_in_hold(steps) for steps in drawn)
+    # From the initial left-on room, park for cooling, then switch to the heat
+    # already on at the head without another event asking for a compute.
+    assert any(
+        steps[0] == ("temp2", 24.0) and steps[1][0] == "wait" and steps[1][1] >= 13
+        and steps[2] == ("head", "heat") and steps[3][0] == "wait" and steps[4] == ("temp2", 18.0)
+        for steps in drawn if len(steps) >= 5
+    )
+    assert any(("head", "cool") in steps and ("temp2", 24.0) in steps for steps in drawn)
 
 
 @pytest.mark.parametrize("recovery", [0, 9, 10, 11])
@@ -2715,5 +2723,100 @@ async def test_a_head_back_in_heat_is_left_on_when_the_compute_that_saw_it_offli
         assert home.shows()[0] == "heat"
         row = home.row()
         assert (row["left_alone"], row["leave_alone_status"]) == ("heat", "left_alone")
+    finally:
+        await close_house(hass, home)
+
+
+# A change in room 2 can turn the shared mode while room 1 is at target.
+_TO_COOL = [("temp2", 24.0), ("wait", 300)]
+_TO_HEAT = [("temp2", 18.0), ("wait", 13)]
+_PARKED_IN_HEAT = [("enable", False, True), ("wait", 30), ("enable", True, True), ("wait", 30)]
+
+
+@pytest.mark.parametrize(("mode", "steps"), [
+    *[("heat", [*_TO_COOL, ("head", "heat"), ("wait", delay), *_TO_HEAT]) for delay in (300, 30, 3)],
+    ("cool", [*_PARKED_IN_HEAT, ("head", "cool"), ("wait", 60), ("temp2", 24.0), ("wait", 13)]),
+])
+async def test_a_switch_to_the_mode_already_on_at_the_head_leaves_it_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, mode: str, steps: list[tuple[Any, ...]],
+) -> None:
+    """The first compute after the press chooses the head's mode. Only the initial park is due."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert [(p.mode, p.shows) for p in world.parks] == [("off", "heat")]
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == world.shared_mode() == mode
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == (mode, "left_alone", None)
+        assert home.coord.deliveries.attributes(world.head)["command_status"] != "refused"
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("steps", "parks", "final"), [
+    pytest.param([*_TO_COOL, ("head", "heat"), ("wait", 30), ("temp", 21.5), ("wait", 30), *_TO_HEAT],
+                 2, "off", id="reading-before-switch"),
+    pytest.param([*_TO_COOL, *_TO_HEAT, ("wait", 30), ("head", "heat"), ("wait", 13)],
+                 1, "heat", id="press-after-switch"),
+    pytest.param([*_TO_COOL, *_TO_HEAT], 1, "off", id="no-press"),
+    pytest.param([("temp2", 24.0), ("wait", 13), *_TO_HEAT], 1, "off", id="left-on-through-both-switches"),
+])
+async def test_only_a_head_still_in_the_other_mode_parks_at_a_switch(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    steps: list[tuple[Any, ...]], parks: int, final: str,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert [(p.mode, p.shows, p.shared) for p in world.parks] == [("off", "heat", "cool")] * parks
+        assert home.coord.never_off.refused == 0
+        assert world.shared_mode() == "heat"
+        assert home.shows()[0] == final
+        assert home.row()["leave_alone_status"] == ("parked" if final == "off" else "left_alone")
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("mode", ["heat", "cool"])
+@pytest.mark.parametrize("park", ["off", "fan_only"])
+def test_the_oracle_checks_the_shared_mode_when_the_park_goes_out(mode: str, park: str) -> None:
+    attempt = Park(dt_util.utcnow(), "set_hvac_mode", park, mode, False, None, shared=mode)
+    assert not attempt.allowed
+    assert not dataclasses.replace(attempt, shows="unavailable", last_visible=mode).allowed
+    assert dataclasses.replace(attempt, shared="heat" if mode == "cool" else "cool").allowed
+
+
+async def test_a_missed_other_mode_park_is_no_longer_due_when_the_house_switches_back(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    head = DropsAnOff("a")
+    home = await house(hass, freezer, heads=[head, LeftOnHead("b")])
+    await home.left_on("heat")
+    head.drops = 10
+    await home.room(1, 24.0)
+    assert head.drops < 10
+    assert home.shows()[0] == "heat"
+    assert home.coord.data.state == "cool"
+    head.drops = 0
+    home.forget()
+    await home.room(1, 18.0)
+    assert home.coord.data.state == "heat"
+    assert home.coord.never_off.refused == 0
+    assert home.shows()[0] == home.row()["left_alone"] == "heat"
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+
+
+@pytest.mark.parametrize(("delay", "final"), [(3, "cool"), (60, "off")])
+async def test_a_cool_press_on_a_head_left_in_heat_must_still_be_showing_at_the_switch(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, delay: int, final: str,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "cool"), ("wait", delay), ("temp2", 24.0), ("wait", 13),
+    ])
+    try:
+        assert world.shared_mode() == "cool"
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == final
+        assert home.row()["left_alone"] == ("cool" if final == "cool" else None)
+        assert [(p.mode, p.shows) for p in world.parks] == ([] if final == "cool" else [("off", "heat")])
     finally:
         await close_house(hass, home)

@@ -1450,3 +1450,39 @@ def test_a_head_back_in_the_shared_mode_is_still_parked_where_the_room_may_not_b
     decision = decide([room(head=MODE_HEAT, action="idle", back=True, **changes)], shared, {"a": ""}, {})
     assert decision.left_alone == {}
     assert decision.parked_because == {"a": why}
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
+def test_a_switch_to_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan(
+    mode: str, previous: str,
+) -> None:
+    shared = replace(SHARED, mode=OTHER[mode])
+    a = room(head=mode, action="idle")
+    if previous == "parked":
+        a = replace(a, was_parked=True)
+    rooms = [a, plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
+    latch = {} if previous == "seed" else {"a": OTHER[mode] if previous == "run" else ""}
+    left = {"a": OTHER[mode]} if previous == "left" else {}
+    decision = decide(rooms, shared, latch, {}, left)
+    assert decision.state == mode
+    assert decision.left_alone == {"a": mode}
+    assert "a" not in decision.parked_because
+    assert "a" not in decision.alone_if_turned_on
+    assert "a" not in decision.left_alone_ended
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode == mode
+
+
+@pytest.mark.parametrize("change", ["disabled", "no_reading", "paused", "no_accept", "eco", "lockout", "off"])
+def test_a_switch_cannot_undo_an_independent_reason_to_park(change: str) -> None:
+    a = room(head=MODE_OFF if change == "off" else MODE_COOL, was_parked=True,
+             enabled=change != "disabled", sensor_ok=change != "no_reading", paused=change == "paused")
+    shared = replace(SHARED, accept_head_changes=change != "no_accept",
+                     limits=replace(LIMITS, eco=change == "eco", cool_lockout=change == "lockout"))
+    rooms = [a, plain("b", 90.0)]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.state == MODE_COOL
+    assert decision.left_alone == {}
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)

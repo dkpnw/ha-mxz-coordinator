@@ -14,7 +14,7 @@ off at the head, a restart, then the head on again):
 * ``("node", "down")``: the head's node reboots: the head is unavailable and the sensor, which
   reads the head, is unknown; ``("node", "up")``: the head is back (the sensor comes back with
   ``("sensor", "back")``, as #199's did 13 s after the node went down);
-* ``("head", "off")`` and ``("head", "heat")``: a person turns the head off, or on in heat, at
+* ``("head", "off")`` or ``("head", "heat" | "cool")``: a person turns the head off or on at
   the wall (#198: on again 6 s, or about 300 s, after the off);
 * ``("enable", on, context)``: a person turns the room's enable off or on, with a person's
   context or as a bare call (#198's calls had none);
@@ -22,6 +22,7 @@ off at the head, a restart, then the head on again):
   startup quiet window is then open for ``STARTUP_RECOVER_DELAY``); a reading lost across it
   is held from the start if the first visible mode is running;
 * ``("temp", t)``: the room reads ``t`` (calling, or at its target);
+* ``("temp2", t)``: room 2 reads ``t`` and can turn the shared mode;
 * ``("wait", s)``: time passes, timer by timer.
 
 An event changes the house and lets what it starts settle; only a wait moves the clock.
@@ -32,10 +33,12 @@ every drawn sequence ends with one that outlasts startup quiet and the adopt hol
 their own waits, and sometimes another event, between them (review 2 of this lane: without
 waits between paired events the property never ran #198's 300 s or a dropout around 90 s).
 
-The oracle (``Park.allowed``) reads only what the test did, never MXZ's state: whether the head
-showed a running mode, whether the person had the enable off (a turn-on reported while online
-takes that back), how long the reading had been lost, and whether the head's reported returns
-to heat had stopped the option for the head (``World.turned_on``).
+The oracle (``Park.allowed``) compares the head with the public shared-mode select at the call,
+independently of the plan and guard. Room 2 can ask for a switch before the house actually
+switches. The other mode can require a park, as can a heat call in a room showing cool.
+The test also checks whether the person had the enable off (an online turn-on takes that
+back), how long the reading had been lost and whether the head's reported returns to the
+shared mode stopped the option for the head (``World.turned_on``).
 
 All rooms, heads, sensors and values are invented.
 """
@@ -65,8 +68,8 @@ from custom_components.mxz_coordinator.const import (
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
-from tests.cloud_heads import SENSORS
-from tests.left_on import COLD, TARGET, House, LeftOnHead, house
+from tests.cloud_heads import SENSORS, set_room
+from tests.left_on import COLD, HOT, TARGET, House, LeftOnHead, house
 from tests.restart import restart
 from tests.restore_store import set_stored_states
 from tests.test_parked_setpoint import pass_time
@@ -90,6 +93,8 @@ class Park:
     stopped: bool = False
     no_start_hold: bool = False
     last_visible: str | None = None
+    shared: str | None = None
+    needs_heat: bool = False
 
     @property
     def allowed(self) -> bool:
@@ -102,6 +107,8 @@ class Park:
         mode = self.last_visible if self.shows in (None, "unavailable", "unknown", "none", "") else self.shows
         return (
             mode not in RUNNING
+            or (self.shared in RUNNING and mode != self.shared)
+            or (self.needs_heat and mode == "cool")
             or self.person_off
             or (self.lost_for is not None and (self.no_start_hold or self.lost_for >= SENSOR_DROPOUT_HOLD))
             or self.stopped
@@ -114,6 +121,7 @@ class World:
 
     hass: HomeAssistant
     head: str
+    shared_select: str | None = None
     person_off: bool = False
     lost_at: datetime | None = None
     waiting_for_mode: datetime | None = None
@@ -123,11 +131,11 @@ class World:
     prior_loss: datetime | None = None
     # The room's reading, for ``("sensor", "back")``: its state and attributes.
     reading: tuple[str, Any] = ("", {})
-    # Only an uninterrupted departure from heat and return before the off is
+    # Only an uninterrupted departure from the shared mode and return before the off is
     # adopted counts. The test knows when the press occurred, independent of MXZ.
     calling: bool = False
     # open_house has witnessed heat. Each new start needs its own report.
-    reported_heat: bool = True
+    reported_mode: str | None = "heat"
     last_visible: str = "heat"
     departed_at: datetime | None = None
     # An adopted off survives a restart. A press takes back the off at once,
@@ -139,10 +147,17 @@ class World:
     stopped: bool = False
     parks: list[Park] = field(default_factory=list)
 
+    def shared_mode(self) -> str | None:
+        """Observe the house at issue time, even during a reload or a delayed refresh."""
+        state = self.hass.states.get(self.shared_select) if self.shared_select else None
+        return state.state if state else None
+
     def departed(self) -> None:
         """Only a head already left on can leave that mode."""
         now = dt_util.utcnow()
-        if not self.reported_heat or self.person_off or self.calling:
+        if self.person_off or self.calling:
+            return
+        if self.reported_mode not in RUNNING or self.reported_mode != self.shared_mode():
             return
         if self.enabling_until is not None and now < self.enabling_until:
             return
@@ -176,10 +191,13 @@ class World:
             self.start_mode(after.state, self.waiting_for_mode)
         if after is not None and after.state not in ("unavailable", "unknown", "none", ""):
             self.last_visible = after.state
-        self.reported_heat = after is not None and after.state == "heat"
+        self.reported_mode = after.state if after is not None else None
         if self.departed_at is None:
             return
-        if before is None or after is None or before.state != "off" or after.state != "heat":
+        if before is None or after is None or before.state != "off" or after.state not in RUNNING:
+            return
+        if after.state != self.shared_mode():
+            self.departed_at = None
             return
         now = dt_util.utcnow()
         hold = timedelta(seconds=ADOPT_DELAY)
@@ -228,7 +246,7 @@ class World:
         if self.enabling_until is not None and now < self.enabling_until:
             self.wait_for_enable(now)
         self.departed_at = None
-        self.reported_heat = False
+        self.reported_mode = None
         self.turned_on_at = []
         self.stopped = False
 
@@ -277,6 +295,7 @@ class World:
         lost_for = None if self.lost_at is None else (now - self.lost_at).total_seconds()
         self.parks.append(Park(
             now, service, mode, shows, self.person_off, lost_for, self.stopped, self.no_start_hold, self.last_visible,
+            shared=self.shared_mode(), needs_heat=self.calling,
         ))
 
 
@@ -300,7 +319,10 @@ async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
     home = await house(hass, freezer, heads=heads)
     await home.left_on("heat")
     reading = hass.states.get(SENSORS[0])
-    world = World(hass, heads[0].entity_id, reading=(reading.state, dict(reading.attributes)))
+    world = World(
+        hass, heads[0].entity_id, shared_select=home.eid("_shared_mode"),
+        reading=(reading.state, dict(reading.attributes)),
+    )
     hass.data[f"{_HEADS}_unsub"] = (
         hass.bus.async_listen(EVENT_CALL_SERVICE, world.seen),
         # Observe the report during its state write. A queued callback can
@@ -341,6 +363,8 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
     match step:
         case ("wait", seconds):
             await pass_time(hass, freezer, seconds)
+        case ("temp2", value):
+            await set_room(hass, SENSORS[1], value)
         case ("temp", value):
             world.read(str(value))
         case ("sensor", "lost"):
@@ -356,13 +380,13 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             head._attr_available = True
             head.async_write_ha_state()
         case ("head", "off"):
-            if head.available and head.hvac_mode == HVACMode.HEAT:
+            if head.available and head.hvac_mode in RUNNING:
                 world.departed()
             head.person(mode=HVACMode.OFF)
-        case ("head", "heat"):
-            if head.available and head.hvac_mode != HVACMode.HEAT:
+        case ("head", ("heat" | "cool") as mode):
+            if head.available and head.hvac_mode != mode:
                 world.pressed_on()
-            head.person(mode=HVACMode.HEAT)
+            head.person(mode=HVACMode(mode))
         case ("enable", on, with_context):
             # Both draws are direct requests by a person. HA creates a service
             # context for the bare call. Neither draw represents a script.
@@ -418,10 +442,11 @@ async def run_steps(
 # either side of the 90 s hold, and about 300 s (review 1 of #198).
 WAITS = st.sampled_from((0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600))
 # A person's own acts at the head, and on the room's enable.
-AT_HEAD = st.tuples(st.just("head"), st.sampled_from(("off", "heat")))
+AT_HEAD = st.tuples(st.just("head"), st.sampled_from(("off", "heat", "cool")))
 ENABLES = st.tuples(st.just("enable"), st.booleans(), st.booleans())
 STARTS = st.tuples(st.just("start"), st.sampled_from(("reload", "restart")))
 EVENTS = st.one_of(
+    st.tuples(st.just("temp2"), st.sampled_from((COLD, TARGET, HOT))),
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
     st.tuples(st.just("sensor"), st.sampled_from(("lost", "back"))),
     st.tuples(st.just("node"), st.sampled_from(("down", "up"))),
@@ -436,6 +461,8 @@ EVENTS = st.one_of(
 # between a disable and an enable), where an adopt hold meets a room change in Home Assistant
 # (review 3, finding 2); a start falls inside a dropout or a reboot (decision B-hold).
 PAIRS = st.one_of(
+    st.just((("temp2", HOT), ("temp2", COLD), st.just(("head", "heat")))),
+    st.just((("head", "cool"), ("temp2", HOT), ENABLES)),
     st.just((("head", "off"), ("head", "heat"), ENABLES)),
     st.just((("sensor", "lost"), ("sensor", "back"), STARTS)),
     st.just((("node", "down"), ("node", "up"), STARTS)),
@@ -462,8 +489,23 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
     return steps + _then_wait(second, draw(WAITS))
 
 
+# Exercise the races directly as well as drawing the events independently. A disable
+# inside the off hold and a change of shared mode can both precede the next compute.
+@st.composite
+def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
+    if draw(st.booleans()):
+        return [
+            ("head", "off"), ("wait", draw(st.integers(0, ADOPT_DELAY - 1))),
+            ("enable", False, draw(st.booleans())), ("wait", draw(WAITS)), ("head", "heat"),
+        ]
+    return [
+        ("temp2", HOT), ("wait", draw(st.sampled_from((13, 30, 300)))),
+        ("head", "heat"), ("wait", draw(WAITS)), ("temp2", COLD),
+    ]
+
+
 # A sequence of events for ``run_steps``: one to four moves, then the wait that outlasts a start.
-SEQUENCES = st.lists(_move(), min_size=1, max_size=4).map(
+SEQUENCES = st.lists(st.one_of(_move(), _race()), min_size=1, max_size=4).map(
     lambda moves: [*(step for move in moves for step in move), ("wait", OUTLAST)],
 )
 
