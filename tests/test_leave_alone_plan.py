@@ -1499,3 +1499,23 @@ def test_a_switch_to_the_heads_locked_out_mode_reports_the_lockout(mode: str) ->
     assert decision.left_alone == {}
     assert decision.parked_because["a"] == "lockout"
     assert "a" not in decision.alone_if_turned_on
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("accept", [True, False])
+def test_a_switch_during_an_outage_waits_for_the_head_last_seen_in_the_new_mode(
+    mode: str, accept: bool,
+) -> None:
+    shared = replace(SHARED, mode=OTHER[mode], accept_head_changes=accept)
+    b = plain("b", 67.0 if mode == MODE_HEAT else 73.0)
+    away = room(head="unavailable", last_visible=mode)
+    switch = decide([away, b], shared, {"a": ""}, {}, {"a": OTHER[mode]})
+    assert switch.state == mode
+    assert switch.parked_because == {"a": "waiting_for_run"}
+    assert "a" not in switch.latch
+    # The old report rules out an opposite-mode park. Only a fresh one can
+    # establish that the head is still on.
+    for reported in (MODE_OFF, mode):
+        back = room(head=reported, action="idle", back=True)
+        decision = decide([back, b], replace(shared, mode=mode), switch.latch, switch.startup, switch.left_alone)
+        assert decision.left_alone == ({} if reported == MODE_OFF else {"a": mode})

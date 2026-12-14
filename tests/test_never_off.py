@@ -2870,3 +2870,27 @@ async def test_the_oracle_counts_a_return_command_after_the_off_hold_at_a_switch
         assert len(world.turned_on_at) == 1
     finally:
         await close_house(hass, home)
+
+
+@pytest.mark.parametrize("last", ["cool", "heat"])
+async def test_a_switch_while_offline_uses_the_last_report_to_judge_the_old_mode_park(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, last: str,
+) -> None:
+    """A press right before the outage can put the head in the mode room 2 is about to win."""
+    steps = [("head", "cool")] if last == "cool" else []
+    home, world = await run_steps(hass, freezer, caplog, [
+        *steps, ("node", "down"), ("temp2", 24.0), ("wait", 13), ("node", "up"), ("wait", 13),
+    ])
+    try:
+        assert world.shared_mode() == "cool"
+        assert home.coord.never_off.refused == 0
+        if last == "cool":
+            assert world.parks == []
+            assert home.shows()[0] == home.row()["left_alone"] == "cool"
+        else:
+            assert world.parks[0].shows == "unavailable"
+            assert world.parks[0].last_visible == "heat"
+            assert home.shows()[0] == "off"
+            assert home.row()["leave_alone_status"] == "parked"
+    finally:
+        await close_house(hass, home)
