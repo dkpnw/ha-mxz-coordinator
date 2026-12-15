@@ -661,6 +661,45 @@ async def test_the_coordinator_switch_off_and_on_before_any_compute_still_parks_
     await _parked_until_next_run(home)
 
 
+async def _pick(home: House, mode: str) -> None:
+    """A person picks the shared mode on its select in Home Assistant."""
+    await home.hass.services.async_call(
+        "select", "select_option", {"entity_id": home.eid("_shared_mode"), "option": mode}, blocking=True,
+    )
+    await home.hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("pick_first", [False, True], ids=["press-then-pick", "pick-then-press"])
+async def test_a_pick_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on(
+    hass: HomeAssistant, freezer: Any, pick_first: bool,
+) -> None:
+    """Back on parks a satisfied room's head as at a first start, and a change made at the head
+    while the switch is off is not adopted when it comes back on. No plan held the heads in
+    between, so a pick on the select made then is no switch for them: a head someone put in the
+    picked mode is parked like any other, where with the switch on the same press and pick
+    leave it on (tests/test_never_off.py)."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await _coordinator_off(home)
+    if pick_first:
+        await _pick(home, "cool")
+    home.heads[0].person(mode="cool")
+    await hass.async_block_till_done()
+    if not pick_first:
+        await _pick(home, "cool")
+    await home.later(30)
+    await home.recompute()
+    assert home.shows()[0] == "cool"  # untouched, as every head is
+    assert hass.states.get(home.eid("_shared_mode")).state == "cool"
+    assert _status(home) == (None, "parked", "not_driving")
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    assert home.shows()[0] == "fan_only"  # a cool head's park: it dries its coil, then off
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    assert home.coord.never_off.refused == 0
+    await _parked_until_next_run(home, "cool")
+
+
 # -- item 29: Ask 2 takes over once parked ----------------------------------------------------
 
 async def test_after_a_flip_parks_it_off_a_target_change_is_a_parked_setpoint(
