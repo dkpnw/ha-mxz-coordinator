@@ -56,6 +56,7 @@ from tests.left_on import LEAVE, TARGET, LeftOnHead, house
 from tests.never_off_house import (
     EXIT_KINDS,
     OUTLAST,
+    PARKS_HEAT,
     SETTLE,
     Park,
     World,
@@ -1216,6 +1217,28 @@ def test_disables_in_hold_reads_a_disable_inside_the_hold_of_an_off_and_a_turn_o
     assert not disables_in_hold([disable, off, heat])
 
 
+def _pressed_after(steps: list[tuple[Any, ...]], name: tuple[str, ...]) -> list[int]:
+    """For each time ``name`` (eco/away, a standby hold or a lockout) begins, ends and the head
+    is then turned on in heat, with waits only between the three: the seconds between its end
+    and the turn-on."""
+    found = []
+    events = [(at, step) for at, step in enumerate(steps) if step[0] != "wait"]
+    for (_, first), (ended, second), (pressed, third) in zip(events, events[1:], events[2:]):
+        if (first, second, third) == ((*name, True), (*name, False), ("head", "heat")):
+            found.append(sum(step[1] for step in steps[ended + 1:pressed]))
+    return found
+
+
+def test_pressed_after_reads_an_exit_that_ends_before_the_turn_on() -> None:
+    eco, heat = ("eco",), ("head", "heat")
+    steps = [("eco", True), ("wait", 3), ("eco", False), ("wait", 1), ("wait", 4), heat, ("eco", True), ("eco", False), heat]
+    assert _pressed_after(steps, eco) == [5, 0]
+    assert _pressed_after([("eco", True), ("eco", False), ("temp", 21.0), heat], eco) == []
+    assert _pressed_after([("eco", True), heat, ("eco", False)], eco) == []
+    assert _pressed_after([("lockout", "heat", True), ("lockout", "heat", False), ("wait", 13), heat], ("lockout", "heat")) == [13]
+    assert _pressed_after([("lockout", "cool", True), ("lockout", "cool", False), heat], ("lockout", "heat")) == []
+
+
 def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     """The property's draw holds what TASK b and review 2 ask of it: an off at the head and a
     turn-on 6 s, and about 300 s, apart (#198 and its review), with a start between them (review
@@ -1263,8 +1286,10 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
         assert any(seq[at:at + len(run)] == run for seq in events for at in range(len(seq))), run
     # Review 17: eco/away, and a standby hold, park the head left on; a person turns it on in
     # heat during it, a few seconds and minutes before it ends, with no other event between.
-    for name in EXIT_KINDS:
-        run = [(name, True), ("head", "heat"), (name, False)]
+    # Review 18, finding 2: the same with the Heat lockout.
+    assert set(EXIT_KINDS) < {name[0] for name in PARKS_HEAT}
+    for name in PARKS_HEAT:
+        run = [(*name, True), ("head", "heat"), (*name, False)]
         pressed_for = {
             steps[3][1] if steps[3][0] == "wait" else 0
             for steps in drawn
@@ -1272,6 +1297,16 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
         }
         assert any(waited < REFRESH_COOLDOWN for waited in pressed_for), name
         assert any(waited >= 60 for waited in pressed_for), name
+        # Review 18, finding 1: each of them ends, and a person turns the head on in heat inside
+        # the refresh cooldown that holds back the compute its end asked for, and after it.
+        # Anywhere in a sequence, with no other event between the three.
+        pressed_after = {waited for steps in drawn for waited in _pressed_after(steps, name)}
+        assert any(waited < REFRESH_COOLDOWN for waited in pressed_after), name
+        assert any(waited >= REFRESH_COOLDOWN for waited in pressed_after), name
+    # A lockout of each mode begins and ends among the independent events too.
+    for mode in ("heat", "cool"):
+        for on in (True, False):
+            assert any(("lockout", mode, on) in steps for steps in drawn), (mode, on)
 
 
 @pytest.mark.parametrize("recovery", [0, 9, 10, 11])

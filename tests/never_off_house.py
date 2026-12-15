@@ -27,6 +27,7 @@ off at the head, a restart, then the head on again):
   Assistant, which changes it before any compute runs;
 * ``("eco", on)``: a person turns eco/away on or off;
 * ``("standby", on)``: the house's standby hold (its action: heads off) begins or ends;
+* ``("lockout", "heat" | "cool", on)``: a person turns that mode's seasonal lockout on or off;
 * ``("wait", s)``: time passes, timer by timer.
 
 An event changes the house and lets what it starts settle; only a wait moves the clock.
@@ -58,6 +59,12 @@ Eco/away and a standby hold park every head, so a park while either is on is the
 judges the turn-on), nor a head that was on when a standby hold began: MXZ may park it at its
 next update, during the exit or after it (``World.declined``). The test cannot see MXZ's
 updates, so that holds until the head shows another mode.
+
+A seasonal lockout parks the heads in its mode, so a park of a head in that mode while its
+lockout is on is the person's own too (review 18, finding 2). A head that comes to show the
+mode during its lockout, or whose adopt hold ended during it, is not kept on when the lockout
+ends either (docs/FEATURES.md, "Turning a parked head on yourself"). The house's freeze floor
+and overheat ceiling are outside the readings drawn, so a lockout holds off every call here.
 
 All rooms, heads, sensors and values are invented.
 """
@@ -122,12 +129,13 @@ class Park:
     needs_heat: bool = False
     exit: bool = False
     declined: bool = False
+    locked: bool = False
 
     @property
     def allowed(self) -> bool:
         """A running head can park for the opposite shared mode or room call,
-        a disable, loss past the hold or repeated mode changes, during eco/away or a standby
-        hold, or as a head turned on during one. A start with
+        a disable, loss past the hold or repeated mode changes, during eco/away, a standby
+        hold or its mode's seasonal lockout, or as a head turned on during one. A start with
         no reading grants time only to a head found running. A live reading always ends the safety exit,
         but must last ten seconds to reset the limit for the next loss."""
         # A dropped service call still counts. While the head is offline
@@ -141,6 +149,7 @@ class Park:
             or (self.lost_for is not None and (self.no_start_hold or self.lost_for >= SENSOR_DROPOUT_HOLD))
             or self.stopped
             or self.exit
+            or self.locked
             or self.declined
         )
 
@@ -180,9 +189,11 @@ class World:
     # Eco/away as the person set it, and the standby hold as the house reads it.
     eco: bool = False
     standby: bool = False
+    # The seasonal lockouts that are on, by mode, each with since when.
+    lockouts: dict[str, datetime] = field(default_factory=dict)
     # The head as it is on now is not kept on (module docstring). The ends still to come of
-    # the adopt hold of its last change to heat or cool outside eco/away and a standby hold,
-    # and since when one of those two has been on.
+    # the adopt hold of its last change to heat or cool outside eco/away, a standby hold and
+    # that mode's lockout, and since when eco/away or a standby hold has been on.
     declined: bool = False
     hold_ends: list[datetime] = field(default_factory=list)
     exit_since: datetime | None = None
@@ -198,8 +209,9 @@ class World:
 
     def head_shows(self, mode: str) -> None:
         """The head shows ``mode``, which is not what it last showed."""
-        self.declined = mode in RUNNING and self.exit
-        self.hold_ends = self.holds(dt_util.utcnow()) if mode in RUNNING and not self.exit else []
+        parks = self.exit or mode in self.lockouts
+        self.declined = mode in RUNNING and parks
+        self.hold_ends = self.holds(dt_util.utcnow()) if mode in RUNNING and not parks else []
 
     def holds(self, now: datetime) -> list[datetime]:
         """A hold from ``now`` ends every five seconds until its first end outside startup
@@ -210,19 +222,38 @@ class World:
             ends.append(ends[-1] + hold)
         return ends
 
+    def holds_judged(self, now: datetime) -> None:
+        """The adopt hold's ends up to ``now``. A change whose hold ended while eco/away, a
+        standby hold or the head's mode's lockout was on was declined then. Called before each
+        of them begins or ends, so what is on now has been on since the last call. A timer due
+        at the moment of an event fires before it."""
+        since = [
+            at for at in (self.exit_since if self.exit else None, self.lockouts.get(self.last_visible or ""))
+            if at is not None
+        ]
+        if since and any(min(since) < end <= now for end in self.hold_ends):
+            self.declined = True
+        self.hold_ends = [end for end in self.hold_ends if end > now]
+
     def exit_set(self, name: str, on: bool) -> None:
-        """Eco/away or the standby hold begins or ends. A change whose adopt hold ended while
-        one was on was declined then. A timer due at the moment of an event fires before it."""
+        """Eco/away or the standby hold begins or ends."""
         now = dt_util.utcnow()
+        self.holds_judged(now)
         was = self.exit
         setattr(self, name, on)
         if self.exit and not was:
             self.exit_since = now
-        elif was and not self.exit and self.exit_since is not None:
-            self.declined = self.declined or any(self.exit_since < end <= now for end in self.hold_ends)
-        self.hold_ends = [end for end in self.hold_ends if end > now]
         if name == "standby" and on and self.last_visible in RUNNING:
             self.declined = True
+
+    def lockout_set(self, mode: str, on: bool) -> None:
+        """The seasonal lockout of ``mode`` begins or ends."""
+        now = dt_util.utcnow()
+        self.holds_judged(now)
+        if on:
+            self.lockouts.setdefault(mode, now)
+        else:
+            self.lockouts.pop(mode, None)
 
     def shared_mode(self) -> str | None:
         """Observe the house at issue time, even during a reload or a delayed refresh."""
@@ -424,6 +455,7 @@ class World:
         self.parks.append(Park(
             now, service, mode, shows, self.person_off, lost_for, self.stopped, self.no_start_hold, self.last_visible,
             shared=self.shared_mode(), needs_heat=self.calling, exit=self.exit, declined=self.declined,
+            locked=(self.last_visible if shows in (None, "unavailable", "unknown", "none", "") else shows) in self.lockouts,
         ))
 
 
@@ -537,6 +569,9 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
         case ("eco", on):
             world.exit_set("eco", on)
             await home.switch("_eco_idle", on)
+        case ("lockout", ("heat" | "cool") as mode, on):
+            world.lockout_set(mode, on)
+            await home.switch(f"_{mode}_lockout", on)
         case ("standby", on):
             world.exit_set("standby", on)
             hass.states.async_set(STANDBY, "on" if on else "off")
@@ -605,6 +640,11 @@ PICKS = st.tuples(st.just("select"), st.sampled_from(("heat", "cool")))
 # Eco/away, or the house's standby hold, begins or ends.
 EXIT_KINDS = ("eco", "standby")
 EXIT_EVENTS = st.tuples(st.sampled_from(EXIT_KINDS), st.booleans())
+# A seasonal lockout begins or ends.
+LOCKOUT_EVENTS = st.tuples(st.just("lockout"), st.sampled_from(("heat", "cool")), st.booleans())
+# What parks a head left on in heat and declines a turn-on in heat made during it: eco/away, a
+# standby hold or the Heat lockout, each as the start of the event that turns it on or off.
+PARKS_HEAT = (("eco",), ("standby",), ("lockout", "heat"))
 EVENTS = st.one_of(
     st.tuples(st.just("temp2"), st.sampled_from((COLD, TARGET, HOT))),
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
@@ -615,11 +655,12 @@ EVENTS = st.one_of(
     PICKS,
     STARTS,
     EXIT_EVENTS,
+    LOCKOUT_EVENTS,
 )
 # The two halves of what comes in pairs in a house: an off at the head and a turn-on, a dropout
 # and the reading back, a node down and up, a person's disable and enable, a press at the head
-# and the change of shared mode it meets (room 2's reading, or a pick on the select), eco/away
-# or a standby hold beginning and ending with a press at the head inside it. Each with what may
+# and the change of shared mode it meets (room 2's reading, or a pick on the select), eco/away,
+# a standby hold or the Heat lockout beginning and ending with a press at the head inside it. Each with what may
 # fall between them: any event, or more often the one that races it. The person acts in the
 # other place they can (the room's enable between an off and a turn-on at the head, the head
 # between a disable and an enable), where an adopt hold meets a room change in Home Assistant
@@ -635,7 +676,7 @@ PAIRS = st.one_of(
     st.tuples(st.booleans(), st.booleans()).map(
         lambda bare: (("enable", False, bare[0]), ("enable", True, bare[1]), AT_HEAD),
     ),
-    st.sampled_from(EXIT_KINDS).map(lambda name: ((name, True), (name, False), AT_HEAD)),
+    st.sampled_from(PARKS_HEAT).map(lambda name: ((*name, True), (*name, False), AT_HEAD)),
 )
 
 
@@ -660,7 +701,7 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
 # inside the off hold and a change of shared mode can both precede the next compute.
 @st.composite
 def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
-    kind = draw(st.sampled_from(("disable", "switch", "exit", "off_on", "dropout")))
+    kind = draw(st.sampled_from(("disable", "switch", "exit", "after_exit", "off_on", "dropout")))
     if kind == "dropout":
         # #199: the room's reading is lost for a few seconds, or for about the 90 s hold or
         # well past it. Sometimes Home Assistant starts in between (decision B-hold).
@@ -681,12 +722,22 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
             ("enable", False, draw(st.booleans())), ("wait", draw(WAITS)), ("head", "heat"),
         ]
     if kind == "exit":
-        # Eco/away or a standby hold parks the head; a person turns it on in heat; the exit
-        # ends with nothing else asking for a compute in between (review 17).
-        name = draw(st.sampled_from(EXIT_KINDS))
+        # Eco/away, a standby hold or the Heat lockout parks the head; a person turns it on in
+        # heat; the exit ends with nothing else asking for a compute in between (review 17;
+        # review 18, finding 2).
+        name = draw(st.sampled_from(PARKS_HEAT))
         return [
-            (name, True), ("wait", draw(st.sampled_from((13, 30, 300)))), ("head", "heat"),
-            ("wait", draw(WAITS)), (name, False),
+            (*name, True), ("wait", draw(st.sampled_from((13, 30, 300)))), ("head", "heat"),
+            ("wait", draw(WAITS)), (*name, False),
+        ]
+    if kind == "after_exit":
+        # The exit ends, and a person turns the head on in heat before or just after the
+        # compute its end asked for, which the refresh cooldown can hold back (review 18,
+        # finding 1).
+        name = draw(st.sampled_from(PARKS_HEAT))
+        return [
+            (*name, True), ("wait", draw(st.sampled_from((3, 13, 300)))), (*name, False),
+            ("wait", draw(st.sampled_from((0, 1, 4, 13, 30)))), ("head", "heat"),
         ]
     # The house goes to cool and parks the head; a person turns it on in heat; the house goes
     # back to heat, by room 2's reading or by a pick on the select (review 16).
