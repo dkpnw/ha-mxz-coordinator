@@ -1176,6 +1176,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.heat_lockout: bool = False
         self.cool_lockout: bool = False
         self.current_shared_mode: str = MODE_COOL  # restored by the select entity
+        # The shared mode as the last applied plan left it (_write_back_mode), which is the mode
+        # the heads were planned in. A person's pick on the select changes current_shared_mode
+        # and not this, so the next decision reads each head against the mode it was planned in
+        # (planner.planned_mode). None until a plan is applied after a start.
+        self._planned_mode: str | None = None
 
         # When the last real mode change was, on the monotonic clock: an NTP
         # step correction must not be able to transiently defeat or prematurely
@@ -1830,6 +1835,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 limits=limits,
                 demand_threshold=self.demand_threshold,
                 mode=self.current_shared_mode,
+                planned=self._planned_mode,
                 elapsed=elapsed,
                 hold=self.hysteresis,
                 resting=self._resting_bias(),
@@ -3080,6 +3086,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         whether the record is written; this does it, in that order.
         """
         self.current_shared_mode, self._mode_by_votes = step.mode, step.by_votes
+        self._planned_mode = step.mode
         if step.stamp:
             self._stamp_mode_change()
         if step.changed:
@@ -5092,6 +5099,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         flip does, and what happens once that dwell elapses is arbitration's
         answer, not a rule of this method's. Nothing here gives the request an
         expiry, a renewal, a hold or any storage of its own.
+
+        The heads stay as the last plan left them, in the old mode (``_planned_mode``). The
+        compute this asks for reads each head against that mode, so the pick is a switch for
+        them as one arbitration makes is (``planner.planned_mode``).
 
         The choice picks a direction and nothing else. It does not turn the
         coordinator on, wake a disabled room, or lift a lockout, the eco band, a

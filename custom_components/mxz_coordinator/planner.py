@@ -179,6 +179,10 @@ class Shared:
     # demand_threshold).
     finish_wait: float = DEFAULT_FINISH_WAIT * 60.0
     finish_distance: float | None = None
+    # The shared mode as the last applied plan left it (:func:`planned_mode`). It differs from
+    # ``mode`` only where a person's pick on the shared-mode select changed the mode since.
+    # None: no plan has been applied since the start, so it is ``mode``.
+    planned: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -649,6 +653,19 @@ def may_be_on(shared: Shared, *, was: str | None) -> bool:
     return was is None and shared.accept_head_changes
 
 
+def planned_mode(shared: Shared) -> str:
+    """The mode the heads were planned in going into this compute: the shared mode as the last
+    applied plan left it.
+
+    A decision judges each head against this mode, not against the shared mode it starts from
+    (``Shared.mode``). The two differ after a person's pick on the shared-mode select, which
+    changes the shared mode before any compute runs. The pick is then a switch for every head, as
+    one this decision's own arbitration makes is: a head left on or parked under the old mode is
+    read against the picked one (:func:`left_alone`).
+    """
+    return arbitration_mode(shared.mode) if shared.planned is None else shared.planned
+
+
 def parked_because(
     shared: Shared, *, kept: ParkedBecause | None, fan_only: bool, mode: str | None,
 ) -> ParkedBecause:
@@ -657,7 +674,8 @@ def parked_because(
 
     ``kept`` is what kept it from being left (:func:`kept_from_leaving`), if anything did;
     ``fan_only`` whether its head is kept in a person's fan_only (:func:`keeps_fan_only`); ``mode``
-    the mode to check for lockout (None defaults to the previous shared mode).
+    the mode to check for lockout (None defaults to the mode the heads were planned in,
+    :func:`planned_mode`).
     A lockout holds the head off. Otherwise the room waits for its next run to end or
     for a person to turn its head on in the shared mode. If :func:`left_alone` returns
     a different mode from the one arbitration chose, ``decide`` reports ``other_mode``.
@@ -666,7 +684,7 @@ def parked_because(
         return kept
     if fan_only:
         return "fan_only"
-    if locked_out(mode if mode in (MODE_COOL, MODE_HEAT) else arbitration_mode(shared.mode), shared.limits):
+    if locked_out(mode if mode in (MODE_COOL, MODE_HEAT) else planned_mode(shared), shared.limits):
         return "lockout"
     return "waiting_for_run"
 
@@ -681,31 +699,36 @@ def left_alone(
     run its latch held before this compute (``""`` for none) and ``seeded`` whether its latch
     was seeded from the head now (:func:`_seed_latch`).
 
-    On a switch, a head already showing the decided mode ``state`` can stay in it.
-    A previously parked head needs Accept changes at the head for that turn-on.
-    A head already left on, a run ending now or a fresh seed needs no turn-on.
+    A head left alone stays so, in the mode it was left in (``was``) or, where ``state`` is
+    another mode, in ``state`` if its head already shows that one. This compares the room's own
+    memory with the decided mode, so it holds however the mode came to change: by this
+    decision's arbitration or by a person's pick on the select before it.
 
-    Never under that mode's lockout, and never a head in fan_only. Without a switch,
-    a head left alone stays so. Another can enter when its run ends with its head showing that
+    Any other head is judged against the mode the heads were planned in (:func:`planned_mode`).
+    On a switch from it, a head already showing ``state`` can stay in it. A run ending now or a
+    fresh seed needs no turn-on. A previously parked head needs Accept changes at the head for
+    that turn-on. Without a switch, a room can enter when its run ends with its head showing the
     mode, or when a seed from the head (a resumed start, or a target write that forgot its
-    latch) finds its head on in the shared mode with no run. So after a park it waits for its
+    latch) finds its head on in the mode with no run. So after a park it waits for its
     next run to end, or for a target write whose re-seed finds its head on in the shared mode
     (a person turned it on at the wall, or the park has not been reported yet): a target write
     forgets the latch, so it cannot tell a parked room from one in its run. MXZ never turns a
     parked head on to idle it.
+
+    Never under the mode's lockout, and never a head in fan_only.
     """
     if room.head == MODE_FAN_ONLY:
         # A person's fan_only at the head takes it out (:func:`keeps_fan_only`).
         return None
-    current = arbitration_mode(shared.mode)
-    if state != current and room.head == state and (
-        was is not None or ended == current or seeded or (room.was_parked and shared.accept_head_changes)
+    planned = planned_mode(shared)
+    if was in (MODE_COOL, MODE_HEAT):
+        mode = state if room.head == state else was
+    elif state != planned and room.head == state and (
+        ended == planned or seeded or (room.was_parked and shared.accept_head_changes)
     ):
         mode = state
-    elif was in (MODE_COOL, MODE_HEAT):
-        mode = was
-    elif room.head == current and (ended == current or seeded):
-        mode = current
+    elif room.head == planned and (ended == planned or seeded):
+        mode = planned
     else:
         return None
     return None if locked_out(mode, shared.limits) else mode
@@ -779,7 +802,10 @@ def decide(
     # which mode the other rooms chose, retaining the run before its latch changed.
     leavable: dict[str, tuple[RoomInput, str, bool]] = {}
     parked: dict[str, ParkedBecause] = {}
+    # Arbitration starts from the shared mode as it is now. Each head is judged against the mode
+    # it was planned in, which a pick on the select leaves behind (planned_mode).
     current = arbitration_mode(shared.mode)
+    planned = planned_mode(shared)
     for i, room in enumerate(rooms):
         heat_band, cool_band = demand_bands(shared.demand_threshold, room.heat_drift, room.cool_drift)
         demand = room_call(
@@ -797,7 +823,7 @@ def decide(
         # showing the mode leaves it on (left_alone), and it still counts as a coast.
         held = latch.get(room.slug, "")
         reread = (
-            room.back and held != current
+            room.back and held != planned
             and may_be_on(shared, was=left.get(room.slug))
             and may_leave(
                 room, shared, demand=demand, engage=room_engage(room, held or None, limits),
@@ -806,11 +832,11 @@ def decide(
         )
         seeded = _seed_latch(room, shared, latch, startup, reread=reread)
         prior_engage = latch.get(room.slug, "")
-        if seeded and not prior_engage and room.leave_alone and room.head == current:
+        if seeded and not prior_engage and room.leave_alone and room.head == planned:
             # A start forgot the memory, or a target write the latch; the seed found this head
-            # on in the shared mode with no run: it is on going into this compute, as a
-            # left-alone head is.
-            found[room.slug] = current
+            # on in the mode it was planned in with no run: it is on going into this compute, as
+            # a left-alone head is.
+            found[room.slug] = planned
         # A head already running the new call has completed the reversal.
         # The old latch would force a coast and park it for one compute.
         if room.leave_alone and demand in (MODE_HEAT, MODE_COOL) and room.head == demand:
@@ -938,11 +964,11 @@ def decide(
             # A head left on in the old mode may have reported the new one
             # just before going offline. The old mode no longer warrants a
             # park. Read the first fresh report before leaving it on again.
-            if was_in is not None and state != current and room.last_visible == state:
+            if was_in not in (None, state) and room.last_visible == state:
                 latch.pop(slug, None)
                 parked[slug] = parked_because(shared, kept=None, fan_only=False, mode=state)
                 continue
-            if prior_engage == current or may_be_on(shared, was=was_in):
+            if prior_engage == planned or may_be_on(shared, was=was_in):
                 # A run may have ended offline, or a parked head may now be on.
                 latch.pop(slug, None)
         alone_in = left_alone(room, shared, state=state, was=was_in, ended=prior_engage, seeded=seeded)

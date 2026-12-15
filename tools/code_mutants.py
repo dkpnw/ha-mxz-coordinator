@@ -658,8 +658,8 @@ MUTANTS: dict[str, Mutant] = {
         "a parked head back in the shared mode from an outage no compute saw is not read at its "
         "first report: the plan parks it again and only the never-off guard stops the off "
         "(review 14)", 'decide',
-        'room.back and held != current',
-        'False and held != current',
+        'room.back and held != planned',
+        'False and held != planned',
         'tests/test_never_off.py::test_a_head_back_in_heat_is_left_on_whether_or_not_a_compute_saw_it_offline[4-4-enabled_again]',
     ),
     'C88': Mutant(
@@ -673,10 +673,35 @@ MUTANTS: dict[str, Mutant] = {
     'C89': Mutant(
         "the plan ignores the new shared mode and the guard lets the park out (review 15)",
         'left_alone',
-        'if state != current and room.head == state and (',
-        'if False and (',
+        'elif state != planned and room.head == state and (',
+        'elif False and (',
         'tests/test_properties_never_off.py::test_a_room_left_on_is_parked_only_when_a_person_asks_or_a_safety_rule_acts',
-        also=(Edit('_async_issue', 'if not self._host.never_off.allows(climate_id, payload, service):', 'if False:'),),
+        also=(
+            Edit('left_alone', 'mode = state if room.head == state else was', 'mode = was'),
+            Edit('_async_issue', 'if not self._host.never_off.allows(climate_id, payload, service):', 'if False:'),
+        ),
+    ),
+    'C90': Mutant(
+        "a head left on in the old mode that shows the decided mode is parked for the other mode, "
+        "which only the guard stops (reviews 15 and 16; L8 in tools/formal_tlc.py)", 'left_alone',
+        'mode = state if room.head == state else was',
+        'mode = was',
+        'tests/test_never_off.py::test_a_pick_of_the_mode_already_on_at_the_head_leaves_it_on[left-on-in-heat-pressed-to-cool]',
+    ),
+    'C91': Mutant(
+        "a decision judges the heads against the shared mode the select just picked, not the mode "
+        "they were planned in, so the pick is no switch for them (review 16)", 'planned_mode',
+        'return arbitration_mode(shared.mode) if shared.planned is None else shared.planned',
+        'return arbitration_mode(shared.mode)',
+        'tests/test_leave_alone_plan.py::test_a_pick_of_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan',
+    ),
+    'C92': Mutant(
+        "the coordinator does not keep the mode the last applied plan left, so a parked head "
+        "turned on in the mode a person then picks is sent an off only the guard stops (review 16)",
+        '_write_back_mode',
+        'self._planned_mode = step.mode',
+        'pass',
+        'tests/test_never_off.py::test_a_pick_of_the_mode_already_on_at_the_head_leaves_it_on[parked-by-a-pick-30]',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
@@ -844,7 +869,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'H28': Mutant(
         'a parked head is turned on to idle in the shared mode (NoWakeToIdle)', 'left_alone',
-        'elif room.head == current and (ended == current or seeded):',
+        'elif room.head == planned and (ended == planned or seeded):',
         'elif True:',
         'tests/test_leave_alone_plan.py::test_after_a_park_the_room_stays_parked_until_its_next_run_ends',
     ),
@@ -909,8 +934,8 @@ MUTANTS: dict[str, Mutant] = {
     'H38': Mutant(
         "a seed's head on in the shared mode counts as left on in a room without the option",
         'decide',
-        'if seeded and not prior_engage and room.leave_alone and room.head == current:',
-        'if seeded and not prior_engage and room.head == current:',
+        'if seeded and not prior_engage and room.leave_alone and room.head == planned:',
+        'if seeded and not prior_engage and room.head == planned:',
         'tests/test_leave_alone_plan.py::test_a_seed_in_a_room_without_the_option_reverses_nothing',
     ),
     'H39': Mutant(
