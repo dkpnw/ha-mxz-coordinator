@@ -184,6 +184,9 @@ class World:
     reported_mode: str | None = "heat"
     last_visible: str = "heat"
     departed_at: datetime | None = None
+    # A call on the room's enable inside the off's adopt hold ended the hold: this off is never
+    # adopted, however long the head stays off, and its return is one whoever puts it back.
+    off_kept: bool = False
     # A direct heat/cool change does not start the five-second off hold.
     return_to: str | None = None
     # An adopted off survives a restart. A press takes back the off at once,
@@ -312,6 +315,7 @@ class World:
             return
         if off:
             self.departed_at = now
+            self.off_kept = False
         else:
             self.return_to = self.reported_mode
 
@@ -324,12 +328,33 @@ class World:
         now = dt_util.utcnow()
         # Only a person's later turn-on needs adoption. If the head comes
         # back without a press, the room stayed enabled and restored its mode.
-        if self.departed_at is not None and now - self.departed_at >= timedelta(seconds=ADOPT_DELAY):
+        if self.off_adopted(now):
             self.departed_at = None
             self.mirrored_off = True
         if self.person_off or self.mirrored_off or (self.enabling_until is not None and now < self.enabling_until):
             self.wait_for_enable(now)
         self.mirrored_off = self.person_off = False
+
+    def off_adopted(self, now: datetime) -> bool:
+        """Whether the off that began the open departure has been adopted by ``now``: its 5 s
+        hold ran out, and no call on the room's enable ended the hold first (``enable_called``)."""
+        return (
+            self.departed_at is not None and not self.off_kept
+            and now - self.departed_at >= timedelta(seconds=ADOPT_DELAY)
+        )
+
+    def enable_called(self, on: bool) -> None:
+        """A person calls the room's enable in Home Assistant. A room change inside an adopt hold
+        ends the hold with nothing adopted (docs/STATE-MACHINES.md section 3.11, "What ends a hold
+        with nothing adopted"; ``planner.head_dropped``): a disable ends the departure with it,
+        and a call to stay enabled leaves the head away with an off that is never adopted. A hold
+        that ended at this moment ended before the call."""
+        now = dt_util.utcnow()
+        if not on:
+            self.departed_at = None
+            self.return_to = None
+        elif self.departed_at is not None and not self.off_adopted(now):
+            self.off_kept = True
 
     def wait_for_enable(self, now: datetime) -> None:
         """The first five-second hold end outside startup quiet can adopt a turn-on."""
@@ -400,7 +425,7 @@ class World:
             head = self.hass.states.get(self.head)
             self.start_mode(head.state if head else None, now)
             self.prior_loss = self.back_at = None
-        if self.departed_at is not None and now - self.departed_at >= timedelta(seconds=ADOPT_DELAY):
+        if self.off_adopted(now):
             self.mirrored_off = True
         self.quiet_until = now + timedelta(seconds=STARTUP_RECOVER_DELAY) if restart else None
         if self.enabling_until is not None and now < self.enabling_until:
@@ -589,9 +614,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             world.person_off = not on
             # Asking an enabled room to stay enabled does not interrupt a
             # departure. A disable always does, even during the off hold.
-            if not on:
-                world.departed_at = None
-                world.return_to = None
+            world.enable_called(on)
             world.mirrored_off = False
             world.enabling_until = None
             await hass.services.async_call(
