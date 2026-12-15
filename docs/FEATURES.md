@@ -1711,8 +1711,9 @@ The usual parks also apply while the room waits for the other mode, during eco/a
 standby hold or a door/window pause, with a stale or invalid room sensor or **Coordinator
 enable** off, or in a seasonal lockout of that mode. MXZ reads all of this as you turn the head
 on, and again as the 5 seconds end, not at its last update. So a head you turn on just after
-eco/away, a standby hold or a lockout has ended is left on, however long MXZ's next update
-takes. A head you turn on in a seasonal lockout of its mode, or while the room waits for the
+eco/away, a standby hold or a lockout has ended, or after **Coordinator enable** is back on, is
+left on, however long MXZ's next update takes, also if the Shared mode select is changed and
+changed back before that update. A head you turn on in a seasonal lockout of its mode, or while the room waits for the
 other mode, is parked at that update, also when the lockout or the wait has ended by then;
 turned off and on again after it has ended, the head is left on. A head you turn on while the
 room sensor is stale or invalid is parked by an update that still finds no reading, and left

@@ -4138,10 +4138,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         first plan of a start; the select is then what the first plan starts from. From the end
         of a standby park, or the Coordinator switch back on, it is set (``_back_in_plan``), so
         a pick made in the cooldown before the next plan is not what the turn-on is compared
-        with. The plan's own memory says
-        whether it has the head on already (it leaves the room alone, or the plan being applied
-        or the current one runs it in that mode), the guard whether MXZ declined the head as it
-        is on now, and Dry whether the head just left it."""
+        with. The plan's own memory says whether it has the head on already (it leaves the room
+        alone, or the plan being applied or the current one runs it in that mode), the guard
+        whether MXZ declined the head as it is on now, and Dry whether the head just left it."""
         limits = self._call_limits()
         usable, temp = self._reading_now(zone)
         _, found = self._plan_room(zone.climate_id)
@@ -5160,7 +5159,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
         The heads stay as the last plan left them, in the old mode (``_planned_mode``). The
         compute this asks for reads each head against that mode, so the pick is a switch for
-        them as one arbitration makes is (``planner.planned_mode``).
+        them as one arbitration makes is (``planner.planned_mode``). With the Coordinator switch
+        off or in a fixed standby park no plan holds the heads, and the pick is no switch: they
+        come back to the plan in the mode the select shows then (``_back_in_plan``).
 
         The choice picks a direction and nothing else. It does not turn the
         coordinator on, wake a disabled room, or lift a lockout, the eco band, a

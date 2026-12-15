@@ -186,10 +186,12 @@ class Shared:
     # demand_threshold).
     finish_wait: float = DEFAULT_FINISH_WAIT * 60.0
     finish_distance: float | None = None
-    # The shared mode as the last applied plan left it (:func:`planned_mode`). It differs from
-    # ``mode`` only where a person's pick on the shared-mode select changed the mode since.
-    # None: no plan holds the heads (none applied since the start, the Coordinator switch turned
-    # on again or a fixed standby park), so it is ``mode``.
+    # The mode the heads are planned in (:func:`planned_mode`): the shared mode as the last
+    # applied plan left it, or as it was when the plan began to drive the heads again (the
+    # Coordinator switch back on, the end of a fixed standby park). It differs from ``mode``
+    # only where a person's pick on the shared-mode select changed the mode since. None: no
+    # plan holds the heads (none applied since the start, the Coordinator switch off or a fixed
+    # standby park), so it is ``mode``.
     planned: str | None = None
 
 
@@ -664,13 +666,15 @@ def may_be_on(shared: Shared, *, was: str | None) -> bool:
 
 def planned_mode(shared: Shared) -> str:
     """The mode the heads were planned in going into this compute: the shared mode as the last
-    applied plan left it.
+    applied plan left it, or as it was when the plan began to drive the heads again after the
+    Coordinator switch was off or a fixed standby park (``Shared.planned``).
 
     A decision judges each head against this mode, not against the shared mode it starts from
     (``Shared.mode``). The two differ after a person's pick on the shared-mode select, which
     changes the shared mode before any compute runs. The pick is then a switch for every head, as
     one this decision's own arbitration makes is: a head left on or parked under the old mode is
-    read against the picked one (:func:`left_alone`).
+    read against the picked one (:func:`left_alone`). A person's turn-on at a head is read
+    against the same stored mode (:func:`turned_on`), so the two never read a pick differently.
     """
     return arbitration_mode(shared.mode) if shared.planned is None else shared.planned
 
