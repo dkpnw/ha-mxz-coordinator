@@ -328,26 +328,45 @@ def test_a_repeat_ends_at_the_first_plan_that_does_not_park_the_head() -> None:
     assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
 
 
-def test_the_guard_says_which_heads_it_lets_out() -> None:
-    """The plan reads the release the guard lets a park out for (``RoomInput.declined``), so the
-    two cannot disagree about a head whose being on MXZ declined (review 17): it holds from the
-    release until the head reports another mode or a plan does not park it, as the release does."""
+def test_the_guard_says_which_heads_it_declined() -> None:
+    """The plan reads which heads are on by a turn-on MXZ's rules never take
+    (``RoomInput.declined``) from the release the guard lets their park out for, so the two
+    cannot disagree about such a head (review 17). It holds from that release until the head
+    reports another mode or a plan does not park it, as the release does."""
     rig = _Rig(facts(reason="waiting_for_run"))
-    assert not rig.guard.released("climate.h")
-    rig.guard.release("climate.h")
-    assert rig.guard.released("climate.h")
-    assert not rig.guard.released("climate.other")
+    assert not rig.guard.declined("climate.h")
+    rig.guard.release("climate.h", declined=True)
+    assert rig.guard.declined("climate.h")
+    assert not rig.guard.declined("climate.other")
     rig.guard.planned({"climate.h": "off"})
-    assert rig.guard.released("climate.h")
+    assert rig.guard.declined("climate.h")
+    rig.guard.release("climate.h")  # another release of the same stretch takes nothing back
+    assert rig.guard.declined("climate.h")
+    rig.guard.observe("climate.h", "heat", "heat")  # a report with no change of mode
+    assert rig.guard.declined("climate.h")
     rig.guard.observe("climate.h", "heat", "cool")
-    assert not rig.guard.released("climate.h")
-    rig.guard.release("climate.h")
+    assert not rig.guard.declined("climate.h")
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.release("climate.h", declined=True)
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
     rig.guard.planned({"climate.h": "heat"})
-    assert not rig.guard.released("climate.h")
-    # An eco park that went out releases its head too (module docstring).
+    assert not rig.guard.declined("climate.h")
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+def test_a_release_for_another_reason_declines_nothing() -> None:
+    """A turn-on to the house's other mode, or an eco park that went out, lets the park that
+    follows out and says nothing against the turn-on: a switch to the head's mode may take it."""
+    rig = _Rig(facts(reason="waiting_for_run"))
+    rig.guard.release("climate.h")
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    assert not rig.guard.declined("climate.h")
+    rig.guard.observe("climate.h", "heat", "cool")
     rig.seen = facts(eco=True)
     assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
-    assert rig.guard.released("climate.h")
+    rig.seen = facts(reason="waiting_for_run")
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})  # the eco park's own release
+    assert not rig.guard.declined("climate.h")
 
 
 def test_a_head_the_plan_does_not_mention_keeps_its_release() -> None:
@@ -2815,6 +2834,32 @@ async def test_a_turn_on_judged_in_the_other_mode_is_still_taken_by_the_switch_t
         assert home.shows()[0] == world.shared_mode() == "heat"
         row = home.row()
         assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == ("heat", "left_alone", None)
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("eco_after", "eco_for", "parked"), [(1, 8, True), (1, 3, True), (4, 3, False)])
+async def test_a_turn_on_judged_during_eco_is_not_taken_by_the_switch_that_follows(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, eco_after: int, eco_for: int, parked: bool,
+) -> None:
+    """The same wait, for a cool press in a heating house 26 s after a restart. Its hold ends 31,
+    36 and 41 s after the restart, and eco/away on at one of those ends declines the turn-on.
+    Room 2 asks for cool and eco ends before the next compute, which decides the switch and
+    parks the head. With eco on between two ends only, the switch takes the head."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("enable", False, True), ("wait", 30), ("enable", True, True), ("wait", 30),
+        ("start", "restart"), ("wait", 26), ("head", "cool"), ("wait", 7), ("temp", 21.5), ("wait", eco_after),
+        ("eco", True), ("wait", eco_for), ("temp2", 24.0), ("eco", False), ("wait", 13),
+    ])
+    try:
+        assert world.shared_mode() == "cool"
+        assert home.coord.never_off.refused == 0
+        assert [(p.mode, p.shows) for p in world.parks] == [
+            ("off", "heat"), *([("fan_only", "cool")] if parked else []),
+        ]
+        assert home.shows()[0] == ("fan_only" if parked else "cool")
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"]) == ((None, "parked") if parked else ("cool", "left_alone"))
     finally:
         await close_house(hass, home)
 

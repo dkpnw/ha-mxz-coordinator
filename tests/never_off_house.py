@@ -46,10 +46,11 @@ shared mode stopped the option for the head (``World.turned_on``).
 
 Eco/away and a standby hold park every head, so a park while either is on is the person's own
 (review 17). A head that comes to show heat or cool during one is not kept on when it ends
-(docs/FEATURES.md, "Not adopted"), and neither is one whose adopt hold was still running when
-one began and ended inside it, nor a head that was on when a standby hold began: MXZ may park
-it at its next update, during the exit or after it (``World.declined``). The test cannot see
-MXZ's updates, so that holds until the head shows another mode.
+(docs/FEATURES.md, "Not adopted"), and neither is one whose adopt hold ended while one was on
+(during startup quiet the hold ends every five seconds until quiet is over, and each end
+judges the turn-on), nor a head that was on when a standby hold began: MXZ may park it at its
+next update, during the exit or after it (``World.declined``). The test cannot see MXZ's
+updates, so that holds until the head shows another mode.
 
 All rooms, heads, sensors and values are invented.
 """
@@ -172,10 +173,12 @@ class World:
     # Eco/away as the person set it, and the standby hold as the house reads it.
     eco: bool = False
     standby: bool = False
-    # The head as it is on now is not kept on (module docstring), and when the adopt hold of
-    # its last change to heat or cool outside eco/away and a standby hold ends.
+    # The head as it is on now is not kept on (module docstring). The ends still to come of
+    # the adopt hold of its last change to heat or cool outside eco/away and a standby hold,
+    # and since when one of those two has been on.
     declined: bool = False
-    hold_until: datetime | None = None
+    hold_ends: list[datetime] = field(default_factory=list)
+    exit_since: datetime | None = None
     parks: list[Park] = field(default_factory=list)
 
     @property
@@ -185,26 +188,28 @@ class World:
     def head_shows(self, mode: str) -> None:
         """The head shows ``mode``, which is not what it last showed."""
         self.declined = mode in RUNNING and self.exit
-        self.hold_until = None
-        if mode in RUNNING and not self.exit:
-            self.hold_until = self.hold_end(dt_util.utcnow())
+        self.hold_ends = self.holds(dt_util.utcnow()) if mode in RUNNING and not self.exit else []
 
-    def hold_end(self, now: datetime) -> datetime:
-        """The first five-second hold end outside startup quiet judges a turn-on."""
+    def holds(self, now: datetime) -> list[datetime]:
+        """A hold from ``now`` ends every five seconds until its first end outside startup
+        quiet, which can adopt a turn-on."""
         hold = timedelta(seconds=ADOPT_DELAY)
-        until = now + hold
-        while self.quiet_until is not None and until < self.quiet_until:
-            until += hold
-        return until
+        ends = [now + hold]
+        while self.quiet_until is not None and ends[-1] < self.quiet_until:
+            ends.append(ends[-1] + hold)
+        return ends
 
     def exit_set(self, name: str, on: bool) -> None:
         """Eco/away or the standby hold begins or ends. A change whose adopt hold ended while
-        one was on was declined then; a hold that ended before any began adopted it."""
+        one was on was declined then. A timer due at the moment of an event fires before it."""
         now = dt_util.utcnow()
-        if self.hold_until is not None and now >= self.hold_until:
-            self.declined = self.declined or self.exit
-            self.hold_until = None
+        was = self.exit
         setattr(self, name, on)
+        if self.exit and not was:
+            self.exit_since = now
+        elif was and not self.exit and self.exit_since is not None:
+            self.declined = self.declined or any(self.exit_since < end <= now for end in self.hold_ends)
+        self.hold_ends = [end for end in self.hold_ends if end > now]
         if name == "standby" and on and self.last_visible in RUNNING:
             self.declined = True
 
@@ -250,7 +255,7 @@ class World:
 
     def wait_for_enable(self, now: datetime) -> None:
         """The first five-second hold end outside startup quiet can adopt a turn-on."""
-        self.enabling_until = self.hold_end(now)
+        self.enabling_until = self.holds(now)[-1]
 
     @callback
     def reported(self, event: Event) -> None:
@@ -320,8 +325,8 @@ class World:
         self.quiet_until = now + timedelta(seconds=STARTUP_RECOVER_DELAY) if restart else None
         if self.enabling_until is not None and now < self.enabling_until:
             self.wait_for_enable(now)
-        if self.hold_until is not None and now < self.hold_until:
-            self.hold_until = self.hold_end(now)
+        if self.hold_ends and now < self.hold_ends[-1]:
+            self.hold_ends = self.holds(now)
         self.departed_at = None
         self.reported_mode = None
         self.return_to = None

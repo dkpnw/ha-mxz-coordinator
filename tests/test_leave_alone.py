@@ -1634,6 +1634,51 @@ async def test_a_turn_on_through_a_door_window_pause_is_parked_when_it_closes(
     await _stays_parked(home, press)
 
 
+@pytest.mark.parametrize("start", ["left", "parked"])
+async def test_a_turn_on_through_a_door_window_pause_is_not_taken_by_a_switch_inside_one_cooldown(
+    hass: HomeAssistant, freezer: Any, start: str,
+) -> None:
+    """A cool press takes the paused room over while the refresh cooldown runs, and room 2 turns
+    the house to cool before the next compute. That plan is the first to see the press and
+    decides the switch itself. The head was turned on during the pause, so it is no parked head a
+    person turned on: it parks, as with no switch and as on f14c60b (the reviewed head of round
+    17 left it on in cool)."""
+    hass.states.async_set(WINDOW, "off")
+    home = await house(hass, freezer, rooms=(
+        {**LEAVE, ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True, ZONE_OPENING_OPEN_DELAY: 30}, {},
+    ))
+    if start == "left":
+        await home.left_on("heat")
+    else:
+        await home.room(1, COLD)
+        await home.later(30)
+        await home.room(1, TARGET)
+    await home.later(60)
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    await home.later(91)
+    assert home.shows()[0] == "off"
+    assert _status(home) == (None, "parked", "paused")
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    home.forget()
+    await _press(home, "cool")
+    await set_room(hass, SENSORS[1], HOT)
+    await hass.async_block_till_done()
+    assert home.coord.data is computed  # no compute has seen the press or room 2's reading
+    await home.later(REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "cool"
+    assert _modes(home.sent()) == ["fan_only"]  # a cool head's park: it dries its coil, then off
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    assert home.coord.never_off.refused == 0
+    hass.states.async_set(WINDOW, "off")
+    await hass.async_block_till_done()
+    await home.later(300)
+    assert home.shows()[0] != "cool"
+    await _parked_until_next_run(home, "cool")
+
+
 async def _parked_at_target(hass: HomeAssistant, freezer: Any, **kwargs: Any) -> House:
     """Room 0 at its target with its head parked off, the house in heat after room 1's run, and
     Home Assistant's refresh cooldown just started: what follows inside it meets no compute."""
