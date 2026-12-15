@@ -1698,6 +1698,64 @@ async def test_three_adopted_offs_do_not_stop_the_option_or_excuse_a_park(
         await close_house(hass, home)
 
 
+def _off_kept_from_adoption(reading: float) -> list[tuple[Any, ...]]:
+    """Room 2 reports, which starts the refresh cooldown; a person turns the head off and, at
+    once, turns the room's enable on in Home Assistant (it is on already); 6 s later they turn
+    the head on again."""
+    return [("temp2", reading), ("head", "off"), ("enable", True, True), ("wait", 6), ("head", "heat"), ("wait", 13)]
+
+
+@pytest.mark.parametrize("steps", [
+    pytest.param([
+        ("head", "off"), ("enable", True, True), ("wait", 6), ("head", "heat"), ("wait", 120), ("select", "cool"),
+        ("wait", 13), ("head", "heat"), ("wait", 290), ("select", "heat"), ("head", "off"), ("enable", True, True),
+        ("wait", 6), ("head", "heat"), ("wait", 6), ("head", "off"), ("head", "heat"), ("wait", 45),
+    ], id="drawn"),
+    pytest.param([step for reading in (21.1, 21.2, 21.3) for step in _off_kept_from_adoption(reading)],
+                 id="three-times-inside-a-cooldown"),
+])
+async def test_an_off_a_call_on_the_rooms_enable_kept_from_being_adopted_is_a_mode_change_once_the_head_is_back(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]],
+) -> None:
+    """The oracle's count of returns (the first case is a sequence the 1,200-example random run
+    drew in fix round 19; the product code review 19 read parks the same way). A call on the
+    room's enable inside an off's 5 s hold ends the hold, so the off is never adopted and the
+    room stays on and left alone. With the compute that call asked for held back by the refresh
+    cooldown, the head is still off 6 s later, and a person who turns it on then has put a
+    left-on head back in its mode: one mode change without MXZ, as when MXZ puts it back itself.
+    Three in an hour stop the option, and that park is the per-head check's. The oracle took
+    any off 5 s old for an adopted one, counted no return and blamed the park."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.never_off.refused == 0
+        assert world.stopped
+        assert home.row()["leave_alone_reason"] == "mode_changes"
+        assert [(p.mode, p.shows, p.stopped, p.allowed) for p in world.parks][-1] == ("off", "heat", True, True)
+        assert home.shows()[0] == "off"
+    finally:
+        await close_house(hass, home)
+
+
+async def test_an_off_kept_from_being_adopted_twice_stops_nothing(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The negative: two such returns are under the limit, so the oracle allows no park of the
+    head, and none is made."""
+    steps = [step for reading in (21.1, 21.2) for step in _off_kept_from_adoption(reading)]
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert len(world.turned_on_at) == 2
+        assert not world.stopped
+        assert world.parks == []
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+        hass.bus.async_fire("call_service", {
+            "domain": "climate", "service": "turn_off", "service_data": {"entity_id": world.head},
+        })
+        assert not world.parks[-1].allowed
+    finally:
+        await close_house(hass, home)
+
+
 async def test_a_queued_overrun_no_longer_applies_when_the_room_calls_again(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
