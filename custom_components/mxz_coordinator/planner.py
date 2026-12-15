@@ -146,8 +146,9 @@ class RoomInput:
     # MXZ declined the head as it is on now: a person turned it on during eco/away, a standby
     # hold or a door/window pause, or the heads have left the plan since (the Coordinator
     # switch, a fixed standby park). Its park is the documented answer, which the never-off
-    # guard lets out (``NeverOff.released``), so a switch does not take it as a parked head a
-    # person turned on (:func:`left_alone`).
+    # guard lets out (``NeverOff.declined``), so a switch does not take it as a parked head a
+    # person turned on (:func:`left_alone`). A turn-on to the house's other mode is not one:
+    # MXZ parks that head again, and a switch to its mode before that may take it.
     declined: bool = False
     # Last actual mode before an outage. It can rule out an other-mode
     # park but cannot establish a run on reconnect.

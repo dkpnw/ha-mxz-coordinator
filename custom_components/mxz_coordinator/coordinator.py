@@ -1814,7 +1814,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     action=head.attributes.get(ATTR_HVAC_ACTION) if leave and head is not None else None,
                     back=self._back(zone.climate_id, head),
                     was_parked=zone.slug in self._park_reasons,
-                    declined=self.never_off.released(zone.climate_id),
+                    declined=self.never_off.declined(zone.climate_id),
                     last_visible=sight.last_visible,
                 )
             )
@@ -3706,8 +3706,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                         # A head turned on through a door/window pause is no head MXZ left on:
                         # the plan parks it again where the room is at its target (docs:
                         # "parked again ... during a door/window pause"), and the never-off
-                        # guard lets that park out for this stretch.
-                        self.never_off.release(entity_id)
+                        # guard lets that park out for this stretch. No switch takes it as a
+                        # parked head a person turned on either.
+                        self.never_off.release(entity_id, declined=True)
                 case Arm():
                     self._heal(step)
                 case LastRun(run):
@@ -4134,8 +4135,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if report.declined:
             # A turn-on made during eco/away or a standby hold is not adopted when that ends
             # either: the plan parks the head again, whenever it next computes, and the
-            # never-off guard lets that park out for this stretch of the head being on.
-            self.never_off.release(climate_id)
+            # never-off guard lets that park out for this stretch of the head being on. No
+            # switch takes the head as a parked one a person turned on either.
+            self.never_off.release(climate_id, declined=True)
         if report.pending is None:
             self._turn_on_waits.discard(climate_id)
             self._heal(report.hold)
@@ -4219,15 +4221,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._heal(Arm("heal", (climate_id, "adopt"), ADOPT_DELAY))
             return
         self._turn_on_waits.discard(climate_id)
-        if self._turn_on_declined(climate_id, moved) or (
+        if self._turn_on_declined(climate_id, moved):
+            # Eco/away or a standby hold began inside the turn-on's hold: it is not adopted, as
+            # one made during either (_perform_head_report).
+            self.never_off.release(climate_id, declined=True)
+        elif (
             adoption is not None and "mode" in moved and adoption.enable is None
             and adoption.left_alone is None and state is not None
             and state.state in (MODE_COOL, MODE_HEAT)
         ):
-            # A person turned the head on, and MXZ's rules do not take the turn-on: eco/away or
-            # a standby hold began inside its hold, or the room is enabled and the turn-on is to
-            # another mode or in a room the plan would not leave alone. Parking it again is the
-            # documented answer, so the never-off guard lets that park out for this stretch.
+            # A person turned the head on, and the plan does not leave it on as things are: the
+            # room is enabled and the turn-on is to another mode or in a room the plan would not
+            # leave alone. Parking it again is the documented answer, so the never-off guard lets
+            # that park out for this stretch. A switch to the head's mode may still take it.
             self.never_off.release(climate_id)
         self._adopt_writes += 1
         try:
@@ -5259,7 +5265,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._kept_fan_only = frozenset()
         self._planned_mode = None
         for zone in self.zones:
-            self.never_off.release(zone.climate_id)
+            self.never_off.release(zone.climate_id, declined=True)
 
     async def _evaluate_inhibit(self) -> None:
         """Re-read the inhibit entity; act only on a change of hold state.

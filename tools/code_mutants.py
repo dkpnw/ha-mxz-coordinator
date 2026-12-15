@@ -731,8 +731,8 @@ MUTANTS: dict[str, Mutant] = {
     'C96': Mutant(
         "a turn-on whose adopt hold ends during eco/away is dropped without telling the never-off "
         "guard, so the park made when eco ends is refused (fix round 17)", '_async_adopt_head_change',
-        'if self._turn_on_declined(climate_id, moved) or (',
-        'if (',
+        'if self._turn_on_declined(climate_id, moved):',
+        'if False:',
         'tests/test_leave_alone.py::test_a_turn_on_whose_adopt_hold_ends_during_eco_is_parked_when_eco_ends[3-6]',
     ),
     'C97': Mutant(
@@ -746,11 +746,64 @@ MUTANTS: dict[str, Mutant] = {
         "the plan is not told which heads MXZ declined, so the Coordinator switch back on leaves "
         "on a head put in the other mode while it was off, when another room turned the house "
         "meanwhile (review 17)", '_compute',
-        'declined=self.never_off.released(zone.climate_id),',
+        'declined=self.never_off.declined(zone.climate_id),',
         'declined=False,',
         'tests/test_leave_alone.py::'
         'test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on'
         '[3-cool-press]',
+    ),
+    'C99': Mutant(
+        "every release of the never-off guard counts as a declined turn-on, so a head turned on "
+        "in heat while the house cools, judged in that mode, is parked by the switch to heat "
+        "that follows (fix round 17)", 'release',
+        'if declined:',
+        'if True:',
+        'tests/test_never_off.py::test_a_turn_on_judged_in_the_other_mode_is_still_taken_by_the_switch_that_follows',
+    ),
+    'C100': Mutant(
+        "a head the plan runs or leaves on stays declined after its release ended (fix round 17)",
+        'planned',
+        'self._declined &= self._let_out',
+        'pass',
+        'tests/test_never_off.py::test_the_guard_says_which_heads_it_declined',
+    ),
+    'C101': Mutant(
+        "a head stays declined after it reports another mode (fix round 17)", 'observe',
+        'self._declined.discard(climate_id)',
+        'pass',
+        'tests/test_never_off.py::test_the_guard_says_which_heads_it_declined',
+    ),
+    'C102': Mutant(
+        "a turn-on through a door/window pause is let out but not declined, so a switch decided "
+        "before the next compute leaves the head on (fix round 17)", '_on_head_change',
+        'self.never_off.release(entity_id, declined=True)',
+        'self.never_off.release(entity_id)',
+        'tests/test_leave_alone.py::'
+        'test_a_turn_on_through_a_door_window_pause_is_not_taken_by_a_switch_inside_one_cooldown[parked]',
+    ),
+    'C103': Mutant(
+        "the heads that left the plan are let out but not declined, so the Coordinator switch "
+        "back on leaves on a head put in the other mode while it was off, when another room "
+        "turned the house meanwhile (review 17, finding 2)", '_forget_left_alone',
+        'self.never_off.release(zone.climate_id, declined=True)',
+        'self.never_off.release(zone.climate_id)',
+        'tests/test_leave_alone.py::'
+        'test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on'
+        '[3-cool-press]',
+    ),
+    'C104': Mutant(
+        "a turn-on made during eco/away is let out but not declined, so a switch decided as eco "
+        "ends leaves the head on (fix round 17)", '_perform_head_report',
+        'self.never_off.release(climate_id, declined=True)',
+        'self.never_off.release(climate_id)',
+        'tests/test_leave_alone.py::test_a_turn_on_inside_an_exit_no_compute_saw_is_parked[eco-cool-and-room-2-hot]',
+    ),
+    'C105': Mutant(
+        "a turn-on whose adopt hold ends during eco/away is let out but not declined, so a "
+        "switch decided as eco ends leaves the head on (fix round 17)", '_async_adopt_head_change',
+        'self.never_off.release(climate_id, declined=True)',
+        'self.never_off.release(climate_id)',
+        'tests/test_never_off.py::test_a_turn_on_judged_during_eco_is_not_taken_by_the_switch_that_follows[1-8-True]',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',

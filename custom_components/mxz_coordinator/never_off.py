@@ -37,8 +37,10 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
   park, even one that ends before a compute sees it. A turn-on the option does not take (an
   adoption declined, a head turned on during eco/away or a standby hold, whose turn-on is not
   adopted when that ends either, or a head turned on through a door/window pause) lets out the
-  park that follows for that head the same way. An issued eco park also releases the head until
-  the next run. Safety parks confer no permission on a retry. Releases end when the head
+  park that follows for that head the same way. A release given because the head's turn-on is
+  one MXZ's rules never take (made during eco/away, a standby hold or a pause, or before the
+  heads left the plan) is read by the plan too (:meth:`NeverOff.declined`), so no switch
+  leaves such a head on. An issued eco park also releases the head until the next run. Safety parks confer no permission on a retry. Releases end when the head
   reports another mode (:meth:`NeverOff.observe`)
   and at the first compute whose plan does not park the head (:meth:`NeverOff.planned`), so a
   head the plan runs or leaves on is judged afresh however long it stays in one mode.
@@ -223,6 +225,8 @@ class NeverOff:
         # Only releases from leave-alone control survive a delivery attempt.
         # Every other reason must hold again at each issue, including retries.
         self._let_out: set[str] = set()
+        # Those of them whose head is on by a turn-on MXZ's rules never take (``declined``).
+        self._declined: set[str] = set()
         self._logged: dict[tuple[str, str, str], float | None] = {}
         self._quiet: dict[tuple[str, str, str], int] = {}
         self.refused = 0
@@ -233,24 +237,33 @@ class NeverOff:
         coordinator calls this first on every report of a head (``_on_head_change``)."""
         if before != after:
             self._let_out.discard(climate_id)
+            self._declined.discard(climate_id)
 
-    def release(self, climate_id: str) -> None:
+    def release(self, climate_id: str, *, declined: bool = False) -> None:
         """The park MXZ makes of this head next is let out: a Coordinator switch turned on again
         parks every satisfied head (module docstring). It lasts until the head reports another
-        mode or a compute's plan does not park it."""
-        self._let_out.add(climate_id)
+        mode or a compute's plan does not park it.
 
-    def released(self, climate_id: str) -> bool:
-        """Whether a release still applies to this head: MXZ declined it as it is on now, and its
-        park is the documented answer. The plan reads this too (``planner.RoomInput.declined``),
-        so no decision leaves on a head whose park this guard would let out for that reason."""
-        return climate_id in self._let_out
+        ``declined``: the head is on by a turn-on MXZ's rules never take, made during eco/away,
+        a standby hold or a door/window pause, or before the heads left the plan
+        (:meth:`declined`). A turn-on MXZ would take in another mode of the house is not one:
+        the park that follows is let out, and a switch to the head's mode may still take it."""
+        self._let_out.add(climate_id)
+        if declined:
+            self._declined.add(climate_id)
+
+    def declined(self, climate_id: str) -> bool:
+        """Whether this head, as it is on now, has a release given for a turn-on MXZ's rules
+        never take. The plan reads it (``planner.RoomInput.declined``), so no switch leaves on
+        a head whose park this guard lets out because its turn-on does not count."""
+        return climate_id in self._declined
 
     def planned(self, acts: Mapping[str, str | None]) -> None:
         """A compute's plan wants each head in ``acts`` in its mode (None: no plan says). A head
         it does not park loses its release and its repeat: a later park of it is a new
         decision. A head not named keeps them."""
         self._let_out -= {climate_id for climate_id, act in acts.items() if act not in PARKS}
+        self._declined &= self._let_out
 
     def allows(self, climate_id: str, payload: Mapping[str, Any], service: str = "") -> bool:
         """Check the service and any embedded mode together. Fail closed on bad input."""
