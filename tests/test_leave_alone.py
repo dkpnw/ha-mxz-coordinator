@@ -743,6 +743,82 @@ async def test_a_run_that_ends_unseen_while_the_coordinator_switch_is_off_is_no_
     assert home.coord.never_off.refused == 0
 
 
+async def _back_on_inside_a_cooldown(home: House, *, parked: bool, picked_while_off: str | None = None) -> Any:
+    """The Coordinator switch goes off and, a second later, on again, so the plan back on asks
+    for waits out the refresh cooldown. Room 0's head is off by then: ``parked`` by an earlier
+    back on, or turned off by a person while the switch is off. Returns the newest plan."""
+    hass = home.hass
+    if parked:
+        await home.switch("_coordinator_enable", False)
+        await _later(home, 13)
+        await home.switch("_coordinator_enable", True)
+        await _later(home, 13)
+        assert home.shows()[0] == "off"
+    await home.switch("_coordinator_enable", False)  # its compute starts the cooldown
+    if not parked:
+        await _press(home, "off")
+    await _later(home, 1)
+    if picked_while_off is not None:
+        await _pick(home, picked_while_off)
+    computed = home.coord.data
+    await home.switch("_coordinator_enable", True)
+    assert hass.states.get(home.heads[0].entity_id).state == "off"
+    return computed
+
+
+@pytest.mark.parametrize("parked", [False, True], ids=["turned-off-while-off", "parked-by-an-earlier-back-on"])
+@pytest.mark.parametrize("picked", ["after-back-on", "while-off"])
+async def test_a_turn_on_just_after_the_coordinator_switch_is_back_on_is_read_against_the_mode_it_came_back_in(
+    hass: HomeAssistant, freezer: Any, picked: str, parked: bool,
+) -> None:
+    """Review 19, finding 1, with the Coordinator switch in place of a standby hold. The switch
+    is back on and the plan that asks for waits out the refresh cooldown. Cool is on the select,
+    picked just after back on or while the switch was off; a person turns the head on in heat
+    and picks heat again. The heads are back in the plan from back on, in the mode the select
+    showed then. A pick made after it and undone changes nothing, so the turn-on is one in the
+    house's mode; a pick made while the switch was off is the mode the heads came back in, so
+    picking heat is a switch that takes the head already in heat. Either way the head is left
+    on, and no park is refused."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    computed = await _back_on_inside_a_cooldown(
+        home, parked=parked, picked_while_off="cool" if picked == "while-off" else None,
+    )
+    if picked == "after-back-on":
+        await _pick(home, "cool")
+    await _press(home, "heat")
+    await _pick(home, "heat")
+    assert home.coord.data is computed  # no compute saw the switch back on, the picks or the press
+    await _later(home, 45)
+    assert home.coord.never_off.refused == 0
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone", None)
+
+
+@pytest.mark.parametrize(("pick", "press", "final", "left"), [
+    pytest.param(None, "heat", "heat", "heat", id="no-pick"),
+    pytest.param("cool", "heat", "off", None, id="a-standing-pick-parks-a-heat-head"),
+    pytest.param("cool", "cool", "cool", "cool", id="a-standing-pick-takes-a-cool-head"),
+])
+async def test_a_turn_on_just_after_the_coordinator_switch_is_back_on_follows_a_pick_as_with_the_switch_on(
+    hass: HomeAssistant, freezer: Any, pick: str | None, press: str, final: str, left: str | None,
+) -> None:
+    """The controls of the test above, each as on the head review 19 read: with no pick the
+    turn-on is left on, a pick that stands parks a head turned on in the mode the house leaves,
+    and it keeps on a head turned on in the picked mode."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    computed = await _back_on_inside_a_cooldown(home, parked=False)
+    if pick is not None:
+        await _pick(home, pick)
+    await _press(home, press)
+    assert home.coord.data is computed
+    await _later(home, 45)
+    assert home.coord.never_off.refused == 0
+    assert home.shows()[0] == final
+    assert _status(home)[:2] == (left, "parked" if left is None else "left_alone")
+
+
 @pytest.mark.parametrize("off_first", [False, True], ids=["cool-press", "off-then-cool"])
 @pytest.mark.parametrize("gap", [3, 30])
 async def test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on(

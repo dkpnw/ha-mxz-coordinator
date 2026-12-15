@@ -3104,6 +3104,98 @@ async def test_a_turn_on_while_the_select_shows_a_pick_parks_for_the_other_mode_
         await close_house(hass, home)
 
 
+# Review 19: a pick on the select between the end of a standby hold and the first plan after it.
+# The hold's own plan parks the head, and the plan its end asks for waits out the refresh cooldown.
+_HELD = [("standby", True), ("wait", 1), ("standby", False)]
+# Room 2 turns the house to cool, a person turns room 1's head on in cool, and room 2 rests.
+_LEFT_ON_IN_COOL = [("temp2", 24.0), ("wait", 13), ("head", "cool"), ("wait", 13), ("temp2", 21.0), ("wait", 13)]
+
+
+@pytest.mark.parametrize(("steps", "mode"), [
+    pytest.param([*_HELD, ("select", "cool"), ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
+                 id="shortest"),
+    pytest.param([*_HELD, ("select", "cool"), ("head", "heat"), ("wait", 6), ("select", "heat"), ("wait", 45)],
+                 "heat", id="the-pick-undone-6-s-after-the-press"),
+    pytest.param([("standby", True), ("wait", 300), ("select", "cool"), ("wait", 1), ("standby", False),
+                  ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat", id="the-pick-made-in-a-300-s-hold"),
+    pytest.param([("standby", True), ("wait", 300), ("temp2", 21.1), ("wait", 1), ("standby", False),
+                  ("select", "cool"), ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
+                 id="a-room-2-reading-before-the-hold-ends"),
+    pytest.param([("eco", True), ("wait", 13), ("eco", False), ("wait", 30), ("standby", True), ("wait", 1),
+                  ("select", "cool"), ("wait", 1), ("standby", False), ("head", "heat"), ("select", "heat"),
+                  ("wait", 45)], "heat", id="after-eco-the-pick-made-in-the-hold"),
+    pytest.param([("eco", True), ("wait", 13), ("standby", True), ("wait", 1), ("eco", False), ("wait", 1),
+                  ("standby", False), ("select", "cool"), ("head", "heat"), ("select", "heat"), ("wait", 45)],
+                 "heat", id="eco-ends-inside-the-hold"),
+    pytest.param([*_LEFT_ON_IN_COOL, *_HELD, ("select", "heat"), ("head", "cool"), ("select", "cool"), ("wait", 45)],
+                 "cool", id="the-cool-house"),
+    pytest.param([*_HELD, ("head", "cool"), ("select", "cool"), ("wait", 45)], "cool",
+                 id="the-other-mode-pressed-then-picked"),
+])
+async def test_a_turn_on_just_after_a_standby_hold_is_read_against_the_mode_the_hold_ended_in(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]], mode: str,
+) -> None:
+    """Review 19, finding 1 (its sequences, the cool house, and a pick that stands). A standby
+    hold has just ended and the plan its end asked for waits out the refresh cooldown. In that
+    stretch a person picks the other mode on the select, turns the parked head on and picks the
+    first mode again; or turns the head on in the other mode and then picks that mode. The heads
+    are back in the plan from the hold's end, in the mode the select showed then, so each pick
+    after it is a pick like any other: undone before a compute it changes nothing, and one that
+    stands is a switch that takes a head already in its mode. The head is left on.
+
+    While no plan had been applied since the hold began, the turn-on was compared with the
+    select as it showed at the press and the plan with the select as it showed at the compute:
+    the first read a head in the other mode, the second saw no switch, nothing judged the
+    turn-on, and only the guard stopped the park."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.never_off.refused == 0
+        assert all(park.exit or park.shared != park.shows for park in world.parks)
+        assert home.shows()[0] == world.shared_mode() == mode
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == (mode, "left_alone", None)
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("steps", "final", "left"), [
+    pytest.param([*_HELD, ("head", "heat"), ("wait", 45)], "heat", "heat", id="no-pick"),
+    pytest.param([*_HELD, ("select", "cool"), ("select", "heat"), ("head", "heat"), ("wait", 45)], "heat", "heat",
+                 id="the-pick-undone-before-the-press"),
+    pytest.param([*_HELD, ("select", "cool"), ("head", "heat"), ("wait", 45)], "off", None,
+                 id="the-pick-stands-and-parks-a-heat-head"),
+    pytest.param([*_HELD, ("select", "cool"), ("head", "cool"), ("wait", 45)], "cool", "cool",
+                 id="the-pick-stands-and-takes-a-cool-head"),
+    pytest.param([*_HELD, ("select", "cool"), ("head", "cool"), ("select", "heat"), ("wait", 45)], "fan_only", None,
+                 id="the-picked-mode-pressed-then-the-pick-undone"),
+    pytest.param([("standby", True), ("wait", 300), ("select", "cool"), ("wait", 1), ("standby", False),
+                  ("head", "heat"), ("wait", 45)], "off", None, id="a-pick-in-the-hold-stands-and-parks-a-heat-head"),
+    pytest.param([("standby", True), ("wait", 300), ("select", "cool"), ("wait", 1), ("standby", False),
+                  ("head", "cool"), ("wait", 45)], "cool", "cool", id="a-pick-in-the-hold-stands-and-keeps-a-cool-head"),
+    pytest.param([("standby", True), ("wait", 300), ("standby", False), ("select", "cool"), ("head", "heat"),
+                  ("select", "heat"), ("wait", 45)], "heat", "heat", id="the-hold-ends-outside-a-cooldown"),
+])
+async def test_a_turn_on_just_after_a_standby_hold_follows_a_pick_as_with_no_hold(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]], final: str,
+    left: str | None,
+) -> None:
+    """The controls of the test above, each as on the head review 19 read: with no pick, or one
+    undone before the press, the head is left on; a head on in the mode the house then leaves,
+    or in a picked mode the house never switches to, is parked for the other mode (a head in
+    cool at its coil-dry fan_only); a head on in the mode a standing pick switches to stays on.
+    Nothing is refused."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == final
+        assert (final == world.shared_mode()) == (left is not None)
+        row = home.row()
+        assert row["left_alone"] == left
+        assert row["leave_alone_status"] == ("parked" if left is None else "left_alone")
+    finally:
+        await close_house(hass, home)
+
+
 @pytest.mark.parametrize(("steps", "parks", "final"), [
     pytest.param([*_TO_COOL, ("head", "heat"), ("wait", 30), ("temp", 21.5), ("wait", 30), *_TO_HEAT],
                  2, "off", id="reading-before-switch"),
