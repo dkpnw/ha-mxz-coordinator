@@ -2882,6 +2882,35 @@ async def test_a_drawn_turn_on_in_startup_quiet_keeps_its_dropout_hold_after_the
         await close_house(hass, home)
 
 
+@pytest.mark.parametrize("steps", [
+    pytest.param([("eco", True), ("wait", 13), ("head", "heat"), ("wait", 30), ("eco", False), ("head", "off"),
+                  ("wait", 6), ("head", "heat"), ("wait", 45)], id="drawn"),
+    pytest.param([("eco", True), ("wait", 3), ("eco", False), ("wait", 1), ("head", "heat"), ("wait", 45)],
+                 id="shortest"),
+    pytest.param([("standby", True), ("wait", 3), ("standby", False), ("wait", 1), ("head", "heat"), ("wait", 45)],
+                 id="standby"),
+    pytest.param([("eco", True), ("wait", 300), ("temp2", 21.1), ("wait", 4), ("eco", False), ("wait", 4),
+                  ("head", "heat"), ("wait", 45)], id="in-a-cooldown-after-a-long-eco"),
+])
+async def test_a_turn_on_just_after_eco_or_a_standby_hold_ends_is_left_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]],
+) -> None:
+    """Review 18, finding 1 (the first case is the sequence its 1,200-example random run drew).
+    The exit is over when the person turns the head on, but the newest plan was made with it on:
+    the compute its end asked for waits out the refresh cooldown. The turn-on is judged from the
+    room as it is then, so the head is left on. Judged against that plan's row it was neither
+    adopted nor declined, the next plan parked the head, and only the guard stopped the park."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.never_off.refused == 0
+        assert all(park.exit or park.declined for park in world.parks)
+        assert home.shows()[0] == "heat"
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == ("heat", "left_alone", None)
+    finally:
+        await close_house(hass, home)
+
+
 @pytest.mark.parametrize(("steps", "parks", "final"), [
     pytest.param([*_TO_COOL, ("head", "heat"), ("wait", 30), ("temp", 21.5), ("wait", 30), *_TO_HEAT],
                  2, "off", id="reading-before-switch"),
@@ -3027,6 +3056,65 @@ async def test_a_return_through_cool_and_off_is_counted_once_and_not_after_an_ad
         assert not world.stopped
         assert world.parks == []
         assert home.row()["left_alone"] == home.shows()[0] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
+_PICK_THEN_PRESS = [("temp2", 18.0), ("select", "cool"), ("head", "cool"), ("wait", 600)]
+
+
+@pytest.mark.parametrize("steps", [
+    pytest.param([("head", "cool"), *_PICK_THEN_PRESS, *_PICK_THEN_PRESS, ("temp2", 18.0), ("select", "cool")], id="drawn"),
+    pytest.param([*_PICK_THEN_PRESS, *_PICK_THEN_PRESS, *_PICK_THEN_PRESS], id="three-picks-each-with-a-press"),
+    pytest.param([("temp2", 18.0), *[("head", "cool"), ("select", "cool"), ("wait", 600)] * 3], id="press-then-pick"),
+])
+async def test_the_oracle_counts_a_return_across_a_pick_the_next_compute_overrides(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]],
+) -> None:
+    """Found by a 1,200-example random run in review 18 (the first case is the drawn sequence).
+    Room 2 calls for heat, so a pick of cool on the Shared mode select lasts only until the next
+    compute, which decides heat again. The plan left the head on in heat throughout: a cool
+    press at the head around such a pick is the head leaving its mode, and MXZ puts it back in
+    heat, which the per-head check counts (docs/FEATURES.md). Three in an hour stop the option
+    for the head, and its park is the documented one. The oracle read the select as it stood at
+    the press, took the pick for a switch of the house, counted two returns, and called that
+    park a violation."""
+    home, world = await run_steps(hass, freezer, caplog, [*steps, ("wait", 45)])
+    try:
+        assert world.shared_mode() == "heat"
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == 3
+        assert len(world.turned_on_at) == 3
+        assert home.row()["leave_alone_reason"] == "mode_changes"
+        assert [(p.mode, p.shows, p.stopped, p.allowed) for p in world.parks] == [("off", "heat", True, True)]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("steps", "returns", "final"), [
+    pytest.param([("head", "cool"), ("select", "cool"), ("wait", 13)], 0, "cool",
+                 id="a-pick-that-stands-ends-the-departure"),
+    pytest.param([("head", "cool"), ("select", "cool"), ("wait", 13), ("head", "heat"), ("temp2", 21.1), ("wait", 13)],
+                 1, "cool", id="leaving-the-picked-mode-is-a-new-departure"),
+    pytest.param([("select", "cool"), ("head", "cool"), ("wait", 13), ("select", "heat"), ("wait", 13)], 0, "fan_only",
+                 id="a-press-the-pick-takes-is-no-departure"),
+    pytest.param([("temp2", 18.0), ("select", "cool"), ("head", "cool"), ("wait", 13)], 1, "heat",
+                 id="one-return-across-an-overridden-pick"),
+])
+async def test_a_pick_that_stands_ends_a_departure_and_one_the_next_compute_overrides_does_not(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    steps: list[tuple[Any, ...]], returns: int, final: str,
+) -> None:
+    """The controls: the oracle's count is the integration's own whether the pick stands (the
+    house switches, and a head already in the picked mode goes with it, uncounted; put back in
+    the picked mode later, it is counted once) or the next compute overrides it (the head is
+    put back, counted once)."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == returns
+        assert len(world.turned_on_at) == returns
+        assert not world.stopped
+        assert home.shows()[0] == final
+        assert home.coord.never_off.refused == 0
     finally:
         await close_house(hass, home)
 

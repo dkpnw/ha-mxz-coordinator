@@ -315,3 +315,80 @@ def test_a_turn_on_outside_eco_and_a_standby_hold_is_not_declined(change: dict[s
     is adopted, waits out a start, takes a paused room over, or meets the Coordinator switch
     coming back on, which parks every satisfied head)."""
     assert not planner.turn_on_declined(_turn_on(**change))
+
+
+# -- a turn-on is read from the room as it is at that moment (review 18) ------------------------
+# The last plan can be older than the room's switches: its row said "not left alone if turned
+# on" for a head turned on just after eco/away ended, and nothing at all about a lockout that
+# ended before the next compute, or about the Dry a press at the head had just left.
+
+LIMITS = planner.CallLimits(
+    eco=False, eco_cool_max=85.0, eco_heat_min=55.0,
+    heat_lockout=False, heat_lockout_floor=60.0,
+    cool_lockout=False, cool_lockout_ceiling=80.0,
+)
+OTHER = {MODE_HEAT: MODE_COOL, MODE_COOL: MODE_HEAT}
+
+
+def _now(shows: str | None, mode: str, **room: object) -> str | None:
+    now: dict[str, object] = {"left": False, "declined": False, "dry": False, "call": None, "limits": LIMITS}
+    return planner.turned_on(shows, mode, **{**now, **room})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_turn_on_in_the_houses_mode_in_a_room_at_its_target_is_left_on(mode: str) -> None:
+    assert _now(mode, mode) == "alone"
+    # The room calls for the mode the head was turned on in: the plan runs it, and when that
+    # call ends before the next compute the head is on as one left on is.
+    assert _now(mode, mode, call=mode) == "alone"
+    # Only this mode's lockout counts.
+    other = replace(LIMITS, heat_lockout=mode == MODE_COOL, cool_lockout=mode == MODE_HEAT)
+    assert _now(mode, mode, limits=other) == "alone"
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_turn_on_the_rooms_usual_parks_apply_to_is_parked(mode: str) -> None:
+    """docs/FEATURES.md, "Turning a parked head on yourself": the usual parks apply in a
+    seasonal lockout of that mode and while the room waits for the other mode. A head that
+    leaves Dry dries its coil, and a turn-on MXZ declined is not taken later in the same
+    stretch of the head being on."""
+    locked = replace(LIMITS, heat_lockout=mode == MODE_HEAT, cool_lockout=mode == MODE_COOL)
+    assert _now(mode, mode, limits=locked) == "parked"
+    assert _now(mode, mode, call=OTHER[mode]) == "parked"
+    assert _now(mode, mode, dry=True) == "parked"
+    assert _now(mode, mode, declined=True) == "parked"
+    # Leaving Dry and a declined turn-on are parked in the other mode of the house too: no
+    # switch to the head's mode takes them.
+    assert _now(OTHER[mode], mode, dry=True) == "parked"
+    assert _now(OTHER[mode], mode, declined=True) == "parked"
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_turn_on_the_plan_judges_itself_is_not_judged_here(mode: str) -> None:
+    """The negative. A head in the other mode of the house is parked for it, and a switch to its
+    mode may still take it (round 15). A room the plan leaves alone already is kept by the
+    plan's own memory, whatever else holds. Anything but heat or cool is no turn-on."""
+    assert _now(OTHER[mode], mode) is None
+    locked = replace(LIMITS, heat_lockout=True, cool_lockout=True)
+    for room in ({}, {"limits": locked}, {"call": OTHER[mode]}, {"dry": True}, {"declined": True}):
+        assert _now(mode, mode, left=True, **room) is None
+    for shows in (None, MODE_OFF, MODE_FAN_ONLY, MODE_DRY, "unavailable"):
+        assert _now(shows, mode) is None
+        assert _now(shows, mode, dry=True, declined=True) is None
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_turn_on_the_rooms_usual_parks_apply_to_is_declined(enabled: bool) -> None:
+    """Such a turn-on is declined where it is judged, as one made during eco/away or a standby
+    hold is: the park that follows is the documented answer whenever it goes out."""
+    change = _turn_on(enabled=enabled, declines=True)
+    assert planner.turn_on_declined(change)
+    assert planner.turn_on_declined(_turn_on(mode_own=True, mode_owed=False, declines=True))
+    # Nothing is left alone by it, whatever the mode.
+    adoption = adopt_head_change(change)
+    assert adoption is not None and adoption.left_alone is None
+
+
+@pytest.mark.parametrize("change", NOT_A_TURN_ON.values(), ids=NOT_A_TURN_ON)
+def test_only_a_persons_turn_on_is_declined_by_the_rooms_usual_parks(change: dict[str, object]) -> None:
+    assert not planner.turn_on_declined(_turn_on(declines=True, **change))
