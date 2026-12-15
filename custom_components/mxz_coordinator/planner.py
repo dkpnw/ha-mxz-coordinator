@@ -2027,8 +2027,8 @@ type TurnedOn = Literal["alone", "parked"]
 
 
 def turned_on(
-    shows: str | None, mode: str, *, on: bool, declined: bool, dry: bool, call: str | None,
-    limits: CallLimits,
+    shows: str | None, mode: str, *, on: bool, declined: bool, dry: bool, reading: bool,
+    call: str | None, limits: CallLimits,
 ) -> TurnedOn | None:
     """How a person's turn-on of a head that now shows ``shows`` is read from its room as it is
     at that moment: ``"alone"`` (the room is left alone in that mode,
@@ -2040,8 +2040,9 @@ def turned_on(
     one does. ``on``: the plan has the head on already, in a room it leaves alone or runs in the
     mode the head shows. ``declined``: MXZ declined the head as it is on now
     (``NeverOff.declined``). ``dry``: the head left a Dry its room let stay, or the room is in
-    Dry. ``call``: the mode the room calls or runs for now (None: neither, or no usable
-    reading). ``limits``: eco and the seasonal lockouts now.
+    Dry. ``reading``: the room has a usable reading now. ``call``: the mode the room calls or
+    runs for now (None: neither, or no usable reading). ``limits``: eco and the seasonal
+    lockouts now.
 
     The room is read as the head reports and again as its adopt hold ends, never from the last
     plan. A press at the head asks for no compute, and a switch asks for one the refresh
@@ -2062,10 +2063,11 @@ def turned_on(
       (:func:`left_alone`): not judged here.
     * In the planned mode the usual parks apply in a seasonal lockout of that mode and while the
       room waits for the other mode (docs/FEATURES.md, "Turning a parked head on yourself").
+    * A room with no usable reading is the plan's to judge: it parks the room for as long as
+      it has none, and reads the head again at the first compute with one (:func:`decide`).
     * Otherwise the head is left on. A room that began to call for the head's mode since the
       last plan is run by the next one; if that call ends before it, the head is on as one left
-      on is. A room with no usable reading is parked by the plan for as long as it has none,
-      and read again from its head once it has one (:func:`decide`).
+      on is.
     """
     if shows not in (MODE_COOL, MODE_HEAT) or on:
         return None
@@ -2075,7 +2077,7 @@ def turned_on(
         return None
     if locked_out(mode, limits) or call not in (None, mode):
         return "parked"
-    return "alone"
+    return "alone" if reading else None
 
 
 def turn_on_declined(change: HeadChange) -> bool:

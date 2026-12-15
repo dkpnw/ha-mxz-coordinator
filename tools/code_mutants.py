@@ -869,6 +869,14 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone.py::'
         'test_a_turn_on_during_a_seasonal_lockout_is_parked_when_it_ends_before_a_compute[heat-120]',
     ),
+    'C115': Mutant(
+        "a turn-on in a room with no usable reading is adopted, so its adopt hold's update parks "
+        "a head the plan would have left on once the reading was back (fix round 18)", 'turned_on',
+        'return "alone" if reading else None',
+        'return "alone"',
+        'tests/test_never_off.py::'
+        'test_a_turn_on_with_no_usable_reading_is_read_by_the_plan_once_the_reading_is_back[20]',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',

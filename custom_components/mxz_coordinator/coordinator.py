@@ -4144,6 +4144,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             on=zone.slug in self._left_alone or (found is not None and found[1].engage == head.state),
             declined=self.never_off.declined(zone.climate_id),
             dry=self.dry.left(zone) or self.dry.in_dry(zone),
+            reading=usable,
             call=self._park_call(zone, temp, limits) if usable else None,
             limits=limits,
         )
