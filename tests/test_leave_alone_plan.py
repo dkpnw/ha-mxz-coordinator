@@ -1519,3 +1519,118 @@ def test_a_switch_during_an_outage_waits_for_the_head_last_seen_in_the_new_mode(
         back = room(head=reported, action="idle", back=True)
         decision = decide([back, b], replace(shared, mode=mode), switch.latch, switch.startup, switch.left_alone)
         assert decision.left_alone == ({} if reported == MODE_OFF else {"a": mode})
+
+
+# A person's pick on the shared-mode select changes the shared mode before a compute runs
+# (review 16): ``Shared.mode`` is the picked mode already and ``Shared.planned`` the mode the last
+# applied plan left, which the heads were planned in.
+def _judged(decision: Decision) -> tuple[Any, ...]:
+    """What a decision makes of room a's head."""
+    return (
+        decision.state, decision.left_alone.get("a"), decision.parked_because.get("a"),
+        "a" in decision.kept_fan_only, "a" in decision.alone_if_turned_on, "a" in decision.left_alone_ended,
+        decision.coasted, decision.latch.get("a"),
+    )
+
+
+def _before_the_switch(mode: str, previous: str, head: str | None, shared: Shared) -> tuple[Any, ...]:
+    """Room a as the last plan in the other mode than ``mode`` left it (``previous``), its head
+    now showing ``head``; with room b calling for ``mode``, the latch and the left-alone memory."""
+    a = room(head=head, action="idle", was_parked=previous == "parked", last_visible=None if head == "unavailable" else head)
+    rooms = [a, plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
+    latch = {} if previous == "seed" else {"a": OTHER[mode] if previous == "run" else ""}
+    left = {"a": OTHER[mode]} if previous == "left" else {}
+    return rooms, replace(shared, mode=OTHER[mode]), latch, left
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
+@pytest.mark.parametrize("shows", ["new", "old", MODE_OFF, MODE_FAN_ONLY, "unavailable"])
+@pytest.mark.parametrize("shared", [SHARED, _NO_ACCEPT], ids=["accept", "no_accept"])
+def test_a_pick_on_the_select_judges_each_head_as_a_switch_decided_in_the_compute_does(
+    mode: str, previous: str, shows: str, shared: Shared,
+) -> None:
+    """The same room, head and history, with the house going from the other mode to ``mode``:
+    once by this decision's arbitration (room b calls for it), once by a pick the select made
+    before the compute. Room a's head is judged the same either way."""
+    head = {"new": mode, "old": OTHER[mode]}.get(shows, shows)
+    rooms, before, latch, left = _before_the_switch(mode, previous, head, shared)
+    decided = decide(rooms, before, latch, {}, left)
+    picked = decide(rooms, replace(before, mode=mode, planned=OTHER[mode], elapsed=0.0), latch, {}, left)
+    assert decided.state == picked.state == mode
+    assert _judged(picked) == _judged(decided)
+    # The select stamped the hold at the pick; this decision flips nothing.
+    assert not picked.left_alone_reversed
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
+def test_a_pick_of_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan(mode: str, previous: str) -> None:
+    """No room calls: only the pick asks for ``mode``."""
+    rooms, before, latch, left = _before_the_switch(mode, previous, mode, SHARED)
+    rooms = [rooms[0], plain("b")]
+    shared = replace(before, mode=mode, planned=OTHER[mode], elapsed=0.0)
+    decision = decide(rooms, shared, latch, {}, left)
+    assert decision.state == mode
+    assert decision.left_alone == {"a": mode}
+    assert "a" not in decision.parked_because
+    assert "a" not in decision.left_alone_ended
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode == mode
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_pick_away_from_the_mode_a_head_is_left_on_in_parks_it_for_the_other_mode(mode: str) -> None:
+    rooms = [room(head=OTHER[mode], action="idle"), plain("b")]
+    shared = replace(SHARED, mode=mode, planned=OTHER[mode], elapsed=0.0)
+    decision = decide(rooms, shared, {"a": ""}, {}, {"a": OTHER[mode]})
+    assert decision.state == mode
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "other_mode"}
+    assert decision.left_alone_ended == {"a"}
+    assert decision.coasted
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("planned", [None, "same"])
+def test_with_no_pick_a_parked_head_on_in_the_shared_mode_still_waits_to_be_adopted(
+    mode: str, planned: str | None,
+) -> None:
+    """The mode the heads were planned in is the shared mode (or none is on record, after a
+    start): no switch, so a parked head a person turned on is the adoption's to judge
+    (``adopt_head_change``), which can tell a person's press from a park still on its way."""
+    shared = replace(SHARED, mode=mode, planned=None if planned is None else mode)
+    rooms = [room(head=mode, action="idle", was_parked=True), plain("b")]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "waiting_for_run"}
+    assert "a" in decision.alone_if_turned_on
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("accept", [True, False])
+def test_a_pick_during_an_outage_waits_for_the_head_last_seen_in_the_picked_mode(mode: str, accept: bool) -> None:
+    shared = replace(SHARED, mode=mode, planned=OTHER[mode], elapsed=0.0, accept_head_changes=accept)
+    away = room(head="unavailable", last_visible=mode)
+    pick = decide([away, plain("b")], shared, {"a": ""}, {}, {"a": OTHER[mode]})
+    assert pick.state == mode
+    assert pick.parked_because == {"a": "waiting_for_run"}
+    assert "a" not in pick.latch
+    for reported in (MODE_OFF, mode):
+        back = room(head=reported, action="idle", back=True)
+        decision = decide(
+            [back, plain("b")], replace(shared, planned=mode), pick.latch, pick.startup, pick.left_alone,
+        )
+        assert decision.left_alone == ({} if reported == MODE_OFF else {"a": mode})
+
+
+def test_a_head_left_on_and_adopted_in_the_picked_mode_before_the_compute_stays_on_through_an_outage() -> None:
+    """A turn-on in the picked mode can be adopted before the pick's compute runs. The room's own
+    memory then says the picked mode, so an outage is no reason to read the head afresh."""
+    shared = replace(SHARED, mode=MODE_HEAT, planned=MODE_COOL, elapsed=0.0)
+    away = room(head="unavailable", last_visible=MODE_HEAT)
+    decision = decide([away, plain("b")], shared, {"a": ""}, {}, {"a": MODE_HEAT})
+    assert decision.left_alone == {"a": MODE_HEAT}
+    assert decision.parked_because == {}

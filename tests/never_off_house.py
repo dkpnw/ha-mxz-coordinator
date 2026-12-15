@@ -23,6 +23,8 @@ off at the head, a restart, then the head on again):
   is held from the start if the first visible mode is running;
 * ``("temp", t)``: the room reads ``t`` (calling, or at its target);
 * ``("temp2", t)``: room 2 reads ``t`` and can turn the shared mode;
+* ``("select", "heat" | "cool")``: a person picks the shared mode on its select in Home
+  Assistant, which changes it before any compute runs;
 * ``("wait", s)``: time passes, timer by timer.
 
 An event changes the house and lets what it starts settle; only a wait moves the clock.
@@ -379,6 +381,10 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
             await pass_time(hass, freezer, seconds)
         case ("temp2", value):
             await set_room(hass, SENSORS[1], value)
+        case ("select", ("heat" | "cool") as mode):
+            await hass.services.async_call(
+                "select", "select_option", {"entity_id": home.eid("_shared_mode"), "option": mode}, blocking=True,
+            )
         case ("temp", value):
             world.read(str(value))
         case ("sensor", "lost"):
@@ -461,6 +467,7 @@ WAITS = st.sampled_from((0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600)
 AT_HEAD = st.tuples(st.just("head"), st.sampled_from(("off", "heat", "cool")))
 ENABLES = st.tuples(st.just("enable"), st.booleans(), st.booleans())
 STARTS = st.tuples(st.just("start"), st.sampled_from(("reload", "restart")))
+PICKS = st.tuples(st.just("select"), st.sampled_from(("heat", "cool")))
 EVENTS = st.one_of(
     st.tuples(st.just("temp2"), st.sampled_from((COLD, TARGET, HOT))),
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
@@ -468,10 +475,12 @@ EVENTS = st.one_of(
     st.tuples(st.just("node"), st.sampled_from(("down", "up"))),
     AT_HEAD,
     ENABLES,
+    PICKS,
     STARTS,
 )
 # The two halves of what comes in pairs in a house: an off at the head and a turn-on, a dropout
-# and the reading back, a node down and up, a person's disable and enable. Each with what may
+# and the reading back, a node down and up, a person's disable and enable, a press at the head
+# and the change of shared mode it meets (room 2's reading, or a pick on the select). Each with what may
 # fall between them: any event, or more often the one that races it. The person acts in the
 # other place they can (the room's enable between an off and a turn-on at the head, the head
 # between a disable and an enable), where an adopt hold meets a room change in Home Assistant
@@ -482,6 +491,8 @@ PAIRS = st.one_of(
     st.just((("head", "off"), ("head", "heat"), ENABLES)),
     st.just((("sensor", "lost"), ("sensor", "back"), STARTS)),
     st.just((("node", "down"), ("node", "up"), STARTS)),
+    st.just((("head", "cool"), ("select", "cool"), ENABLES)),
+    st.just((("select", "cool"), ("select", "heat"), st.just(("head", "heat")))),
     st.tuples(st.booleans(), st.booleans()).map(
         lambda bare: (("enable", False, bare[0]), ("enable", True, bare[1]), AT_HEAD),
     ),
@@ -514,10 +525,11 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
             ("head", "off"), ("wait", draw(st.integers(0, ADOPT_DELAY - 1))),
             ("enable", False, draw(st.booleans())), ("wait", draw(WAITS)), ("head", "heat"),
         ]
-    return [
-        ("temp2", HOT), ("wait", draw(st.sampled_from((13, 30, 300)))),
-        ("head", "heat"), ("wait", draw(WAITS)), ("temp2", COLD),
-    ]
+    # The house goes to cool and parks the head; a person turns it on in heat; the house goes
+    # back to heat, by room 2's reading or by a pick on the select (review 16).
+    parked_for, pressed_for = draw(st.sampled_from((13, 30, 300))), draw(WAITS)
+    cool, heat = (("select", "cool"), ("select", "heat")) if draw(st.booleans()) else (("temp2", HOT), ("temp2", COLD))
+    return [cool, ("wait", parked_for), ("head", "heat"), ("wait", pressed_for), heat]
 
 
 # A sequence of events for ``run_steps``: one to four moves, then the wait that outlasts a start.

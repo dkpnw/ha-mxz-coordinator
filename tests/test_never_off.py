@@ -1179,6 +1179,15 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
         for steps in drawn if len(steps) >= 5
     )
     assert any(("head", "cool") in steps and ("temp2", 24.0) in steps for steps in drawn)
+    # Review 16: a pick on the shared-mode select meets a press at the head. A head left on in
+    # heat is pressed to cool and cool is picked; a head parked by a pick of cool is turned on in
+    # heat and heat is picked, with no other event between.
+    events = [[step for step in steps if step[0] != "wait"] for steps in drawn]
+    for run in (
+        [("head", "cool"), ("select", "cool")],
+        [("select", "cool"), ("head", "heat"), ("select", "heat")],
+    ):
+        assert any(seq[at:at + len(run)] == run for seq in events for at in range(len(seq))), run
 
 
 @pytest.mark.parametrize("recovery", [0, 9, 10, 11])
@@ -2894,3 +2903,146 @@ async def test_a_switch_while_offline_uses_the_last_report_to_judge_the_old_mode
             assert home.row()["leave_alone_status"] == "parked"
     finally:
         await close_house(hass, home)
+
+
+# A person's pick on the shared-mode select changes the mode before any compute runs (review 16).
+_RESTS_IN_COOL = [*_TO_COOL, ("temp2", 21.0), ("wait", 30)]
+_PICKED_COOL = [("select", "cool"), ("wait", 300)]
+
+
+@pytest.mark.parametrize(("mode", "parks", "steps"), [
+    pytest.param("cool", 0, [("head", "cool"), ("wait", 3), ("select", "cool")], id="left-on-in-heat-pressed-to-cool"),
+    *[
+        pytest.param("heat", 1, [*before, ("head", "heat"), ("wait", delay), ("select", "heat")], id=f"{name}-{delay}")
+        for name, before in (("parked-by-a-reading", _RESTS_IN_COOL), ("parked-by-a-pick", _PICKED_COOL))
+        for delay in (300, 30, 3)
+    ],
+])
+async def test_a_pick_of_the_mode_already_on_at_the_head_leaves_it_on(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    mode: str, parks: int, steps: list[tuple[Any, ...]],
+) -> None:
+    """The pick is a switch as one room 2 asks for is: a head that already shows the picked mode,
+    left on in the old mode or turned on from a park, stays on, and the plan says so at once."""
+    home, world = await open_house(hass, freezer)
+    try:
+        with caplog.at_level(logging.WARNING):
+            for step in steps:
+                await drive(home, world, step)
+            # The compute the pick asked for has run: the row is read before any other.
+            row = home.row()
+            assert home.coord.never_off.refused == 0
+            assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == (mode, "left_alone", None)
+            await drive(home, world, ("wait", OUTLAST + SETTLE))
+        assert [(p.mode, p.shows, p.shared) for p in world.parks] == [("off", "heat", "cool")] * parks
+        assert refusals(caplog) == []
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == world.shared_mode() == mode
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == (mode, "left_alone", None)
+        assert home.coord.deliveries.attributes(world.head)["command_status"] != "refused"
+    finally:
+        await close_house(hass, home)
+
+
+_OFF_IN_COOL = ("off", "heat", "cool")
+
+
+@pytest.mark.parametrize(("steps", "parks", "final", "status"), [
+    pytest.param([*_PICKED_COOL, ("select", "heat")], [_OFF_IN_COOL], "off", "parked", id="no-press"),
+    pytest.param([*_PICKED_COOL, ("select", "heat"), ("wait", 13), ("head", "heat")],
+                 [_OFF_IN_COOL], "heat", "left_alone", id="press-after-the-pick"),
+    pytest.param([("select", "cool")], [_OFF_IN_COOL], "off", "parked", id="pick-away-from-the-head"),
+    pytest.param([("head", "cool"), ("wait", 3), ("select", "cool"), ("wait", 300), ("select", "heat")],
+                 [("fan_only", "cool", "heat")], "fan_only", "parked", id="pick-away-from-a-head-that-followed-one"),
+])
+async def test_a_pick_parks_only_a_head_in_the_other_mode(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+    steps: list[tuple[Any, ...]], parks: list[tuple[str, str, str]], final: str, status: str,
+) -> None:
+    """The controls: a head still off stays off, a press after the pick is adopted as any turn-on
+    in the shared mode is, and a pick away from the mode a head shows parks it."""
+    home, world = await run_steps(hass, freezer, caplog, [*steps, ("wait", OUTLAST)])
+    try:
+        assert [(p.mode, p.shows, p.shared) for p in world.parks] == parks
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == final
+        row = home.row()
+        assert (row["leave_alone_status"], row["leave_alone_reason"]) == (
+            status, "waiting_for_run" if status == "parked" else None,
+        )
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_pick_away_from_the_head_reports_the_other_mode_as_it_parks(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home, world = await run_steps(hass, freezer, caplog, [])
+    try:
+        await drive(home, world, ("select", "cool"))
+        row = home.row()
+        assert (row["leave_alone_status"], row["leave_alone_reason"]) == ("parked", "other_mode")
+        assert [(p.mode, p.shows, p.shared, p.allowed) for p in world.parks] == [("off", "heat", "cool", True)]
+        assert home.coord.never_off.refused == 0
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("last", ["cool", "heat"])
+async def test_a_pick_while_offline_uses_the_last_report_to_judge_the_old_mode_park(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, last: str,
+) -> None:
+    """As at a switch room 2 asks for: a head last seen in the picked mode is not parked for the
+    old one, and its first report back decides."""
+    steps = [("head", "cool")] if last == "cool" else []
+    home, world = await run_steps(hass, freezer, caplog, [
+        *steps, ("node", "down"), ("select", "cool"), ("wait", 13), ("node", "up"), ("sensor", "back"), ("wait", 13),
+    ])
+    try:
+        assert world.shared_mode() == "cool"
+        assert home.coord.never_off.refused == 0
+        if last == "cool":
+            assert world.parks == []
+            assert home.shows()[0] == home.row()["left_alone"] == "cool"
+        else:
+            assert world.parks[0].shows == "unavailable"
+            assert world.parks[0].last_visible == "heat"
+            assert home.shows()[0] == "off"
+            assert home.row()["leave_alone_status"] == "parked"
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_pick_with_accept_changes_off_follows_a_head_left_on_and_parks_one_turned_on(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A head MXZ left on needs no turn-on to follow the pick. A parked head a person turned on is
+    parked again with the setting off, as documented, and the guard lets that park out."""
+    home = await house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
+    select = {"entity_id": home.eid("_shared_mode")}
+    await home.left_on("heat")
+    home.forget()
+    home.heads[0].person(mode=HVACMode.COOL)
+    await hass.services.async_call("select", "select_option", {**select, "option": "cool"}, blocking=True)
+    await home.recompute()
+    assert home.coord.data.state == "cool"
+    assert home.coord.never_off.refused == 0
+    assert home.row()["left_alone"] == home.shows()[0] == "cool"
+    assert all(data.get("hvac_mode") not in ("off", "fan_only") for _, data in home.sent())
+    # Back to heat parks the head left in cool. A person turns it on in cool, and cool is picked.
+    await hass.services.async_call("select", "select_option", {**select, "option": "heat"}, blocking=True)
+    await home.recompute()
+    await home.later(REFRESH_COOLDOWN + 1)
+    assert home.row()["leave_alone_status"] == "parked"
+    home.heads[0].person(mode=HVACMode.COOL)
+    home.forget()
+    await hass.services.async_call("select", "select_option", {**select, "option": "cool"}, blocking=True)
+    await home.recompute()
+    await home.later(REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "cool"
+    assert home.coord.never_off.refused == 0
+    row = home.row()
+    assert (row["leave_alone_status"], row["leave_alone_reason"]) == ("parked", "waiting_for_run")
+    assert home.shows()[0] in ("off", "fan_only")
+    assert any(data.get("hvac_mode") in ("off", "fan_only") for _, data in home.sent())
