@@ -3152,6 +3152,8 @@ async def test_a_turn_on_while_the_select_shows_a_pick_parks_for_the_other_mode_
 # Review 19: a pick on the select between the end of a standby hold and the first plan after it.
 # The hold's own plan parks the head, and the plan its end asks for waits out the refresh cooldown.
 _HELD = [("standby", True), ("wait", 1), ("standby", False)]
+# ``UNSEEN`` is a reading of room 2, still at its target, that starts the refresh cooldown: a
+# hold that begins and ends inside it is seen by no compute.
 # Room 2 turns the house to cool, a person turns room 1's head on in cool, and room 2 rests.
 _LEFT_ON_IN_COOL = [("temp2", 24.0), ("wait", 13), ("head", "cool"), ("wait", 13), ("temp2", 21.0), ("wait", 13)]
 
@@ -3176,6 +3178,13 @@ _LEFT_ON_IN_COOL = [("temp2", 24.0), ("wait", 13), ("head", "cool"), ("wait", 13
                  "cool", id="the-cool-house"),
     pytest.param([*_HELD, ("head", "cool"), ("select", "cool"), ("wait", 45)], "cool",
                  id="the-other-mode-pressed-then-picked"),
+    # Not refused before: the hold's own plan waited out a cooldown, ran with cool still picked
+    # and parked the head for the other mode, where the same press and picks with no hold
+    # leave it on (the turn-on is held for its 5 s, and the pick is undone by the next plan).
+    pytest.param([*_PARKED_IN_HEAT, *_HELD, ("select", "cool"), ("head", "heat"), ("wait", 6), ("select", "heat"),
+                  ("wait", 45)], "heat", id="a-head-parked-before-the-hold-the-pick-undone-6-s-after-the-press"),
+    pytest.param([*_PARKED_IN_HEAT, UNSEEN, ("wait", 1), ("select", "cool"), ("head", "heat"), ("wait", 6),
+                  ("select", "heat"), ("wait", 45)], "heat", id="the-same-press-and-picks-with-no-hold"),
 ])
 async def test_a_turn_on_just_after_a_standby_hold_is_read_against_the_mode_the_hold_ended_in(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]], mode: str,
@@ -3203,23 +3212,18 @@ async def test_a_turn_on_just_after_a_standby_hold_is_read_against_the_mode_the_
         await close_house(hass, home)
 
 
-# A reading of room 2, still at its target, starts the refresh cooldown: a hold that begins
-# and ends inside it is seen by no compute.
-_UNSEEN = UNSEEN
-
-
 @pytest.mark.parametrize(("steps", "mode"), [
-    pytest.param([_UNSEEN, *_HELD, ("head", "cool"), ("select", "cool"), ("wait", 45)], "cool",
+    pytest.param([UNSEEN, *_HELD, ("head", "cool"), ("select", "cool"), ("wait", 45)], "cool",
                  id="the-other-mode-pressed-then-picked"),
-    pytest.param([_UNSEEN, *_HELD, ("select", "cool"), ("head", "cool"), ("wait", 45)], "cool",
+    pytest.param([UNSEEN, *_HELD, ("select", "cool"), ("head", "cool"), ("wait", 45)], "cool",
                  id="the-other-mode-picked-then-pressed"),
-    pytest.param([_UNSEEN, ("standby", True), ("select", "cool"), ("head", "off"), ("wait", 1), ("standby", False),
+    pytest.param([UNSEEN, ("standby", True), ("select", "cool"), ("head", "off"), ("wait", 1), ("standby", False),
                   ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
                  id="picked-and-turned-off-in-the-hold"),
-    pytest.param([_UNSEEN, ("standby", True), ("select", "cool"), ("wait", 1), ("standby", False), ("head", "off"),
+    pytest.param([UNSEEN, ("standby", True), ("select", "cool"), ("wait", 1), ("standby", False), ("head", "off"),
                   ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
                  id="picked-in-the-hold-turned-off-and-on-after-it"),
-    pytest.param([_UNSEEN, ("wait", 4), ("standby", True), ("select", "cool"), ("head", "off"), ("wait", 1),
+    pytest.param([UNSEEN, ("wait", 4), ("standby", True), ("select", "cool"), ("head", "off"), ("wait", 1),
                   ("standby", False), ("select", "cool"), ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
                  id="4-s-into-the-cooldown"),
 ])
@@ -3244,9 +3248,9 @@ async def test_a_turn_on_after_a_standby_hold_no_compute_saw_is_taken_by_a_switc
 
 
 @pytest.mark.parametrize(("steps", "parks"), [
-    pytest.param([_UNSEEN, *_HELD, ("wait", 45)], [("off", "heat")], id="no-press"),
-    pytest.param([_UNSEEN, *_HELD, ("select", "cool"), ("wait", 45)], [("off", "heat")], id="a-pick-and-no-press"),
-    pytest.param([_UNSEEN, *_HELD, ("select", "cool"), ("select", "heat"), ("wait", 45)], [("off", "heat")],
+    pytest.param([UNSEEN, *_HELD, ("wait", 45)], [("off", "heat")], id="no-press"),
+    pytest.param([UNSEEN, *_HELD, ("select", "cool"), ("wait", 45)], [("off", "heat")], id="a-pick-and-no-press"),
+    pytest.param([UNSEEN, *_HELD, ("select", "cool"), ("select", "heat"), ("wait", 45)], [("off", "heat")],
                  id="a-pick-undone-and-no-press"),
 ])
 async def test_a_head_on_through_a_standby_hold_no_compute_saw_is_still_parked(
