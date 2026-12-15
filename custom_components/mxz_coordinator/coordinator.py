@@ -4128,17 +4128,19 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     def _turned_on(self, zone: Zone, head: State) -> TurnedOn | None:
         """How a person's turn-on of this room's head, as ``head`` shows it, is read now
-        (``planner.turned_on``): from the house's mode, eco and the lockouts, and the room's
-        reading and call as they are at this moment (``_reading_now``, ``_park_call``), as the
-        never-off guard reads them when a park goes out (``_park_facts``). The plan's own
-        memory says whether it has the head on already (it leaves the room alone, or the plan
-        being applied or the current one runs it in that mode), the guard whether MXZ declined
-        the head as it is on now, and Dry whether the head just left it."""
+        (``planner.turned_on``): from eco and the lockouts, and the room's reading and call as
+        they are at this moment (``_reading_now``, ``_park_call``), as the never-off guard
+        reads them when a park goes out (``_park_facts``). The mode is the one the heads are
+        planned in (``_planned_mode``): the select can show a person's pick that no compute has
+        decided on, and that the person can undo before one does. The plan's own memory says
+        whether it has the head on already (it leaves the room alone, or the plan being applied
+        or the current one runs it in that mode), the guard whether MXZ declined the head as it
+        is on now, and Dry whether the head just left it."""
         limits = self._call_limits()
         usable, temp = self._reading_now(zone)
         _, found = self._plan_room(zone.climate_id)
         return turned_on(
-            head.state, arbitration_mode(self.current_shared_mode),
+            head.state, self._planned_mode or arbitration_mode(self.current_shared_mode),
             on=zone.slug in self._left_alone or (found is not None and found[1].engage == head.state),
             declined=self.never_off.declined(zone.climate_id),
             dry=self.dry.left(zone) or self.dry.in_dry(zone),

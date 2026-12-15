@@ -2035,11 +2035,13 @@ def turned_on(
     :func:`adopt_head_change`), ``"parked"`` (the room's documented parks apply, so the turn-on
     is declined, :func:`turn_on_declined`), or None where nothing is judged here.
 
-    ``mode`` is the house's mode now. ``on``: the plan has the head on already, in a room it
-    leaves alone or runs in the mode the head shows. ``declined``: MXZ declined the head as it
-    is on now (``NeverOff.declined``). ``dry``: the head left a Dry its room let stay, or the
-    room is in Dry. ``call``: the mode the room calls or runs for now (None: neither, or no
-    usable reading). ``limits``: eco and the seasonal lockouts now.
+    ``mode`` is the mode the heads are planned in now (:func:`planned_mode`): a person's pick
+    on the select is no switch until a compute decides on it, and the person can undo it before
+    one does. ``on``: the plan has the head on already, in a room it leaves alone or runs in the
+    mode the head shows. ``declined``: MXZ declined the head as it is on now
+    (``NeverOff.declined``). ``dry``: the head left a Dry its room let stay, or the room is in
+    Dry. ``call``: the mode the room calls or runs for now (None: neither, or no usable
+    reading). ``limits``: eco and the seasonal lockouts now.
 
     The room is read as the head reports and again as its adopt hold ends, never from the last
     plan. A press at the head asks for no compute, and a switch asks for one the refresh
@@ -2056,9 +2058,9 @@ def turned_on(
     * A turn-on MXZ declined stays declined for as long as the head stays on in that mode, and
       a head that leaves Dry dries its coil (docs/FEATURES.md, "Leaving Dry dries the coil"):
       both park, in either mode of the house.
-    * A head in the house's other mode is parked for it, and a switch to its mode may still
-      take it (:func:`left_alone`): not judged here.
-    * In the house's mode the usual parks apply in a seasonal lockout of that mode and while the
+    * A head in the other mode is parked for it, and a switch to its mode may still take it
+      (:func:`left_alone`): not judged here.
+    * In the planned mode the usual parks apply in a seasonal lockout of that mode and while the
       room waits for the other mode (docs/FEATURES.md, "Turning a parked head on yourself").
     * Otherwise the head is left on. A room that began to call for the head's mode since the
       last plan is run by the next one; if that call ends before it, the head is on as one left
