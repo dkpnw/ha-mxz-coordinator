@@ -1475,23 +1475,38 @@ def test_a_switch_to_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan(
 
 
 @pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
-@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
-def test_a_switch_does_not_take_a_head_whose_being_on_was_declined(mode: str, previous: str) -> None:
-    """A head put in the new mode during eco/away, a standby hold or a door/window pause, or
-    with the Coordinator switch off, is not adopted when that ends either (docs/FEATURES.md,
-    "Not adopted"; ``RoomInput.declined``). A switch decided then does not take it: it parks,
-    as it would with no switch (review 17, finding 2)."""
+def test_a_switch_does_not_take_a_parked_head_whose_turn_on_was_declined(mode: str) -> None:
+    """A parked head put in the new mode during eco/away, a standby hold or a door/window pause,
+    or with the Coordinator switch off, is not adopted when that ends either (docs/FEATURES.md,
+    "Not adopted"; ``RoomInput.declined``). A switch decided then does not take it as a head a
+    person turned on: it parks, as it would with no switch (review 17, finding 2)."""
     shared = replace(SHARED, mode=OTHER[mode])
-    a = room(head=mode, action="idle", declined=True, was_parked=previous == "parked")
-    rooms = [a, plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
+    rooms = [
+        room(head=mode, action="idle", declined=True, was_parked=True),
+        plain("b", 67.0 if mode == MODE_HEAT else 73.0),
+    ]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.state == mode
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "waiting_for_run"}
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["left", "seed", "run"])
+def test_a_switch_still_takes_a_head_that_needs_no_turn_on_whatever_was_declined(mode: str, previous: str) -> None:
+    """The negative: a head MXZ already left on, one whose own run ends in this plan and one a
+    seed read from the head stay on through the switch without any turn-on to judge, so nothing
+    declined changes them (reviews 15 and 16; the model's ``candAl``)."""
+    shared = replace(SHARED, mode=OTHER[mode])
+    rooms = [room(head=mode, action="idle", declined=True), plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
     latch = {} if previous == "seed" else {"a": OTHER[mode] if previous == "run" else ""}
     left = {"a": OTHER[mode]} if previous == "left" else {}
     decision = decide(rooms, shared, latch, {}, left)
     assert decision.state == mode
-    assert decision.left_alone == {}
-    assert decision.parked_because == {"a": "other_mode" if previous == "left" else "waiting_for_run"}
-    parts, _ = apply(rooms, decision, shared=shared)
-    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+    assert decision.left_alone == {"a": mode}
+    assert "a" not in decision.parked_because
 
 
 @pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
