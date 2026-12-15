@@ -555,17 +555,6 @@ DecideAs(cut) ==
                   THEN head[r] ELSE Engage(latch[r], pos[r])]
         nl == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN "" ELSE raw[r]]
         dem == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN None ELSE Demand(pos[r])]
-        \* planner.may_leave and planner.left_alone (WithLeave): a room with no call and no run,
-        \* not paused, its head not in fan_only, stays in the mode it is left alone in, or enters
-        \* the shared mode as its own run in it ends (its latch held that mode) or a start's seed
-        \* is read (resumed), its head showing the mode. It is kept only if decided so (newAl).
-        candAl == [r \in RoomIds |->
-                     IF WithLeave /\ ~(r = 1 /\ isPaused) /\ nl[r] = "" /\ dem[r] = None
-                        /\ head[r] # "fan_only"
-                     THEN IF alone[r] \in Modes THEN alone[r]
-                          ELSE IF head[r] = mode /\ (latch[r] = mode \/ resumed[r]) THEN mode
-                          ELSE None
-                     ELSE None]
         allowed == stamp = NoTime \/ real - stamp >= H
         running == \E r \in RoomIds : nl[r] = mode
         cmd == SelectSeq([k \in 1..Rooms |-> dem[k]], LAMBDA d : d # None)
@@ -574,6 +563,27 @@ DecideAs(cut) ==
         ranked == IF waiting /\ ~cut THEN SelectSeq(cmd, LAMBDA d : d = mode) ELSE cmd
         state == SharedMode(ranked, mode, allowed, running)
         changed == state # mode
+        \* planner.left_alone's `ended` and `seeded`: the room's own run in the mode going in ends
+        \* in this Decide (its latch held that mode), or a start's seed is read (resumed).
+        ended == [r \in RoomIds |-> latch[r] = mode \/ resumed[r]]
+        \* planner.may_leave and planner.left_alone (WithLeave), read once the mode is decided: a
+        \* room with no call and no run, not paused, its head not in fan_only. One left alone
+        \* already stays so, in the decided mode if its head shows that one (a person pressed
+        \* it there before the switch), else in the mode it was left in. Another enters as its
+        \* run ends or its seed is read: at a switch with its head already showing the decided
+        \* mode, otherwise with its head showing the mode going in. It is kept only if that is
+        \* the decided mode (newAl). The code also keeps a head MXZ parked that a person turned
+        \* on in the decided mode before a switch, with Accept changes made at the head on; a
+        \* person's turn-on of a parked head is not taken here (NoWakeToIdle), with or without
+        \* a switch.
+        candAl == [r \in RoomIds |->
+                     IF WithLeave /\ ~(r = 1 /\ isPaused) /\ nl[r] = "" /\ dem[r] = None
+                        /\ head[r] # "fan_only"
+                     THEN IF alone[r] \in Modes THEN IF head[r] = state THEN state ELSE alone[r]
+                          ELSE IF changed /\ head[r] = state /\ ended[r] THEN state
+                          ELSE IF head[r] = mode /\ ended[r] THEN mode
+                          ELSE None
+                     ELSE None]
         newAl == [r \in RoomIds |-> IF candAl[r] = state THEN state ELSE None]
         act1 == IF isPaused THEN "off" ELSE IF nl[1] = state THEN state ELSE "fan_only"
         fan == IF ~WithFan THEN [f |-> Memory, token |-> None]
@@ -728,7 +738,12 @@ Select == WithSelect /\ \E m \in Modes :
     /\ picked' = (picked \/ phase = "applying")
     /\ UNCHANGED <<phase, want, left, refused, trailing, cutShort, adoptVars>>
     /\ UNCHANGED <<real, boot, pos, latch, head, restoredOn, fanVars, winVars>>
-    \* The next Decide takes any room left alone in the old mode out of it.
+    \* The next Decide takes any room left alone in the old mode out of it, unless its head
+    \* already shows the picked mode (candAl). No config checks a pick with WithLeave (ci-leave
+    \* has WithSelect = FALSE). The code reads a run's end and a start's seed against the mode
+    \* the heads were planned in (planner.planned_mode), which a pick leaves behind; Decide
+    \* here reads them against `mode`, which the pick has changed. tests/test_never_off.py and
+    \* the never-off property check a pick with the option on the real integration.
     /\ UNCHANGED leaveVars
     /\ UNCHANGED <<pick, pickKind, pickSeen, gesture, flipInDwell, flipLate,
                    fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, restoreBroken, pauseBroken, overrideBroken>>
@@ -1257,7 +1272,8 @@ ForgottenWriteNeverAdopted == "forgot" \notin adopted
 GivenUpPressIsAPerson == ~stolen
 
 \* Leave the head on at target (WithLeave). After a Decide a room is left alone only in the
-\* shared mode: a flip, or a person's pick of the mode, takes it out at the next Decide.
+\* shared mode: a flip, or a person's pick of the mode, takes it out at the next Decide unless
+\* its head already shows the new mode, and then it is left alone in that one.
 AloneInSharedMode == decided => \A r \in RoomIds : alone[r] \in {None, mode}
 
 \* After a Decide a left-alone room has no call and no run: it asks nothing of arbitration.
@@ -1267,8 +1283,9 @@ AloneHasNoCall == decided => \A r \in RoomIds : alone[r] # None => latch[r] = ""
 \* finds the head on in the shared mode: MXZ never turns a parked head on to idle it.
 NoWakeToIdle == ~aloneWoke
 
-\* MXZ never parks a head that is on in the shared mode while its room is left alone in that mode
-\* or calls or runs in it, unless a pause, a flip or a call the other way takes it out
+\* MXZ never parks a head that is on in the mode a Decide chooses while its room is left alone
+\* (in that mode, or in the old one with its head pressed into the new one before a flip) or
+\* calls or runs in it, unless a pause or a call the other way takes it out
 \* (never_off.py; #198, #199). The code also lets a park out for a person's disable, the
 \* Coordinator switch, a floor, a lost reading and the overrun check, none of which is modeled.
 NoOffWhileLeftOn == ~offLeftOn

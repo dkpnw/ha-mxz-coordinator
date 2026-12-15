@@ -209,12 +209,12 @@ MUTANTS = {
            "IF WithLeave /\\ ~(r = 1 /\\ isPaused) /\\ nl[r] = \"\" /\\ dem[r] = None",
            "IF WithLeave /\\ ~(r = 1 /\\ isPaused) /\\ nl[r] = \"\"", "ci-leave", "AloneHasNoCall"),
     "L3": ("a parked head is turned on to idle in the shared mode",
-           "ELSE IF head[r] = mode /\\ (latch[r] = mode \\/ resumed[r]) THEN mode",
-           "ELSE IF latch[r] = mode \\/ resumed[r] THEN mode", "ci-leave", "NoWakeToIdle"),
+           "ELSE IF head[r] = mode /\\ ended[r] THEN mode",
+           "ELSE IF ended[r] THEN mode", "ci-leave", "NoWakeToIdle"),
     # The never-off rule (never_off.py): the code's twins are C76 to C79 in tools/code_mutants.py.
     "L4": ("a room left alone is parked at the next decision, as the forgotten memory of #198 did",
-           "THEN IF alone[r] \\in Modes THEN alone[r]",
-           "THEN IF FALSE THEN alone[r]", "ci-leave", "NoOffWhileLeftOn"),
+           "THEN IF alone[r] \\in Modes THEN IF head[r] = state",
+           "THEN IF FALSE THEN IF head[r] = state", "ci-leave", "NoOffWhileLeftOn"),
     "L5": ("the first decision after restart parks a head newly left alone",
            "IF newAl[r] = state THEN state ELSE runs[r]",
            "IF newAl[r] = state /\\ ~resumed[r] THEN state ELSE runs[r]", "ci-leave", "NoOffWhileLeftOn"),
@@ -222,8 +222,16 @@ MUTANTS = {
            "IF WithLeave /\\ Demand(pos[r]) \\in Modes /\\ head[r] = Demand(pos[r])",
            "IF FALSE", "ci-leave", "NoOffWhileLeftOn"),
     "L7": ("the first decision forgets the restart seed of a satisfied running head",
-           "latch[r] = mode \\/ resumed[r]",
-           "latch[r] = mode", "ci-leave", "NoOffWhileLeftOn"),
+           "ended == [r \\in RoomIds |-> latch[r] = mode \\/ resumed[r]]",
+           "ended == [r \\in RoomIds |-> latch[r] = mode]", "ci-leave", "NoOffWhileLeftOn"),
+    # A switch with the head already in the new mode (reviews 15 and 16): the code's twins are
+    # C89 and C90 in tools/code_mutants.py.
+    "L8": ("a head left on in the old mode that a person pressed into the new one is parked at the switch",
+           "IF head[r] = state THEN state ELSE alone[r]",
+           "alone[r]", "ci-leave", "NoOffWhileLeftOn"),
+    "L9": ("a run that ends at a switch, its head already in the new mode, is parked",
+           "ELSE IF changed /\\ head[r] = state /\\ ended[r] THEN state",
+           "ELSE IF FALSE THEN state", "ci-leave", "NoOffWhileLeftOn"),
 }
 
 def java() -> list[str]:
