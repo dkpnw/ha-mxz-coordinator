@@ -2863,6 +2863,54 @@ async def test_the_oracle_counts_returns_from_cool_while_the_house_stays_in_heat
         await close_house(hass, home)
 
 
+_THROUGH_COOL_AND_OFF = [("head", "cool"), ("head", "off"), ("head", "heat")]
+
+
+async def test_the_oracle_counts_a_return_through_cool_and_off_inside_the_off_hold(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Found by a 1,200-example random run in fix round 16. The head leaves heat for cool, is
+    turned off and is back in heat inside the five-second off hold: it left its mode and returned
+    to it while MXZ kept leaving it on, which the per-head check counts (docs/FEATURES.md). With
+    an off and on before it and one after, that is the third return in an hour, so the option
+    stops for the head and its park is the documented one. The oracle dropped the departure at
+    the off, counted two, and called that park a violation."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("head", "heat"), *_THROUGH_COOL_AND_OFF, ("wait", 1),
+        ("head", "off"), ("head", "heat"), ("wait", 4), ("wait", 45),
+    ])
+    try:
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == 3
+        assert len(world.turned_on_at) == 3
+        assert home.row()["leave_alone_reason"] == "mode_changes"
+        assert [(p.mode, p.shows, p.stopped, p.allowed) for p in world.parks] == [("off", "heat", True, True)]
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("steps", "returns"), [
+    pytest.param([("head", "off"), ("head", "heat"), *_THROUGH_COOL_AND_OFF, ("wait", 5)], 2, id="one-short-of-the-stop"),
+    pytest.param(_THROUGH_COOL_AND_OFF * 2, 2, id="twice-through-cool-and-off"),
+    pytest.param([("head", "cool"), ("head", "off"), ("wait", 6), ("head", "heat"), ("wait", 13)] * 3, 0,
+                 id="the-off-adopted-first"),
+])
+async def test_a_return_through_cool_and_off_is_counted_once_and_not_after_an_adopted_off(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]], returns: int,
+) -> None:
+    """The controls: under three returns nothing is parked, and an off that outlasts the
+    five-second hold is adopted, so the turn-on after it starts a new run and is no return. The
+    oracle's count is the integration's own in each case."""
+    home, world = await run_steps(hass, freezer, caplog, [*steps, ("wait", 45)])
+    try:
+        assert home.coord.heads.leave_alone_attributes(world.head)["leave_alone"]["mode_changes"] == returns
+        assert len(world.turned_on_at) == returns
+        assert not world.stopped
+        assert world.parks == []
+        assert home.row()["left_alone"] == home.shows()[0] == "heat"
+    finally:
+        await close_house(hass, home)
+
+
 async def test_the_oracle_counts_a_return_command_after_the_off_hold_at_a_switch(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
