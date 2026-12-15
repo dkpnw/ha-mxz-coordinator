@@ -44,6 +44,13 @@ The test also checks whether the person had the enable off (an online turn-on ta
 back), how long the reading had been lost and whether the head's reported returns to the
 shared mode stopped the option for the head (``World.turned_on``).
 
+A person's pick on the select changes it before MXZ updates, and the update can override it
+(room 2 calls for the other mode). Until that update the heads are still planned in the mode
+the pick replaced, so a head that leaves that mode and is put back in it has left and returned
+whatever the select shows meanwhile (``World.plan_mode``, review 18). For that the oracle is
+told when MXZ updates (``World.computed``, a listener on the coordinator), never what the
+update decided.
+
 Eco/away and a standby hold park every head, so a park while either is on is the person's own
 (review 17). A head that comes to show heat or cool during one is not kept on when it ends
 (docs/FEATURES.md, "Not adopted"), and neither is one whose adopt hold ended while one was on
@@ -179,6 +186,10 @@ class World:
     declined: bool = False
     hold_ends: list[datetime] = field(default_factory=list)
     exit_since: datetime | None = None
+    # The shared mode a person's pick on the select replaced, until MXZ next updates; and
+    # whether an update has come since the oracle last looked.
+    picked_from: str | None = None
+    updated: bool = False
     parks: list[Park] = field(default_factory=list)
 
     @property
@@ -218,6 +229,34 @@ class World:
         state = self.hass.states.get(self.shared_select) if self.shared_select else None
         return state.state if state else None
 
+    def picked(self) -> None:
+        """A person is about to pick on the select: until MXZ updates, the heads stay planned
+        in the mode it shows now."""
+        if self.picked_from is None:
+            self.picked_from = self.shared_mode()
+
+    @callback
+    def computed(self) -> None:
+        """MXZ updated: the select as it stands after this is the mode the heads are planned
+        in. What that ends is read when the oracle next looks (``settle``), once the select has
+        been written."""
+        self.picked_from = None
+        self.updated = True
+
+    def settle(self) -> None:
+        """A pick that stood through an update switched the house: a head that had left the old
+        mode is no longer expected back in it."""
+        if self.updated:
+            self.updated = False
+            if self.shared_mode() != self.return_to:
+                self.return_to = None
+
+    def plan_mode(self) -> str | None:
+        """The mode the heads are planned in: the select, or the mode a pick replaced while no
+        update has decided on that pick (module docstring)."""
+        self.settle()
+        return self.picked_from if self.picked_from is not None else self.shared_mode()
+
     def departed(self, *, off: bool) -> None:
         """Only a head already left on can leave that mode.
 
@@ -227,8 +266,9 @@ class World:
         now = dt_util.utcnow()
         if self.person_off or self.calling:
             return
-        away = off and self.return_to is not None and self.return_to == self.shared_mode()
-        if not away and (self.reported_mode not in RUNNING or self.reported_mode != self.shared_mode()):
+        planned = self.plan_mode()
+        away = off and self.return_to is not None and self.return_to == planned
+        if not away and (self.reported_mode not in RUNNING or self.reported_mode != planned):
             return
         if self.enabling_until is not None and now < self.enabling_until:
             return
@@ -261,11 +301,13 @@ class World:
     def reported(self, event: Event) -> None:
         """Count the head's return whether the remote or a service put it back."""
         if event.data["entity_id"] == self.shared_select:
-            if self.shared_mode() != self.return_to:
+            # A person's pick is no switch of the house until an update decides on it.
+            if self.plan_mode() != self.return_to:
                 self.return_to = None
             return
         if event.data["entity_id"] != self.head:
             return
+        self.settle()
         before, after = event.data["old_state"], event.data["new_state"]
         if self.waiting_for_mode is not None and after is not None:
             self.start_mode(after.state, self.waiting_for_mode)
@@ -283,7 +325,7 @@ class World:
             return
         if before is None or after is None or before.state != "off" or after.state not in RUNNING:
             return
-        if after.state != self.shared_mode():
+        if after.state != self.plan_mode():
             self.departed_at = None
             return
         self.turned_on()
@@ -330,6 +372,8 @@ class World:
         self.departed_at = None
         self.reported_mode = None
         self.return_to = None
+        self.picked_from = None
+        self.updated = False
         self.turned_on_at = []
         self.stopped = False
 
@@ -416,7 +460,14 @@ async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
         # come after the park triggered by the third return.
         hass.bus.async_listen(EVENT_STATE_CHANGED, world.reported),
     )
+    watch_updates(home, world)
     return home, world
+
+
+def watch_updates(home: House, world: World) -> None:
+    """Tell the oracle when MXZ updates (``World.computed``). The listener lasts as long as
+    the coordinator, so each start needs its own."""
+    home.coord.async_add_listener(world.computed)
 
 
 async def close_house(hass: HomeAssistant, home: House) -> None:
@@ -453,6 +504,7 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
         case ("temp2", value):
             await set_room(hass, SENSORS[1], value)
         case ("select", ("heat" | "cool") as mode):
+            world.picked()
             await hass.services.async_call(
                 "select", "select_option", {"entity_id": home.eid("_shared_mode"), "option": mode}, blocking=True,
             )
@@ -507,9 +559,11 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
         case ("start", "reload"):
             world.started()
             assert await hass.config_entries.async_reload(home.entry.entry_id)
+            watch_updates(home, world)
         case ("start", "restart"):
             world.started(restart=True)
             await restart(hass, home.entry)
+            watch_updates(home, world)
         case _:
             raise AssertionError(f"no such step: {step!r}")
     await hass.async_block_till_done()
