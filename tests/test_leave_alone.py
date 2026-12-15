@@ -67,6 +67,7 @@ from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import COLD, HOT, LEAVE, TARGET, House, LeftOnHead, house
 from tests.restart import restart
 from tests.test_drive import MockHead, _set_target
+from tests.test_parked_setpoint import pass_time
 
 HOLD = "binary_sensor.invented_hold"
 WINDOW = "binary_sensor.invented_window"
@@ -90,6 +91,14 @@ def _modes(writes: list[tuple[str, dict[str, Any]]]) -> list[str]:
 def _status(home: House, index: int = 0) -> tuple[Any, Any, Any]:
     row = home.row(index)
     return row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]
+
+
+async def _later(home: House, seconds: float) -> None:
+    """Time passes timer by timer, each at its own due time, as in a house (``pass_time``).
+    ``House.later`` runs every timer due at the end of one jump, in the order of the event
+    loop's heap, and that order differs between Home Assistant versions. A wait that crosses
+    an adopt hold's end, an opening's delay and the refresh cooldown's end depends on it."""
+    await pass_time(home.hass, home.freezer, seconds)
 
 
 def _reasons(home: House, index: int = 0) -> str:
@@ -714,7 +723,7 @@ async def test_a_run_that_ends_unseen_while_the_coordinator_switch_is_off_is_no_
     await home.room(0, COLD)
     assert home.shows()[0] == "heat"
     await _coordinator_off(home)
-    await home.later(30)
+    await _later(home, 30)
     await home.recompute()
     assert home.row()["engage"] == "heat"
     await home.coord.async_request_refresh()  # starts the cooldown
@@ -727,7 +736,7 @@ async def test_a_run_that_ends_unseen_while_the_coordinator_switch_is_off_is_no_
     await _pick(home, "cool")
     await home.switch("_coordinator_enable", True)
     assert home.coord.data is computed  # no compute saw the run end, the press or the pick
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert home.coord.data.state == "cool"
     assert _modes(home.sent()) == ["fan_only"]  # a cool head's park: it dries its coil, then off
     assert _status(home) == (None, "parked", "waiting_for_run")
@@ -747,17 +756,17 @@ async def test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no
     home = await house(hass, freezer)
     await home.left_on("heat")
     await _coordinator_off(home)
-    await home.later(30)
+    await _later(home, 30)
     if off_first:
         home.heads[0].person(mode="off")
         await hass.async_block_till_done()
-        await home.later(30)
+        await _later(home, 30)
     home.forget()
     home.heads[0].person(mode="cool")
     await hass.async_block_till_done()
-    await home.later(gap)
+    await _later(home, gap)
     await set_room(hass, SENSORS[1], HOT)
-    await home.later(30)
+    await _later(home, 30)
     assert home.shows()[0] == "cool"  # untouched, as every head is
     assert home.sent() == []
     assert _status(home) == (None, "parked", "not_driving")
@@ -767,7 +776,7 @@ async def test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no
     assert home.shows()[0] == "fan_only"  # a cool head's park: it dries its coil, then off
     assert _status(home) == (None, "parked", "waiting_for_run")
     assert home.coord.never_off.refused == 0
-    await home.later(300)
+    await _later(home, 300)
     assert home.shows()[0] != "cool"
     await _parked_until_next_run(home, "cool")
 
@@ -1499,9 +1508,9 @@ async def _in_exit(hass: HomeAssistant, freezer: Any, name: str, **kwargs: Any) 
     options, parked, reason = EXITS[name]
     home = await house(hass, freezer, options=options, **kwargs)
     await home.left_on("heat")
-    await home.later(30)
+    await _later(home, 30)
     await _exit(home, name, True)
-    await home.later(60)
+    await _later(home, 60)
     assert home.shows()[0] == parked
     assert _status(home) == (None, "parked", reason)
     home.forget()
@@ -1517,7 +1526,7 @@ async def _stays_parked(home: House, mode: str = "heat") -> None:
     """No park was refused, and the head stays out of ``mode`` until the room's next run ends."""
     assert home.coord.never_off.refused == 0
     assert _status(home) == (None, "parked", "waiting_for_run")
-    await home.later(300)
+    await _later(home, 300)
     assert home.shows()[0] != mode
     assert home.coord.never_off.refused == 0
     await _parked_until_next_run(home, mode)
@@ -1533,11 +1542,11 @@ async def test_a_turn_on_during_eco_or_a_standby_hold_is_parked_when_it_ends_bef
     home = await _in_exit(hass, freezer, name)
     computed = home.coord.data
     await _press(home, "heat")
-    await home.later(gap)
+    await _later(home, gap)
     assert home.coord.data is computed  # no compute saw the head on
     assert home.shows()[0] == "heat"
     await _exit(home, name, False)
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert _modes(home.sent()) == ["off"]
     assert home.shows()[0] == "off"
     await _stays_parked(home)
@@ -1553,12 +1562,12 @@ async def test_a_turn_on_during_eco_or_a_standby_hold_is_parked_again_by_a_compu
     home = await _in_exit(hass, freezer, name)
     await _press(home, "heat")
     await set_room(hass, SENSORS[1], TARGET + 0.1)
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert home.shows()[0] == EXITS[name][1]
     assert _modes(home.sent()) == [EXITS[name][1]]
     home.forget()
     await _exit(home, name, False)
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert "heat" not in _modes(home.sent())
     assert home.shows()[0] != "heat"
     await _stays_parked(home)
@@ -1573,10 +1582,10 @@ async def test_a_cool_press_during_eco_or_a_standby_hold_is_parked_for_the_other
     next made, with or without the exit."""
     home = await _in_exit(hass, freezer, name)
     await _press(home, "cool")
-    await home.later(gap)
+    await _later(home, gap)
     assert home.shows()[0] == "cool"
     await _exit(home, name, False)
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert _modes(home.sent()) == ["fan_only"]  # a cool head's park: it dries its coil, then off
     assert home.coord.data.state == "heat"
     await _stays_parked(home, "cool")
@@ -1596,10 +1605,10 @@ async def test_a_cool_press_during_eco_or_a_standby_hold_is_not_taken_by_a_switc
     computed = home.coord.data
     await _press(home, "cool")
     await set_room(hass, SENSORS[1], HOT)
-    await home.later(gap)
+    await _later(home, gap)
     assert home.coord.data is computed  # no compute saw the press or room 2
     await _exit(home, name, False)
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert home.coord.data.state == "cool"
     assert _modes(home.sent()) == ["fan_only"]
     assert home.shows()[0] == "fan_only"
@@ -1618,18 +1627,18 @@ async def test_a_turn_on_through_a_door_window_pause_is_parked_when_it_closes(
         {**LEAVE, ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True, ZONE_OPENING_OPEN_DELAY: 60}, {},
     ))
     await home.left_on("heat")
-    await home.later(30)
+    await _later(home, 30)
     hass.states.async_set(WINDOW, "on")
     await hass.async_block_till_done()
-    await home.later(90)
+    await _later(home, 90)
     assert home.shows()[0] == "off"
     assert _status(home) == (None, "parked", "paused")
     home.forget()
     await _press(home, press)
-    await home.later(gap)
+    await _later(home, gap)
     hass.states.async_set(WINDOW, "off")
     await hass.async_block_till_done()
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert _modes(home.sent()) == ["off" if press == "heat" else "fan_only"]
     await _stays_parked(home, press)
 
@@ -1651,12 +1660,12 @@ async def test_a_turn_on_through_a_door_window_pause_is_not_taken_by_a_switch_in
         await home.left_on("heat")
     else:
         await home.room(1, COLD)
-        await home.later(30)
+        await _later(home, 30)
         await home.room(1, TARGET)
-    await home.later(60)
+    await _later(home, 60)
     hass.states.async_set(WINDOW, "on")
     await hass.async_block_till_done()
-    await home.later(91)
+    await _later(home, 91)
     assert home.shows()[0] == "off"
     assert _status(home) == (None, "parked", "paused")
     await home.coord.async_request_refresh()  # starts the cooldown
@@ -1667,14 +1676,14 @@ async def test_a_turn_on_through_a_door_window_pause_is_not_taken_by_a_switch_in
     await set_room(hass, SENSORS[1], HOT)
     await hass.async_block_till_done()
     assert home.coord.data is computed  # no compute has seen the press or room 2's reading
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert home.coord.data.state == "cool"
     assert _modes(home.sent()) == ["fan_only"]  # a cool head's park: it dries its coil, then off
     assert _status(home) == (None, "parked", "waiting_for_run")
     assert home.coord.never_off.refused == 0
     hass.states.async_set(WINDOW, "off")
     await hass.async_block_till_done()
-    await home.later(300)
+    await _later(home, 300)
     assert home.shows()[0] != "cool"
     await _parked_until_next_run(home, "cool")
 
@@ -1684,9 +1693,9 @@ async def _parked_at_target(hass: HomeAssistant, freezer: Any, **kwargs: Any) ->
     Home Assistant's refresh cooldown just started: what follows inside it meets no compute."""
     hass.states.async_set(HOLD, "off")
     home = await _parked_in(hass, freezer, "heat", **kwargs)
-    await home.later(30)
+    await _later(home, 30)
     await home.room(1, TARGET)
-    await home.later(60)
+    await _later(home, 60)
     assert home.shows()[0] == "off"
     assert _status(home) == (None, "parked", "waiting_for_run")
     await home.coord.async_request_refresh()
@@ -1721,15 +1730,15 @@ async def test_a_turn_on_inside_an_exit_no_compute_saw_is_parked(
             await home.switch(switch, on if begin else not on)
 
     await flip(True)
-    await home.later(1)
+    await _later(home, 1)
     await _press(home, "cool" if turned else "heat")
-    await home.later(1)
+    await _later(home, 1)
     if turned:
         await set_room(hass, SENSORS[1], HOT)
-    await home.later(1)
+    await _later(home, 1)
     await flip(False)
     assert home.coord.data is computed  # no compute saw the exit
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert home.coord.data.state == ("cool" if turned else "heat")
     assert _modes(home.sent()) == ["fan_only" if turned else "off"]
     await _stays_parked(home, "cool" if turned else "heat")
@@ -1744,12 +1753,12 @@ async def test_a_turn_on_whose_adopt_hold_ends_during_eco_is_parked_when_eco_end
     parked, as a turn-on made during eco is."""
     home = await _parked_at_target(hass, freezer)
     await _press(home, "heat")
-    await home.later(into)
+    await _later(home, into)
     await home.switch("_eco_idle", True)
-    await home.later(held)
+    await _later(home, held)
     assert home.shows()[0] == "heat"
     await home.switch("_eco_idle", False)
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert _modes(home.sent()) == ["off"]
     await _stays_parked(home)
 
@@ -1759,11 +1768,11 @@ async def test_a_turn_on_whose_adopt_hold_outlasts_eco_is_adopted(hass: HomeAssi
     turn-on with eco over, and the head is left on."""
     home = await _parked_at_target(hass, freezer)
     await _press(home, "heat")
-    await home.later(1)
+    await _later(home, 1)
     await home.switch("_eco_idle", True)
-    await home.later(2)
+    await _later(home, 2)
     await home.switch("_eco_idle", False)
-    await home.later(REFRESH_COOLDOWN + 1)
+    await _later(home, REFRESH_COOLDOWN + 1)
     assert home.sent() == []
     assert home.shows()[0] == "heat"
     assert _status(home) == ("heat", "left_alone", None)
