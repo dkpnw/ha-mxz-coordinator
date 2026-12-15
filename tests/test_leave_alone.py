@@ -849,6 +849,41 @@ async def test_a_turn_on_just_after_the_coordinator_switch_is_back_on_follows_a_
     assert _status(home)[:2] == (left, "parked" if left is None else "left_alone")
 
 
+async def test_a_pick_after_the_coordinator_switch_is_back_on_is_a_switch_for_a_run_that_ended_unseen(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The test above with the pick made after back on, not before it. The heads are back in
+    the plan from back on, in heat, so this pick is a switch for them as it is with the switch
+    on all along. The room's heat run ends in the plan that switches, with its head already in
+    cool, and a head whose own run ends at a switch stays on with no turn-on to judge
+    (tests/test_leave_alone_plan.py,
+    ``test_a_switch_still_takes_a_head_that_needs_no_turn_on_whatever_was_declined``). Before
+    fix round 19 no pick was a switch until the first plan after back on, and this head was
+    parked."""
+    home = await house(hass, freezer)
+    await home.room(0, COLD)
+    assert home.shows()[0] == "heat"
+    await _coordinator_off(home)
+    await _later(home, 30)
+    await home.recompute()
+    assert home.row()["engage"] == "heat"
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    home.forget()
+    await set_room(hass, SENSORS[0], TARGET)
+    await _press(home, "cool")
+    await home.switch("_coordinator_enable", True)
+    await _pick(home, "cool")
+    assert home.coord.data is computed  # no compute saw the run end, the press or the pick
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "cool"
+    assert _modes(home.sent()) == []  # no park, and no mode: the head shows cool already
+    assert home.shows()[0] == "cool"
+    assert _status(home) == ("cool", "left_alone", None)
+    assert home.coord.never_off.refused == 0
+
+
 @pytest.mark.parametrize("off_first", [False, True], ids=["cool-press", "off-then-cool"])
 @pytest.mark.parametrize("gap", [3, 30])
 async def test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on(

@@ -60,6 +60,13 @@ judges the turn-on), nor a head that was on when a standby hold began: MXZ may p
 next update, during the exit or after it (``World.declined``). The test cannot see MXZ's
 updates, so that holds until the head shows another mode.
 
+A standby hold takes the heads out of the plan, and its end puts them back in it, in the mode
+the select shows then. The compute that end asks for can wait out the refresh cooldown, and a
+pick on the select can meet a turn-on at the head before it (review 19). ``_race`` draws that
+directly ("exit_pick"), also after a report of room 2 (``UNSEEN``) that leaves the whole hold
+inside one cooldown: the 400 committed sequences and four 1,200-sequence random runs had every
+one of these events and never drew them in this order.
+
 A seasonal lockout parks the heads in its mode, so a park of a head in that mode while its
 lockout is on is the person's own too (review 18, finding 2). A head that comes to show the
 mode during its lockout, or whose adopt hold ended during it, is not kept on when the lockout
@@ -645,6 +652,24 @@ LOCKOUT_EVENTS = st.tuples(st.just("lockout"), st.sampled_from(("heat", "cool"))
 # What parks a head left on in heat and declines a turn-on in heat made during it: eco/away, a
 # standby hold or the Heat lockout, each as the start of the event that turns it on or off.
 PARKS_HEAT = (("eco",), ("standby",), ("lockout", "heat"))
+# Room 2 reports a new value, still at its target: it asks for a compute, which starts the
+# refresh cooldown, and changes nothing else. What begins and ends inside that cooldown is seen
+# by no compute.
+UNSEEN = ("temp2", TARGET + 0.1)
+# A standby hold and what meets just after it, before the wait the hold lasts is put in
+# (``_race``, "exit_pick"): each run with and without room 2's report before it.
+_HOLD = (("standby", True), ("standby", False))
+_PICK_UNDONE = (("select", "cool"), ("head", "heat"), ("select", "heat"))
+EXIT_PICKS = st.sampled_from([
+    (*before, *run)
+    for run in (
+        (*_HOLD, *_PICK_UNDONE),
+        (*_HOLD, *_PICK_UNDONE[:2], ("wait", 6), _PICK_UNDONE[2]),
+        (_HOLD[0], _PICK_UNDONE[0], ("wait", 1), _HOLD[1], *_PICK_UNDONE[1:]),
+        (*_HOLD, ("head", "cool"), ("select", "cool")),
+    )
+    for before in ((), (UNSEEN,))
+])
 EVENTS = st.one_of(
     st.tuples(st.just("temp2"), st.sampled_from((COLD, TARGET, HOT))),
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
@@ -699,9 +724,12 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
 
 # Exercise the races directly as well as drawing the events independently. A disable
 # inside the off hold and a change of shared mode can both precede the next compute.
+RACES = ("disable", "switch", "exit", "after_exit", "off_on", "dropout", "exit_pick")
+
+
 @st.composite
 def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
-    kind = draw(st.sampled_from(("disable", "switch", "exit", "after_exit", "off_on", "dropout")))
+    kind = draw(st.sampled_from(RACES))
     if kind == "dropout":
         # #199: the room's reading is lost for a few seconds, or for about the 90 s hold or
         # well past it. Sometimes Home Assistant starts in between (decision B-hold).
@@ -739,6 +767,18 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
             (*name, True), ("wait", draw(st.sampled_from((3, 13, 300)))), (*name, False),
             ("wait", draw(st.sampled_from((0, 1, 4, 13, 30)))), ("head", "heat"),
         ]
+    if kind == "exit_pick":
+        # A standby hold ends, and before the compute its end asked for a pick on the select
+        # meets a turn-on at the head (review 19): cool is picked after the hold, or during it,
+        # the head is turned on in heat and heat is picked again, at once or 6 s later; or the
+        # head is turned on in cool and cool is then picked. Sometimes room 2 has just
+        # reported, so the hold begins inside a refresh cooldown and no compute sees it. Of the
+        # exits only the hold takes the heads out of the plan (the Coordinator switch, which
+        # does too, is not among this house's events).
+        held = ("wait", draw(st.sampled_from((1, 3, 13, 300))))
+        steps = [*draw(EXIT_PICKS)]
+        steps[steps.index(("standby", True)) + 1:steps.index(("standby", True)) + 1] = [held]
+        return steps
     # The house goes to cool and parks the head; a person turns it on in heat; the house goes
     # back to heat, by room 2's reading or by a pick on the select (review 16).
     parked_for, pressed_for = draw(st.sampled_from((13, 30, 300))), draw(WAITS)

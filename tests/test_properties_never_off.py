@@ -9,7 +9,8 @@ beginning or ending), and each
 is followed by a drawn wait of 0 s to 600 s. The halves of a pair (an off at the head and a
 turn-on, a dropout and the reading back, a node down and up, a disable and an enable, a
 change of shared mode, by room 2's reading or by a pick on the select, with a press at the head,
-or eco/away or a standby hold beginning and ending with a press at the head inside it)
+or eco/away or a standby hold beginning and ending with a press at the head inside it,
+or a standby hold ending with a pick on the select and a press at the head right after it)
 are drawn together, with their own waits and sometimes another event, such as a start, between them. So
 an off at the head and its turn-on are 6 s or 300 s apart, and a dropout ends well under, around
 or well past the 90 s hold. Every sequence then ends with one wait of 45 s (``OUTLAST``:

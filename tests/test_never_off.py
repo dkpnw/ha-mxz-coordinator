@@ -58,6 +58,7 @@ from tests.never_off_house import (
     OUTLAST,
     PARKS_HEAT,
     SETTLE,
+    UNSEEN,
     Park,
     World,
     close_house,
@@ -1307,6 +1308,50 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     for mode in ("heat", "cool"):
         for on in (True, False):
             assert any(("lockout", mode, on) in steps for steps in drawn), (mode, on)
+    # Review 19: a standby hold ends and, with no wait and no other event after it, cool is
+    # picked, the head is turned on in heat and heat is picked again, at once and 6 s later; the
+    # same with cool picked during the hold; and the head turned on in cool, then cool picked.
+    # Each after a hold a compute saw, and after room 2's report, so that none did.
+    on, off, held = ("standby", True), ("standby", False), ("wait", None)
+    pick, press, undo = ("select", "cool"), ("head", "heat"), ("select", "heat")
+    for run in (
+        [on, held, off, pick, press, undo],
+        [on, held, off, pick, press, ("wait", 6), undo],
+        [on, held, pick, ("wait", 1), off, press, undo],
+        [on, held, off, ("head", "cool"), pick],
+    ):
+        assert any(_runs(steps, run, unseen=False) for steps in drawn), run
+        assert any(_runs(steps, run, unseen=True) for steps in drawn), run
+
+
+def _runs(steps: list[tuple[Any, ...]], run: list[tuple[Any, ...]], *, unseen: bool) -> bool:
+    """Whether ``steps`` holds ``run`` with nothing between its steps (``("wait", None)`` is a
+    wait of any length), right after room 2's report that starts the refresh cooldown
+    (``unseen``), or at the start of the sequence or after a wait that outlasts a cooldown."""
+    for first in range(len(steps) - len(run) + 1):
+        found = steps[first:first + len(run)]
+        if not all(got == want or (want == ("wait", None) and got[0] == "wait") for got, want in zip(found, run)):
+            continue
+        before = steps[first - 1] if first else ("wait", REFRESH_COOLDOWN)
+        if before == UNSEEN if unseen else (before[0] == "wait" and before[1] >= REFRESH_COOLDOWN):
+            return True
+    return False
+
+
+def test_a_run_of_steps_is_found_only_whole_and_only_after_what_it_must_follow() -> None:
+    """``_runs`` reads the draw for the shape test above: it must not pass on a part of a run,
+    on one with a step between, or on one that follows the wrong thing."""
+    run = [("standby", True), ("wait", None), ("standby", False), ("select", "cool")]
+    whole = [("standby", True), ("wait", 3), ("standby", False), ("select", "cool")]
+    assert _runs(whole, run, unseen=False)
+    assert _runs([("head", "off"), ("wait", 13), *whole, ("wait", 45)], run, unseen=False)
+    assert _runs([UNSEEN, *whole], run, unseen=True)
+    assert not _runs(whole, run, unseen=True)
+    assert not _runs([UNSEEN, *whole], run, unseen=False)
+    assert not _runs([("head", "off"), ("wait", 4), *whole], run, unseen=False)
+    assert not _runs(whole[:-1], run, unseen=False)
+    assert not _runs([*whole[:3], ("wait", 1), whole[3]], run, unseen=False)
+    assert not _runs([whole[0], *whole[2:]], run, unseen=False)
 
 
 @pytest.mark.parametrize("recovery", [0, 9, 10, 11])
@@ -3158,9 +3203,9 @@ async def test_a_turn_on_just_after_a_standby_hold_is_read_against_the_mode_the_
         await close_house(hass, home)
 
 
-# A reading of room 2, still at its target, asks for a compute and so starts the refresh
-# cooldown: a hold that begins and ends inside it is seen by no compute.
-_UNSEEN = ("temp2", 21.1)
+# A reading of room 2, still at its target, starts the refresh cooldown: a hold that begins
+# and ends inside it is seen by no compute.
+_UNSEEN = UNSEEN
 
 
 @pytest.mark.parametrize(("steps", "mode"), [
