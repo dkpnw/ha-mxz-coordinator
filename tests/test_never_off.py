@@ -288,6 +288,37 @@ def test_an_allowed_park_marks_the_stretch_so_its_repeat_goes_out() -> None:
     assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
 
 
+def test_a_head_out_of_sight_keeps_its_stretch_until_it_shows_another_mode() -> None:
+    """An outage is no change of mode: the guard judges a head out of sight by the mode it last
+    showed (``verdict``), so the release given for that stretch holds through the outage, and
+    ends when the head shows another mode, during the outage's end or after it."""
+    rig = _Rig(facts(reason="waiting_for_run"))
+    rig.guard.observe("climate.h", "off", "heat")
+    rig.guard.release("climate.h", declined=True)
+    rig.guard.observe("climate.h", "heat", "unavailable")
+    assert rig.guard.declined("climate.h")
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.observe("climate.h", "unavailable", "unknown")
+    rig.guard.observe("climate.h", "unknown", "heat")  # back as it was
+    assert rig.guard.declined("climate.h")
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    rig.guard.observe("climate.h", "heat", "unavailable")
+    rig.guard.observe("climate.h", "unavailable", "cool")  # back in another mode
+    assert not rig.guard.declined("climate.h")
+    rig.seen = facts(shows="cool", mode="cool", reason="waiting_for_run")
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
+def test_a_head_first_seen_after_an_outage_starts_a_new_stretch() -> None:
+    """The guard has not seen what the head showed before the outage, so it cannot say the head
+    is as it was: the release ends."""
+    rig = _Rig(facts(reason="waiting_for_run"))
+    rig.guard.release("climate.h", declined=True)
+    rig.guard.observe("climate.h", "unavailable", "heat")
+    assert not rig.guard.declined("climate.h")
+    assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
+
+
 def test_a_release_lets_the_park_of_that_stretch_out() -> None:
     rig = _Rig(facts(reason="waiting_for_run"))
     assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
@@ -2907,6 +2938,27 @@ async def test_a_turn_on_just_after_eco_or_a_standby_hold_ends_is_left_on(
         assert home.shows()[0] == "heat"
         row = home.row()
         assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == ("heat", "left_alone", None)
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_declined_turn_on_whose_head_then_drops_out_is_still_parked(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A sequence the 1,200-example random run drew in fix round 18 (the head review 18 read
+    refuses the same park). A person turns the head of a room their own off disabled back on
+    during eco/away, which declines it, and the head's node drops out before the next update.
+    The head has shown no other mode, so its park is the declined turn-on's and goes out."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("head", "off"), ("wait", 6), ("start", "restart"), ("wait", 120), ("head", "heat"), ("eco", True),
+        ("wait", 13), ("head", "heat"), ("wait", 0), ("eco", False), ("temp2", 21.0), ("node", "down"),
+        ("wait", 300),
+    ])
+    try:
+        assert home.coord.never_off.refused == 0
+        assert [(p.mode, p.shows, p.last_visible, p.exit, p.declined) for p in world.parks] == [
+            ("off", "heat", "heat", True, False), ("off", "unavailable", "heat", False, True),
+        ]
     finally:
         await close_house(hass, home)
 
