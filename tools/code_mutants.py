@@ -710,7 +710,47 @@ MUTANTS: dict[str, Mutant] = {
         'self._planned_mode = None',
         'pass',
         'tests/test_leave_alone.py::'
-        'test_a_pick_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on[press-then-pick]',
+        'test_a_run_that_ends_unseen_while_the_coordinator_switch_is_off_is_no_run_end_at_a_pick',
+    ),
+    'C94': Mutant(
+        "a turn-on made during eco/away or a standby hold tells the never-off guard nothing, so "
+        "the park the plan makes when the exit ends before a compute is refused and the head "
+        "stays on (review 17)", '_perform_head_report',
+        'if report.declined:',
+        'if False:',
+        'tests/test_leave_alone.py::'
+        'test_a_turn_on_during_eco_or_a_standby_hold_is_parked_when_it_ends_before_a_compute[eco-20]',
+    ),
+    'C95': Mutant(
+        "a standby hold declines no turn-on, only eco/away does (review 17)", 'turn_on_declined',
+        'return kept_turn_on(change) and (change.eco or change.inhibited)',
+        'return kept_turn_on(change) and change.eco',
+        'tests/test_leave_alone.py::'
+        'test_a_turn_on_during_eco_or_a_standby_hold_is_parked_when_it_ends_before_a_compute[standby_off-3]',
+    ),
+    'C96': Mutant(
+        "a turn-on whose adopt hold ends during eco/away is dropped without telling the never-off "
+        "guard, so the park made when eco ends is refused (fix round 17)", '_async_adopt_head_change',
+        'if self._turn_on_declined(climate_id, moved) or (',
+        'if (',
+        'tests/test_leave_alone.py::test_a_turn_on_whose_adopt_hold_ends_during_eco_is_parked_when_eco_ends[3-6]',
+    ),
+    'C97': Mutant(
+        "a switch takes a parked head in the decided mode as one a person turned on, although MXZ "
+        "declined that turn-on (review 17)", 'left_alone',
+        'or (room.was_parked and shared.accept_head_changes and not room.declined)',
+        'or (room.was_parked and shared.accept_head_changes)',
+        'tests/test_leave_alone_plan.py::test_a_switch_does_not_take_a_parked_head_whose_turn_on_was_declined[cool]',
+    ),
+    'C98': Mutant(
+        "the plan is not told which heads MXZ declined, so the Coordinator switch back on leaves "
+        "on a head put in the other mode while it was off, when another room turned the house "
+        "meanwhile (review 17)", '_compute',
+        'declined=self.never_off.released(zone.climate_id),',
+        'declined=False,',
+        'tests/test_leave_alone.py::'
+        'test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on'
+        '[3-cool-press]',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
