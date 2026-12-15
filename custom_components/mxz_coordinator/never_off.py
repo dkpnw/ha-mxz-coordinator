@@ -37,11 +37,16 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
   park, even one that ends before a compute sees it. A turn-on the option does not take (an
   adoption declined, a head turned on during eco/away or a standby hold, whose turn-on is not
   adopted when that ends either, or a head turned on through a door/window pause) lets out the
-  park that follows for that head the same way. A release given because the head's turn-on is
-  one MXZ's rules never take (made during eco/away, a standby hold or a pause, or before the
-  heads left the plan) is read by the plan too (:meth:`NeverOff.declined`), so no switch
-  leaves such a head on. An issued eco park also releases the head until the next run. Safety parks confer no permission on a retry. Releases end when the head
-  reports another mode (:meth:`NeverOff.observe`)
+  park that follows for that head the same way. So does a turn-on the room's usual parks apply
+  to as it is made (in a seasonal lockout of its mode, while the room waits for the other
+  mode, or leaving Dry, ``planner.turned_on``): the park goes out also when the lockout or the
+  wait has ended before a compute. A release given because the head's turn-on is
+  one MXZ's rules never take (made during eco/away, a standby hold or a pause, one the usual
+  parks apply to, or before the heads left the plan) is read by the plan too
+  (:meth:`NeverOff.declined`), so no switch leaves such a head on. An issued eco park also
+  releases the head until the next run. Safety parks confer no permission on a retry. Releases
+  end when the head reports another mode (:meth:`NeverOff.observe`; a head out of sight has
+  not: its release holds until it shows one)
   and at the first compute whose plan does not park the head (:meth:`NeverOff.planned`), so a
   head the plan runs or leaves on is judged afresh however long it stays in one mode.
 * Accept changes made at the head is off and the plan parks the room until its next run: a head
@@ -227,6 +232,8 @@ class NeverOff:
         self._let_out: set[str] = set()
         # Those of them whose head is on by a turn-on MXZ's rules never take (``declined``).
         self._declined: set[str] = set()
+        # The mode each head last showed, for a report that follows an outage (:meth:`observe`).
+        self._showed: dict[str, str] = {}
         self._logged: dict[tuple[str, str, str], float | None] = {}
         self._quiet: dict[tuple[str, str, str], int] = {}
         self.refused = 0
@@ -234,7 +241,16 @@ class NeverOff:
 
     def observe(self, climate_id: str, before: str | None, after: str | None) -> None:
         """The head reported: a change of mode starts a new stretch, judged afresh. The
-        coordinator calls this first on every report of a head (``_on_head_change``)."""
+        coordinator calls this first on every report of a head (``_on_head_change``).
+
+        A head out of sight has not changed its mode: a park of it is judged by the mode it
+        last showed (:func:`verdict`), so its stretch goes on through the outage and ends when
+        it shows another mode. A head this guard first sees after an outage starts a new one."""
+        if after is None or after in UNAVAILABLE_STATES:
+            return
+        if before is None or before in UNAVAILABLE_STATES:
+            before = self._showed.get(climate_id)
+        self._showed[climate_id] = after
         if before != after:
             self._let_out.discard(climate_id)
             self._declined.discard(climate_id)
@@ -245,8 +261,8 @@ class NeverOff:
         mode or a compute's plan does not park it.
 
         ``declined``: the head is on by a turn-on MXZ's rules never take, made during eco/away,
-        a standby hold or a door/window pause, or before the heads left the plan
-        (:meth:`declined`). A turn-on MXZ would take in another mode of the house is not one:
+        a standby hold or a door/window pause, where the room's usual parks apply
+        (``planner.turned_on``), or before the heads left the plan (:meth:`declined`). A turn-on MXZ would take in another mode of the house is not one:
         the park that follows is let out, and a switch to the head's mode may still take it."""
         self._let_out.add(climate_id)
         if declined:

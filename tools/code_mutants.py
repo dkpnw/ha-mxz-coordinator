@@ -521,7 +521,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C68': Mutant(
         "a head report reads no room as one a turn-on leaves alone", '_head_change',
-        'alone_in=plan.state if plan is not None and found is not None and found[1].alone_if_turned_on else None,',
+        'alone_in=state.state if state is not None and read == "alone" else None,',
         'alone_in=None,',
         'tests/test_leave_alone.py::test_a_parked_head_turned_on_at_the_wall_in_the_shared_mode_stays_on[cool]',
     ),
@@ -723,8 +723,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C95': Mutant(
         "a standby hold declines no turn-on, only eco/away does (review 17)", 'turn_on_declined',
-        'return kept_turn_on(change) and (change.eco or change.inhibited)',
-        'return kept_turn_on(change) and change.eco',
+        'return kept_turn_on(change) and (change.eco or change.inhibited or change.declines)',
+        'return kept_turn_on(change) and (change.eco or change.declines)',
         'tests/test_leave_alone.py::'
         'test_a_turn_on_during_eco_or_a_standby_hold_is_parked_when_it_ends_before_a_compute[standby_off-3]',
     ),
@@ -804,6 +804,70 @@ MUTANTS: dict[str, Mutant] = {
         'self.never_off.release(climate_id, declined=True)',
         'self.never_off.release(climate_id)',
         'tests/test_never_off.py::test_a_turn_on_judged_during_eco_is_not_taken_by_the_switch_that_follows[1-8-True]',
+    ),
+    # A turn-on is read from the room as it is when the head reports (review 18).
+    'C106': Mutant(
+        "heat or cool pressed at a head to leave Dry is read as a parked head turned on, so the "
+        "guard refuses its coil-dry park (review 18, finding 3)", 'turned_on',
+        'if declined or dry:',
+        'if declined:',
+        'tests/test_leave_alone.py::test_leaving_dry_for_cool_at_the_head_dries_the_coil[head-timers_only]',
+    ),
+    'C107': Mutant(
+        "a turn-on in a seasonal lockout of its mode is not declined, so the guard refuses its "
+        "park once the lockout has ended (review 18, finding 2)", 'turned_on',
+        'if locked_out(mode, limits) or call not in (None, mode):',
+        'if call not in (None, mode):',
+        'tests/test_leave_alone.py::'
+        'test_a_turn_on_during_a_seasonal_lockout_is_parked_when_it_ends_before_a_compute[heat-3]',
+    ),
+    'C108': Mutant(
+        "a turn-on while the room waits for the other mode is not declined (review 18)", 'turned_on',
+        'if locked_out(mode, limits) or call not in (None, mode):',
+        'if locked_out(mode, limits):',
+        'tests/test_leave_alone.py::test_a_turn_on_while_the_room_waits_for_the_other_mode_is_parked_when_the_wait_ends',
+    ),
+    'C109': Mutant(
+        "the mode of a head the plan has on already is read as a person's turn-on, so MXZ's own "
+        "run start is held and adopted", 'turned_on',
+        'if shows not in (MODE_COOL, MODE_HEAT) or on:',
+        'if shows not in (MODE_COOL, MODE_HEAT):',
+        'tests/test_leave_alone.py::test_a_run_that_ends_at_target_leaves_the_head_on_in_the_mode[heat]',
+    ),
+    'C110': Mutant(
+        "a turn-on is read against the select, which can show a pick no compute decided on, not "
+        "the mode the heads are planned in (fix round 18)", '_turned_on',
+        'head.state, self._planned_mode or arbitration_mode(self.current_shared_mode),',
+        'head.state, arbitration_mode(self.current_shared_mode),',
+        'tests/test_never_off.py::test_a_turn_on_while_the_select_shows_a_pick_that_is_undone_is_left_on[shortest]',
+    ),
+    'C111': Mutant(
+        "a head report never says the room's usual parks apply to a turn-on (review 18)", '_head_change',
+        'declines=read == "parked",',
+        'declines=False,',
+        'tests/test_leave_alone.py::'
+        'test_a_turn_on_during_a_seasonal_lockout_is_parked_when_it_ends_before_a_compute[cool-0]',
+    ),
+    'C112': Mutant(
+        "Dry forgets a head that left it, so a cool press out of Dry is a turn-on (review 18, "
+        "finding 3)", 'left',
+        'return zone.slug in self._left',
+        'return False',
+        'tests/test_leave_alone.py::test_leaving_dry_for_cool_at_the_head_dries_the_coil[thermostat-a_compute_after]',
+    ),
+    'C113': Mutant(
+        "a head that drops out starts a new stretch, so the park of a turn-on declined before "
+        "the outage is refused (fix round 18)", 'observe',
+        'if after is None or after in UNAVAILABLE_STATES:',
+        'if False:',
+        'tests/test_never_off.py::test_a_declined_turn_on_whose_head_then_drops_out_is_still_parked',
+    ),
+    'C114': Mutant(
+        "a turn-on the room's usual parks apply to is not declined (review 18)", 'turn_on_declined',
+        'return kept_turn_on(change) and (change.eco or change.inhibited or change.declines)',
+        'return kept_turn_on(change) and (change.eco or change.inhibited)',
+        'tests/test_leave_alone.py::'
+        'test_a_turn_on_during_a_seasonal_lockout_is_parked_when_it_ends_before_a_compute[heat-120]',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',

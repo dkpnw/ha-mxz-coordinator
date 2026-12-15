@@ -715,7 +715,10 @@ While the room is enabled and someone has its head in Dry:
   mode, with no room wanting it, parks nothing.
 - **Leaving Dry dries the coil.** Dry wets the coil as cooling does, so with **Dry the
   coil (fan only), then off** the head runs `fan_only` for the coil drying time after it
-  leaves Dry, then turns off.
+  leaves Dry, then turns off. A room with **Leave the head on at target** does the same when
+  you press heat or cool at its head to leave Dry: that press is not a parked head turned on.
+  If you change the setpoint with the same press, the room takes the new target and reads its
+  head again, which leaves a head at that target on.
 - **After a restart** a head still in Dry is left alone, and its vote counts again.
 
 What doesn't change:
@@ -1674,7 +1677,9 @@ to heat and the head still shows heat, the room reads `left_alone` immediately. 
 applies when switching to cool. A head still off stays off. A head you turned on during
 eco/away, a standby hold or a door/window pause, or while **Coordinator enable** was off, is
 not kept this way: that turn-on isn't adopted when it ends either, so MXZ parks the head at
-its next update, whether that comes during it or after it has ended.
+its next update, whether that comes during it or after it has ended. The same goes for a head
+you turned on in a seasonal lockout of its mode, while its room waited for the other mode, or
+by leaving Dry.
 Picking the mode yourself on the **Shared mode** select counts as the same switch: a head that
 already shows the mode you pick stays on, whether MXZ had left it on in the other mode or, with
 **Accept changes made at the head** on, you turned it on from a park. A head still showing the
@@ -1704,7 +1709,12 @@ room's target. This needs **Accept changes made at the head** on. MXZ parks the 
 if it still shows the other mode when MXZ decides, or if it shows `fan_only`, `dry` or `auto`.
 The usual parks also apply while the room waits for the other mode, during eco/away, a
 standby hold or a door/window pause, with a stale or invalid room sensor or **Coordinator
-enable** off, or in a seasonal lockout of that mode. A head that isn't eligible or that
+enable** off, or in a seasonal lockout of that mode. MXZ reads all of this as you turn the head
+on, and again as the 5 seconds end, not at its last update. So a head you turn on just after
+eco/away, a standby hold or a lockout has ended is left on, however long MXZ's next update
+takes. A head you turn on while one of them applies is parked at that update, also when the
+lockout or the wait has ended by then; turned off and on again after it has ended, the head is
+left on. A head that isn't eligible or that
 the per-head checks stopped also parks. In a disabled room the turn-on enables the room,
 as it does without the option, and the enabled room then reads its head. If the head is in the shared mode and the room is at target,
 MXZ leaves it on (#198). This also applies when you turn the head back on while the earlier

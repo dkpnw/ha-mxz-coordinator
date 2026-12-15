@@ -2956,9 +2956,11 @@ async def test_a_declined_turn_on_whose_head_then_drops_out_is_still_parked(
     ])
     try:
         assert home.coord.never_off.refused == 0
-        assert [(p.mode, p.shows, p.last_visible, p.exit, p.declined) for p in world.parks] == [
-            ("off", "heat", "heat", True, False), ("off", "unavailable", "heat", False, True),
-        ]
+        first, *retried = [(p.mode, p.shows, p.last_visible, p.exit, p.declined) for p in world.parks]
+        assert first == ("off", "heat", "heat", True, False)
+        # The node is down, so the park is sent again while it is.
+        assert retried
+        assert set(retried) == {("off", "unavailable", "heat", False, True)}
     finally:
         await close_house(hass, home)
 
