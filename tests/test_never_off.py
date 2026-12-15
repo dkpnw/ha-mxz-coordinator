@@ -2942,6 +2942,53 @@ async def test_a_turn_on_just_after_eco_or_a_standby_hold_ends_is_left_on(
         await close_house(hass, home)
 
 
+_PARKED_IN_HEAT = [("select", "cool"), ("wait", 13), ("select", "heat"), ("wait", 13)]
+
+
+@pytest.mark.parametrize("gap", [0, 3, 20])
+async def test_a_turn_on_with_no_usable_reading_is_read_by_the_plan_once_the_reading_is_back(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, gap: int,
+) -> None:
+    """The room's reading has been lost past its 90 s hold when a person turns the parked head
+    on, and it is back before any update. The first update with a reading reads the head and
+    leaves it on, as on the head review 18 read. Adopted at the report (bb7c366), the turn-on's
+    adopt hold ended inside the 20 s gap and asked for an update, which parked the head for no
+    reading."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        *_PARKED_IN_HEAT, ("sensor", "lost"), ("wait", 120), ("head", "heat"), ("wait", gap), ("sensor", "back"),
+        ("wait", 45),
+    ])
+    try:
+        assert home.coord.never_off.refused == 0
+        assert len(world.parks) == 1, "a park after the turn-on"
+        assert home.shows()[0] == "heat"
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == ("heat", "left_alone", None)
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_turn_on_with_no_usable_reading_is_parked_by_an_update_that_finds_none(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The control: room 2 reports while room 1 still has no reading, and that update parks the
+    head for it (docs/FEATURES.md, "The usual parks also apply ... with a stale or invalid room
+    sensor"). The park goes out."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        *_PARKED_IN_HEAT, ("sensor", "lost"), ("wait", 120), ("head", "heat"), ("wait", 3), ("temp2", 21.1),
+        ("wait", 45),
+    ])
+    try:
+        assert home.coord.never_off.refused == 0
+        assert [(park.mode, park.shows, park.lost_for is not None and park.lost_for >= 90) for park in world.parks[1:]] == [
+            ("off", "heat", True),
+        ]
+        assert home.shows()[0] == "off"
+        assert home.row()["leave_alone_reason"] == "no_reading"
+    finally:
+        await close_house(hass, home)
+
+
 async def test_a_declined_turn_on_whose_head_then_drops_out_is_still_parked(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:

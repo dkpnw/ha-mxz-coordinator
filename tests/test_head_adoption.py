@@ -331,7 +331,9 @@ OTHER = {MODE_HEAT: MODE_COOL, MODE_COOL: MODE_HEAT}
 
 
 def _now(shows: str | None, mode: str, **room: object) -> str | None:
-    now: dict[str, object] = {"on": False, "declined": False, "dry": False, "call": None, "limits": LIMITS}
+    now: dict[str, object] = {
+        "on": False, "declined": False, "dry": False, "reading": True, "call": None, "limits": LIMITS,
+    }
     return planner.turned_on(shows, mode, **{**now, **room})  # type: ignore[arg-type]
 
 
@@ -377,6 +379,17 @@ def test_a_turn_on_the_plan_judges_itself_is_not_judged_here(mode: str) -> None:
     for shows in (None, MODE_OFF, MODE_FAN_ONLY, MODE_DRY, "unavailable"):
         assert _now(shows, mode) is None
         assert _now(shows, mode, dry=True, declined=True) is None
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_turn_on_in_a_room_with_no_usable_reading_is_left_to_the_plan(mode: str) -> None:
+    """The plan parks a room for as long as it has no usable reading and reads its head again at
+    the first compute with one, so the turn-on is not adopted as one to leave alone. The parks
+    that outlast the missing reading still decline it."""
+    assert _now(mode, mode, reading=False) is None
+    assert _now(mode, mode, reading=False, limits=replace(LIMITS, heat_lockout=True, cool_lockout=True)) == "parked"
+    assert _now(mode, mode, reading=False, dry=True) == "parked"
+    assert _now(mode, mode, reading=False, declined=True) == "parked"
 
 
 @pytest.mark.parametrize("enabled", [True, False])
