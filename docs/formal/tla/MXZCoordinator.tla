@@ -646,17 +646,20 @@ DecideAs(cut) ==
     /\ parked' = IF WithLeave THEN [r \in RoomIds |-> acts[r] \notin Modes] ELSE parked
     /\ aloneWoke' = (aloneWoke \/ \E r \in RoomIds : newAl[r] # None /\ alone[r] = None /\ parked[r])
     \* The never-off rule (never_off.verdict): this Decide parks (fan_only, or the pause's off) a
-    \* head showing the mode it decides. Check the previous and newly chosen left-alone mode,
-    \* calls and runs. A satisfied head in the unchanged shared mode also qualifies on restart
-    \* or as its run ends, even if candAl missed it. Nothing a person does in this model
-    \* asks for such a park, and none of its safety rules is modeled.
+    \* head showing the mode it decides. The guard reads the head and the shared mode as the
+    \* park goes out, not the plan's memory, so the ghost does too: the room calls or runs in
+    \* that mode, or it has no call and no run and its head was left on (in either mode: a
+    \* person can press a left-on head into the mode a switch then chooses), its run ends in
+    \* this Decide, or a start's seed is read, with or without a switch, even if newAl missed
+    \* it. Nothing a person does in this model asks for such a park, and none of its safety
+    \* rules is modeled.
     /\ offLeftOn' = (offLeftOn \/ \E r \in RoomIds :
            /\ WithLeave /\ head[r] = state /\ acts[r] \notin Modes
            /\ ~(r = 1 /\ isPaused)
            /\ (newAl[r] = state
                \/ (/\ dem[r] \in {None, state} /\ nl[r] \in {"", state}
-                   /\ (alone[r] = state \/ dem[r] = state \/ nl[r] = state
-                       \/ (mode = state /\ (resumed[r] \/ latch[r] = mode))))))
+                   /\ (alone[r] \in Modes \/ dem[r] = state \/ nl[r] = state
+                       \/ resumed[r] \/ latch[r] = mode))))
     /\ UNCHANGED <<real, boot, pos, restoredOn, saved, winRead, winChanged, restoreBroken, gesture>>
     /\ UNCHANGED <<trailing, cutShort, adoptVars>>
 
