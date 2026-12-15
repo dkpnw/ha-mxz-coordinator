@@ -1183,7 +1183,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # the heads were planned in. A person's pick on the select changes current_shared_mode
         # and not this, so the next decision reads each head against the mode it was planned in
         # (planner.planned_mode). None while no plan holds the heads: until one is applied after
-        # a start, and after the heads left the plan (_forget_left_alone).
+        # a start, and from the heads leaving the plan (_forget_left_alone) until the plan
+        # drives them again (_back_in_plan), which sets it to the shared mode as it is then.
         self._planned_mode: str | None = None
 
         # When the last real mode change was, on the monotonic clock: an NTP
@@ -4132,7 +4133,12 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         they are at this moment (``_reading_now``, ``_park_call``), as the never-off guard
         reads them when a park goes out (``_park_facts``). The mode is the one the heads are
         planned in (``_planned_mode``): the select can show a person's pick that no compute has
-        decided on, and that the person can undo before one does. The plan's own memory says
+        decided on, and that the person can undo before one does. That mode is unset only while
+        no plan drives the heads, when no turn-on is taken (``AdoptGates``), and before the
+        first plan of a start; the select is then what the first plan starts from. From the end
+        of a standby park, or the Coordinator switch back on, it is set (``_back_in_plan``), so
+        a pick made in the cooldown before the next plan is not what the turn-on is compared
+        with. The plan's own memory says
         whether it has the head on already (it leaves the room alone, or the plan being applied
         or the current one runs it in that mode), the guard whether MXZ declined the head as it
         is on now, and Dry whether the head just left it."""
@@ -5285,15 +5291,41 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         out the park that follows for each head's stretch of being on now, even when the exit
         has ended before a compute sees it.
 
+        Each room that was left alone, or kept in a person's fan_only, is parked for the exit
+        from this moment (``not_driving``, as a plan made during the exit says), not from the
+        first plan that says so: an exit can end inside one refresh cooldown, and its room is
+        then one a plan parked (``RoomInput.was_parked``) all the same, so a person who turns
+        its head on afterwards is read as at any parked head.
+
         No plan holds the heads through either exit, so none is the mode they were planned in
-        (``_planned_mode``): a pick on the select made meanwhile is no switch for them at the
-        next plan, which judges them as the first plan after a start does.
+        (``_planned_mode``): a pick on the select made during it is no switch for them at the
+        next plan, which judges them as the first plan after a start does. The Coordinator
+        switch turned on again ends its exit at once (``_back_in_plan``).
         """
+        for slug in (*self._left_alone, *self._kept_fan_only):
+            self._park_reasons.setdefault(slug, "not_driving")
         self._left_alone = {}
         self._kept_fan_only = frozenset()
         self._planned_mode = None
         for zone in self.zones:
             self.never_off.release(zone.climate_id, declined=True)
+        self._back_in_plan()
+
+    def _back_in_plan(self) -> None:
+        """The plan drives the heads again from now, if nothing still keeps them from it (the
+        Coordinator switch on, no fixed standby park): they are planned in the shared mode as
+        it is at this moment (``_planned_mode``).
+
+        The plan that says so can wait out the refresh cooldown. Until it is applied, a turn-on
+        at a head (``_turned_on``) and that plan (``planner.planned_mode``) both read this one
+        mode. Left unset, each read the select at its own moment, and a pick made and undone in
+        between gave them two answers: the turn-on was a head in the other mode, the plan saw no
+        switch, nothing judged the turn-on and the never-off guard had to stop the park (review
+        19). So a pick after this moment is a pick like any other: undone before a compute it
+        changes nothing, and one that stands is a switch for the heads.
+        """
+        if self._planned_mode is None and self.coordinator_enable and not self.parked_by_standby():
+            self._planned_mode = arbitration_mode(self.current_shared_mode)
 
     async def _evaluate_inhibit(self) -> None:
         """Re-read the inhibit entity; act only on a change of hold state.
@@ -5309,6 +5341,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if self.parked_by_standby():
             # A fixed park sends every head its park mode; its release must not relight one.
             self._forget_left_alone()
+        elif released:
+            # The end of a fixed park puts the heads back in the plan, in the mode the select
+            # shows now. Any other hold never took them out of it.
+            self._back_in_plan()
         if new:
             await self._async_retire_vane_kicks()
         elif released:
