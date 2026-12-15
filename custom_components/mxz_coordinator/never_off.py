@@ -35,8 +35,9 @@ A park to such a head goes out only when one of these holds now (:func:`verdict`
   park that follows for every head (``coordinator._forget_left_alone``): the Coordinator switch
   turned on again ("back on parks a satisfied room's head") and the start of a fixed standby
   park, even one that ends before a compute sees it. A turn-on the option does not take (an
-  adoption declined, or a head turned on through a door/window pause) lets out the park that
-  follows for that head the same way. An issued eco park also releases the head until
+  adoption declined, a head turned on during eco/away or a standby hold, whose turn-on is not
+  adopted when that ends either, or a head turned on through a door/window pause) lets out the
+  park that follows for that head the same way. An issued eco park also releases the head until
   the next run. Safety parks confer no permission on a retry. Releases end when the head
   reports another mode (:meth:`NeverOff.observe`)
   and at the first compute whose plan does not park the head (:meth:`NeverOff.planned`), so a
@@ -238,6 +239,12 @@ class NeverOff:
         parks every satisfied head (module docstring). It lasts until the head reports another
         mode or a compute's plan does not park it."""
         self._let_out.add(climate_id)
+
+    def released(self, climate_id: str) -> bool:
+        """Whether a release still applies to this head: MXZ declined it as it is on now, and its
+        park is the documented answer. The plan reads this too (``planner.RoomInput.declined``),
+        so no decision leaves on a head whose park this guard would let out for that reason."""
+        return climate_id in self._let_out
 
     def planned(self, acts: Mapping[str, str | None]) -> None:
         """A compute's plan wants each head in ``acts`` in its mode (None: no plan says). A head

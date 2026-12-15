@@ -332,6 +332,7 @@ from .planner import (
     stamp_mode_change,
     target_written,
     track_wait,
+    turn_on_declined,
     wants_no_setpoint,
 )
 from .resume import (
@@ -1813,6 +1814,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     action=head.attributes.get(ATTR_HVAC_ACTION) if leave and head is not None else None,
                     back=self._back(zone.climate_id, head),
                     was_parked=zone.slug in self._park_reasons,
+                    declined=self.never_off.released(zone.climate_id),
                     last_visible=sight.last_visible,
                 )
             )
@@ -3655,6 +3657,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             planned=partial(self._planned_act_for, entity_id),
             clock=self.clock,
             adoption=partial(self._adoption, entity_id, reported=reported),
+            declined=partial(self._turn_on_declined, entity_id, reported=reported),
         )
         if new_state is not None:
             with shadow_step(self, entity_id, "report"):
@@ -4025,6 +4028,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         change = self._head_change(climate_id, moved, reported=reported)
         return None if change is None else adopt_head_change(change)
 
+    def _turn_on_declined(
+        self, climate_id: str, moved: set[str], *, reported: State | None = None,
+    ) -> bool:
+        """Whether this head's change is a person's turn-on that eco/away or a standby hold
+        declines (:func:`planner.turn_on_declined` of the change the head shows)."""
+        change = self._head_change(climate_id, moved, reported=reported)
+        return change is not None and turn_on_declined(change)
+
     def _kept_turn_on(self, climate_id: str) -> frozenset[str]:
         """What a room change in Home Assistant keeps of the change holding at this head
         (``planner.head_dropped``): a person's turn-on still waiting in its adopt hold, in a
@@ -4120,6 +4131,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         dropped is what the head shows (``report.seen``)."""
         if report.seen:
             self._head_change_seen(climate_id, self.hass.states.get(climate_id), report.seen)
+        if report.declined:
+            # A turn-on made during eco/away or a standby hold is not adopted when that ends
+            # either: the plan parks the head again, whenever it next computes, and the
+            # never-off guard lets that park out for this stretch of the head being on.
+            self.never_off.release(climate_id)
         if report.pending is None:
             self._turn_on_waits.discard(climate_id)
             self._heal(report.hold)
@@ -4203,13 +4219,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._heal(Arm("heal", (climate_id, "adopt"), ADOPT_DELAY))
             return
         self._turn_on_waits.discard(climate_id)
-        if (
+        if self._turn_on_declined(climate_id, moved) or (
             adoption is not None and "mode" in moved and adoption.enable is None
             and adoption.left_alone is None and state is not None
             and state.state in (MODE_COOL, MODE_HEAT)
         ):
-            # A person turned an enabled room's head on, and MXZ's rules do not take the turn-on
-            # (another mode, or a room the plan would not leave alone): parking it again is the
+            # A person turned the head on, and MXZ's rules do not take the turn-on: eco/away or
+            # a standby hold began inside its hold, or the room is enabled and the turn-on is to
+            # another mode or in a room the plan would not leave alone. Parking it again is the
             # documented answer, so the never-off guard lets that park out for this stretch.
             self.never_off.release(climate_id)
         self._adopt_writes += 1

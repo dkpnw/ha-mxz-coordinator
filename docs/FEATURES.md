@@ -1671,7 +1671,10 @@ MXZ keeps it running through the switch. At target, a head already left on that 
 new mode stays on too. With **Accept changes made at the head** on, you can turn a
 parked head on in heat while the house is cooling. If the next decision switches the house
 to heat and the head still shows heat, the room reads `left_alone` immediately. The same
-applies when switching to cool. A head still off stays off.
+applies when switching to cool. A head still off stays off. A head you turned on during
+eco/away, a standby hold or a door/window pause, or while **Coordinator enable** was off, is
+not kept this way: that turn-on isn't adopted when it ends either, so MXZ parks the head at
+its next update, whether that comes during it or after it has ended.
 Picking the mode yourself on the **Shared mode** select counts as the same switch: a head that
 already shows the mode you pick stays on, whether MXZ had left it on in the other mode or, with
 **Accept changes made at the head** on, you turned it on from a park. A head still showing the
