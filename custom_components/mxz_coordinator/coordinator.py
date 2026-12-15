@@ -301,6 +301,7 @@ from .planner import (
     SightLost,
     SightObserved,
     TakenOver,
+    TurnedOn,
     WritesShown,
     adopt_head_change,
     apply_gate,
@@ -333,6 +334,7 @@ from .planner import (
     target_written,
     track_wait,
     turn_on_declined,
+    turned_on,
     wants_no_setpoint,
 )
 from .resume import (
@@ -1935,7 +1937,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     "overrun" if zone.slug in overran else decision.parked_because.get(zone.slug),
                 ),
                 left_alone_ended=zone.slug in decision.left_alone_ended,
-                alone_if_turned_on=zone.slug in decision.alone_if_turned_on,
                 **self._waiting_row(zone, decision, waiting_until),
             )
             for i, zone in enumerate(self.zones)
@@ -4032,8 +4033,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def _turn_on_declined(
         self, climate_id: str, moved: set[str], *, reported: State | None = None,
     ) -> bool:
-        """Whether this head's change is a person's turn-on that eco/away or a standby hold
-        declines (:func:`planner.turn_on_declined` of the change the head shows)."""
+        """Whether this head's change is a person's turn-on that MXZ's documented rules park,
+        as the room reads now (:func:`planner.turn_on_declined` of the change the head shows)."""
         change = self._head_change(climate_id, moved, reported=reported)
         return change is not None and turn_on_declined(change)
 
@@ -4090,7 +4091,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         heat_target, cool_target = self.zone_side_targets(zone)
         cloud = self.heads.cloud(climate_id) is not None
         grid = self.heads.grid.read(climate_id)
-        plan, found = self._plan_room(climate_id)
+        leave = self._leaves_alone(zone, reported=state)
+        # A turn-on is read from the room as it is now, never from the last plan's row.
+        read = self._turned_on(zone, state) if leave and state is not None else None
         return head_change(
             moved,
             state=None if state is None else state.state,
@@ -4118,9 +4121,29 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # A cloud head's poll from before MXZ's last batch, as for its mode.
             setpoint_stale=lambda shown: self.heads.stale_report(climate_id, setpoint=shown),
             planned=partial(self._planned_act_for, climate_id),
-            # A turn-on in the plan's mode leaves a room the plan may leave alone in it.
-            alone_in=plan.state if plan is not None and found is not None and found[1].alone_if_turned_on else None,
-            leave_alone=self._leaves_alone(zone, reported=state),
+            alone_in=state.state if state is not None and read == "alone" else None,
+            declines=read == "parked",
+            leave_alone=leave,
+        )
+
+    def _turned_on(self, zone: Zone, head: State) -> TurnedOn | None:
+        """How a person's turn-on of this room's head, as ``head`` shows it, is read now
+        (``planner.turned_on``): from the house's mode, eco and the lockouts, and the room's
+        reading and call as they are at this moment (``_reading_now``, ``_park_call``), as the
+        never-off guard reads them when a park goes out (``_park_facts``). The plan's own
+        memory says whether it has the head on already (it leaves the room alone, or the plan
+        being applied or the current one runs it in that mode), the guard whether MXZ declined
+        the head as it is on now, and Dry whether the head just left it."""
+        limits = self._call_limits()
+        usable, temp = self._reading_now(zone)
+        _, found = self._plan_room(zone.climate_id)
+        return turned_on(
+            head.state, arbitration_mode(self.current_shared_mode),
+            on=zone.slug in self._left_alone or (found is not None and found[1].engage == head.state),
+            declined=self.never_off.declined(zone.climate_id),
+            dry=self.dry.left(zone) or self.dry.in_dry(zone),
+            call=self._park_call(zone, temp, limits) if usable else None,
+            limits=limits,
         )
 
     def _perform_head_report(
@@ -4133,10 +4156,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if report.seen:
             self._head_change_seen(climate_id, self.hass.states.get(climate_id), report.seen)
         if report.declined:
-            # A turn-on made during eco/away or a standby hold is not adopted when that ends
-            # either: the plan parks the head again, whenever it next computes, and the
-            # never-off guard lets that park out for this stretch of the head being on. No
-            # switch takes the head as a parked one a person turned on either.
+            # A turn-on made during eco/away or a standby hold, in a seasonal lockout of its
+            # mode, while the room waits for the other mode, or leaving Dry, is not adopted
+            # when that ends either: the plan parks the head again, whenever it next computes,
+            # and the never-off guard lets that park out for this stretch of the head being on.
+            # No switch takes the head as a parked one a person turned on either.
             self.never_off.release(climate_id, declined=True)
         if report.pending is None:
             self._turn_on_waits.discard(climate_id)
@@ -4222,8 +4246,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return
         self._turn_on_waits.discard(climate_id)
         if self._turn_on_declined(climate_id, moved):
-            # Eco/away or a standby hold began inside the turn-on's hold: it is not adopted, as
-            # one made during either (_perform_head_report).
+            # Eco/away, a standby hold or one of the room's usual parks began inside the
+            # turn-on's hold, or the turn-on held for a setpoint pressed with it: it is not
+            # adopted, as one made during any of them (_perform_head_report).
             self.never_off.release(climate_id, declined=True)
         elif (
             adoption is not None and "mode" in moved and adoption.enable is None

@@ -331,15 +331,15 @@ OTHER = {MODE_HEAT: MODE_COOL, MODE_COOL: MODE_HEAT}
 
 
 def _now(shows: str | None, mode: str, **room: object) -> str | None:
-    now: dict[str, object] = {"left": False, "declined": False, "dry": False, "call": None, "limits": LIMITS}
+    now: dict[str, object] = {"on": False, "declined": False, "dry": False, "call": None, "limits": LIMITS}
     return planner.turned_on(shows, mode, **{**now, **room})  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
 def test_a_turn_on_in_the_houses_mode_in_a_room_at_its_target_is_left_on(mode: str) -> None:
     assert _now(mode, mode) == "alone"
-    # The room calls for the mode the head was turned on in: the plan runs it, and when that
-    # call ends before the next compute the head is on as one left on is.
+    # The room began to call for the mode the head was turned on in: the next plan runs it, and
+    # when that call ends before it the head is on as one left on is.
     assert _now(mode, mode, call=mode) == "alone"
     # Only this mode's lockout counts.
     other = replace(LIMITS, heat_lockout=mode == MODE_COOL, cool_lockout=mode == MODE_HEAT)
@@ -366,12 +366,14 @@ def test_a_turn_on_the_rooms_usual_parks_apply_to_is_parked(mode: str) -> None:
 @pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
 def test_a_turn_on_the_plan_judges_itself_is_not_judged_here(mode: str) -> None:
     """The negative. A head in the other mode of the house is parked for it, and a switch to its
-    mode may still take it (round 15). A room the plan leaves alone already is kept by the
-    plan's own memory, whatever else holds. Anything but heat or cool is no turn-on."""
+    mode may still take it (round 15). A head the plan has on already, in a room it leaves alone
+    or runs in that mode, is the plan's, whatever else holds: its own memory keeps or parks it,
+    and the mode a head it runs shows is MXZ's own write. Anything but heat or cool is no
+    turn-on."""
     assert _now(OTHER[mode], mode) is None
     locked = replace(LIMITS, heat_lockout=True, cool_lockout=True)
-    for room in ({}, {"limits": locked}, {"call": OTHER[mode]}, {"dry": True}, {"declined": True}):
-        assert _now(mode, mode, left=True, **room) is None
+    for room in ({}, {"limits": locked}, {"call": mode}, {"call": OTHER[mode]}, {"dry": True}, {"declined": True}):
+        assert _now(mode, mode, on=True, **room) is None
     for shows in (None, MODE_OFF, MODE_FAN_ONLY, MODE_DRY, "unavailable"):
         assert _now(shows, mode) is None
         assert _now(shows, mode, dry=True, declined=True) is None

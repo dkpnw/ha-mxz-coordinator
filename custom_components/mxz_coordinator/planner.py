@@ -226,8 +226,9 @@ class Decision:
     left_alone_ended: frozenset[str]
     # The rooms whose head the plan keeps in a person's fan_only (:func:`keeps_fan_only`).
     kept_fan_only: frozenset[str]
-    # The rooms a person's turn-on at the head in the decided mode leaves alone in it
-    # (:func:`turned_on_alone`, :func:`adopt_head_change`).
+    # The rooms a person's turn-on at the head in the decided mode leaves alone in it, as of
+    # this compute (:func:`turned_on_alone`). The coordinator reads a turn-on from the room as
+    # it is when the head reports (:func:`turned_on`), not from this set.
     alone_if_turned_on: frozenset[str]
     # Finish-first kept a call for the other mode out of this decision (the wait clock starts or
     # goes on).
@@ -768,7 +769,9 @@ def turned_on_alone(
 
     The plan still parks those heads: MXZ never turns a parked head on to idle it. A person who
     turns one on in ``state`` is read by :func:`adopt_head_change`, whose adoption puts the room in
-    the left-alone memory, and the next compute keeps it (:func:`left_alone`).
+    the left-alone memory, and the next compute keeps it (:func:`left_alone`). That reading is
+    made from the room as it is when the head reports (:func:`turned_on`), which is this rule
+    without waiting for a compute.
     """
     if locked_out(state, limits):
         return frozenset()
@@ -1874,8 +1877,9 @@ class HeadChange:
     is a cloud head run past the target by its drive offset. ``target`` is the
     room target on the room's step that leaves the head at ``setpoint``, held
     to the room's bounds, ``current`` the room's target on that side now, and
-    ``step`` the target step. ``alone_in`` is the plan's mode for a room a turn-on at its
-    head in that mode leaves alone (``RoomPlan.alone_if_turned_on``), else None.
+    ``step`` the target step. ``alone_in`` is the mode the head shows where a turn-on at it
+    leaves its room alone, as the room reads now (:func:`turned_on`), else None; ``declines``
+    whether the room's documented parks apply to such a turn-on now (:func:`turn_on_declined`).
     ``leave_alone``: Leave the head on at target acts for the room (``coordinator._leaves_alone``):
     a person's turn-on of its head is judged, not dropped (:func:`kept_turn_on`).
     """
@@ -1906,6 +1910,7 @@ class HeadChange:
     alone_in: str | None = None
     mode_owed: bool = True
     leave_alone: bool = False
+    declines: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1947,7 +1952,7 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
     except on a cloud head driven past the target. fan_only is the park, and
     heat_cool, auto and dry are healed: none is adopted. Heat or cool pressed at an
     enabled room's head is nothing to adopt either (MXZ picks the mode), except in a room
-    the plan would leave alone in that mode (``alone_in``, :func:`turned_on_alone`): the
+    MXZ leaves alone in that mode as it reads now (``alone_in``, :func:`turned_on`): the
     head stays on and the room is left alone in the mode. That turn-on is a person's also
     when the mode is the last one MXZ wrote, as long as no mode write of MXZ's is still on
     its way (``mode_owed``): a person's change MXZ neither adopted nor answered with a write
@@ -2017,23 +2022,80 @@ def kept_turn_on(change: HeadChange) -> bool:
     )
 
 
-def turn_on_declined(change: HeadChange) -> bool:
-    """Whether ``change`` is a person's turn-on (:func:`kept_turn_on`) made during eco/away or a
-    standby hold.
+# How a person's turn-on at a head is read from its room as it is now (:func:`turned_on`).
+type TurnedOn = Literal["alone", "parked"]
 
-    Nothing made at the head then is adopted, and it is not adopted when the eco or the hold
-    ends either (:func:`adopt_head_change`; docs/FEATURES.md, "Not adopted"). So this turn-on is
-    judged where it is made, and declined: the plan parks the head again, at its next compute
-    during the exit or at the first one after it, and that park is the documented answer
-    whenever it goes out. The coordinator tells the never-off guard, which lets it out, and a
-    switch decided meanwhile does not take the head as one a person turned on
-    (``RoomInput.declined``).
+
+def turned_on(
+    shows: str | None, mode: str, *, on: bool, declined: bool, dry: bool, call: str | None,
+    limits: CallLimits,
+) -> TurnedOn | None:
+    """How a person's turn-on of a head that now shows ``shows`` is read from its room as it is
+    at that moment: ``"alone"`` (the room is left alone in that mode,
+    :func:`adopt_head_change`), ``"parked"`` (the room's documented parks apply, so the turn-on
+    is declined, :func:`turn_on_declined`), or None where nothing is judged here.
+
+    ``mode`` is the house's mode now. ``on``: the plan has the head on already, in a room it
+    leaves alone or runs in the mode the head shows. ``declined``: MXZ declined the head as it
+    is on now (``NeverOff.declined``). ``dry``: the head left a Dry its room let stay, or the
+    room is in Dry. ``call``: the mode the room calls or runs for now (None: neither, or no
+    usable reading). ``limits``: eco and the seasonal lockouts now.
+
+    The room is read as the head reports and again as its adopt hold ends, never from the last
+    plan. A press at the head asks for no compute, and a switch asks for one the refresh
+    cooldown can hold back, so the newest plan can be older than the room's switches: its row
+    said a turn-on would not be left alone when eco/away had just ended, and said nothing of a
+    lockout that ended before the next compute (review 18). The gates a change at the head
+    passes first (:class:`AdoptGates`) are read the same way.
+
+    In order:
+
+    * Nothing but heat or cool is a turn-on, and neither is the mode of a head the plan has on
+      already: a room it leaves alone is kept, or parked, by the plan's own memory
+      (:func:`left_alone`), and a head it runs shows MXZ's own write.
+    * A turn-on MXZ declined stays declined for as long as the head stays on in that mode, and
+      a head that leaves Dry dries its coil (docs/FEATURES.md, "Leaving Dry dries the coil"):
+      both park, in either mode of the house.
+    * A head in the house's other mode is parked for it, and a switch to its mode may still
+      take it (:func:`left_alone`): not judged here.
+    * In the house's mode the usual parks apply in a seasonal lockout of that mode and while the
+      room waits for the other mode (docs/FEATURES.md, "Turning a parked head on yourself").
+    * Otherwise the head is left on. A room that began to call for the head's mode since the
+      last plan is run by the next one; if that call ends before it, the head is on as one left
+      on is. A room with no usable reading is parked by the plan for as long as it has none,
+      and read again from its head once it has one (:func:`decide`).
+    """
+    if shows not in (MODE_COOL, MODE_HEAT) or on:
+        return None
+    if declined or dry:
+        return "parked"
+    if shows != mode:
+        return None
+    if locked_out(mode, limits) or call not in (None, mode):
+        return "parked"
+    return "alone"
+
+
+def turn_on_declined(change: HeadChange) -> bool:
+    """Whether ``change`` is a person's turn-on (:func:`kept_turn_on`) that MXZ's documented
+    rules park: one made during eco/away or a standby hold, or one the room's usual parks apply
+    to as it reads now (``declines``, :func:`turned_on`: a seasonal lockout of the head's mode,
+    the room waiting for the other mode, a head leaving Dry).
+
+    Nothing made at the head during eco/away or a standby hold is adopted, and it is not adopted
+    when the eco or the hold ends either (:func:`adopt_head_change`; docs/FEATURES.md, "Not
+    adopted"). The same holds for the room's usual parks: a compute that falls while one holds
+    parks the head, so one that falls after it has ended must too. So this turn-on is judged
+    where it is made, and declined: the plan parks the head again, at its next compute during
+    the exit or at the first one after it, and that park is the documented answer whenever it
+    goes out. The coordinator tells the never-off guard, which lets it out, and a switch decided
+    meanwhile does not take the head as one a person turned on (``RoomInput.declined``).
 
     The other gates end by an event of their own: the Coordinator switch coming back on parks
     every satisfied head, a start judges the turn-on once it is over (``Adoption.waits``), and a
     turn-on through a door/window pause takes the room over (:class:`TakenOver`).
     """
-    return kept_turn_on(change) and (change.eco or change.inhibited)
+    return kept_turn_on(change) and (change.eco or change.inhibited or change.declines)
 
 
 def adopted(adoption: Adoption | None) -> bool:
@@ -2064,7 +2126,7 @@ class HeadReport:
     head while it held, and arming it disowned any command still waiting, so re-plan.
     ``seen``: the head-write fields whose memory takes what the head shows now
     (:class:`Pressed`), for a person's press a room change dropped (:func:`head_dropped`).
-    ``declined``: what moved is a person's turn-on that eco/away or a standby hold declines
+    ``declined``: what moved is a person's turn-on that MXZ's documented rules park
     (:func:`turn_on_declined`): it holds nothing, and the park that follows is let out.
     """
 
@@ -2092,8 +2154,8 @@ def head_report(
     with everything moved since it began; ``adoption`` judges that (:func:`adopt_head_change`).
     A change with nothing to adopt (a heat/cool flip alone) holds nothing: the head goes back
     on the plan at the next compute, as with the option off. ``declined`` says whether such a
-    change is a turn-on eco/away or a standby hold declines (:func:`turn_on_declined`), read
-    only for one.
+    change is a turn-on MXZ's documented rules park (:func:`turn_on_declined`), read only for
+    one.
     """
     if not moved:
         return None
@@ -2473,6 +2535,7 @@ def head_change(
     planned: Callable[[], str | None],
     alone_in: str | None = None,
     leave_alone: bool = False,
+    declines: bool = False,
 ) -> HeadChange:
     """The :class:`HeadChange` a head shows (``state`` and ``attributes``, None and empty for no
     state) for what moved since its adopt hold began.
@@ -2486,9 +2549,10 @@ def head_change(
     the room's Cool to in cool and its Heat to otherwise. ``driven`` is a cloud head run past
     the target by its drive offset. ``mode_stale`` and ``setpoint_stale`` say whether a cloud
     head's poll is from before MXZ's last batch; ``step`` is the room's target step.
-    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any;
-    ``leave_alone``: Leave the head on at target acts for the room. Whether a mode write of
-    MXZ's is still on its way is read off ``memories`` too
+    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any, and
+    ``declines``: whether the room's documented parks apply to one, both as the room reads now
+    (:func:`turned_on`); ``leave_alone``: Leave the head on at target acts for the room.
+    Whether a mode write of MXZ's is still on its way is read off ``memories`` too
     (:func:`head_writes.writes_outstanding`).
     """
     mode = state if state is not None and state not in UNAVAILABLE_STATES else None
@@ -2527,6 +2591,7 @@ def head_change(
         step=step,
         alone_in=alone_in,
         leave_alone=leave_alone,
+        declines=declines,
     )
 
 

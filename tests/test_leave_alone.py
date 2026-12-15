@@ -1942,20 +1942,17 @@ async def _in_dry(hass: HomeAssistant, freezer: Any, via: str) -> House:
     return home
 
 
-@pytest.mark.parametrize("setpoint", [None, TARGET + 1.0], ids=["mode_only", "with_a_setpoint"])
 @pytest.mark.parametrize("computed", [False, True], ids=["timers_only", "a_compute_after"])
 @pytest.mark.parametrize("via", ["head", "thermostat"])
 async def test_leaving_dry_for_cool_at_the_head_dries_the_coil(
-    hass: HomeAssistant, freezer: Any, via: str, computed: bool, setpoint: float | None,
+    hass: HomeAssistant, freezer: Any, via: str, computed: bool,
 ) -> None:
     """Review 18, finding 3. docs/FEATURES.md, "Leaving Dry dries the coil": the head is parked
     after Dry, in a room with the option too ("a head someone puts in Dry" still parks it). A
     cool press at the head that leaves Dry is no turn-on of a parked head, so it is declined:
-    the plan parks the head in fan_only for the coil-drying time, and the park goes out. A
-    setpoint pressed with it is still the room's new target."""
+    the plan parks the head in fan_only for the coil-drying time, and the park goes out."""
     home = await _in_dry(hass, freezer, via)
-    home.heads[0].person(mode="cool", setpoint=setpoint)
-    await hass.async_block_till_done()
+    await _press(home, "cool")
     if computed:
         await home.recompute()
     await _later(home, REFRESH_COOLDOWN + ADOPT_DELAY + 1)
@@ -1963,12 +1960,30 @@ async def test_leaving_dry_for_cool_at_the_head_dries_the_coil(
     assert home.shows()[0] == "fan_only"
     assert home.coord.never_off.refused == 0
     assert _status(home) == (None, "parked", "waiting_for_run")
-    assert home.row()["target"] == (TARGET if setpoint is None else setpoint)
     await _later(home, COIL_DRY + 60)
     assert home.shows()[0] == "off"
     assert "cool" not in _modes(home.sent())
     assert home.coord.never_off.refused == 0
     assert _status(home) == (None, "parked", "waiting_for_run")
+
+
+@pytest.mark.parametrize("via", ["head", "thermostat"])
+async def test_leaving_dry_for_cool_with_a_new_setpoint_is_read_by_the_target_write_as_before(
+    hass: HomeAssistant, freezer: Any, via: str,
+) -> None:
+    """The control: a setpoint pressed with the cool is adopted as the room's target, and a
+    target write makes the plan read the head again, as it always has (a target write forgets
+    the room's run, ``planner.left_alone``): it finds the head on in cool with the room at its
+    target and leaves it on. Nothing is parked and nothing is refused, on this change and
+    before it."""
+    home = await _in_dry(hass, freezer, via)
+    home.heads[0].person(mode="cool", setpoint=TARGET + 0.5)
+    await hass.async_block_till_done()
+    await _later(home, REFRESH_COOLDOWN + ADOPT_DELAY + 1)
+    assert home.sent() == []
+    assert home.row()["target"] == TARGET + 0.5
+    assert _status(home) == ("cool", "left_alone", None)
+    assert home.coord.never_off.refused == 0
 
 
 async def test_a_head_put_in_dry_and_back_in_cool_before_any_compute_stays_left_on(
