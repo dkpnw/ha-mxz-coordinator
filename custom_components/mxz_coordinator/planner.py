@@ -181,7 +181,8 @@ class Shared:
     finish_distance: float | None = None
     # The shared mode as the last applied plan left it (:func:`planned_mode`). It differs from
     # ``mode`` only where a person's pick on the shared-mode select changed the mode since.
-    # None: no plan has been applied since the start, so it is ``mode``.
+    # None: no plan holds the heads (none applied since the start, the Coordinator switch turned
+    # on again or a fixed standby park), so it is ``mode``.
     planned: str | None = None
 
 

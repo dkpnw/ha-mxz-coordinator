@@ -703,6 +703,15 @@ MUTANTS: dict[str, Mutant] = {
         'pass',
         'tests/test_never_off.py::test_a_pick_of_the_mode_already_on_at_the_head_leaves_it_on[parked-by-a-pick-30]',
     ),
+    'C93': Mutant(
+        "the planned mode outlives the Coordinator switch turned off and on, so a pick made while "
+        "it was off is a switch for heads no plan held, and one put in the picked mode is left on "
+        "where back on parks it (fix round 16)", '_forget_left_alone',
+        'self._planned_mode = None',
+        'pass',
+        'tests/test_leave_alone.py::'
+        'test_a_pick_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on[press-then-pick]',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',

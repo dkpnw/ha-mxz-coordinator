@@ -1179,7 +1179,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # The shared mode as the last applied plan left it (_write_back_mode), which is the mode
         # the heads were planned in. A person's pick on the select changes current_shared_mode
         # and not this, so the next decision reads each head against the mode it was planned in
-        # (planner.planned_mode). None until a plan is applied after a start.
+        # (planner.planned_mode). None while no plan holds the heads: until one is applied after
+        # a start, and after the heads left the plan (_forget_left_alone).
         self._planned_mode: str | None = None
 
         # When the last real mode change was, on the monotonic clock: an NTP
@@ -5232,9 +5233,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         Coordinator switch turned on again, a fixed standby park), so the never-off guard lets
         out the park that follows for each head's stretch of being on now, even when the exit
         has ended before a compute sees it.
+
+        No plan holds the heads through either exit, so none is the mode they were planned in
+        (``_planned_mode``): a pick on the select made meanwhile is no switch for them at the
+        next plan, which judges them as the first plan after a start does.
         """
         self._left_alone = {}
         self._kept_fan_only = frozenset()
+        self._planned_mode = None
         for zone in self.zones:
             self.never_off.release(zone.climate_id)
 
