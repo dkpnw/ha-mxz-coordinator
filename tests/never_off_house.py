@@ -25,6 +25,8 @@ off at the head, a restart, then the head on again):
 * ``("temp2", t)``: room 2 reads ``t`` and can turn the shared mode;
 * ``("select", "heat" | "cool")``: a person picks the shared mode on its select in Home
   Assistant, which changes it before any compute runs;
+* ``("eco", on)``: a person turns eco/away on or off;
+* ``("standby", on)``: the house's standby hold (its action: heads off) begins or ends;
 * ``("wait", s)``: time passes, timer by timer.
 
 An event changes the house and lets what it starts settle; only a wait moves the clock.
@@ -41,6 +43,13 @@ switches. The other mode can require a park, as can a heat call in a room showin
 The test also checks whether the person had the enable off (an online turn-on takes that
 back), how long the reading had been lost and whether the head's reported returns to the
 shared mode stopped the option for the head (``World.turned_on``).
+
+Eco/away and a standby hold park every head, so a park while either is on is the person's own
+(review 17). A head that comes to show heat or cool during one is not kept on when it ends
+(docs/FEATURES.md, "Not adopted"), and neither is one whose adopt hold was still running when
+one began and ended inside it, nor a head that was on when a standby hold began: MXZ may park
+it at its next update, during the exit or after it (``World.declined``). The test cannot see
+MXZ's updates, so that holds until the head shows another mode.
 
 All rooms, heads, sensors and values are invented.
 """
@@ -62,6 +71,10 @@ from hypothesis import strategies as st
 
 from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
+    CONF_INHIBIT_ACTION,
+    CONF_INHIBIT_ACTIVE_STATE,
+    CONF_INHIBIT_ENTITY,
+    INHIBIT_ACTION_OFF,
     LEAVE_ALONE_MODE_CHANGE_WINDOW,
     LEAVE_ALONE_MODE_CHANGES,
     SENSOR_DROPOUT_HOLD,
@@ -78,6 +91,8 @@ from tests.test_parked_setpoint import pass_time
 
 PARKS = ("off", "fan_only")
 RUNNING = ("heat", "cool")
+# What the house's standby hold reads: "on" while it holds.
+STANDBY = "binary_sensor.invented_standby"
 _HEADS = "never_off_property_heads"
 _PERSON = "never_off_property_person"
 
@@ -97,11 +112,14 @@ class Park:
     last_visible: str | None = None
     shared: str | None = None
     needs_heat: bool = False
+    exit: bool = False
+    declined: bool = False
 
     @property
     def allowed(self) -> bool:
         """A running head can park for the opposite shared mode or room call,
-        a disable, loss past the hold or repeated mode changes. A start with
+        a disable, loss past the hold or repeated mode changes, during eco/away or a standby
+        hold, or as a head turned on during one. A start with
         no reading grants time only to a head found running. A live reading always ends the safety exit,
         but must last ten seconds to reset the limit for the next loss."""
         # A dropped service call still counts. While the head is offline
@@ -114,6 +132,8 @@ class Park:
             or self.person_off
             or (self.lost_for is not None and (self.no_start_hold or self.lost_for >= SENSOR_DROPOUT_HOLD))
             or self.stopped
+            or self.exit
+            or self.declined
         )
 
 
@@ -149,7 +169,44 @@ class World:
     enabling_until: datetime | None = None
     turned_on_at: list[datetime] = field(default_factory=list)
     stopped: bool = False
+    # Eco/away as the person set it, and the standby hold as the house reads it.
+    eco: bool = False
+    standby: bool = False
+    # The head as it is on now is not kept on (module docstring), and when the adopt hold of
+    # its last change to heat or cool outside eco/away and a standby hold ends.
+    declined: bool = False
+    hold_until: datetime | None = None
     parks: list[Park] = field(default_factory=list)
+
+    @property
+    def exit(self) -> bool:
+        return self.eco or self.standby
+
+    def head_shows(self, mode: str) -> None:
+        """The head shows ``mode``, which is not what it last showed."""
+        self.declined = mode in RUNNING and self.exit
+        self.hold_until = None
+        if mode in RUNNING and not self.exit:
+            self.hold_until = self.hold_end(dt_util.utcnow())
+
+    def hold_end(self, now: datetime) -> datetime:
+        """The first five-second hold end outside startup quiet judges a turn-on."""
+        hold = timedelta(seconds=ADOPT_DELAY)
+        until = now + hold
+        while self.quiet_until is not None and until < self.quiet_until:
+            until += hold
+        return until
+
+    def exit_set(self, name: str, on: bool) -> None:
+        """Eco/away or the standby hold begins or ends. A change whose adopt hold ended while
+        one was on was declined then; a hold that ended before any began adopted it."""
+        now = dt_util.utcnow()
+        if self.hold_until is not None and now >= self.hold_until:
+            self.declined = self.declined or self.exit
+            self.hold_until = None
+        setattr(self, name, on)
+        if name == "standby" and on and self.last_visible in RUNNING:
+            self.declined = True
 
     def shared_mode(self) -> str | None:
         """Observe the house at issue time, even during a reload or a delayed refresh."""
@@ -193,10 +250,7 @@ class World:
 
     def wait_for_enable(self, now: datetime) -> None:
         """The first five-second hold end outside startup quiet can adopt a turn-on."""
-        hold = timedelta(seconds=ADOPT_DELAY)
-        self.enabling_until = now + hold
-        while self.quiet_until is not None and self.enabling_until < self.quiet_until:
-            self.enabling_until += hold
+        self.enabling_until = self.hold_end(now)
 
     @callback
     def reported(self, event: Event) -> None:
@@ -211,6 +265,8 @@ class World:
         if self.waiting_for_mode is not None and after is not None:
             self.start_mode(after.state, self.waiting_for_mode)
         if after is not None and after.state not in ("unavailable", "unknown", "none", ""):
+            if after.state != self.last_visible:
+                self.head_shows(after.state)
             self.last_visible = after.state
         self.reported_mode = after.state if after is not None else None
         if self.reported_mode not in RUNNING:
@@ -264,6 +320,8 @@ class World:
         self.quiet_until = now + timedelta(seconds=STARTUP_RECOVER_DELAY) if restart else None
         if self.enabling_until is not None and now < self.enabling_until:
             self.wait_for_enable(now)
+        if self.hold_until is not None and now < self.hold_until:
+            self.hold_until = self.hold_end(now)
         self.departed_at = None
         self.reported_mode = None
         self.return_to = None
@@ -316,7 +374,7 @@ class World:
         lost_for = None if self.lost_at is None else (now - self.lost_at).total_seconds()
         self.parks.append(Park(
             now, service, mode, shows, self.person_off, lost_for, self.stopped, self.no_start_hold, self.last_visible,
-            shared=self.shared_mode(), needs_heat=self.calling,
+            shared=self.shared_mode(), needs_heat=self.calling, exit=self.exit, declined=self.declined,
         ))
 
 
@@ -337,7 +395,10 @@ async def open_house(hass: HomeAssistant, freezer: Any) -> tuple[House, World]:
             head._attr_hvac_mode = HVACMode.OFF
             head._attr_native_target_temperature = 23.5
             head.async_write_ha_state()
-    home = await house(hass, freezer, heads=heads)
+    hass.states.async_set(STANDBY, "off")
+    home = await house(hass, freezer, heads=heads, options={
+        CONF_INHIBIT_ENTITY: STANDBY, CONF_INHIBIT_ACTIVE_STATE: "on", CONF_INHIBIT_ACTION: INHIBIT_ACTION_OFF,
+    })
     await home.left_on("heat")
     reading = hass.states.get(SENSORS[0])
     world = World(
@@ -411,8 +472,17 @@ async def drive(home: House, world: World, step: tuple[Any, ...]) -> None:
         case ("head", ("heat" | "cool") as mode):
             if head.available and head.hvac_mode != mode:
                 world.departed(off=False)
-                world.pressed_on()
+                # During eco/away or a standby hold nothing at the head is adopted, so a
+                # turn-on takes no disable back.
+                if not world.exit:
+                    world.pressed_on()
             head.person(mode=HVACMode(mode))
+        case ("eco", on):
+            world.exit_set("eco", on)
+            await home.switch("_eco_idle", on)
+        case ("standby", on):
+            world.exit_set("standby", on)
+            hass.states.async_set(STANDBY, "on" if on else "off")
         case ("enable", on, with_context):
             # Both draws are direct requests by a person. HA creates a service
             # context for the bare call. Neither draw represents a script.
@@ -473,6 +543,9 @@ AT_HEAD = st.tuples(st.just("head"), st.sampled_from(("off", "heat", "cool")))
 ENABLES = st.tuples(st.just("enable"), st.booleans(), st.booleans())
 STARTS = st.tuples(st.just("start"), st.sampled_from(("reload", "restart")))
 PICKS = st.tuples(st.just("select"), st.sampled_from(("heat", "cool")))
+# Eco/away, or the house's standby hold, begins or ends.
+EXIT_KINDS = ("eco", "standby")
+EXIT_EVENTS = st.tuples(st.sampled_from(EXIT_KINDS), st.booleans())
 EVENTS = st.one_of(
     st.tuples(st.just("temp2"), st.sampled_from((COLD, TARGET, HOT))),
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
@@ -482,10 +555,12 @@ EVENTS = st.one_of(
     ENABLES,
     PICKS,
     STARTS,
+    EXIT_EVENTS,
 )
 # The two halves of what comes in pairs in a house: an off at the head and a turn-on, a dropout
 # and the reading back, a node down and up, a person's disable and enable, a press at the head
-# and the change of shared mode it meets (room 2's reading, or a pick on the select). Each with what may
+# and the change of shared mode it meets (room 2's reading, or a pick on the select), eco/away
+# or a standby hold beginning and ending with a press at the head inside it. Each with what may
 # fall between them: any event, or more often the one that races it. The person acts in the
 # other place they can (the room's enable between an off and a turn-on at the head, the head
 # between a disable and an enable), where an adopt hold meets a room change in Home Assistant
@@ -501,6 +576,7 @@ PAIRS = st.one_of(
     st.tuples(st.booleans(), st.booleans()).map(
         lambda bare: (("enable", False, bare[0]), ("enable", True, bare[1]), AT_HEAD),
     ),
+    st.sampled_from(EXIT_KINDS).map(lambda name: ((name, True), (name, False), AT_HEAD)),
 )
 
 
@@ -525,10 +601,33 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
 # inside the off hold and a change of shared mode can both precede the next compute.
 @st.composite
 def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
-    if draw(st.booleans()):
+    kind = draw(st.sampled_from(("disable", "switch", "exit", "off_on", "dropout")))
+    if kind == "dropout":
+        # #199: the room's reading is lost for a few seconds, or for about the 90 s hold or
+        # well past it. Sometimes Home Assistant starts in between (decision B-hold).
+        steps = [("sensor", "lost"), ("wait", draw(st.sampled_from((6, 13, 85, 90, 95, 120, 300))))]
+        if draw(st.booleans()):
+            steps += _then_wait(draw(STARTS), draw(WAITS))
+        return [*steps, ("sensor", "back")]
+    if kind == "off_on":
+        # #198: a person turns the head off and, 6 s or about 300 s later, on again. Sometimes
+        # Home Assistant starts in between (review 1 of #198).
+        steps = [("head", "off"), ("wait", draw(st.sampled_from((6, 300))))]
+        if draw(st.booleans()):
+            steps += _then_wait(draw(STARTS), draw(WAITS))
+        return [*steps, ("head", "heat")]
+    if kind == "disable":
         return [
             ("head", "off"), ("wait", draw(st.integers(0, ADOPT_DELAY - 1))),
             ("enable", False, draw(st.booleans())), ("wait", draw(WAITS)), ("head", "heat"),
+        ]
+    if kind == "exit":
+        # Eco/away or a standby hold parks the head; a person turns it on in heat; the exit
+        # ends with nothing else asking for a compute in between (review 17).
+        name = draw(st.sampled_from(EXIT_KINDS))
+        return [
+            (name, True), ("wait", draw(st.sampled_from((13, 30, 300)))), ("head", "heat"),
+            ("wait", draw(WAITS)), (name, False),
         ]
     # The house goes to cool and parks the head; a person turns it on in heat; the house goes
     # back to heat, by room 2's reading or by a pick on the select (review 16).

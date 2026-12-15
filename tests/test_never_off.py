@@ -54,6 +54,7 @@ from tests.cloud_heads import SENSORS
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import LEAVE, TARGET, LeftOnHead, house
 from tests.never_off_house import (
+    EXIT_KINDS,
     OUTLAST,
     SETTLE,
     Park,
@@ -1210,6 +1211,17 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
         [("select", "cool"), ("head", "heat"), ("select", "heat")],
     ):
         assert any(seq[at:at + len(run)] == run for seq in events for at in range(len(seq))), run
+    # Review 17: eco/away, and a standby hold, park the head left on; a person turns it on in
+    # heat during it, a few seconds and minutes before it ends, with no other event between.
+    for name in EXIT_KINDS:
+        run = [(name, True), ("head", "heat"), (name, False)]
+        pressed_for = {
+            steps[3][1] if steps[3][0] == "wait" else 0
+            for steps in drawn
+            if [step for step in steps if step[0] != "wait"][:3] == run and steps[1][0] == "wait" and steps[1][1] >= 13
+        }
+        assert any(waited < REFRESH_COOLDOWN for waited in pressed_for), name
+        assert any(waited >= 60 for waited in pressed_for), name
 
 
 @pytest.mark.parametrize("recovery", [0, 9, 10, 11])
@@ -2780,6 +2792,47 @@ async def test_a_switch_to_the_mode_already_on_at_the_head_leaves_it_on(
         row = home.row()
         assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == (mode, "left_alone", None)
         assert home.coord.deliveries.attributes(world.head)["command_status"] != "refused"
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_turn_on_judged_in_the_other_mode_is_still_taken_by_the_switch_that_follows(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A heat press while the house cools, made during startup quiet, is judged when quiet is
+    over: the house still cools, so the turn-on is not adopted and the guard would let a park
+    of the head out. The next compute, held back by the refresh cooldown, switches the house to
+    heat. That switch takes the head as any parked head a person turned on (round 15): only a
+    turn-on made during eco/away, a standby hold or a pause, or before the heads left the plan,
+    is one a switch does not take (review 17)."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        *_TO_COOL, ("start", "restart"), ("wait", 26), ("head", "heat"), ("wait", 7), ("temp", 21.5),
+        ("wait", 6), *_TO_HEAT,
+    ])
+    try:
+        assert [(p.mode, p.shows) for p in world.parks] == [("off", "heat")]
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == world.shared_mode() == "heat"
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == ("heat", "left_alone", None)
+    finally:
+        await close_house(hass, home)
+
+
+async def test_a_drawn_turn_on_in_startup_quiet_keeps_its_dropout_hold_after_the_switch(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The sequence the property drew once eco/away and a standby hold were in its events (it
+    holds neither): the same turn-on, then the room's reading is lost as the house switches.
+    The head the switch left on keeps its reading for the 90 s hold, as the first loss did."""
+    home, world = await run_steps(hass, freezer, caplog, [
+        ("temp2", 18.0), ("sensor", "lost"), ("wait", 90), ("start", "restart"), ("wait", 13),
+        ("sensor", "back"), ("temp2", 24.0), ("wait", 13), ("head", "heat"), ("wait", 13), ("temp2", 18.0),
+        ("sensor", "lost"), ("wait", 90), ("start", "restart"), ("wait", 13), ("sensor", "back"), ("wait", 45),
+    ])
+    try:
+        assert [(p.mode, p.shows, p.lost_for) for p in world.parks] == [("off", "heat", 90.0)] * 2
+        assert home.coord.never_off.refused == 0
     finally:
         await close_house(hass, home)
 
