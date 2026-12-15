@@ -695,13 +695,17 @@ MUTANTS: dict[str, Mutant] = {
         'return arbitration_mode(shared.mode)',
         'tests/test_leave_alone_plan.py::test_a_pick_of_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan',
     ),
+    # Since fix round 19 the mode is also set when the heads come into the plan, so this mutant
+    # leaves it at that first mode (cool in the test house) instead of unset. The case that caught
+    # it, a pick of cool and then heat, reads the same against a mode stuck at cool; the test named
+    # here picks once more, so the stuck mode is the wrong one.
     'C92': Mutant(
         "the coordinator does not keep the mode the last applied plan left, so a parked head "
-        "turned on in the mode a person then picks is sent an off only the guard stops (review 16)",
+        "turned on in the mode a person then picks is not taken by the pick (review 16)",
         '_write_back_mode',
         'self._planned_mode = step.mode',
         'pass',
-        'tests/test_never_off.py::test_a_pick_of_the_mode_already_on_at_the_head_leaves_it_on[parked-by-a-pick-30]',
+        'tests/test_never_off.py::test_a_pick_is_read_against_the_mode_the_last_plan_left_after_two_picks',
     ),
     'C93': Mutant(
         "the planned mode outlives the Coordinator switch turned off and on, so a pick made while "

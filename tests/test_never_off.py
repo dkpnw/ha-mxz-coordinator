@@ -3656,6 +3656,39 @@ async def test_a_pick_of_the_mode_already_on_at_the_head_leaves_it_on(
         await close_house(hass, home)
 
 
+async def test_a_pick_is_read_against_the_mode_the_last_plan_left_after_two_picks(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The case above the other way round. A pick of cool parks the head, a pick of heat leaves
+    it off, a person turns it on in cool and cool is picked again: that pick is a switch from
+    the heat the last plan left, so the head, already in cool, stays on.
+
+    The select showed cool when this house's heads first came into the plan (the Coordinator
+    switch turned on), and since fix round 19 that moment sets the mode they are planned in. A
+    coordinator that then kept no applied plan's mode would read every pick against cool: the
+    case above cannot tell that from the truth, and here the turn-on in cool would be taken as
+    one in the planned mode and parked again while the house heats."""
+    home, world = await open_house(hass, freezer)
+    try:
+        with caplog.at_level(logging.WARNING):
+            for step in [*_PICKED_COOL, ("select", "heat"), ("wait", 300), ("head", "cool"), ("wait", 30)]:
+                await drive(home, world, step)
+            # Cool at the head is the other mode until the pick: nothing has judged the turn-on.
+            assert world.shared_mode() == "heat"
+            assert home.row()["leave_alone_status"] == "parked"
+            await drive(home, world, ("select", "cool"))
+            row = home.row()
+            assert home.coord.never_off.refused == 0
+            assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == ("cool", "left_alone", None)
+            await drive(home, world, ("wait", OUTLAST + SETTLE))
+        assert [(p.mode, p.shows, p.shared) for p in world.parks] == [_OFF_IN_COOL]
+        assert refusals(caplog) == []
+        assert home.coord.never_off.refused == 0
+        assert home.shows()[0] == world.shared_mode() == "cool"
+    finally:
+        await close_house(hass, home)
+
+
 _OFF_IN_COOL = ("off", "heat", "cool")
 
 
