@@ -20,8 +20,9 @@ Seeded from the property's own source (``tests/property_rig.py``): 400 derandomi
 one to four such moves, each on a fresh entry. tests/test_never_off.py
 ``test_the_committed_draw_holds_the_shapes_of_198_and_199`` replays that draw without the house
 (:func:`committed_draw`) and checks that it holds those shapes, so a change to the generator
-cannot quietly lose them. About a minute on one core (57 s on py312-ha2024.12.5, 60 to 86 s
-on py314-ha2026.11.2 on a box with other work running, Dec 13 2026).
+cannot quietly lose them. About a minute on one core when run alone (59 s on py312-ha2024.12.5,
+70 s on py314-ha2026.11.2, on a box with other work running, Dec 15 2026), and longer inside the
+full suite.
 """
 
 from __future__ import annotations
