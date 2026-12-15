@@ -3158,6 +3158,69 @@ async def test_a_turn_on_just_after_a_standby_hold_is_read_against_the_mode_the_
         await close_house(hass, home)
 
 
+# A reading of room 2, still at its target, asks for a compute and so starts the refresh
+# cooldown: a hold that begins and ends inside it is seen by no compute.
+_UNSEEN = ("temp2", 21.1)
+
+
+@pytest.mark.parametrize(("steps", "mode"), [
+    pytest.param([_UNSEEN, *_HELD, ("head", "cool"), ("select", "cool"), ("wait", 45)], "cool",
+                 id="the-other-mode-pressed-then-picked"),
+    pytest.param([_UNSEEN, *_HELD, ("select", "cool"), ("head", "cool"), ("wait", 45)], "cool",
+                 id="the-other-mode-picked-then-pressed"),
+    pytest.param([_UNSEEN, ("standby", True), ("select", "cool"), ("head", "off"), ("wait", 1), ("standby", False),
+                  ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
+                 id="picked-and-turned-off-in-the-hold"),
+    pytest.param([_UNSEEN, ("standby", True), ("select", "cool"), ("wait", 1), ("standby", False), ("head", "off"),
+                  ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
+                 id="picked-in-the-hold-turned-off-and-on-after-it"),
+    pytest.param([_UNSEEN, ("wait", 4), ("standby", True), ("select", "cool"), ("head", "off"), ("wait", 1),
+                  ("standby", False), ("select", "cool"), ("head", "heat"), ("select", "heat"), ("wait", 45)], "heat",
+                 id="4-s-into-the-cooldown"),
+])
+async def test_a_turn_on_after_a_standby_hold_no_compute_saw_is_taken_by_a_switch_as_a_parked_head_is(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]], mode: str,
+) -> None:
+    """The hold begins and ends inside one refresh cooldown, so no plan was made during it and
+    none parked the room. The hold took the room out of the left-alone memory all the same, so
+    its head is a parked one from then: a person who turns it on in the mode a pick then
+    switches to, or switches back to, is left on, as after a hold a compute saw (the test
+    above). Read only from the last plan's reasons, the room was neither left alone nor parked,
+    no switch could take its head, the plan parked it and only the guard stopped the park."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.never_off.refused == 0
+        assert world.parks == []
+        assert home.shows()[0] == world.shared_mode() == mode
+        row = home.row()
+        assert (row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]) == (mode, "left_alone", None)
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize(("steps", "parks"), [
+    pytest.param([_UNSEEN, *_HELD, ("wait", 45)], [("off", "heat")], id="no-press"),
+    pytest.param([_UNSEEN, *_HELD, ("select", "cool"), ("wait", 45)], [("off", "heat")], id="a-pick-and-no-press"),
+    pytest.param([_UNSEEN, *_HELD, ("select", "cool"), ("select", "heat"), ("wait", 45)], [("off", "heat")],
+                 id="a-pick-undone-and-no-press"),
+])
+async def test_a_head_on_through_a_standby_hold_no_compute_saw_is_still_parked(
+    hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, steps: list[tuple[Any, ...]],
+    parks: list[tuple[str, str]],
+) -> None:
+    """The controls: the head was on when the hold began and nobody touched it, so the hold's
+    park is still owed and goes out, with or without a pick (docs/FEATURES.md, "What still
+    parks it")."""
+    home, world = await run_steps(hass, freezer, caplog, steps)
+    try:
+        assert home.coord.never_off.refused == 0
+        assert [(park.mode, park.shows) for park in world.parks] == parks
+        assert home.shows()[0] == "off"
+        assert home.row()["leave_alone_status"] == "parked"
+    finally:
+        await close_house(hass, home)
+
+
 @pytest.mark.parametrize(("steps", "final", "left"), [
     pytest.param([*_HELD, ("head", "heat"), ("wait", 45)], "heat", "heat", id="no-pick"),
     pytest.param([*_HELD, ("select", "cool"), ("select", "heat"), ("head", "heat"), ("wait", 45)], "heat", "heat",

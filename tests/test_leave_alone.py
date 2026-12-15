@@ -795,6 +795,36 @@ async def test_a_turn_on_just_after_the_coordinator_switch_is_back_on_is_read_ag
     assert _status(home) == ("heat", "left_alone", None)
 
 
+@pytest.mark.parametrize("pick_first", [False, True], ids=["press-then-pick", "pick-then-press"])
+async def test_a_turn_on_after_the_coordinator_switch_went_off_and_on_unseen_is_taken_by_a_pick_that_stands(
+    hass: HomeAssistant, freezer: Any, pick_first: bool,
+) -> None:
+    """Off and on inside one refresh cooldown, so no plan was made with the switch off and none
+    parked the room. Back on took the room out of the left-alone memory all the same, so its
+    head is a parked one from then: a person who puts it in cool and picks cool, in either
+    order, is left on in cool, as when a compute saw the switch off. Read only from the last
+    plan's reasons, the room was neither left alone nor parked, the switch to cool could not
+    take its head, and only the guard stopped the park."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    await home.switch("_coordinator_enable", False)
+    await home.switch("_coordinator_enable", True)
+    if pick_first:
+        await _pick(home, "cool")
+    await _press(home, "cool")
+    if not pick_first:
+        await _pick(home, "cool")
+    assert home.coord.data is computed  # no compute saw the switch off, the press or the pick
+    await _later(home, 45)
+    assert home.coord.never_off.refused == 0
+    assert home.coord.data.state == "cool"
+    assert home.shows()[0] == "cool"
+    assert _status(home) == ("cool", "left_alone", None)
+
+
 @pytest.mark.parametrize(("pick", "press", "final", "left"), [
     pytest.param(None, "heat", "heat", "heat", id="no-pick"),
     pytest.param("cool", "heat", "off", None, id="a-standing-pick-parks-a-heat-head"),
