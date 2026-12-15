@@ -877,6 +877,36 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_never_off.py::'
         'test_a_turn_on_with_no_usable_reading_is_read_by_the_plan_once_the_reading_is_back[20]',
     ),
+    # The heads come back to the plan in the select's mode when an exit ends (review 19).
+    'C116': Mutant(
+        "the Coordinator switch back on leaves the planned mode unset until the next plan, so a "
+        "turn-on is read against a pick on the select that is then undone, and the guard has to "
+        "stop its park (review 19)", '_back_in_plan',
+        'self._planned_mode = arbitration_mode(self.current_shared_mode)',
+        'pass',
+        'tests/test_leave_alone.py::'
+        'test_a_turn_on_just_after_the_coordinator_switch_is_back_on_is_read_against_the_mode_it_came_back_in'
+        '[after-back-on-turned-off-while-off]',
+    ),
+    'C117': Mutant(
+        "the end of a fixed standby park leaves the planned mode unset until the next plan, so a "
+        "turn-on is read against a pick on the select that is then undone, and the guard has to "
+        "stop its park (review 19)", '_evaluate_inhibit',
+        'elif released:\n            # The end of a fixed park',
+        'elif False:\n            # The end of a fixed park',
+        'tests/test_never_off.py::'
+        'test_a_turn_on_just_after_a_standby_hold_is_read_against_the_mode_the_hold_ended_in[shortest]',
+    ),
+    'C118': Mutant(
+        "a room an exit takes out of the left-alone memory is not recorded as parked until a plan "
+        "says so, so after an exit no compute saw a switch cannot take its head when a person "
+        "turns it on (fix round 19)", '_forget_left_alone',
+        'self._park_reasons.setdefault(slug, "not_driving")',
+        'pass',
+        'tests/test_never_off.py::'
+        'test_a_turn_on_after_a_standby_hold_no_compute_saw_is_taken_by_a_switch_as_a_parked_head_is'
+        '[the-other-mode-pressed-then-picked]',
+    ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',
         'if proposed != current and allowed and (standoff or not still):',
