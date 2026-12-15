@@ -272,3 +272,46 @@ def test_a_turn_on_to_the_mode_mxz_last_wrote_is_kept_once_no_write_is_on_its_wa
 @pytest.mark.parametrize("change", NOT_A_TURN_ON.values(), ids=NOT_A_TURN_ON)
 def test_only_a_persons_turn_on_in_a_room_left_on_is_kept(change: dict[str, object]) -> None:
     assert not planner.kept_turn_on(_turn_on(**change))
+
+
+# -- a turn-on made during eco/away or a standby hold (review 17, finding 1) --------------------
+
+DECLINING = {"eco": {"eco": True}, "standby": {"inhibited": True}}
+
+
+@pytest.mark.parametrize("gate", DECLINING.values(), ids=DECLINING)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_turn_on_during_eco_or_a_standby_hold_is_declined(gate: dict[str, object], enabled: bool) -> None:
+    """Nothing made at the head during eco/away or a standby hold is adopted, also when it ends
+    (docs/FEATURES.md, "Not adopted"). A person's turn-on of a head the option acts for is still
+    a decision made about that head: it is declined, so the plan's park of it is the documented
+    answer whenever it goes out."""
+    change = _turn_on(enabled=enabled, **gate)
+    assert adopt_head_change(change) is None
+    assert planner.turn_on_declined(change)
+    # Also the mode MXZ last wrote, once no write of its own is on its way.
+    assert planner.turn_on_declined(_turn_on(mode_own=True, mode_owed=False, **gate))
+
+
+@pytest.mark.parametrize("gate", DECLINING.values(), ids=DECLINING)
+@pytest.mark.parametrize("change", NOT_A_TURN_ON.values(), ids=NOT_A_TURN_ON)
+def test_only_a_persons_turn_on_in_a_room_left_on_is_declined(
+    gate: dict[str, object], change: dict[str, object],
+) -> None:
+    """The negative: a room without the option, MXZ's own late write, a setpoint, an off, a park
+    and Dry are no turn-on to decline."""
+    assert not planner.turn_on_declined(_turn_on(**gate, **change))
+
+
+OPEN = {
+    "none": {}, "starting": {"starting": True}, "coordinator_off": {"coordinator": False},
+    "paused": {"paused": True},
+}
+
+
+@pytest.mark.parametrize("change", OPEN.values(), ids=OPEN)
+def test_a_turn_on_outside_eco_and_a_standby_hold_is_not_declined(change: dict[str, object]) -> None:
+    """The negative: outside eco/away and a standby hold a turn-on is judged by its own rule (it
+    is adopted, waits out a start, takes a paused room over, or meets the Coordinator switch
+    coming back on, which parks every satisfied head)."""
+    assert not planner.turn_on_declined(_turn_on(**change))

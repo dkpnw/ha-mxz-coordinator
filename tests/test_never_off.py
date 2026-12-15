@@ -327,6 +327,28 @@ def test_a_repeat_ends_at_the_first_plan_that_does_not_park_the_head() -> None:
     assert not rig.guard.allows("climate.h", {"hvac_mode": "off"})
 
 
+def test_the_guard_says_which_heads_it_lets_out() -> None:
+    """The plan reads the release the guard lets a park out for (``RoomInput.declined``), so the
+    two cannot disagree about a head whose being on MXZ declined (review 17): it holds from the
+    release until the head reports another mode or a plan does not park it, as the release does."""
+    rig = _Rig(facts(reason="waiting_for_run"))
+    assert not rig.guard.released("climate.h")
+    rig.guard.release("climate.h")
+    assert rig.guard.released("climate.h")
+    assert not rig.guard.released("climate.other")
+    rig.guard.planned({"climate.h": "off"})
+    assert rig.guard.released("climate.h")
+    rig.guard.observe("climate.h", "heat", "cool")
+    assert not rig.guard.released("climate.h")
+    rig.guard.release("climate.h")
+    rig.guard.planned({"climate.h": "heat"})
+    assert not rig.guard.released("climate.h")
+    # An eco park that went out releases its head too (module docstring).
+    rig.seen = facts(eco=True)
+    assert rig.guard.allows("climate.h", {"hvac_mode": "off"})
+    assert rig.guard.released("climate.h")
+
+
 def test_a_head_the_plan_does_not_mention_keeps_its_release() -> None:
     """A compute's plan names only its own rooms' heads; any other head is not this rule's."""
     rig = _Rig(facts(reason="waiting_for_run"))

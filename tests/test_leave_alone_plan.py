@@ -1474,6 +1474,37 @@ def test_a_switch_to_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan(
     assert queued(parts[0]).mode == mode
 
 
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
+def test_a_switch_does_not_take_a_head_whose_being_on_was_declined(mode: str, previous: str) -> None:
+    """A head put in the new mode during eco/away, a standby hold or a door/window pause, or
+    with the Coordinator switch off, is not adopted when that ends either (docs/FEATURES.md,
+    "Not adopted"; ``RoomInput.declined``). A switch decided then does not take it: it parks,
+    as it would with no switch (review 17, finding 2)."""
+    shared = replace(SHARED, mode=OTHER[mode])
+    a = room(head=mode, action="idle", declined=True, was_parked=previous == "parked")
+    rooms = [a, plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
+    latch = {} if previous == "seed" else {"a": OTHER[mode] if previous == "run" else ""}
+    left = {"a": OTHER[mode]} if previous == "left" else {}
+    decision = decide(rooms, shared, latch, {}, left)
+    assert decision.state == mode
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "other_mode" if previous == "left" else "waiting_for_run"}
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_with_no_switch_a_head_left_on_stays_on_whatever_was_declined(mode: str) -> None:
+    """The negative: declining a change is no reason to park a head the plan already leaves on
+    in the mode it still shows (a press away and back inside an exit no compute saw)."""
+    shared = replace(SHARED, mode=mode)
+    rooms = [room(head=mode, action="idle", declined=True), plain("b")]
+    decision = decide(rooms, shared, {"a": ""}, {}, {"a": mode})
+    assert decision.left_alone == {"a": mode}
+    assert decision.parked_because == {}
+
+
 @pytest.mark.parametrize("change", ["disabled", "no_reading", "paused", "no_accept", "eco", "lockout", "off"])
 def test_a_switch_cannot_undo_an_independent_reason_to_park(change: str) -> None:
     a = room(head=MODE_OFF if change == "off" else MODE_COOL, was_parked=True,

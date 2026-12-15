@@ -267,6 +267,19 @@ def test_a_hold_a_report_ends_with_nothing_adopted_re_plans() -> None:
     assert not any(isinstance(step, HeadReport) for step in _steps(accept=False, mode=MODE_HEAT))
 
 
+@pytest.mark.parametrize("declined", [True, False])
+def test_a_turn_on_the_report_declines_is_passed_on(declined: bool) -> None:
+    """The report's own judgment of a turn-on made during eco/away or a standby hold
+    (``ReportedHead.declined``) reaches the coordinator on the adopt hold's step."""
+    steps = _steps(
+        mode=MODE_HEAT, old_mode=MODE_OFF, inhibited=True, planned=lambda: MODE_OFF,
+        declined=lambda moved: declined and moved == {"mode"},
+    )
+    [report] = [step for step in steps if isinstance(step, HeadReport)]
+    assert report.pending is None
+    assert report.declined is declined
+
+
 def test_a_released_room_that_votes_by_its_run_asks_at_once() -> None:
     change = {"released_by_action": True, "attributes": {"fan_mode": "auto", "hvac_action": "idle"},
               "old_attributes": {"fan_mode": "auto", "hvac_action": "cooling"}}

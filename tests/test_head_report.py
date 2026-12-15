@@ -74,6 +74,34 @@ def test_a_change_with_nothing_to_adopt_drops_the_hold(result, holding) -> None:
     assert report.replan is holding
 
 
+@pytest.mark.parametrize("declined", [True, False])
+@pytest.mark.parametrize("pending", [set(), {"setpoint"}], ids=["alone", "with_what_moved_before"])
+def test_a_change_with_nothing_to_adopt_says_whether_it_is_a_declined_turn_on(declined, pending) -> None:
+    """A turn-on made during eco/away or a standby hold holds nothing, and the report says it
+    was declined (``planner.turn_on_declined``, asked about everything moved since the hold
+    began), so the coordinator can let out the park that follows (review 17, finding 1)."""
+    asked: list[set[str]] = []
+
+    def judge(moved: set[str]) -> bool:
+        asked.append(moved)
+        return declined
+
+    report = head_report({"mode"}, pending, key=KEY, holding=False, adoption=lambda _m: None, declined=judge)
+    assert asked == [{"mode"} | pending]
+    assert report is not None
+    assert report.pending is None and report.hold == Arm("heal", KEY, None)
+    assert report.declined is declined
+
+
+def test_a_change_with_something_to_adopt_is_not_declined() -> None:
+    """The negative: a change that holds is judged at the hold's end, not declined now."""
+    report = head_report(
+        {"mode"}, set(), key=KEY, holding=False, adoption=lambda _m: Adoption(enable=True), declined=_never,
+    )
+    assert report is not None and report.pending == {"mode"}
+    assert not report.declined
+
+
 def test_an_enable_alone_is_something_to_adopt() -> None:
     report = head_report({"mode"}, set(), key=KEY, holding=False, adoption=lambda _m: Adoption(enable=False))
     assert report is not None and report.hold.delay == time_approx(ADOPT_DELAY)
