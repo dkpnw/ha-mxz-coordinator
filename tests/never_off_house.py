@@ -157,11 +157,16 @@ class World:
         return state.state if state else None
 
     def departed(self, *, off: bool) -> None:
-        """Only a head already left on can leave that mode."""
+        """Only a head already left on can leave that mode.
+
+        A direct change to the other mode took it out already (``return_to``). An off pressed
+        then continues that departure and starts the off hold: back in its mode inside the hold,
+        the head has left and returned once."""
         now = dt_util.utcnow()
         if self.person_off or self.calling:
             return
-        if self.reported_mode not in RUNNING or self.reported_mode != self.shared_mode():
+        away = off and self.return_to is not None and self.return_to == self.shared_mode()
+        if not away and (self.reported_mode not in RUNNING or self.reported_mode != self.shared_mode()):
             return
         if self.enabling_until is not None and now < self.enabling_until:
             return
