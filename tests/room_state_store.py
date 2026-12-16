@@ -66,3 +66,10 @@ async def saved_section(hass: HomeAssistant, entry: Any, name: str) -> dict[str,
     data = await _room_state_store(hass, entry.entry_id).async_load()
     section = data.get(name) if isinstance(data, dict) else None
     return section if isinstance(section, dict) else {}
+
+
+async def saved_at(hass: HomeAssistant, entry: Any) -> float | None:
+    """When the store says it was taken (``saved_at``), a write still waiting included. A start
+    weighs it against each entity's restore record (``SavedState.outranks``)."""
+    data = await _room_state_store(hass, entry.entry_id).async_load()
+    return data.get("saved_at") if isinstance(data, dict) else None
