@@ -442,17 +442,18 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         return commanded
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        """Fan is independent of the coordinator's mode/setpoints -> drive the head.
+        """A fan speed asked for here is held until Auto is asked for (``FanHold.async_pick``).
 
-        Forwarded verbatim to the head (unchanged manual-hold semantics). Note:
-        if the tile is currently DISPLAYING a mapped rung (e.g. "low" mirrored
-        from stage GENTLE while the firmware runs its own `auto`) and the user
-        selects that same "low", this issues set_fan_mode low on the head — a
-        genuine manual hold at low, exactly as intended (the coordinator's latch
-        picks it up as a deliberate departure from `auto`)."""
-        await self.coordinator.deliveries.async_send(
-            self._head_id, "set_fan_mode", {"fan_mode": fan_mode}, manual=True,
-        )
+        The fan is independent of the coordinator's mode and setpoints, so the speed goes to
+        the head as asked. Whoever calls this, a person or an automation, chose the speed:
+        the hold is recorded with the request and not worked out from the head's next report,
+        so asking for the speed the head already shows, or one boost ran before, holds too.
+        Auto hands the fan back to boost.
+
+        If the tile is DISPLAYING a mapped rung (e.g. "low" mirrored from stage GENTLE while
+        the firmware runs its own `auto`) and the user selects that same "low", this sends
+        low to the head and holds it there, exactly as intended."""
+        await self.coordinator.fan.async_pick(self._head_id, fan_mode)
 
     # -- write paths (one request to the room; never a head) -----------------
     async def async_set_temperature(self, **kwargs: Any) -> None:

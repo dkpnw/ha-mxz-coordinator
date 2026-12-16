@@ -4,8 +4,10 @@ Fan boost drives a running head's fan speed from how far its room is off target,
 and hands a satisfied head back to the firmware's own "auto". A person who picks a
 speed at the head keeps it: that head latches, and MXZ makes no fan write to it
 until it is handed back, on the room's Fan auto switch or by the head reading
-"auto". The room state store carries the latch and the echo memory across a restart
-(``FanHold.record``), and the Fan auto switch's restore data does too.
+"auto". A speed asked for on the room's thermostat is held because it was asked for
+(``FanHold.async_pick``), with nothing worked out from the head. The room state store
+carries the latch and the echo memory across a restart (``FanHold.record``), and the
+Fan auto switch's restore data does too.
 
 Each head is driven on its own speeds (``fan_ladder``): its fan list as ``capabilities`` reads
 it, cut by the room's own boost limits and the entry's maximum fan speed. The head's own word
@@ -26,6 +28,7 @@ from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.util import dt as dt_util
 
 from .capabilities import head_fan_modes
+from .const import FAN_AUTO
 from .fan_ladder import FanLadder, fan_ladder
 from .fan_latch import (
     EchoCaughtUp,
@@ -39,6 +42,7 @@ from .fan_latch import (
     cloud_fan_step,
     fan_auto,
     fan_boost,
+    fan_pick,
     fan_read,
     fan_record,
     restored,
@@ -113,7 +117,8 @@ class FanHold:
     (``auto_is_on``), the standby release (``reseed_after_standby``), its
     control reasons and diagnostics. The Fan auto switch calls ``restore``,
     ``restore_failed``, ``attach``, ``command_memory``, ``older_record``,
-    ``on_pending``, ``auto_is_on`` and ``async_set_auto``.
+    ``on_pending``, ``auto_is_on`` and ``async_set_auto``. The room thermostat calls
+    ``async_pick``.
     """
 
     def __init__(self, host: FanHost) -> None:
@@ -143,6 +148,8 @@ class FanHold:
         # head's ladder (fan_latch.read_saved): a start restores before a head
         # lists its speeds.
         self._unread: set[str] = set()
+        # A speed asked for on the room's thermostat that the head hasn't shown yet.
+        self._picked: dict[str, str] = {}
 
     # -- boost: what a delivery sends -----------------------------------------
     async def async_apply(self, climate_id: str, act: str, delta: float) -> None:
@@ -326,6 +333,7 @@ class FanHold:
             on_pending=climate_id in self._on_pending,
             rung=self._idx.get(climate_id),
             unread=climate_id in self._unread,
+            picked=self._picked.get(climate_id),
         )
 
     def _keep(self, climate_id: str, latch: FanLatch) -> None:
@@ -334,6 +342,7 @@ class FanHold:
         _keep_or_drop(self._latched, climate_id, latch.held)
         _keep_or_drop(self._restore, climate_id, latch.restored)
         _keep_or_drop(self._idx, climate_id, latch.rung)
+        _keep_or_drop(self._picked, climate_id, latch.picked)
         for flag, ids in ((latch.on_pending, self._on_pending), (latch.unread, self._unread)):
             if flag:
                 ids.add(climate_id)
@@ -364,6 +373,7 @@ class FanHold:
         older: Iterable[str] = (),
         on_pending: bool = False,
         own_speeds: Iterable[str] | None = None,
+        picked: str | None = None,
     ) -> None:
         """Record the restored pre-restart latch truth, replacing any restored before.
 
@@ -381,6 +391,7 @@ class FanHold:
         self._keep(climate_id, restored(
             self._latch(climate_id), held,
             last=last, prior=prior, older=older, on_pending=on_pending, own_speeds=own_speeds,
+            picked=picked,
         ))
 
     def restore_record(self, climate_id: str, record: FanRecord) -> None:
@@ -397,6 +408,7 @@ class FanHold:
             older=record.older,
             on_pending=record.on_pending and self._host.config_entry.created_at is not None,
             own_speeds=record.own_speeds,
+            picked=record.picked,
         )
 
     def record(self, climate_id: str) -> FanHoldRestoreData:
@@ -410,6 +422,7 @@ class FanHold:
             on_pending=record.on_pending,
             older=record.older,
             own_speeds=record.own_speeds,
+            picked=record.picked,
         )
 
     def _shown(self, climate_id: str, ladder: FanLadder | None = None) -> str | None:
@@ -532,6 +545,42 @@ class FanHold:
             return
         self.publish(climate_id)
         await self._host.async_request_refresh()
+
+    async def async_pick(self, climate_id: str, fan_mode: str) -> None:
+        """A fan speed asked for on the room's thermostat: held from now, then sent to the head.
+
+        ``fan_mode`` is the head's own word for it. The request says who chose the speed, so
+        the hold is set here and not worked out afterwards from what the head reports
+        (``fan_latch.fan_pick``): a speed holds, the one boost is running included, and the
+        head's auto hands the fan back. It is published before the call goes out, so a stop
+        or a crash while the head has yet to answer keeps it. On a head with no auto there
+        is no hold to keep or hand back, and the call is only passed on.
+
+        The call is a person's (``manual``). If the head refuses it the caller gets the
+        error, the room shows the command rejected, and the hold stands: the speed is still
+        what was asked for, and MXZ writes no other until Auto. Either way a recompute is
+        asked for, so a fan handed back is driven again promptly.
+        """
+        host = self._host
+        ladder = self.ladder(climate_id)
+        token = ladder.reading(fan_mode)
+        if ladder.auto is not None and token is not None:
+            if token == FAN_AUTO:
+                self._restore_problem.pop(climate_id, None)
+            self._keep(climate_id, fan_pick(
+                self._latch(climate_id), token, self._shown(climate_id, ladder), ladder,
+            ))
+            self.publish(climate_id)
+        try:
+            await host.deliveries.async_send(
+                climate_id, "set_fan_mode", {"fan_mode": fan_mode}, manual=True,
+            )
+        finally:
+            await host.async_request_refresh()
+
+    def picked(self, climate_id: str) -> str | None:
+        """A speed asked for on the room's thermostat that the head hasn't shown yet."""
+        return self._picked.get(climate_id)
 
     def diagnostics(self, climate_id: str) -> dict[str, Any]:
         """The hold and echo memory of one head, as the diagnostics download shows them."""

@@ -6,6 +6,10 @@ result. A person's pick latches the head, and MXZ makes no fan write to it until
 back, on the room's Fan auto switch or by the head reading "auto". MXZ's own writes, which a
 head can show late, never latch it (``FanEcho``).
 
+A speed asked for on the room's thermostat has a known sender, so nothing is worked out from
+the head's reports: ``fan_pick`` holds it from the moment it is asked for, and it stays held
+whatever the head shows until the head shows that speed, when it becomes a hold like any other.
+
 One head's state is a ``FanLatch``. Each head report is first passed to
 ``FanLatch.echo.caught_up``, then ``observe_fan`` reads the speed for the next fan write, and
 ``fan_step`` reads it and says what a delivery writes (``cloud_fan_step`` for a cloud head).
@@ -48,6 +52,7 @@ ATTR_PRIOR_FAN_COMMAND = "prior_fan_command"
 ATTR_OLDER_FAN_COMMANDS = "older_fan_commands"
 ATTR_FAN_ON_PENDING = "fan_on_pending"
 ATTR_OWN_FAN_SPEEDS = "own_fan_speeds"
+ATTR_FAN_PICKED = "fan_picked"
 
 
 def stored_token(value: Any) -> str | None:
@@ -113,6 +118,11 @@ class FanRecord:
     survives a saved restart and is consumed once by the first usable report,
     or cancelled by later OFF. It is not own-command or delivery provenance.
     Legacy/malformed instructions are absent; held truth always takes priority.
+
+    ``picked`` is a speed asked for on the room's thermostat that the head had not
+    shown yet (``FanLatch.picked``), kept only with a hold and only until the head
+    shows it, so every other record keeps its old shape. With it, ``older`` is the
+    writes of MXZ's the head may show before that speed.
     """
 
     held: bool
@@ -121,6 +131,7 @@ class FanRecord:
     on_pending: bool = False
     older: tuple[str, ...] = ()
     own_speeds: tuple[str, ...] | None = None
+    picked: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize for the restore store."""
@@ -137,6 +148,8 @@ class FanRecord:
             data[ATTR_OLDER_FAN_COMMANDS] = list(self.older)
         if self.own_speeds is not None:
             data[ATTR_OWN_FAN_SPEEDS] = list(self.own_speeds)
+        if self.picked is not None and self.held is True:
+            data[ATTR_FAN_PICKED] = self.picked
         return data
 
     @classmethod
@@ -155,6 +168,7 @@ class FanRecord:
             pending_handback(data, held),
             older_tokens(data.get(ATTR_OLDER_FAN_COMMANDS)),
             own_tokens(data.get(ATTR_OWN_FAN_SPEEDS)),
+            stored_token(data.get(ATTR_FAN_PICKED)) if held else None,
         )
 
 
@@ -270,6 +284,10 @@ class FanLatch:
     MXZ could have written (``read_saved``): a start restores before a slow head
     has listed its speeds. The head's reports move that memory as they move any
     (``FanEcho.caught_up``); the read keeps what they left.
+
+    ``picked`` is a speed asked for on the room's thermostat that the head has not
+    shown yet (``fan_pick``). The head is held while it is set, whatever speed the
+    head shows; ``echo`` is then the writes the head may show before that speed.
     """
 
     echo: FanEcho
@@ -278,6 +296,7 @@ class FanLatch:
     on_pending: bool = False
     rung: int | None = None
     unread: bool = False
+    picked: str | None = None
 
     @property
     def holds(self) -> bool:
@@ -349,8 +368,12 @@ def observe_fan(
 
     Because the coordinator only sees observed state per cycle — not events —
     a re-gesture to the SAME token the head already reports is invisible; that
-    limitation is accepted.
+    limitation is accepted. It is the remote's: a speed asked for on the room's
+    thermostat is held by ``fan_pick`` and is read here only to see whether the
+    head shows it yet (``_read_pick``), before anything else is.
     """
+    if latch.picked is not None:
+        return _read_pick(latch, observed)
     latch = read_saved(latch, limits.ladder)
     if latch.on_pending:
         return adopt(replace(latch, on_pending=False, restored=None), observed, limits.ladder.top)
@@ -392,6 +415,80 @@ def observe_fan(
     return hold_at(latch, observed)
 
 
+def fan_pick(
+    latch: FanLatch, token: str, observed: str | None, ladder: FanLadder
+) -> FanLatch:
+    """A fan speed asked for on the room's thermostat: the latch from that moment.
+
+    ``token`` is the speed, the head's auto as ``FAN_AUTO``, and ``observed`` what the head
+    shows now (None for none). The sender is known, so nothing is inferred: a person or an
+    automation asked for exactly this, and the call goes to the head after it.
+
+    A speed is held at once and waits to be shown (``picked``). Until the head shows it the
+    hold stands whatever the head reports (``_read_pick``): its old speed, an older write of
+    MXZ's it had yet to show, MXZ's own auto among them, or nothing at all because it refused
+    the call. So asking for the speed boost is running, or one it ran before, holds like any
+    other. The memory becomes the speeds the head may show before this one, in order
+    (``_still_to_show``), with this one last.
+
+    Auto hands the fan back to boost, as the Fan auto switch does, and is remembered as a
+    write of MXZ's own, so the head's report of it, and of anything it had yet to show, is no
+    pick. A head that was held resumes from the ladder's top.
+
+    Either replaces a restored truth still waiting for a speed, and a Fan auto on still
+    waiting for one; a start's memory is read against the head's ``ladder`` first
+    (``read_saved``), as for a Fan auto gesture.
+    """
+    was_held = latch.holds
+    latch = replace(
+        read_saved(latch, ladder), restored=None, on_pending=False, picked=None, unread=False,
+    )
+    echo = latch.echo
+    if token == FAN_AUTO:
+        memory = FanEcho(echo.last, echo.prior, echo.older, echo.own_speeds)
+        memory.wrote(FAN_AUTO)
+        return replace(
+            latch, held=False, echo=memory, rung=ladder.top if was_held else latch.rung,
+        )
+    return replace(
+        latch, held=True, picked=token,
+        echo=FanEcho(token, token, (*_still_to_show(echo, observed), token)),
+    )
+
+
+def _still_to_show(echo: FanEcho, observed: str | None) -> tuple[str, ...]:
+    """The speeds a head showing ``observed`` may show before a write made now, oldest first.
+
+    The speed it shows, when it shows MXZ's last write with no older one left to read as an
+    echo, or when nothing is remembered: such a head has caught up (as ``fan_record`` reads
+    it). Otherwise the head may be behind: the older writes it has not passed, or with none
+    kept, the last two.
+    """
+    if echo.last is None or (observed == echo.last and not echo.older_commands()):
+        return () if observed is None else (observed,)
+    if echo.older:
+        return tuple(echo.older)
+    return tuple(written for written in dict.fromkeys((echo.prior, echo.last)) if written is not None)
+
+
+def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
+    """A head's report read while a speed asked for on the thermostat waits to be shown.
+
+    The hold stands until the head shows that speed with nothing MXZ wrote before it still to
+    come (``latch.echo.older``, which the report has already moved: ``FanEcho.caught_up``).
+    A report of another speed, of auto, or of that speed where it may be an earlier write of
+    MXZ's, changes nothing. Once shown, the speed is a standing hold (``hold_at``), and what
+    the head reports from then on is read as any hold's is: auto at the remote hands the fan
+    back, another speed there moves the hold.
+
+    A head that never shows the speed (it refused the call, or names its speeds another way)
+    stays held until Auto is asked for on the thermostat or the Fan auto switch is turned on.
+    """
+    if observed != latch.picked or any(written != observed for written in latch.echo.older):
+        return replace(latch, held=True, restored=None)
+    return hold_at(replace(latch, picked=None, restored=None), observed)
+
+
 def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanRecord:
     """What a start needs back of a head's hold and echo memory (``FanHold.record``).
 
@@ -420,6 +517,7 @@ def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanR
         on_pending=latch.on_pending,
         older=tuple(older),
         own_speeds=_own_speeds(latch, ladder),
+        picked=latch.picked if latch.holds else None,
     )
 
 
@@ -829,6 +927,7 @@ def restored(
     older: Iterable[str],
     on_pending: bool,
     own_speeds: Iterable[str] | None = None,
+    picked: str | None = None,
 ) -> FanLatch:
     """A start's record of the head's hold, waiting for the first speed it reports.
 
@@ -856,7 +955,16 @@ def restored(
     Fan auto on (``on_pending``). It adopts ONE first usable report, including
     a user token off the ladder, just like a live Fan auto on; it proves no
     own echo.
+
+    A held record with ``picked`` is a speed asked for on the room's thermostat that the
+    head had not shown at the stop. It has nothing to reconcile: it is held as it was,
+    still waiting for the head to show it, after the writes it may show first (``older``).
     """
+    if held and picked is not None:
+        return replace(
+            latch, echo=FanEcho(picked, picked, (*older, picked)), unread=False, restored=None,
+            held=True, on_pending=False, picked=picked,
+        )
     unread = False
     echo = FanEcho()
     if not held and last is not None:
@@ -868,7 +976,7 @@ def restored(
         )
     return replace(
         latch, echo=echo, unread=unread, restored=held,
-        on_pending=on_pending is True and held is False,
+        on_pending=on_pending is True and held is False, picked=None,
     )
 
 
@@ -940,11 +1048,18 @@ def fan_auto(
     (``read_saved``), and what the gesture leaves is its own: nothing of the
     start's is read again (``unread`` ends). On a head that lists no speed yet
     the last speed is kept as saved.
+
+    A speed asked for on the thermostat and not shown yet (``picked``) stops waiting
+    at either gesture that acts. ON keeps its memory, which already holds every speed
+    the head may still show on the way to it, so none of them reads as a pick.
     """
     if on:
-        latch = replace(latch, restored=None, on_pending=False)
+        waiting = latch.picked is not None
+        latch = replace(latch, restored=None, on_pending=False, picked=None)
         if observed is None:
             return replace(latch, held=False, on_pending=True), True
+        if waiting:
+            return replace(latch, held=False, rung=ladder.top, unread=False), True
         return replace(adopt(read_saved(latch, ladder), observed, ladder.top), unread=False), True
     if observed is None or observed == FAN_AUTO:
         if observed is None and latch.on_pending:
@@ -960,4 +1075,5 @@ def fan_auto(
         held=True,
         on_pending=False,
         unread=False,
+        picked=None,
     ), True

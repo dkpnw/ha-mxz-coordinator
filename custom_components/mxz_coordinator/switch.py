@@ -33,6 +33,7 @@ from .entity import MXZEntity
 from .fan_hold import FanHoldRestoreData
 from .fan_latch import (
     ATTR_FAN_ON_PENDING,
+    ATTR_FAN_PICKED,
     ATTR_LAST_FAN_COMMAND,
     ATTR_OLDER_FAN_COMMANDS,
     ATTR_OWN_FAN_SPEEDS,
@@ -343,6 +344,7 @@ class MXZZoneFanAutoSwitch(
                     pending_handback(last.attributes, last.state == "off"),
                     older_tokens(last.attributes.get(ATTR_OLDER_FAN_COMMANDS)),
                     own_tokens(last.attributes.get(ATTR_OWN_FAN_SPEEDS)),
+                    stored_token(last.attributes.get(ATTR_FAN_PICKED)) if last.state == "off" else None,
                 )
             elif (extra := await self.async_get_last_extra_data()) is not None:
                 stored = FanHoldRestoreData.from_dict(extra.as_dict())
@@ -394,6 +396,9 @@ class MXZZoneFanAutoSwitch(
             attributes[ATTR_OLDER_FAN_COMMANDS] = older
         if (own := self.coordinator.fan.record(self._zone.climate_id).own_speeds) is not None:
             attributes[ATTR_OWN_FAN_SPEEDS] = list(own)
+        if (picked := self.coordinator.fan.picked(self._zone.climate_id)) is not None:
+            # A speed asked for on the room's thermostat that the head hasn't shown yet.
+            attributes[ATTR_FAN_PICKED] = picked
         return attributes
 
     @property

@@ -182,8 +182,8 @@ switches the system to cool for that room and leaves the others alone.
   ([target source](docs/FEATURES.md#where-a-rooms-target-came-from)).
 - **Turn a room off** on its thermostat. MXZ keeps that head off, and the room no longer
   counts toward heat or cool.
-- **Pick a fan speed** and MXZ holds it. Turn the room's **Fan auto** switch on to give
-  the fan back.
+- **Pick a fan speed** on the room's thermostat and MXZ holds it. Pick Auto there, or turn
+  the room's **Fan auto** switch on, to give the fan back.
 - **Going away?** Turn on **Eco idle**. Rooms ignore their targets, and MXZ heats only
   below 50 °F (10 °C) and cools only above 78 °F (26 °C).
 - **Want the heads back?** Turn off **Coordinator enable**. Each head keeps its last state

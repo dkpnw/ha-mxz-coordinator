@@ -1451,9 +1451,10 @@ in. It runs each head on that head's own speeds; see
 
 | You do | What happens |
 | --- | --- |
-| Pick a recognized manual speed | It becomes a hold. |
+| Pick a speed on the room's thermostat, or call `climate.set_fan_mode` on it from an automation | It is held until Auto, including the speed the fan is already running and one it ran before. If the head refuses the speed, the call fails with the head's error and MXZ still writes the fan no other speed. |
+| Pick a speed at the head's own remote | It becomes a hold when MXZ can tell it from its own writes: a speed MXZ did not just set. To hold the speed the head already shows, turn **Fan auto** OFF. |
 | Turn **Fan auto** OFF | Requests a hold at the current speed. At `auto` that action is a no-op. |
-| Turn **Fan auto** ON, or set the head's fan to `auto` | Releases the hold. |
+| Turn **Fan auto** ON, pick Auto on the room's thermostat, or set the head's fan to `auto` | Releases the hold. |
 | Change targets or room drift | Nothing: they do not release the hold. The hold has no timeout. |
 
 A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to

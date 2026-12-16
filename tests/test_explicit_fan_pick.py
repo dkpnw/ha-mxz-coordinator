@@ -18,13 +18,33 @@ All rooms, heads, sensors and values are invented; nothing here is a hardware re
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.mxz_coordinator.const import FAN_LADDER
+from custom_components.mxz_coordinator.const import (
+    FAN_AUTO,
+    FAN_LADDER,
+    IDLE_ACTION_FAN_ONLY,
+    MODE_COOL,
+)
+from custom_components.mxz_coordinator.fan_ladder import FanLadder
+from custom_components.mxz_coordinator.fan_latch import (
+    FanEcho,
+    FanLatch,
+    FanLimits,
+    FanRecord,
+    fan_auto,
+    fan_pick,
+    fan_record,
+    fan_step,
+    hold_at,
+    observe_fan,
+    restored,
+)
 from tests.property_rig import TARGET, Rig, open_rig
 
 # A room this far over its target in cool runs boost at this speed, reached from high.
@@ -113,6 +133,7 @@ async def test_auto_on_the_thermostat_releases_the_hold(
 async def test_the_fan_auto_switch_releases_the_hold(hass: HomeAssistant, freezer: Any) -> None:
     rig = await _running_at(hass, freezer, "medium")
     await _ask(rig, "medium")
+    await rig.later(LOOKED_AFTER)
     assert _held(rig)
     await rig.switch("_primary_fan_auto", True)
     assert rig.fan_held() is False
@@ -258,3 +279,176 @@ async def test_a_speed_the_head_has_not_shown_yet_is_held_across_a_restart(
     assert _held(rig)
     assert head.fan_writes[written:] == []
     await rig.close()
+
+
+# -- a head with no auto has no hold to hand back --------------------------------------------
+async def test_on_a_head_with_no_auto_the_speed_is_passed_on_and_nothing_is_held(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """MXZ leaves such a head's fan alone and its Fan auto switch is unavailable, so a hold
+    there could never be handed back: the call goes to the head and that is all."""
+    rig = await open_rig(
+        hass, freezer, temps=(AUTOMATIC["high"], TARGET), fan_modes=["low", "medium", "high"],
+    )
+    head = rig.heads[0]
+    await _ask(rig, "medium")
+    await rig.later(LOOKED_AFTER)
+    assert (head.fan, head.fan_writes) == ("medium", ["medium"])
+    assert rig.fan_held() is False
+    assert rig.fan_auto_switch() == "unavailable"
+    await rig.close()
+
+
+# -- the rule itself, with no Home Assistant (fan_latch.fan_pick) ------------------------------
+LADDER = FanLadder(
+    FAN_AUTO, ("quiet", "low", "medium", "middle", "high"), (1.0, 2.0, 3.0, 4.0), (0.5, 1.5, 2.5, 3.5),
+)
+LIMITS = FanLimits(
+    boost=True, ladder=LADDER, eco_idle=False, idle_action=IDLE_ACTION_FAN_ONLY, resumed=True,
+    age=timedelta(days=30),
+)
+
+
+def _reports(latch: FanLatch, *shown: str) -> FanLatch:
+    """The head shows each speed in turn, read as a running head's reports are."""
+    for observed in shown:
+        latch.echo.caught_up(observed)
+        latch = observe_fan(latch, observed, MODE_COOL, 3.0, LIMITS)
+    return latch
+
+
+def _running(last: str, prior: str, *older: str) -> FanLatch:
+    """Boost driving the fan: its last two writes, and any older ones the head has yet to pass."""
+    return FanLatch(echo=FanEcho(last, prior, older), held=False, rung=2)
+
+
+@pytest.mark.parametrize(
+    ("asked", "showing"), [("medium", "medium"), ("high", "medium"), ("quiet", "medium")],
+    ids=["the_speed_it_runs", "the_speed_it_ran_before", "another_speed"],
+)
+def test_a_speed_asked_for_is_held_at_once_and_stands_until_the_head_shows_it(
+    asked: str, showing: str,
+) -> None:
+    latch = fan_pick(_running("medium", "high"), asked, showing, LADDER)
+    assert (latch.holds, latch.picked) == (True, asked)
+    assert fan_step(latch, showing, MODE_COOL, 6.0, limits=LIMITS)[1] is None  # no write over it
+    shown = _reports(latch, asked)
+    assert (shown.held, shown.picked) == (True, None)
+    assert (shown.echo.last, shown.echo.prior, list(shown.echo.older)) == (asked, asked, [])
+
+
+def test_auto_and_other_speeds_shown_before_the_speed_asked_for_do_not_end_the_hold() -> None:
+    """A head caught up at medium is asked for high and still shows medium, then auto (a late
+    poll), then quiet: none is the speed asked for, so the hold stands and stays waiting."""
+    latch = fan_pick(_running("medium", "high"), "high", "medium", LADDER)
+    for seen in ("medium", FAN_AUTO, "quiet"):
+        latch = _reports(latch, seen)
+        assert (latch.holds, latch.picked) == (True, "high"), seen
+
+
+def test_an_earlier_write_of_the_same_speed_is_not_taken_for_the_one_asked_for() -> None:
+    """MXZ wrote low and then auto, and the head has shown neither, when low is asked for. The
+    head's first low is MXZ's, its auto is MXZ's, and only the low after them is the answer.
+    Had the first low settled the hold, MXZ's own auto would have released it."""
+    behind = _running(FAN_AUTO, "low", "high", "low", FAN_AUTO)
+    latch = fan_pick(behind, "low", "high", LADDER)
+    assert list(latch.echo.older) == ["high", "low", FAN_AUTO, "low"]
+    for seen in ("low", FAN_AUTO):
+        latch = _reports(latch, seen)
+        assert (latch.holds, latch.picked) == (True, "low"), seen
+    latch = _reports(latch, "low")
+    assert (latch.held, latch.picked) == (True, None)
+
+
+def test_a_head_that_never_shows_the_speed_stays_held_until_auto_is_asked_for() -> None:
+    """The head refused the call: it goes on showing medium, and a person sets auto at its
+    remote. The speed asked for was never shown, so the hold still stands (the documented
+    cost); Auto on the thermostat hands the fan back."""
+    latch = fan_pick(_running("medium", "high"), "high", "medium", LADDER)
+    latch = _reports(latch, "medium", FAN_AUTO, FAN_AUTO)
+    assert (latch.holds, latch.picked) == (True, "high")
+    latch = fan_pick(latch, FAN_AUTO, FAN_AUTO, LADDER)
+    assert (latch.holds, latch.picked, latch.rung) == (False, None, LADDER.top)
+
+
+def test_once_shown_the_hold_is_an_ordinary_one() -> None:
+    latch = _reports(fan_pick(_running("medium", "high"), "medium", "medium", LADDER), "medium")
+    assert _reports(latch, "quiet").echo.last == "quiet"  # moved at the remote: held there
+    assert _reports(latch, "quiet").held is True
+    assert _reports(latch, FAN_AUTO).held is False  # auto at the remote hands it back
+
+
+def test_auto_asked_for_is_remembered_as_mxzs_own_write() -> None:
+    """A hold at high is handed back with Auto. The head still shows high, then the auto it
+    was sent: neither is a pick, and boost drives from the top of the ladder."""
+    held = hold_at(FanLatch(echo=FanEcho()), "high")
+    latch = fan_pick(held, FAN_AUTO, "high", LADDER)
+    assert (latch.holds, latch.rung) == (False, LADDER.top)
+    assert (latch.echo.last, latch.echo.prior) == (FAN_AUTO, "high")
+    for seen in ("high", FAN_AUTO):
+        latch = _reports(latch, seen)
+        assert latch.held is False, seen
+
+
+def test_auto_asked_for_while_boost_drives_holds_nothing_and_keeps_the_rung() -> None:
+    latch = fan_pick(_running("medium", "high"), FAN_AUTO, "medium", LADDER)
+    assert (latch.holds, latch.rung, latch.echo.last, latch.echo.prior) == (False, 2, FAN_AUTO, "medium")
+
+
+def test_fan_auto_on_while_the_speed_waits_reads_nothing_on_its_way_as_a_pick() -> None:
+    """Fan auto is turned on before the head shows the speed asked for. What the head shows
+    from then on is its old speed and that speed, both known, so neither holds."""
+    latch = fan_pick(_running("medium", "high"), "quiet", "medium", LADDER)
+    released, acted = fan_auto(latch, "medium", True, LADDER)
+    assert (acted, released.holds, released.picked, released.rung) == (True, False, None, LADDER.top)
+    for seen in ("medium", "quiet"):
+        released = _reports(released, seen)
+        assert released.held is False, seen
+
+
+def test_fan_auto_off_while_the_speed_waits_holds_what_the_head_shows() -> None:
+    latch = fan_pick(_running("medium", "high"), "quiet", "medium", LADDER)
+    held, acted = fan_auto(latch, "medium", False, LADDER)
+    assert (acted, held.held, held.picked, held.echo.last) == (True, True, None, "medium")
+
+
+def test_a_speed_asked_for_replaces_a_starts_truth_still_waiting_for_a_report() -> None:
+    waiting = restored(FanLatch(echo=FanEcho()), False, last="medium", prior="high", older=(), on_pending=True)
+    latch = fan_pick(waiting, "low", None, LADDER)
+    assert (latch.holds, latch.restored, latch.on_pending, latch.unread, latch.picked) == (
+        True, None, False, False, "low",
+    )
+
+
+def test_the_record_keeps_a_waiting_speed_and_a_start_takes_it_back() -> None:
+    """Saved while the head had yet to show it, with the writes it may show first. A start
+    holds it as it was: MXZ's own auto on the way does not release it, the speed does settle it."""
+    behind = _running(FAN_AUTO, "low", "high", "low", FAN_AUTO)
+    record = fan_record(fan_pick(behind, "low", "high", LADDER), "high", LADDER)
+    assert (record.held, record.picked, record.older) == (True, "low", ("high", "low", FAN_AUTO))
+    saved = record.as_dict()
+    assert saved["fan_picked"] == "low"
+    back = FanRecord.from_dict(saved)
+    assert back == record
+    latch = restored(
+        FanLatch(echo=FanEcho()), back.held, last=back.last, prior=back.prior, older=back.older,
+        on_pending=back.on_pending, own_speeds=back.own_speeds, picked=back.picked,
+    )
+    assert (latch.holds, latch.held, latch.restored, latch.picked) == (True, True, None, "low")
+    for seen in ("high", "low", FAN_AUTO):
+        latch = _reports(latch, seen)
+        assert (latch.holds, latch.picked) == (True, "low"), seen
+    assert _reports(latch, "low").picked is None
+
+
+def test_a_record_with_no_waiting_speed_keeps_its_old_shape() -> None:
+    held = fan_record(hold_at(FanLatch(echo=FanEcho()), "high"), "high", LADDER)
+    assert "fan_picked" not in held.as_dict()
+    assert "fan_picked" not in fan_record(_running("medium", "high"), "medium", LADDER).as_dict()
+
+
+def test_a_waiting_speed_on_a_record_that_is_not_held_is_not_read() -> None:
+    """Only a hold can be waiting for its speed: a record that says otherwise is not believed."""
+    assert FanRecord.from_dict({"held": False, "fan_picked": "low"}).picked is None
+    assert FanRecord(held=False, picked="low").as_dict().get("fan_picked") is None
+    assert FanRecord.from_dict({"held": True, "fan_picked": 3}).picked is None
