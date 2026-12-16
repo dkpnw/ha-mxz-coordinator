@@ -51,6 +51,7 @@ from tests.pin_scenario import (
     mode_hold,
     own_fan_speeds,
     provenance,
+    room_actions,
     room_page_pass,
     run_scenario,
     take_climate_units,
@@ -58,6 +59,7 @@ from tests.pin_scenario import (
     take_mode_hold,
     take_own_fan_speeds,
     take_provenance,
+    take_room_actions,
     take_vote_rows,
 )
 from tests.room_state_store import forget_room_state
@@ -805,6 +807,9 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
         assert units == climate_units(want, unit), seen["step"]
         seen, own = take_own_fan_speeds(seen)  # (added for #184; see pin_scenario)
         assert own["primary_fan_auto"] == own_fan_speeds(want)["primary_fan_auto"], seen["step"]
+        seen, actions = take_room_actions(seen)  # (the head's own report only; see pin_scenario)
+        assert actions["primary_thermostat"] == room_actions(want)["primary_thermostat"], seen["step"]
+        want = take_room_actions(want)[0]
         # The plan's seconds since a change are whole seconds (an int), compared as such.
         seen, holds, whole_seconds = take_mode_hold(seen)  # (added in 3.18; see pin_scenario)
         assert (holds, whole_seconds) == mode_hold(want), seen["step"]
@@ -823,6 +828,9 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
     first, units = take_climate_units(first)
     first, own = take_own_fan_speeds(first)
     assert own == own_fan_speeds(pinned[0])
+    first, actions = take_room_actions(first)
+    assert actions == room_actions(pinned[0])
     first, holds, whole_seconds = take_mode_hold(first)
     assert (holds, whole_seconds) == mode_hold(pinned[0])
-    assert (first, units) == (take_mode_hold(pinned[0])[0], climate_units(pinned[0], unit))
+    recorded = take_room_actions(take_mode_hold(pinned[0])[0])[0]
+    assert (first, units) == (recorded, climate_units(pinned[0], unit))

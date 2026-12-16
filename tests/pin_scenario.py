@@ -552,6 +552,42 @@ def own_fan_speeds(recorded: dict[str, Any]) -> dict[str, Any]:
     return want
 
 
+# A room thermostat shows Heating or Cooling only when its head reports them. 3.9.0 took both
+# from the plan (and, for a head a person runs, from the head's mode), and this scenario's heads
+# report no hvac_action at all. A replay takes hvac_action out of each room thermostat with
+# take_room_actions and checks it against room_actions, read off the record: where 3.9.0 showed
+# heating or cooling the thermostat now has no action, and its idle and off stand as recorded.
+ACTIONS_ONLY_A_HEAD_REPORTS = ("heating", "cooling")
+
+
+def _room_thermostats(step: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each room thermostat's attributes in ``step`` (the dicts themselves), by name."""
+    return {
+        name: entity["attributes"]
+        for name, entity in step["entities"].items()
+        if name.endswith("_thermostat") and entity["attributes"] is not None
+    }
+
+
+def take_room_actions(step: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``step`` without hvac_action on its room thermostats, and each one's value."""
+    step = deepcopy(step)
+    taken = {
+        name: attributes.pop("hvac_action", "<missing>")
+        for name, attributes in _room_thermostats(step).items()
+    }
+    return step, taken
+
+
+def room_actions(recorded: dict[str, Any]) -> dict[str, Any]:
+    """What take_room_actions must find in a replay of ``recorded``."""
+    assert not any("hvac_action" in head["attributes"] for head in recorded["heads"].values())
+    return {
+        name: "<missing>" if action in ACTIONS_ONLY_A_HEAD_REPORTS else action
+        for name, action in take_room_actions(recorded)[1].items()
+    }
+
+
 # 3.18 keeps the time of the last real mode change and shows the hold it sets
 # on every room thermostat (mode_change_hold_remaining, mode_change_hold_until);
 # the 3.9.0 record predates both. A replay takes them out with take_mode_hold

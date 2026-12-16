@@ -31,6 +31,7 @@ from tests.pin_scenario import (
     mode_hold,
     own_fan_speeds,
     provenance,
+    room_actions,
     run_scenario,
     take_climate_units,
     take_comfort,
@@ -38,6 +39,7 @@ from tests.pin_scenario import (
     take_mode_hold,
     take_own_fan_speeds,
     take_provenance,
+    take_room_actions,
     take_vote_rows,
 )
 
@@ -81,6 +83,10 @@ async def test_all_single_install_is_3_9_0(hass: HomeAssistant, unit: str) -> No
         assert units == climate_units(want, unit), seen["step"]
         seen, own = take_own_fan_speeds(seen)
         assert own == own_fan_speeds(want), seen["step"]
+        # No head here reports an action, so no thermostat shows Heating or Cooling.
+        seen, actions = take_room_actions(seen)
+        assert actions == room_actions(want), seen["step"]
+        want = take_room_actions(want)[0]
         # The plan's seconds since a change are whole seconds (an int), compared as such.
         seen, holds, whole_seconds = take_mode_hold(seen)
         want_holds, want_whole_seconds = mode_hold(want)
