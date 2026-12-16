@@ -258,7 +258,7 @@ class FanEcho:
     def __init__(
         self, last: str | None = None, prior: str | None = None, older: Iterable[str] = (),
         own_speeds: Iterable[str] | None = None, *,
-        shown: str | None = None, unshown: Iterable[str | None] = (),
+        shown: str | None = None, unshown: Iterable[str | None] = (), legacy: bool = False,
     ) -> None:
         self.last = last
         self.prior = prior
@@ -266,6 +266,10 @@ class FanEcho:
         self.own_speeds = None if own_speeds is None else tuple(own_speeds)
         self.shown = shown
         self.unshown: deque[str | None] = deque(unshown, maxlen=FAN_OLDER_WRITES + 2)
+        # True during a run that restored from an earlier release's record (or a record that
+        # still carried its unknown-write marker), where the head could be more than one
+        # write behind before the upgrade stop (``_read_pick``).
+        self.legacy = legacy
 
     def rebased(self, observed: str | None = None, prior: str | None = None) -> FanEcho:
         """A new baseline at the speed the head shows, with what MXZ sent it kept.
@@ -277,10 +281,10 @@ class FanEcho:
         changes nothing about what is still on its way to the head.
         """
         if observed is None:
-            return FanEcho(shown=self.shown, unshown=self.unshown)
+            return FanEcho(shown=self.shown, unshown=self.unshown, legacy=self.legacy)
         return FanEcho(
             observed, observed if prior is None else prior,
-            shown=observed, unshown=self.unshown_at(observed),
+            shown=observed, unshown=self.unshown_at(observed), legacy=self.legacy,
         )
 
     def unshown_at(self, observed: str) -> tuple[str | None, ...]:
@@ -361,6 +365,20 @@ class FanEcho:
             return True
         return observed in self.older_commands()
 
+    def _pass_unknown(self, observed: Any) -> bool:
+        """Replace a leading unknown write (``FAN_NOT_KNOWN``) with the first report that can
+        be it: an auto, or a speed remembered after it."""
+        memory = self.older
+        if FAN_NOT_KNOWN not in memory:
+            return False
+        place = memory.index(FAN_NOT_KNOWN)
+        if observed not in tuple(memory)[:place] and (observed == FAN_AUTO or observed in memory):
+            after = tuple(memory)[place + 1:]
+            memory.clear()
+            memory.extend((observed, *after))
+            return True
+        return False
+
     def caught_up(self, observed: Any) -> bool:
         """A head's report: the writes before it are behind the head for good.
 
@@ -389,14 +407,9 @@ class FanEcho:
         Returns whether the memory changed.
         """
         self._seen_at(observed)
+        if self._pass_unknown(observed):
+            return True
         memory = self.older
-        if FAN_NOT_KNOWN in memory:
-            place = memory.index(FAN_NOT_KNOWN)
-            if observed not in tuple(memory)[:place] and (observed == FAN_AUTO or observed in memory):
-                after = tuple(memory)[place + 1:]
-                memory.clear()
-                memory.extend((observed, *after))
-                return True
         if not memory or observed not in memory:
             return False
         changed = False
@@ -595,14 +608,15 @@ def fan_pick(
     unshown = tuple(echo.unshown) if observed is None else echo.unshown_at(observed)
     if token == FAN_AUTO:
         memory = FanEcho(
-            echo.last, echo.prior, echo.older, echo.own_speeds, shown=shown, unshown=unshown,
+            echo.last, echo.prior, echo.older, echo.own_speeds,
+            shown=shown, unshown=unshown, legacy=echo.legacy,
         )
         memory.wrote(FAN_AUTO)
         return replace(
             latch, held=False, echo=memory, rung=ladder.top if was_held else latch.rung,
         )
     to_come = (*_still_to_show(echo, observed), token)
-    memory = FanEcho(token, token, to_come, shown=shown, unshown=unshown)
+    memory = FanEcho(token, token, to_come, shown=shown, unshown=unshown, legacy=echo.legacy)
     memory.sending(token)
     return replace(latch, held=True, picked=token, echo=memory)
 
@@ -641,8 +655,13 @@ def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
       standing hold (``hold_at``), read from then on as any hold is.
     * Auto, when no auto is still to come: the head was sent none and showed none when the
       speed was asked for, so a person set it at the remote. It hands the fan back, as the
-      head's auto does for any hold. The memory stays, so the writes the head had yet to
-      show, the speed asked for among them, are not read as picks when they arrive.
+      head's auto does for any hold. On a start from this release's records the memory stays,
+      so the writes the head had yet to show, the speed asked for among them, are not read as
+      picks when they arrive. On a run that started from an earlier release's record
+      (``FanEcho.legacy``), a head two or more writes behind at the upgrade stop can still
+      report an earlier auto after the one unknown-write place was passed; rebasing the echo
+      memory to ``auto`` there lets the head's later report of the speed asked for latch as
+      the earlier release latched it.
     * Anything else changes nothing and the hold stands: a write of MXZ's on its way, an auto
       that can be MXZ's own or the one the head showed when asked, that speed where it may be
       an earlier write, or another speed set at the remote. While a write from before a start
@@ -659,7 +678,8 @@ def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
     if observed == latch.picked and all(written == observed for written in to_come):
         return hold_at(replace(latch, picked=None, restored=None), observed)
     if observed == FAN_AUTO and FAN_AUTO not in to_come:
-        return replace(latch, held=False, picked=None, restored=None)
+        echo = latch.echo.rebased(FAN_AUTO) if latch.echo.legacy else latch.echo
+        return replace(latch, held=False, picked=None, restored=None, echo=echo)
     return replace(latch, held=True, restored=None)
 
 
@@ -1180,25 +1200,31 @@ def restored(
     (``QUEUE_NOT_KEPT``). The write may be an auto, so the head's report of auto does not
     end that hold (``_still_to_show``, ``FanEcho.caught_up``), where the earlier release
     held the speed again when the head showed it. The place goes at the head's first report
-    of a write sent since the start (``FanEcho.unshown_at``). The limit: a head two or more
-    writes behind at that stop can show the first of them at the speed MXZ sends next, and
-    an auto behind it is then read as a person's.
+    of a write sent since the start (``FanEcho.unshown_at``). If the head was two or more
+    writes behind at that upgrade stop and a pre-upgrade auto still arrives while a speed
+    asked for on the thermostat is waiting, ``FanEcho.legacy`` rebases the echo memory to
+    ``auto`` on that release (``_read_pick``), so the asked speed arriving afterwards latches
+    through normal inference just as the earlier release latched it.
     """
     seen, *unshown = tuple(queue) or ((None,) if queue_kept else QUEUE_NOT_KEPT)
+    legacy = None in unshown
     if held and picked is not None:
         return replace(
-            latch, echo=FanEcho(picked, picked, (*older, picked), shown=seen, unshown=unshown),
+            latch,
+            echo=FanEcho(
+                picked, picked, (*older, picked), shown=seen, unshown=unshown, legacy=legacy,
+            ),
             unread=False, restored=None, held=True, on_pending=False, picked=picked,
         )
     unread = False
-    echo = FanEcho(shown=seen, unshown=unshown)
+    echo = FanEcho(shown=seen, unshown=unshown, legacy=legacy)
     if not held and last is not None:
         unread = True
         before = last if prior is None else prior
         kept = tuple(older)
         echo = FanEcho(
             last, before, (*kept, *dict.fromkeys((before, last))) if kept else (), own_speeds,
-            shown=seen, unshown=unshown,
+            shown=seen, unshown=unshown, legacy=legacy,
         )
     return replace(
         latch, echo=echo, unread=unread, restored=held,
@@ -1239,7 +1265,7 @@ def read_saved(latch: FanLatch, ladder: FanLadder) -> FanLatch:
     read = FanEcho(
         eligible(echo.last), eligible(echo.prior),
         (*kept, *dict.fromkeys(eligible(token) for token in last_two)), own,
-        shown=echo.shown, unshown=echo.unshown,
+        shown=echo.shown, unshown=echo.unshown, legacy=echo.legacy,
     )
     return replace(latch, echo=read, unread=False)
 

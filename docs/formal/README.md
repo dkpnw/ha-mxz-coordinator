@@ -240,7 +240,7 @@ unless the decision's `cut` lets the call in.
   Fan auto switch), and a standby hold before or after the request.
   Two properties run on the latch over drawn histories of boost writes, requests for speeds
   and Auto, late and skipped reports, speeds set at the remote, both Fan auto gestures and
-  starts. The first: nothing the head was sent ends a hold asked for on the thermostat. Its
+  starts (a third, for the first start after an upgrade, is below). The first: nothing the head was sent ends a hold asked for on the thermostat. Its
   starts come wherever the head has got to, with a request among what it has yet to show or
   with none. After every step it also checks what MXZ keeps as unshown against the head's own
   list: MXZ's ends with everything the head has yet to show. Its speeds at the remote
@@ -260,11 +260,37 @@ unless the decision's `cut` lets the call in.
   which keeps no write of MXZ's for a hold set at the remote, keeps a write sent twice once,
   and does not say which of two autos the head had got to
   (`test_a_start_keeps_every_unshown_write_that_no_request_is_behind`, those three cases, each
-  beside the same history with no start). A record written before `fan_queue` existed has
-  none, so at the one start that reads such a record nothing is known to be unshown: a speed
-  asked for after it, before the head has shown an auto sent before it, can be ended by that
-  auto. A stop that saved nothing (a crash, a power cut) is read from the last record saved,
-  as for everything else MXZ keeps.
+  beside the same history with no start). A stop that saved nothing (a crash, a power cut) is
+  read from the last record saved, as for everything else MXZ keeps.
+  The first start after an upgrade reads records written before `fan_queue` existed. A
+  record with no list means "nothing unshown" only where the room state store says its
+  release kept lists (`fan_queues` at the store's top, `SavedState.fan_queues`); a store
+  without that word, or no store, is an earlier release's, and so is the Fan auto switch's
+  restore data beside it. Such a record's hold and echo memory are read as the earlier
+  release read them. For a speed asked for after that start the head is taken to be one
+  write behind at the most, a write that is not known: the list starts with a place for it
+  (`null`, `fan_latch.QUEUE_NOT_KEPT`), which is read as an auto that may still come, so
+  the head's late report of an auto MXZ sent before the upgrade does not end the hold. The
+  earlier release kept the speed in that history by holding it again when the head showed
+  it. The place rides every record until the head shows a write sent since the start; that
+  report may be of the write not known, so it passes that place and no other write
+  (`FanEcho.unshown_at`).
+  `test_a_speed_asked_for_after_the_upgrade_start_is_held_as_the_earlier_release_held_it`
+  runs the review's history with no start, a start, and an upgrade start read from the store
+  and the switch, the switch alone, and no store, with a speed set at the remote and without;
+  `test_what_an_upgrade_start_does_not_know_is_kept_across_the_next_start` and
+  `test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_the_remote_is_read`
+  bound it on both sides. A third property,
+  `test_nothing_a_head_was_sent_ends_a_hold_after_an_upgrade_start`, draws what the earlier
+  release did before the upgrade (boost, the remote, the Fan auto switch), a head none or one
+  write behind at the stop, and anything after. If a head was two or more writes behind at
+  that upgrade stop and reports an earlier `auto` after passing that one unknown place,
+  `FanEcho.legacy` rebases the echo memory to `auto` on that release (`_read_pick`) instead
+  of keeping the asked speed as MXZ's own echo, so the asked speed arriving afterwards
+  latches through normal inference as the earlier release latched it
+  (`test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_a_thermostat_speed`,
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_the_asked_speed_when_satisfied`,
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_still_holds_when_calling`).
 - A head working through a queue of older fan writes. The model's head reports only the latest,
   and its older writes are a set, so where the code keeps them after a report of a speed written
   twice, the model has forgotten them. And where the code's memory stays as the last write once
