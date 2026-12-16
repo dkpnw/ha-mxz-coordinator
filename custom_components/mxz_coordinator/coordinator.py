@@ -4932,16 +4932,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """Store a dual-setpoint room's validated range; nothing is checked here.
 
         The target becomes the midpoint, the engage latch resets exactly as a
-        target write resets it, any restore note is spent, the write is
-        recorded (``_stamp_target``), and the room's entities redraw. The
-        caller requests the recompute.
+        target write resets it, any restore note is spent and the write is
+        recorded (``_stamp_target``). The caller redraws and requests the
+        recompute, as for ``set_zone_target``: a redraw here would show the new
+        range before the rest of its request is applied.
         """
         zone.target_low, zone.target_high = low, high
         zone.target = range_target(low, high)
         zone.range_note = None
         self.reset_engage_latch(zone.slug)
         self._stamp_target(zone)
-        self.async_update_listeners()
 
     def _stamp_target(self, zone: Zone) -> None:
         """Record where a room's new target or range came from, and when.
@@ -5167,9 +5167,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         a translated error with the room exactly as it was. Then everything it asks for is
         written before control is given up: a Dry pick or release, the target or the range,
         then the enable, which is the order of setting a room's target and then turning it on.
-        No plan can read a room turned on at its old target. Then one save, one redraw of the
-        room's entities and one request for a plan (``async_user_changed``), and last the one
-        head write a Dry pick makes.
+        No plan can read a room turned on at its old target, and nothing is redrawn until all
+        of it is written, so no entity shows half of it. Then one save, one redraw of the
+        room's entities and one request for a plan (``async_user_changed``; a new range's
+        numbers, which that does not redraw, just before it), and last the one head write a
+        Dry pick makes.
 
         ``by`` is who asked, when the entity called can tell (``entity.requested_by``). A
         request that turns the room on or off, or moves its target, goes on the room's record
@@ -5194,6 +5196,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.set_room_enable(zone, change.enable)
         if asked is not None:
             self.changes.requested(zone.slug, asked, by, dt_util.utcnow().timestamp())
+        if change.span is not None:
+            # Heat to, Cool to and the midpoint target show the range it moved under them.
+            self.async_update_listeners()
         await self.async_user_changed()
         if send_dry:
             await self.dry.async_send(zone)

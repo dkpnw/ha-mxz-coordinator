@@ -669,6 +669,7 @@ async def test_listeners_fire_after_a_rename(
     coordinator.engage_deadband = drift
     coordinator.current_shared_mode = "heat"
     coordinator.set_zone_range(living, living.target_low - 1, living.target_high + 1)
+    coordinator.async_update_listeners()  # the redraw a room request makes once it is all written
     await hass.async_block_till_done()
     assert hass.states.get(new["shared_mode"]).state == "heat"
     assert float(hass.states.get(new["secondary_drift"]).state) == drift
