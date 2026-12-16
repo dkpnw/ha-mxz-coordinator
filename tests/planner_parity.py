@@ -297,7 +297,7 @@ class House:
         plan = self.coord.data
         record = {
             "step": step,
-            "plan": None if plan is None else plan.to_attributes(),
+            "plan": None if plan is None else self.coord.plan_attributes(),
             "calls": self._calls,
             "waits": self._waits(),
             "mode": self._mode(),

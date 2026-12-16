@@ -47,7 +47,7 @@ def main() -> int:
         calls = row.log.calls[seen["calls"]:]
         computes = row.log.computes[seen["computes"]:]
         seen["calls"], seen["computes"] = len(row.log.calls), len(row.log.computes)
-        plan = mxz_row.plan_view(row.plan)
+        plan = mxz_row.plan_view(row.plan, row.rooms)
         snapshots.append({
             "do": label,
             "t": round(row.now, 6),

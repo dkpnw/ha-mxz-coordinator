@@ -27,7 +27,7 @@ Nothing here is a measurement of real equipment.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterator, Mapping
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -842,8 +842,6 @@ class MxzRow:
                 for room in queued:
                     if room.queued is not None:
                         self._deliver(room)
-            for room, row in zip(self.rooms, plan.rooms, strict=True):
-                row.fan_hold = room.latch.holds
         finally:
             self._applying = None
             self._armed.extend(tm.arms(self._wakeups(plan)))
@@ -924,8 +922,9 @@ class MxzRow:
     ) -> RoomPlan:
         """The room's plan row from ``decide``'s result and what the compute read.
 
-        The parts other controllers render (the delivery, the head, start points, the vote
-        basis, the reasons) are left empty: the page does not show them.
+        The parts other controllers render (start points, the vote basis) are left empty:
+        the page does not show them. Whether a fan speed is held is no part of the plan;
+        ``plan_view`` reads it from the room's latch.
         """
         return RoomPlan(
             slug=room.slug, name=room.name, demand=decided.demand, engage=decided.engage,
@@ -938,8 +937,7 @@ class MxzRow:
             lost_since=None, vote_basis={}, safety_priority=False,
             comfort_priority_entity=comfort_id(room.key), comfort_priority=comfort[0],
             comfort_priority_status=comfort[1], floor_low=None, floor_high=None, floor_want=None,
-            dry={}, opening={}, fan_hold=room.latch.holds, control_reasons=[], floor={},
-            delivery={}, head={}, **waiting,
+            dry={}, opening={}, **waiting,
         )
 
     def _wakeups(self, plan: Plan) -> tm.Wakeups:
@@ -1145,8 +1143,9 @@ def _iso_second(stamp: float | None) -> str | None:
     return None if stamp is None else datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
 
 
-def plan_view(plan: Plan | None) -> dict[str, Any] | None:
-    """The plan's decision as the page shows it and the tests compare it."""
+def plan_view(plan: Plan | None, rooms: Sequence[Room]) -> dict[str, Any] | None:
+    """The plan's decision as the page shows it and the tests compare it, with each room's
+    fan hold as its latch (``rooms``, in the plan's order) has it now."""
     if plan is None:
         return None
     return {
@@ -1164,12 +1163,12 @@ def plan_view(plan: Plan | None) -> dict[str, Any] | None:
             {
                 "slug": room.slug, "demand": room.demand, "engage": room.engage,
                 "temp": room.temp, "target": room.target, "enabled": room.enabled,
-                "fan_hold": room.fan_hold, "sensor_health": room.sensor_health,
+                "fan_hold": held.latch.holds, "sensor_health": room.sensor_health,
                 "vote_status": room.vote_status, "comfort_priority": room.comfort_priority,
                 "comfort_priority_status": room.comfort_priority_status,
                 "waiting_for": room.waiting_for,
             }
-            for room in plan.rooms
+            for room, held in zip(plan.rooms, rooms, strict=True)
         ],
     }
 

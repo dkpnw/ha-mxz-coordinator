@@ -259,7 +259,7 @@ class World:
     # -- what the page draws ---------------------------------------------------------------
     def view(self) -> str:
         row = self.row
-        plan = plan_view(row.plan)
+        plan = plan_view(row.plan, row.rooms)
         rooms = {view["key"]: view for view in row.rooms_view()}
         out: dict[str, Any] = {
             "now": self.now,

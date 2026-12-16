@@ -79,8 +79,9 @@ class FanHost(ControllerHost, Protocol):
     coordinator switch came back on at a start, the entry (its age),
     and a cloud head's write record through the head drivers (whether a fan
     report can be older than its last batch). Called: the delivery queue, for
-    the head service a fan write sends, and the room state store, which saves
-    the fan record each time it is published.
+    the head service a fan write sends, the room state store, which saves
+    the fan record each time it is published, and ``publish_delivery``, which
+    writes the room's row after a Fan auto gesture.
     """
 
     fan_boost_enable: bool
@@ -100,6 +101,7 @@ class FanHost(ControllerHost, Protocol):
     def fan_boost_range(self, climate_id: str) -> tuple[str | None, str | None]:
         """The head's room's own lowest and highest boost speeds; None where unset."""
         ...
+    def publish_delivery(self, climate_id: str | None = None) -> None: ...
 
 
 class FanHold:
@@ -497,6 +499,11 @@ class FanHold:
         state store saves the fan record now. The store is written after a
         refresh too, but a Fan auto gesture only asks for a debounced one, which
         can wait out its cooldown: a crash in that wait would lose the gesture.
+
+        The room's row on the plan sensor reads the hold from here each time it is
+        written (``MXZCoordinator.room_reports``). A compute writes it when it ends, and
+        a fan write publishes its delivery, so only a Fan auto gesture, which does
+        neither, asks for the row itself (``async_set_auto``).
         """
         self._host.room_state.changed()
         if writer := self._writers.get(climate_id):
@@ -544,6 +551,9 @@ class FanHold:
             )
             return
         self.publish(climate_id)
+        # The recompute asked for below can wait out its cooldown; the room's row shows
+        # the hold as the switch does, now.
+        self._host.publish_delivery(climate_id)
         await self._host.async_request_refresh()
 
     async def async_pick(self, climate_id: str, fan_mode: str) -> None:

@@ -257,7 +257,7 @@ from .logic import (
 from .never_off import PARKS, NeverOff, ParkFacts
 from .openings import OpeningPause, openings_store
 from .parked_setpoint import STOPPED_BECAUSE
-from .plan import Plan, RoomPlan
+from .plan import Plan, RoomPlan, RoomReports
 from .planner import (
     AdoptGates,
     Adoption,
@@ -1716,6 +1716,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         clock = self.clock()
         inputs: list[RoomInput] = []
         statuses: list[str] = []
+        cloud_outs: list[bool] = []
         healths: list[str] = []
         ages: list[int | None] = []
         shown: list[float | None] = []
@@ -1824,6 +1825,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 )
             )
             statuses.append(status)
+            cloud_outs.append(cloud_out)
             healths.append(health)
             ages.append(None if age is None else int(age))
             # Display only: a rejected reading publishes NO temperature. The
@@ -1907,15 +1909,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 drift_heat=sides[i][0],
                 drift_cool=sides[i][1],
                 start_points=starts[i],
-                fan_hold=not self.fan.auto_is_on(zone.climate_id),
                 sensor_health=healths[i],
                 sensor_age=ages[i],
-                control_reasons=self._control_reasons(zone),
                 hands_off=self.hands_off_phase(zone),
                 hands_off_vote=inputs[i].vote,
                 # How far this room's head vote can be trusted now, and since
                 # when MXZ has not seen the head (None while it is in sight).
                 vote_status=statuses[i],
+                cloud_out=cloud_outs[i],
                 lost_since=self._lost_since(zone.climate_id),
                 # A room that votes by action: what its vote follows now, and
                 # when a stopped head's held vote drops.
@@ -1929,10 +1930,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 comfort_priority_status=comforts[i][1],
                 floor_low=zone.floor_low,
                 floor_high=zone.floor_high,
-                floor=self.floor.attributes(zone),
                 floor_want=inputs[i].floor,
-                delivery=self.deliveries.attributes(zone.climate_id),
-                head=self.heads.attributes(zone),
                 dry=self.dry.attributes(zone, decided[i].dry_vote),
                 opening=self.openings.attributes(zone),
                 **self._leave_alone_row(
@@ -2720,9 +2718,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.never_off.planned({
             zone.climate_id: self._planned_act_for(zone.climate_id, plan_only=True) for zone in self.zones
         })
-        # Before the plan's commands, as the plan being applied: a head command
-        # an effect sends is published on its rooms, as theirs are, while the
-        # entities still show the last plan until this one is published below.
+        # Before the plan's commands, with this plan as the one being applied
+        # (``_plan_room``), while the entities still show the last plan until
+        # this one is published below.
         for effect in effects:
             effect()
         # This is computed intent, not delivery confirmation. Per-head software
@@ -2735,13 +2733,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.clock.cancel("coast")
         try:
             await self._apply(plan)
-            # _apply is what settles the manual-fan latch (it reads each head's
-            # observed fan_mode), so re-stamp fan_hold from the post-apply state —
-            # otherwise the plan's diagnostic would lag the latch by a cycle. It
-            # is the same truth the Fan auto switch shows, pending restore first.
-            for room, zone in zip(plan.rooms, self.zones):
-                room.fan_hold = not self.fan.auto_is_on(zone.climate_id)
-                room.control_reasons = self._control_reasons(zone)
             return plan
         finally:
             self._applying_plan = None
@@ -3101,26 +3092,52 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if step.record:
             self._record_mode()
 
-    def room_details(self) -> list[dict[str, Any]]:
-        """Existing room diagnostics remain useful even without a current plan.
+    def room_reports(self, zone: Zone) -> RoomReports:
+        """What this room's other controllers report now (``plan.RoomReports``).
 
-        Only the plan carries the head's ``last_updated``, as of this publish.
+        Each fact is read from the controller that owns it, here and nowhere else, each
+        time a row is rendered: the fan hold is the truth the Fan auto switch shows, a
+        pending restore first, and a failed or refused send is in the delivery.
+        """
+        return RoomReports(
+            fan_hold=not self.fan.auto_is_on(zone.climate_id),
+            control_reasons=self._control_reasons(zone),
+            floor=self.floor.attributes(zone),
+            delivery=self.deliveries.attributes(zone.climate_id),
+            head=self.heads.attributes(zone),
+        )
+
+    def room_rows(self) -> list[dict[str, Any]]:
+        """The current plan's room rows, each around its room's current reports."""
+        rooms = self.data.rooms if self.data else []
+        return [room.to_attributes(self.room_reports(zone)) for room, zone in zip(rooms, self.zones)]
+
+    def plan_attributes(self) -> dict[str, Any]:
+        """The current plan with its room rows, as diagnostics shows it; nothing before one."""
+        return self.data.to_attributes(self.room_rows()) if self.data else {}
+
+    def room_details(self) -> list[dict[str, Any]]:
+        """Each room's row as the plan sensor shows it, useful even without a current plan.
+
+        Only the plan sensor carries the head's ``last_updated``, as of this publish.
         The room thermostat re-renders on every head event, so a live copy
         there would turn each head attribute-only update into a state event and
         recorder row; the head entity already shows its own time.
         """
         rooms = self.data.rooms if self.data else []
-        heads = [self.hass.states.get(zone.climate_id) for zone in self.zones]
-        return [
-            {
-                **(rooms[i].to_attributes() if i < len(rooms) else {"name": zone.name}),
-                **self.deliveries.attributes(zone.climate_id),
+        details = []
+        for i, zone in enumerate(self.zones):
+            reports = self.room_reports(zone)
+            head = self.hass.states.get(zone.climate_id)
+            details.append({
+                **(rooms[i].to_attributes(reports) if i < len(rooms) else {"name": zone.name}),
+                # Already in a plan's row, at its place there. A room with no plan yet shows them too.
+                **reports.delivery,
                 **self.heads.parked_attributes(zone.climate_id),
                 "head_state_updated_at": head.last_updated.isoformat() if head else "not yet recorded",
-                "control_reasons": self._control_reasons(zone),
-            }
-            for i, (zone, head) in enumerate(zip(self.zones, heads))
-        ]
+                "control_reasons": reports.control_reasons,
+            })
+        return details
 
     def start_points(self, zone: Zone) -> dict[str, Any]:
         """This room's start points as of the latest computed plan.
@@ -3167,7 +3184,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """Publish changed diagnostics, without another decision.
 
         ``climate_id`` names the head whose delivery changed; None, every head
-        (a retirement, a fault). The plan's rows are refreshed now. The room
+        (a retirement, a fault). Nothing is copied onto the plan: each surface
+        reads the room's reports as it is written (``room_reports``). The room
         surfaces are written at the end of this event-loop turn, once however
         many steps publish in it, and only the plan sensor and the named rooms'
         surfaces. A step that lasts past the turn (a call its head has not
@@ -3175,13 +3193,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         same turn is shown as the turn leaves it. The flush is a task Home
         Assistant tracks, so whatever waits for HA's pending work waits for it.
         """
-        for plan in (self.data, self._applying_plan):
-            if plan:
-                for room, zone in zip(plan.rooms, self.zones):
-                    room.delivery = self.deliveries.attributes(zone.climate_id)
-                    room.floor = self.floor.attributes(zone)
-                    room.head = self.heads.attributes(zone)
-                    room.control_reasons = self._control_reasons(zone)
         self._unpublished.add(climate_id)
         if self._publish_task is None:
             self._publish_task = self.hass.async_create_task(

@@ -332,5 +332,5 @@ async def test_only_a_room_with_leave_alone_shows_its_keys(hass: HomeAssistant, 
     start = keys.index("leave_alone")
     assert keys[start:start + len(LEAVE_ALONE_KEYS)] == list(LEAVE_ALONE_KEYS)
     assert not set(LEAVE_ALONE_KEYS) & set(plain)
-    assert not any("left_alone" in key or "leave_alone" in key for key in home.coord.data.to_attributes()
+    assert not any("left_alone" in key or "leave_alone" in key for key in home.coord.plan_attributes()
                    if key != "zones")

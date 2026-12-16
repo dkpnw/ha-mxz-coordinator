@@ -1,14 +1,19 @@
 """The plan one compute decides, and the attributes it is shown as.
 
 ``Plan`` and ``RoomPlan`` are the decision record the apply, the mode's
-writeback, the dwell wakeup and the room thermostat read back. ``to_attributes``
-renders them as the plan sensor, the room rows and diagnostics show them; key
-order is part of what they show (``tests/plan_attributes.json`` records it).
+writeback, the dwell wakeup and the room thermostat read back. Both are frozen:
+nothing writes a plan after its compute made it. ``to_attributes`` renders them
+as the plan sensor, the room rows and diagnostics show them; key order is part
+of what they show (``tests/plan_attributes.json`` records it).
 
-A room row also carries what other controllers show for the room (its delivery,
-head, floor, Dry and door/window state, its start points and vote basis). Each
-of those is the dict its controller renders, kept as rendered, and a few of
-them are refreshed while a plan's deliveries run.
+A room's row shows more than the decision. What the compute read from other
+controllers and decided with (the room's Dry and door/window state, its start
+points and vote basis) is on the plan, each as the dict its controller
+rendered then. What other controllers know now, and can change while the
+plan stands (whether a fan speed is held, the reasons, the last command's
+delivery, the freeze floor, a cloud head's write state), is not: those are
+``RoomReports``, read from their owners each time a row is rendered and never
+kept, so a row can't show an old copy of them.
 """
 
 from __future__ import annotations
@@ -16,10 +21,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .cloud import CLOUD_NOT_CONTROLLABLE
+
+@dataclass(frozen=True, slots=True)
+class RoomReports:
+    """What a room's other controllers report now, for one rendering of its row.
+
+    ``fan_hold``: a fan speed is held (the Fan auto switch is off). ``control_reasons``:
+    the current reasons with next steps. ``floor``: the freeze floor and overheat
+    ceiling's state. ``delivery``: the last command's progress, a refusal included.
+    ``head``: a cloud room's head type, write state and settings (nothing for a local one).
+    """
+
+    fan_hold: bool
+    control_reasons: list[dict[str, str]]
+    floor: dict[str, Any]
+    delivery: dict[str, Any]
+    head: dict[str, Any]
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class RoomPlan:
     """One room's part of a plan, in the order its row shows it."""
 
@@ -53,12 +73,9 @@ class RoomPlan:
     floor_want: str | None
     dry: dict[str, Any]
     opening: dict[str, Any]
-    # Refreshed by the coordinator as the plan's deliveries run.
-    fan_hold: bool
-    control_reasons: list[dict[str, str]]
-    floor: dict[str, Any]
-    delivery: dict[str, Any]
-    head: dict[str, Any]
+    # The compute found its cloud head out of MXZ's control, so its call did not count
+    # (``planner.holds``). Not shown here: the row's ``cloud_status`` says it.
+    cloud_out: bool = False
     # Where the room's target came from ("head", "home_assistant", or None while no
     # write is on record) and when (ISO 8601 UTC). Defaults, so a builder that has no
     # record (the simulator) shows none.
@@ -84,11 +101,6 @@ class RoomPlan:
     waiting_until: str | None = None
 
     @property
-    def cloud_out(self) -> bool:
-        """Whether the row shows a cloud head out of MXZ's control."""
-        return self.head.get("cloud_status") == CLOUD_NOT_CONTROLLABLE
-
-    @property
     def dry_state(self) -> str | None:
         """An Allow Dry room's dry state as the row shows it; None for any other room."""
         return self.dry.get("dry")
@@ -98,8 +110,9 @@ class RoomPlan:
         """An Allow Dry room's dry vote as the row shows it; None for any other room."""
         return self.dry.get("dry_vote")
 
-    def to_attributes(self) -> dict[str, Any]:
-        """The room's row, as the plan sensor and the room thermostat show it."""
+    def to_attributes(self, reports: RoomReports) -> dict[str, Any]:
+        """The room's row, as the plan sensor shows it: this decision, and around it what
+        the room's other controllers report as the row is rendered."""
         return {
             "name": self.name,
             "demand": self.demand,
@@ -117,10 +130,10 @@ class RoomPlan:
             "drift_heat": self.drift_heat,
             "drift_cool": self.drift_cool,
             **self.start_points,
-            "fan_hold": self.fan_hold,
+            "fan_hold": reports.fan_hold,
             "sensor_health": self.sensor_health,
             "sensor_age": self.sensor_age,
-            "control_reasons": self.control_reasons,
+            "control_reasons": reports.control_reasons,
             "hands_off": self.hands_off,
             "hands_off_vote": self.hands_off_vote,
             "vote_status": self.vote_status,
@@ -132,10 +145,10 @@ class RoomPlan:
             "comfort_priority_status": self.comfort_priority_status,
             "floor_low": self.floor_low,
             "floor_high": self.floor_high,
-            **self.floor,
+            **reports.floor,
             "floor_want": self.floor_want,
-            **self.delivery,
-            **self.head,
+            **reports.delivery,
+            **reports.head,
             **self.dry,
             **self.opening,
             **(
@@ -154,7 +167,7 @@ class RoomPlan:
         }
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class Plan:
     """One compute's decision: the shared mode, why, and each room's part."""
 
@@ -180,8 +193,12 @@ class Plan:
         """The room with this slug, if the plan has it."""
         return next((room for room in self.rooms if room.slug == slug), None)
 
-    def to_attributes(self) -> dict[str, Any]:
-        """The plan as the plan sensor and diagnostics show it."""
+    def to_attributes(self, zones: list[dict[str, Any]]) -> dict[str, Any]:
+        """The plan as the plan sensor and diagnostics show it, around its rooms' rows.
+
+        ``zones``: the rows, from whoever can read each room's current reports
+        (``MXZCoordinator.room_rows``); a plan alone cannot render one.
+        """
         attributes: dict[str, Any] = {}
         for room in self.rooms:
             attributes[f"{room.slug}_demand"] = room.demand
@@ -192,7 +209,7 @@ class Plan:
         attributes.update(
             {
                 "state": self.state,
-                "zones": [room.to_attributes() for room in self.rooms],
+                "zones": zones,
                 "standoff": self.standoff,
                 "mode_by_hands_off": self.mode_by_hands_off,
                 "mode_by_safety": self.mode_by_safety,

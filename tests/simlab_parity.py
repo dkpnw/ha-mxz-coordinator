@@ -316,7 +316,7 @@ class Lab(Timeline):
         self.snapshots.append({
             "do": label,
             "t": self._t(),
-            "plan": plan_view(None if coord.data is None else coord.data.to_attributes()),
+            "plan": plan_view(None if coord.data is None else coord.plan_attributes()),
             "calls": [
                 [keys[call["data"]["entity_id"]], call["call"].removeprefix("climate."),
                  {k: v for k, v in call["data"].items() if k != "entity_id"}]

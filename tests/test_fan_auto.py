@@ -48,6 +48,7 @@ def _pending_restore(held: bool) -> tuple[MXZCoordinator, MXZZoneFanAutoSwitch]:
     coordinator.fan_down_at = FAN_BOOST_DOWN_AT
     coordinator.zones = []  # no room limits: fan_hold.FanHost.fan_boost_range
     coordinator.room_state = Mock(spec=RoomStateStore)  # saves the fan record it publishes
+    coordinator.publish_delivery = Mock()  # a Fan auto gesture writes the room's row
     coordinator.fan = FanHold(coordinator)
     coordinator.fan.restore_failed(HEAD, "Previous fan hold is missing or malformed.")
     coordinator.async_request_refresh = AsyncMock()
@@ -85,6 +86,7 @@ async def test_handback_supersedes_pending_restore_with_boost_disabled() -> None
     assert switch.is_on is True, "live Fan auto handback must supersede pending hold"
     assert coordinator.hass.states.get(HEAD).attributes["fan_mode"] == "high"
     coordinator.async_request_refresh.assert_awaited_once_with()
+    coordinator.publish_delivery.assert_called_once_with(HEAD)  # the row, for this room only
     coordinator.hass.services.async_call.assert_not_awaited()
 
 

@@ -193,7 +193,7 @@ async def _run(hass: HomeAssistant, entry: MockConfigEntry, a: float, b: float) 
 
 
 def _row(entry: MockConfigEntry, index: int) -> dict[str, Any]:
-    return entry.runtime_data.data.rooms[index].to_attributes()
+    return entry.runtime_data.room_rows()[index]
 
 
 def _zone(entry: MockConfigEntry, index: int):

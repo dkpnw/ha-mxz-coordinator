@@ -116,6 +116,23 @@ async def test_a_held_fan_speed_shows_on_the_row_at_once(hass: HomeAssistant, fr
     await rig.close()
 
 
+async def test_the_fan_auto_switch_and_the_row_never_disagree(hass: HomeAssistant, freezer: Any) -> None:
+    """Fan auto turned off holds the speed the head shows; turned on, it hands the fan back.
+    Neither sends the head anything, and the recompute each asks for can wait out a cooldown.
+    The row shows what the switch shows from the same moment, on the plan that stood."""
+    rig = await _cooling(hass, freezer)
+    plan = rig.coord.data
+    for on in (False, True):
+        await hass.services.async_call(
+            "switch", "turn_on" if on else "turn_off", {"entity_id": rig.eid("_primary_fan_auto")}, blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert rig.coord.data is plan  # no compute in between
+        assert (rig.fan_auto_switch(), rig.row()["fan_hold"]) == ("on" if on else "off", not on)
+        assert rig.row(1)["fan_hold"] is False  # the other room's row is its own
+    await rig.close()
+
+
 async def test_a_refused_command_shows_on_the_room_at_once_and_everywhere(
     hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

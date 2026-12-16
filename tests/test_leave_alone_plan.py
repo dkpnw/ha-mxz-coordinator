@@ -32,7 +32,7 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
     MODE_OFF,
 )
-from custom_components.mxz_coordinator.plan import Plan, RoomPlan
+from custom_components.mxz_coordinator.plan import Plan, RoomPlan, RoomReports
 from custom_components.mxz_coordinator.planner import (
     Adoption,
     ApplyHead,
@@ -99,6 +99,11 @@ def plain(slug: str, temp: float = 70.0, **changes: Any) -> RoomInput:
     return room(slug, temp, leave_alone=False, head=MODE_OFF, **changes)
 
 
+# A row is rendered around what the room's other controllers report; these tests are about the
+# plan's own keys.
+NOTHING_REPORTED = RoomReports(fan_hold=False, control_reasons=[], floor={}, delivery={}, head={})
+
+
 def _row(source: RoomInput, decision: Decision, index: int, dry: dict[str, Any]) -> RoomPlan:
     decided = decision.rooms[index]
     return RoomPlan(
@@ -109,8 +114,7 @@ def _row(source: RoomInput, decision: Decision, index: int, dry: dict[str, Any])
         hands_off=None, hands_off_vote=source.vote, vote_status="none", lost_since=None,
         vote_basis={}, safety_priority=source.safety, comfort_priority_entity=None,
         comfort_priority=0.0, comfort_priority_status="off", floor_low=None, floor_high=None,
-        floor_want=source.floor, dry=dry, opening={}, fan_hold=False, control_reasons=[],
-        floor={}, delivery={}, head={}, leave_alone=source.leave_alone,
+        floor_want=source.floor, dry=dry, opening={}, leave_alone=source.leave_alone,
         left_alone=decision.left_alone.get(source.slug),
         kept_fan_only=source.slug in decision.kept_fan_only,
         left_alone_ended=source.slug in decision.left_alone_ended,
@@ -1073,15 +1077,15 @@ def test_the_row_shows_the_state_only_for_a_room_with_the_option() -> None:
     rooms = [room(), plain("b")]
     decision = left_alone_in(MODE_HEAT, *rooms)
     plan = plan_of(rooms, decision)
-    a, b = (row.to_attributes() for row in plan.rooms)
+    a, b = (row.to_attributes(NOTHING_REPORTED) for row in plan.rooms)
     assert (a["leave_alone"], a["left_alone"], a["kept_fan_only"]) == (True, MODE_HEAT, False)
     assert "leave_alone" not in b and "left_alone" not in b and "kept_fan_only" not in b
-    assert "left_alone_reversed" not in plan.to_attributes()
+    assert "left_alone_reversed" not in plan.to_attributes([a, b])
 
 
 def test_the_row_shows_a_kept_fan_only() -> None:
     a = room(head=MODE_FAN_ONLY)
-    row = plan_of([a], left_alone_in(MODE_HEAT, a)).rooms[0].to_attributes()
+    row = plan_of([a], left_alone_in(MODE_HEAT, a)).rooms[0].to_attributes(NOTHING_REPORTED)
     assert (row["leave_alone"], row["left_alone"], row["kept_fan_only"]) == (True, None, True)
 
 
