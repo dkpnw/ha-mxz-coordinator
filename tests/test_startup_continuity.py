@@ -64,6 +64,7 @@ from custom_components.mxz_coordinator.const import (
 )
 from custom_components.mxz_coordinator.switch import (
     ATTR_FAN_ON_PENDING,
+    ATTR_FAN_QUEUE,
     ATTR_LAST_FAN_COMMAND,
     ATTR_OWN_FAN_SPEEDS,
     ATTR_PRIOR_FAN_COMMAND,
@@ -689,8 +690,11 @@ async def test_memory_rides_the_unavailable_record(
     commanding a head, so the refresh fails as a whole; a head's own error
     no longer does, see tests/test_head_fault.py): HA persists
     ``unavailable`` with no attributes, so the memory travels in extra
-    restore data and the late token is still read as the coordinator's own."""
+    restore data and the late token is still read as the coordinator's own.
+    The head keeps its high through every auto MXZ sends it, so the record
+    also lists those as what the head has yet to show."""
     entry, head_a, head_b = await _setup(hass, **{CONF_FAN_BOOST_ENABLE: True})
+    sent_before_the_stop = _fan_writes(hass)
     reinstate = await _idle_on_residue(hass, entry, head_a)
     switch_a = _eid(hass, entry, "_primary_fan_auto")
     coordinator = entry.runtime_data
@@ -707,11 +711,15 @@ async def test_memory_rides_the_unavailable_record(
     assert hass.states.get(head_a).attributes["fan_mode"] == "high"  # residue kept
 
     await _shutdown(hass, entry)
+    sent = [speed for head, speed in sent_before_the_stop if head == head_a]
+    assert sent[0] == "high" and set(sent[1:]) == {"auto"}
     record = _stored(hass_storage, switch_a)
     assert record["state"]["state"] == "unavailable"
     assert record["extra_data"] == {
         "held": False, ATTR_LAST_FAN_COMMAND: "auto", ATTR_PRIOR_FAN_COMMAND: "high",
         ATTR_OWN_FAN_SPEEDS: ["high"],
+        # The high the head shows, then each auto it was sent and swallowed.
+        ATTR_FAN_QUEUE: sent,
     }
     driver_b._async_apply = real_apply_b
     reinstate()
