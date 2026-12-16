@@ -30,6 +30,8 @@ LAYERS = (
     ("helpers", {"logic", "cloud", "capabilities", "host", "settings"}),
     # What a head accepts, and what a local head is sent for a command.
     ("grid", {"grid"}),
+    # One request to change a room, checked whole: the target it takes, or why it is refused.
+    ("room request", {"room_request"}),
     # When a head parked off is sent its room's target, and when it is stopped for good.
     ("parked setpoint", {"parked_setpoint"}),
     # Who may be left on at target, and when a head left on is stopped for good.
@@ -73,7 +75,7 @@ LAYERS = (
 # Kept free of Home Assistant so their math is tested directly (docs/DEVELOPMENT.md).
 STDLIB_ONLY = {
     "const", "units", "logic", "cloud", "grid", "parked_setpoint", "leave_alone", "head_writes", "plan", "planner", "fan_ladder", "fan_latch", "resume",
-    "settings", "timing", "sim_timing", "never_off",
+    "settings", "timing", "sim_timing", "never_off", "room_request",
 }
 
 # For a simulator only: no module of the integration imports them. sim_timing models Home
@@ -84,8 +86,6 @@ SIMULATOR_ONLY = {"sim_timing"}
 # exception also covers type-only imports; one that no longer matches an import of its own
 # kind fails, so it is removed or narrowed when its reason goes away.
 EXCEPTIONS = {
-    ("climate", "number", False):
-        "range_error, the refusal both dual-setpoint surfaces raise, is defined in number.py",
     ("openings", "coordinator", True):
         "Zone, the room's configuration, is defined in coordinator.py; "
         "the pause reaches the coordinator itself only through OpeningHost",

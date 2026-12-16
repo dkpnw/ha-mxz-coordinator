@@ -39,7 +39,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
@@ -362,6 +362,8 @@ from .resume import (
     resumed_write_state,
     wait_keys,
 )
+from .room_request import Refused, RoomChange, RoomRequest
+from .room_request import checked as checked_room_request
 from .room_state import RoomStateStore
 from .settings import entry_config, one_home
 from .timing import (
@@ -5125,6 +5127,63 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     self._engage_latch.pop(zone.slug, None)
                 case Latch(entry) if entry is not None:
                     self._engage_latch[zone.slug] = entry
+
+    async def async_request_room(self, zone: Zone, request: RoomRequest) -> None:
+        """One request to change a room: checked whole, applied in one step, planned once.
+
+        Every entrance comes through here: the room's thermostat, its target, heat-to and
+        cool-to numbers and its enable switch, whoever called them (a person, an automation,
+        a script, or MXZ adopting a change made at the head through the number and the switch).
+
+        The whole request is checked first (``room_request.checked``), so a refused one raises
+        a translated error with the room exactly as it was. Then everything it asks for is
+        written before control is given up: a Dry pick or release, the target or the range,
+        then the enable, which is the order of setting a room's target and then turning it on.
+        No plan can read a room turned on at its old target. Then one save, one redraw of the
+        room's entities and one request for a plan (``async_user_changed``), and last the one
+        head write a Dry pick makes.
+        """
+        change = self._checked_room_request(zone, request)
+        if change == RoomChange():
+            return  # nothing asked for that this room takes: nothing to save or plan
+        send_dry = False
+        if change.dry:
+            send_dry = self.dry.start_pick(zone)
+        elif change.dry is not None:
+            self.dry.release(zone)
+        if change.span is not None:
+            self.set_zone_range(zone, *change.span)
+        if change.target is not None:
+            self.set_zone_target(zone, change.target)
+        if change.enable is not None:
+            self.set_room_enable(zone, change.enable)
+        await self.async_user_changed()
+        if send_dry:
+            await self.dry.async_send(zone)
+
+    def _checked_room_request(self, zone: Zone, request: RoomRequest) -> RoomChange:
+        """What ``request`` changes in the room, or the translated refusal to raise."""
+        grid = self.heads.grid.read(zone.climate_id)
+        try:
+            return checked_room_request(
+                request, grid=grid, dual=zone.dual, low=zone.target_low, high=zone.target_high,
+                gap=self.dual_min_gap,
+                dry_refusal=self.dry.pick_refusal(zone) if request.dry else None,
+            )
+        except Refused as err:
+            placeholders = {"zone": zone.name}
+            if err.of_range:
+                lo, hi = grid.target_bounds()
+                unit = self.temp_unit
+                placeholders |= {
+                    "min": f"{lo:g}{unit}", "max": f"{hi:g}{unit}",
+                    "gap": f"{self.dual_min_gap:g}{unit}",
+                }
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key=err.reason,
+                translation_placeholders=placeholders,
+            ) from err
 
     async def async_user_changed(self, *, at_once: bool = False) -> None:
         """A helper entity changed by the user -> recompute + act.

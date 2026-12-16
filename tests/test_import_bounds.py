@@ -33,10 +33,9 @@ def test_every_module_on_disk_is_checked():
     assert {"coordinator", "openings", "__init__"} <= files
 
 
-def test_without_its_exceptions_the_tree_shows_exactly_the_five_known_edges(monkeypatch):
+def test_without_its_exceptions_the_tree_shows_exactly_the_four_known_edges(monkeypatch):
     monkeypatch.setattr(import_bounds, "EXCEPTIONS", {})
     assert violations(SOURCES) == [
-        "climate.py:66: climate (layer surfaces) imports number (layer surfaces)" + LOWER,
         "dry.py:32: dry (layer lower controllers) type-only imports coordinator (layer coordinator)" + LOWER,
         "floor.py:41: floor (layer floor) type-only imports coordinator (layer coordinator)" + LOWER,
         "heads.py:89: heads (layer head drivers) type-only imports coordinator (layer coordinator)" + LOWER,
@@ -179,17 +178,24 @@ def test_a_layer_cannot_name_a_missing_module():
     assert violations(sources) == ["tools/import_bounds.py places sensor, which has no file"]
 
 
-def test_an_exception_that_no_longer_matches_fails():
-    sources = dict(SOURCES)
-    sources["climate"] = sources["climate"].replace("from .number import range_error\n", "")
-    assert violations(sources) == ["exception climate -> number matches no runtime import; remove or narrow it"]
+# The tree keeps no runtime exception (the thermostat stopped importing the number platform
+# when both began handing the coordinator a room request), so these two add one.
+SWITCH_IMPORT = "from .switch import MXZSwitch\n"
 
 
-def test_a_runtime_exception_used_only_by_a_type_only_import_must_be_narrowed():
-    sources = dict(SOURCES)
-    sources["climate"] = sources["climate"].replace(
-        "from .number import range_error\n", "if TYPE_CHECKING:\n    from .number import range_error\n")
-    assert violations(sources) == ["exception climate -> number matches no runtime import; remove or narrow it"]
+def test_an_exception_that_no_longer_matches_fails(monkeypatch):
+    allowed = {**import_bounds.EXCEPTIONS, ("climate", "switch", False): "for this test"}
+    monkeypatch.setattr(import_bounds, "EXCEPTIONS", allowed)
+    sources, _ = added("climate", SWITCH_IMPORT)
+    assert violations(sources) == []
+    assert violations(SOURCES) == ["exception climate -> switch matches no runtime import; remove or narrow it"]
+
+
+def test_a_runtime_exception_used_only_by_a_type_only_import_must_be_narrowed(monkeypatch):
+    allowed = {**import_bounds.EXCEPTIONS, ("climate", "switch", False): "for this test"}
+    monkeypatch.setattr(import_bounds, "EXCEPTIONS", allowed)
+    sources, _ = added("climate", "if TYPE_CHECKING:\n    " + SWITCH_IMPORT)
+    assert violations(sources) == ["exception climate -> switch matches no runtime import; remove or narrow it"]
 
 
 def test_the_command_fails_on_a_violation(tmp_path, capsys):

@@ -1011,10 +1011,10 @@ one `climate.*_<zone>_thermostat` per zone.
 
 Each is a clean one-number "Auto" tile (`off` / `heat_cool`, a single setpoint — never a
 dual heat/cool threshold) that binds directly to HomeKit/Google. (A room you switch to
-the opt-in [dual setpoint](#dual-setpoint-3100) shows a range instead.) It's a thin facade over
-the room's `number.*_target` and `switch.*_enable` entities: setting the temperature drives
-the target, turning it off disables the room, and the coordinator stays the sole writer to
-your real heads. **Expose only these `climate.*` thermostats** to HomeKit/Google — not
+the opt-in [dual setpoint](#dual-setpoint-3100) shows a range instead.) It shows and changes the
+same room as the room's `number.*_target` and `switch.*_enable` entities: setting the temperature
+sets the target, turning it off disables the room, and the coordinator stays the sole writer to
+your real heads. A call that carries a mode and a temperature together is applied as one change. **Expose only these `climate.*` thermostats** to HomeKit/Google — not
 the raw head `climate` entities (two tiles per room would fight over the same heads).
 
 Optional **vane control**: if your heads expose vertical/horizontal vane `select` entities,
