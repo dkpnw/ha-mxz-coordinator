@@ -1580,13 +1580,12 @@ the head already showed `auto` counts until the head shows something MXZ sent la
 then cannot tell an `auto` set at the remote from the earlier one, and the hold stays. Turn
 **Fan auto** on or pick Auto on the room's thermostat.
 
-A restart of Home Assistant has one limit here. From a thermostat request until the head has
-shown everything it was sent, MXZ saves exactly what it sent the head and what the head has
-shown of it. At other times it saves the shorter record it saved before this change, which
-can leave out an `auto` MXZ sent or lose how far the head had got. If Home Assistant restarts
-while a head has yet to show an `auto` MXZ sent it and no thermostat request is waiting with
-it, and you then ask for a speed before the head shows that `auto`, the head's late `auto`
-can release the hold. Ask for the speed again.
+A restart of Home Assistant changes none of this. While a head has yet to show a fan speed
+or an `auto` MXZ sent it, MXZ saves what it sent and the speed it last saw the head at, so a
+speed you ask for after the restart is not released by the head's late report of that `auto`.
+The first start after an upgrade from a version that did not save this is the one start that
+has nothing to read: if a head was then still behind on an `auto` MXZ had sent, and you ask
+for a speed before the head shows it, that `auto` can release the hold. Ask for the speed again.
 
 A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to
 `auto` when its run ends, unless you hold a speed; a speed you pick while it is left on is held

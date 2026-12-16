@@ -223,22 +223,27 @@ unless the decision's `cut` lets the call in.
   adopted speed, a Fan auto gesture, a stamp of auto and a standby release each start again:
   `FanEcho.shown` is the speed the head was last seen at and `FanEcho.unshown` every write MXZ
   sent it since that its reports have not passed, and both go through each of those unchanged
-  (`FanEcho.rebased`, read by `fan_latch._still_to_show`). From a request on the thermostat
-  until the head has shown everything it was sent, a start's record keeps them too
-  (`FanRecord.queue`, `fan_queue` on the Fan auto switch). With no such request, a record and
-  a report are what they were before these were kept, so the recordings in
-  `tests/fixtures/fanhold_parity/` are unchanged
-  (`test_with_no_request_on_the_thermostat_a_record_and_a_report_are_what_they_were`).
+  (`FanEcho.rebased`, read by `fan_latch._still_to_show`). Every record a start reads keeps
+  them while a write is unshown, with a request on the thermostat or with none, for a hold
+  and for a fan boost drives (`FanRecord.queue`, `fan_queue` on the Fan auto switch): the
+  request can come after the start. A report that passes one of those writes changes the
+  record, so `FanHold.head_reported` publishes it also where the echo memory did not change.
+  Once the head has shown everything the record is the one it was before these were kept
+  (`test_with_no_request_on_the_thermostat_the_record_keeps_what_the_head_has_yet_to_show`).
+  The recordings in `tests/fixtures/fanhold_parity/` gained the key and the publishes of it,
+  and nothing else in them changed.
   `tests/test_explicit_fan_pick.py` covers it: five automatic speeds by five asked-for speeds, a
   slow head, a head that skips a write, a refused call, a dropped call, a restart and a crash,
   and on a head that is behind on an auto MXZ sent: Fan auto turned on, a restart, a speed set
-  at the remote, a hold set at the remote across a restart, and a standby hold before or after
-  the request.
+  at the remote, a hold set at the remote across a restart, a restart with boost's auto unshown
+  behind a speed set at the remote and no request yet (from the room state store and from the
+  Fan auto switch), and a standby hold before or after the request.
   Two properties run on the latch over drawn histories of boost writes, requests for speeds
   and Auto, late and skipped reports, speeds set at the remote, both Fan auto gestures and
   starts. The first: nothing the head was sent ends a hold asked for on the thermostat. Its
-  starts come wherever the head has got to while a request is among what it has yet to show,
-  and otherwise once the head has shown everything (the limit below). Its speeds at the remote
+  starts come wherever the head has got to, with a request among what it has yet to show or
+  with none. After every step it also checks what MXZ keeps as unshown against the head's own
+  list: MXZ's ends with everything the head has yet to show. Its speeds at the remote
   leave out a speed MXZ sent that the head has yet to show: at the remote that cannot be told
   from the head showing the write. The second: where the head was sent no auto, auto at its
   remote always hands the fan back.
@@ -251,15 +256,15 @@ unless the decision's `cut` lets the call in.
   And an Auto asked for while the head already shows auto is a write no report can show
   arriving, so it stays one of those autos until the head shows a later write of MXZ's
   (`test_known_cost_an_auto_asked_for_at_auto_stays_still_to_come_until_a_later_write_shows`).
-  One limit is left across a start. With no request on the thermostat behind them, the
-  writes a head has yet to show are saved only as the echo memory's record saves them, which
-  is the record from before this was kept. That record keeps no write of MXZ's for a hold
-  set at the remote, keeps a write sent twice once, and does not say which of two autos the
-  head had got to. A speed asked for after such a start, before the head has shown an auto
-  the record lost, is ended by that auto
-  (`test_known_limit_a_start_keeps_no_unshown_write_that_no_request_is_behind`, three cases,
-  each with the same history and no start, where the hold stands). Closing it needs the list
-  in every record, which changes the fan recordings a remote-only history made.
+  A start reads what the head has yet to show from the record, never from the echo memory,
+  which keeps no write of MXZ's for a hold set at the remote, keeps a write sent twice once,
+  and does not say which of two autos the head had got to
+  (`test_a_start_keeps_every_unshown_write_that_no_request_is_behind`, those three cases, each
+  beside the same history with no start). A record written before `fan_queue` existed has
+  none, so at the one start that reads such a record nothing is known to be unshown: a speed
+  asked for after it, before the head has shown an auto sent before it, can be ended by that
+  auto. A stop that saved nothing (a crash, a power cut) is read from the last record saved,
+  as for everything else MXZ keeps.
 - A head working through a queue of older fan writes. The model's head reports only the latest,
   and its older writes are a set, so where the code keeps them after a report of a speed written
   twice, the model has forgotten them. And where the code's memory stays as the last write once
