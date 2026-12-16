@@ -963,6 +963,20 @@ def test_a_request_for_what_the_head_shows_is_a_write_it_has_yet_to_show() -> No
     assert (history.latch.held, history.latch.picked) == (True, None)
 
 
+def test_a_rewrite_of_an_auto_is_still_to_come_after_the_head_shows_the_first() -> None:
+    """MXZ handed the fan back to auto, and wrote the auto again before the head showed it.
+    The head shows the first auto and then low, set at its remote, and quiet is asked for. The
+    rewrite is still on its way, so the head's report of it does not end the hold."""
+    history = _History("high")
+    history.run([("reads", 0.0, True), ("reads", 0.0, True)])
+    assert history.states == ["high", FAN_AUTO, FAN_AUTO]
+    history.run([("shows", 1), ("remote", "low"), ("asks", "quiet")])
+    assert history.states == ["high", FAN_AUTO, "low", FAN_AUTO, "quiet"]
+    assert list(history.latch.echo.older) == ["low", FAN_AUTO, "quiet"]
+    history.run([("shows", 1), ("shows", 1)])
+    assert (history.shown, history.latch.held, history.latch.picked) == ("quiet", True, None)
+
+
 def test_known_cost_an_auto_asked_for_at_auto_stays_still_to_come_until_a_later_write_shows() -> None:
     """The cost of the test above. The head took the Auto long ago, and nothing can show that
     it did. Low is set at the remote and asked for on the thermostat: the low the head shows
@@ -1012,6 +1026,23 @@ def test_the_record_keeps_what_mxz_sent_from_a_request_until_the_head_has_shown_
     assert fan_record(history.latch, "high", LADDER).as_dict() == {
         "held": True, "last_fan_command": "high", "prior_fan_command": "high",
     }
+
+
+@pytest.mark.parametrize("start_first", [False, True], ids=["one_start", "a_start_before_it_too"])
+def test_a_speed_asked_for_and_then_given_up_at_the_switch_is_still_to_come_after_a_start(
+    start_first: bool,
+) -> None:
+    """Boost's auto is on its way to the head when medium is asked for. Fan auto off then holds
+    the high the head shows in its place, and Home Assistant stops and starts, once or also
+    before the switch was turned. The auto and the medium were both sent and the head has
+    shown neither, so the record keeps them, and low asked for after the start is not ended by
+    that auto."""
+    history = _satisfied_with_its_auto_unshown()
+    before = [("starts",)] if start_first else []
+    history.run([("asks", "medium"), *before, ("gesture", False), ("starts",), ("asks", "low")])
+    assert list(history.latch.echo.older) == ["high", FAN_AUTO, "medium", "low"]
+    history.run([("shows", 1)] * 3)
+    assert (history.shown, history.latch.held, history.latch.picked) == ("low", True, None)
 
 
 def test_with_no_request_on_the_thermostat_a_record_and_a_report_are_what_they_were() -> None:
