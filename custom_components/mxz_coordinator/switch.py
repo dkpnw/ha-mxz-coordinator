@@ -264,7 +264,7 @@ class MXZZoneEnableSwitch(MXZBaseSwitch):
         )
 
     async def _async_set(self, on: bool) -> None:
-        await self.coordinator.async_request_room(self._zone, RoomRequest(enable=on))
+        await self._async_request_room(self._zone, RoomRequest(enable=on))
 
 
 class MXZZoneFanAutoSwitch(

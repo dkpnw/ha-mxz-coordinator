@@ -232,6 +232,7 @@ from .heads import (
     HeadDrivers,
 )
 from .host import Effect
+from .last_change import BY_HEAD, REQUEST_OFF, REQUEST_ON, REQUEST_TARGET, ChangeLog
 from .leave_alone import Ineligible, StopReason, past
 from .logic import (
     HeadSight,
@@ -331,6 +332,7 @@ from .planner import (
     restored_wait,
     setpoint_field,
     stamp_mode_change,
+    stopped_because,
     target_written,
     track_wait,
     turn_on_declined,
@@ -1084,6 +1086,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.fan_boost_max: str = conf.get(CONF_FAN_BOOST_MAX, DEFAULT_FAN_BOOST_MAX)
         # Fan boost and the manual fan hold, per head (fan_hold.py).
         self.fan = FanHold(self)
+        # Each room's last request and last run change, shown on its thermostat. Not stored.
+        self.changes = ChangeLog()
 
         # Engage latch (decision state, like the fan's rung): "" = coasting, cool|heat
         # = mid-run toward target (the head may still be parked in fan_only by a
@@ -1839,25 +1843,26 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # Monotonic delta, not derived from `now` above (wall-clock, used for
         # display/freshness elsewhere) — an NTP step must not perturb dwell.
         elapsed = self._mode_change_elapsed()
+        shared = Shared(
+            limits=limits,
+            demand_threshold=self.demand_threshold,
+            mode=self.current_shared_mode,
+            planned=self._planned_mode,
+            elapsed=elapsed,
+            hold=self.hysteresis,
+            resting=self._resting_bias(),
+            by_votes=self._mode_by_votes,
+            resume=self.coordinator_enable and self.restored_coordinator_on,
+            accept_head_changes=self.accept_head_changes,
+            drives=self.coordinator_enable and not self.parked_by_standby(),
+            waited=self._waited(),
+            waited_for=self._waited_for(),
+            finish_wait=self.finish_wait,
+            finish_distance=self.finish_distance,
+        )
         decision = decide(
             inputs,
-            Shared(
-                limits=limits,
-                demand_threshold=self.demand_threshold,
-                mode=self.current_shared_mode,
-                planned=self._planned_mode,
-                elapsed=elapsed,
-                hold=self.hysteresis,
-                resting=self._resting_bias(),
-                by_votes=self._mode_by_votes,
-                resume=self.coordinator_enable and self.restored_coordinator_on,
-                accept_head_changes=self.accept_head_changes,
-                drives=self.coordinator_enable and not self.parked_by_standby(),
-                waited=self._waited(),
-                waited_for=self._waited_for(),
-                finish_wait=self.finish_wait,
-                finish_distance=self.finish_distance,
-            ),
+            shared,
             self._engage_latch,
             self._startup_resume,
             self._left_alone,
@@ -1881,6 +1886,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._coasted = decision.coasted
         state = decision.state
         decided = decision.rooms
+        # For the person who looks back: each room's head is run in the decided mode or it
+        # is not, and a change from the compute before goes on record with why.
+        for zone, given, room in zip(self.zones, inputs, decided, strict=True):
+            runs = shared.drives and state in (MODE_COOL, MODE_HEAT) and room.engage == state
+            self.changes.ran(
+                zone.slug, state if runs else None, now, floor=given.floor is not None,
+                stopped=partial(stopped_because, given, shared, room),
+            )
         self.floor.settle([room.floor for room in inputs], state)
         self.dry.settle(
             [room.dry for room in inputs],
@@ -4586,6 +4599,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.data, effects = self._compute()
         for effect in effects:
             effect()
+        # That compute read rooms not yet restored, so it is no basis for the rooms' record:
+        # the first plan made after the restore below is (``ChangeLog.ran``).
+        self.changes = ChangeLog()
         for key, on in stored.switches.items():
             self.restore_switch(key, on)
         for zone, room in zip(self.zones, stored.rooms, strict=True):
@@ -5138,7 +5154,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 case Latch(entry) if entry is not None:
                     self._engage_latch[zone.slug] = entry
 
-    async def async_request_room(self, zone: Zone, request: RoomRequest) -> None:
+    async def async_request_room(
+        self, zone: Zone, request: RoomRequest, *, by: str | None = None,
+    ) -> None:
         """One request to change a room: checked whole, applied in one step, planned once.
 
         Every entrance comes through here: the room's thermostat, its target, heat-to and
@@ -5152,10 +5170,17 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         No plan can read a room turned on at its old target. Then one save, one redraw of the
         room's entities and one request for a plan (``async_user_changed``), and last the one
         head write a Dry pick makes.
+
+        ``by`` is who asked, when the entity called can tell (``entity.requested_by``). A
+        request that turns the room on or off, or moves its target, goes on the room's record
+        with it (``last_change.ChangeLog``); a change adopted from the head is the head's.
         """
         change = self._checked_room_request(zone, request)
         if change == RoomChange():
             return  # nothing asked for that this room takes: nothing to save or plan
+        asked = self._asked(zone, change)
+        if zone.slug in self._adopting_target or zone.slug in self._adopting_enable:
+            by = BY_HEAD
         send_dry = False
         if change.dry:
             send_dry = self.dry.start_pick(zone)
@@ -5167,9 +5192,25 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.set_zone_target(zone, change.target)
         if change.enable is not None:
             self.set_room_enable(zone, change.enable)
+        if asked is not None:
+            self.changes.requested(zone.slug, asked, by, dt_util.utcnow().timestamp())
         await self.async_user_changed()
         if send_dry:
             await self.dry.async_send(zone)
+
+    @staticmethod
+    def _asked(zone: Zone, change: RoomChange) -> str | None:
+        """What ``change`` asks of the room as it is, for its record; None if nothing differs.
+
+        Turning it on or off comes first: a mode and a temperature asked together are one
+        request, to turn the room on.
+        """
+        if change.enable is not None and change.enable != zone.enable:
+            return REQUEST_ON if change.enable else REQUEST_OFF
+        moved = (change.target is not None and change.target != zone.target) or (
+            change.span is not None and change.span != (zone.target_low, zone.target_high)
+        )
+        return REQUEST_TARGET if moved else None
 
     def _checked_room_request(self, zone: Zone, request: RoomRequest) -> RoomChange:
         """What ``request`` changes in the room, or the translated refusal to raise."""

@@ -48,6 +48,7 @@ from tests.pin_scenario import (
     SENSOR_B,
     Recorder,
     climate_units,
+    last_changes,
     mode_hold,
     own_fan_speeds,
     provenance,
@@ -56,6 +57,7 @@ from tests.pin_scenario import (
     run_scenario,
     take_climate_units,
     take_comfort,
+    take_last_changes,
     take_mode_hold,
     take_own_fan_speeds,
     take_provenance,
@@ -796,9 +798,12 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
     pinned = json.loads(PIN.read_text())[unit]
     assert [s["step"] for s in steps] == [s["step"] for s in pinned]
     sources = provenance(pinned)
-    for seen, want, want_sources in zip(steps, pinned, sources, strict=True):
+    changes = last_changes(pinned)
+    for seen, want, want_sources, want_changes in zip(steps, pinned, sources, changes, strict=True):
         seen, taken = take_provenance(seen)  # (added after 3.22; see pin_scenario)
         assert taken == want_sources, seen["step"]
+        seen, changed = take_last_changes(seen)  # (the room's last change; see pin_scenario)
+        assert changed["primary_thermostat"] == want_changes["primary_thermostat"], seen["step"]
         seen, votes = take_vote_rows(seen)  # (added after 3.10.0; see pin_scenario)
         assert votes == [("live", None), ("live", None)], seen["step"]
         seen, comfort, by_comfort = take_comfort(seen)  # (added after 3.18; see pin_scenario)
@@ -823,6 +828,8 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
     # Before the toggle, the whole install is 3.9.0.
     first, taken = take_provenance(steps[0])
     assert taken == sources[0]
+    first, changed = take_last_changes(first)
+    assert changed == changes[0]
     first, comfort, by_comfort = take_comfort(take_vote_rows(first)[0])
     assert (comfort, by_comfort) == ([COMFORT_OFF_ROW, COMFORT_OFF_ROW], False)
     first, units = take_climate_units(first)

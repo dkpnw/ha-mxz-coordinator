@@ -10,6 +10,7 @@ named here live in Configure; see [Configuration](CONFIGURATION.md) for the menu
 - [Give a room separate heat and cool setpoints (dual setpoint)](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint)
 - [Accept changes made at the head](#accept-changes-made-at-the-head)
 - [Where a room's target came from](#where-a-rooms-target-came-from)
+- [The last change in a room](#the-last-change-in-a-room)
 - [Run one room from its own remote](#run-one-room-from-its-own-remote):
   [count its vote only while it runs](#count-its-vote-only-while-it-runs)
 - [Allow Dry mode](#allow-dry-mode)
@@ -535,8 +536,10 @@ Each room's row in `sensor.*_plan` shows where its target last came from and whe
 - `target_source` is `head` when the target was adopted from a change made at the head
   ([Accept changes made at the head](#accept-changes-made-at-the-head)), and
   `home_assistant` when it was set through the room's thermostat or its target, Heat to or
-  Cool to number. MXZ doesn't read Home Assistant's context, so a dashboard, a voice
-  assistant, Apple Home, a script and an automation are all `home_assistant`. It is `null`
+  Cool to number. A dashboard, a voice assistant, Apple Home, a script and an automation
+  are all `home_assistant` here; the thermostat's
+  [`last_request`](#the-last-change-in-a-room) says a person or an automation when Home
+  Assistant knows which. It is `null`
   until the target is first set after installing, and when the target came back from data
   that has no source (a store written by an earlier release, or a target an earlier release
   changed after a rollback).
@@ -590,6 +593,60 @@ entity changes, so a sensor that counts down every minute recomputes every minut
 
 The idea is [@danolson1](https://github.com/danolson1)'s
 ([Discussion #166](https://github.com/dkpnw/ha-mxz-coordinator/discussions/166)).
+
+## The last change in a room
+
+Each room's thermostat (`climate.*_thermostat`) shows two short records, so its history can
+answer "why did this room stop?" the next day. The plan sensor's history leaves the room rows
+out to stay under the Recorder's size limit, and the thermostat's history is kept.
+
+- `last_request` is the last thing asked of the room. `change` is `turned_on`, `turned_off`
+  or `target` (a new target, Heat to or Cool to), `by` is who asked, and `at` is when, in UTC
+  to the second. A mode and a temperature asked in one call are one request, the turn-on. A
+  request MXZ refuses, one that changes nothing, a fan speed and a Dry pick are not recorded.
+- `last_run_change` is the last thing MXZ did with the room's head. `change` is `heat` or
+  `cool` when MXZ started running the room in that mode and `stopped` when it stopped,
+  `reason` is why, and `at` is when.
+
+| `by` | Who asked |
+| --- | --- |
+| `person` | A signed-in Home Assistant user, on a dashboard or through a script they ran. |
+| `automation` | An automation, or a script it called, that another change set off. |
+| `head` | A change made at the head that MXZ adopted ([Accept changes made at the head](#accept-changes-made-at-the-head)). |
+| `null` | Home Assistant doesn't say. A time-triggered automation, Apple Home and any call made without a user all read this way. MXZ doesn't guess. |
+
+| `change` | `reason` | Meaning |
+| --- | --- | --- |
+| `heat`, `cool` | `call` | The room called for that mode and the outdoor unit is in it. |
+| `heat`, `cool` | `floor` | The room's [freeze floor or overheat ceiling](#freeze-floor-and-overheat-ceiling) tripped. |
+| `stopped` | `at_target` | The room has no call left. |
+| `stopped` | `other_mode` | The room calls for the mode the outdoor unit isn't in. |
+| `stopped` | `disabled` | The room is off. After a freeze floor run, the room is off and no longer below its floor. |
+| `stopped` | `paused` | Its [door or window pause](#doorwindow-pause) holds it. |
+| `stopped` | `no_reading` | Its temperature reading can't be used. |
+| `stopped` | `dry` | A person runs its head in [Dry](#allow-dry-mode). |
+| `stopped` | `eco` | Eco idle is on, and the room is inside its wider band. |
+| `stopped` | `lockout` | The lockout of the mode it ran in is on. |
+| `stopped` | `not_driving` | MXZ isn't driving the heads: the Coordinator switch is off, or a standby hold parks them. |
+
+When more than one reason holds, the record gives the first in this order: `not_driving`,
+`disabled`, `paused`, `no_reading`, `dry`, `other_mode`, `eco`, `lockout`, `at_target`.
+
+The two are separate, so neither hides the other: a room a person turned off shows
+`turned_off` by `person`, and `stopped` for `disabled`.
+
+What the records don't say:
+
+- Neither is saved. After a restart or a reload both are `null` until something changes, and
+  the first plan after a start records nothing, so a run that was already going leaves
+  `last_run_change` empty until it ends.
+- `last_run_change` is about MXZ's run for the room, and the head can differ. A room with
+  [Leave the head on at target](#leave-the-head-on-at-target-beta) shows `stopped` for
+  `at_target` while its head stays on, and a head that refuses a command still shows the
+  start. For what the head itself reports, read the thermostat's
+  [action](#what-the-thermostats-action-shows) and the room's `command_status`.
+- They are only a record. MXZ doesn't read them to decide anything. They are on the
+  thermostat only: the plan sensor's rows and diagnostics don't carry them.
 
 ## Run one room from its own remote
 

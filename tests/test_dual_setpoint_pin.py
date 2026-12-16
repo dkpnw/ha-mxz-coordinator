@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +29,7 @@ from tests.pin_scenario import (
     COMFORT_OFF_ROW,
     climate_units,
     dumps,
+    last_changes,
     mode_hold,
     own_fan_speeds,
     provenance,
@@ -36,6 +38,7 @@ from tests.pin_scenario import (
     take_climate_units,
     take_comfort,
     take_entry,
+    take_last_changes,
     take_mode_hold,
     take_own_fan_speeds,
     take_provenance,
@@ -69,9 +72,13 @@ async def test_all_single_install_is_3_9_0(hass: HomeAssistant, unit: str) -> No
     assert ran["room_pages"]["options"] == ran["boot"]["options"]
     # Only the first room's target write is on record, from that step on.
     sources = provenance(pinned)
-    for seen, want, want_sources in zip(steps, pinned, sources, strict=True):
+    changes = last_changes(pinned)
+    for seen, want, want_sources, want_changes in zip(steps, pinned, sources, changes, strict=True):
         seen, taken = take_provenance(seen)
         assert taken == want_sources, seen["step"]
+        # Each room's last request and last run change, as the record's own steps give them.
+        seen, changed = take_last_changes(seen)
+        assert changed == want_changes, seen["step"]
         # No head is ever lost in this scenario: both rows are live every step.
         seen, votes = take_vote_rows(seen)
         assert votes == [("live", None), ("live", None)], seen["step"]
@@ -98,6 +105,55 @@ async def test_all_single_install_is_3_9_0(hass: HomeAssistant, unit: str) -> No
         assert meant == want_meant, seen["step"]
         assert_one_home(SimpleNamespace(**stores))
         assert seen == want, seen["step"]
+
+
+def _records_wanted(
+    wanted: list[dict[str, tuple]], names: list[str], name: str, room: str, steps_on: int = 0,
+) -> tuple:
+    """A room's two records as last_changes gives them, ``steps_on`` steps after step ``name``."""
+    return wanted[names.index(name) + steps_on][f"{room}_thermostat"]
+
+
+def test_the_last_changes_expected_are_the_scenarios_own() -> None:
+    """What the replay is held to for last_request and last_run_change, read by hand off the
+    scenario for the steps where a record changes (a guard against an expectation that agrees
+    with anything)."""
+    stamp = "<time>"
+
+    def run(change: str, reason: str) -> dict[str, str]:
+        return {"change": change, "reason": reason, "at": stamp}
+
+    def asked(change: str) -> dict[str, str | None]:
+        return {"change": change, "by": None, "at": stamp}
+
+    for unit in ("F", "C"):
+        steps = _pinned(unit)
+        wanted = last_changes(steps)
+        names = [s["step"] for s in steps]
+
+        want = partial(_records_wanted, wanted, names)
+
+        # Nothing before the first change, and nothing again after the restart mid-run.
+        assert want("coordinator_on", "primary") == (None, None)
+        assert want("heat", "primary") == (None, run("heat", "call"))
+        assert want("restart_mid_heat", "primary") == (None, None)
+        assert want("heat_done", "primary") == (None, run("stopped", "at_target"))
+        assert want("cool", "primary") == (None, run("cool", "call"))
+        # The standoff runs the first room only; the second, which never ran, has no record.
+        assert want("standoff", "primary") == (None, run("heat", "call"))
+        assert want("standoff", "secondary") == (None, None)
+        # Eco idle ends the first room's run, and the second room's cool call takes the mode.
+        assert want("eco", "primary") == (None, run("stopped", "eco"))
+        assert want("eco", "secondary") == (None, run("cool", "call"))
+        # The second room is switched off, then heats for its freeze floor until it clears.
+        assert want("freeze_floor", "secondary") == (asked("turned_off"), run("heat", "floor"))
+        assert want("freeze_floor_clear", "secondary") == (asked("turned_off"), run("stopped", "disabled"))
+        assert want("freeze_floor_clear", "secondary", 1) == (asked("turned_on"), run("stopped", "disabled"))
+        # A hands-off room a person runs from its own remote is not a run of MXZ's.
+        assert want("hands_off_vote", "primary") == (asked("turned_off"), run("stopped", "at_target"))
+        assert want("target_write", "primary") == (asked("target"), run("heat", "call"))
+        # The last step changes nothing, so both records stand.
+        assert wanted[-1] == wanted[-2]
 
 
 def test_pin_record_covers_the_scenario() -> None:

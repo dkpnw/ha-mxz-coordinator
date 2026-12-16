@@ -188,6 +188,10 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         ``parked_setpoint`` (``HeadDrivers.parked_attributes``); any other adds nothing.
         A room whose call for the other mode waits for a running room to finish adds
         ``waiting_for`` and ``waiting_until`` (``MXZCoordinator.waiting_attributes``).
+
+        Last, ``last_request`` and ``last_run_change``: what was last asked of the room, by
+        whom if known, and what MXZ last did with its head and why (``last_change.ChangeLog``).
+        They are here and not on the plan sensor's row because this entity's history is kept.
         """
         return {
             **self.coordinator.deliveries.attributes(self._head_id),
@@ -197,6 +201,7 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
             **self.coordinator.mode_hold_attributes(),
             **self.coordinator.openings.attributes(self._zone),
             **self.coordinator.waiting_attributes(self._zone),
+            **self.coordinator.changes.attributes(self._zone.slug),
         }
 
     @property
@@ -479,7 +484,7 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         anything is written, so a refused call changes nothing, its mode included, and
         written in one step, so no plan sees the room turned on at its old target.
         """
-        await self.coordinator.async_request_room(
+        await self._async_request_room(
             self._zone, self._with_temperatures(_mode_request(kwargs.get(ATTR_HVAC_MODE)), kwargs)
         )
 
@@ -495,13 +500,13 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         Heat/Cool or Off from Dry takes the head out of it: Heat/Cool back to
         the plan, Off with the room disabled.
         """
-        await self.coordinator.async_request_room(self._zone, _mode_request(hvac_mode))
+        await self._async_request_room(self._zone, _mode_request(hvac_mode))
 
     async def async_turn_on(self) -> None:
-        await self.coordinator.async_request_room(self._zone, RoomRequest(enable=True))
+        await self._async_request_room(self._zone, RoomRequest(enable=True))
 
     async def async_turn_off(self) -> None:
-        await self.coordinator.async_request_room(self._zone, _mode_request(HVACMode.OFF))
+        await self._async_request_room(self._zone, _mode_request(HVACMode.OFF))
 
 
 class MXZRangeRoomClimate(MXZRoomClimate):

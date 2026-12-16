@@ -38,6 +38,8 @@ LAYERS = (
     ("leave alone", {"leave_alone"}),
     # MXZ's memory of its own mode and setpoint writes to a head, field by field.
     ("head writes", {"head_writes"}),
+    # Each room's last request and last run change, for the person who looks back.
+    ("last change", {"last_change"}),
     # The plan one compute decides and the attributes it is shown as.
     ("plan", {"plan"}),
     # What each input and wakeup asks of the plan, each wakeup's delay, the heartbeat.
@@ -75,7 +77,7 @@ LAYERS = (
 # Kept free of Home Assistant so their math is tested directly (docs/DEVELOPMENT.md).
 STDLIB_ONLY = {
     "const", "units", "logic", "cloud", "grid", "parked_setpoint", "leave_alone", "head_writes", "plan", "planner", "fan_ladder", "fan_latch", "resume",
-    "settings", "timing", "sim_timing", "never_off", "room_request",
+    "settings", "timing", "sim_timing", "never_off", "room_request", "last_change",
 }
 
 # For a simulator only: no module of the integration imports them. sim_timing models Home

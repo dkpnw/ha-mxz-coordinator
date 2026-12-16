@@ -24,13 +24,13 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from custom_components.mxz_coordinator.last_change import ChangeLog
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.mxz_coordinator.const import MODE_COOL, MODE_HEAT
+from custom_components.mxz_coordinator.last_change import ChangeLog
 from custom_components.mxz_coordinator.planner import RoomDecision, stopped_because
-from tests.left_on import COLD, TARGET, House, house
+from tests.left_on import COLD, LEAVE, TARGET, House, house
 from tests.never_off_house import _person
 from tests.test_leave_alone_plan import LIMITS, SHARED, room
 
@@ -82,11 +82,17 @@ def test_the_first_reason_found_is_given() -> None:
 
 
 # -- the two records (pure) ------------------------------------------------------------------
-def _stopped(why: str) -> Any:
-    return lambda: why
+def _stopped(why: str, ran: str = MODE_COOL) -> Any:
+    """A stop for ``why``, which must be asked with the mode the room ran in."""
+
+    def because(mode: str) -> str:
+        assert mode == ran
+        return why
+
+    return because
 
 
-def _never() -> str:
+def _never(ran: str) -> str:
     raise AssertionError("a stop's reason was asked for with no stop")
 
 
@@ -148,6 +154,17 @@ def _when(record: dict[str, Any]) -> datetime:
     return datetime.fromisoformat(record["at"])
 
 
+# The house is set up by turning each room on with a bare service call, which is itself a
+# request by nobody Home Assistant can name. It is what every room has on record at first.
+SET_UP = {"change": "turned_on", "by": None}
+
+
+def _request(home: House, index: int = 0) -> dict[str, Any]:
+    """The room's last request without its time."""
+    asked = _shown(home, index)["last_request"]
+    return {key: asked[key] for key in ("change", "by")}
+
+
 async def _thermostat(home: House, service: str, context: Context | None = None, **data: Any) -> None:
     await home.hass.services.async_call(
         "climate", service, {"entity_id": home.eid("_primary_thermostat"), **data}, blocking=True, context=context,
@@ -156,11 +173,13 @@ async def _thermostat(home: House, service: str, context: Context | None = None,
 
 
 async def test_a_run_and_its_end_show_on_the_thermostat(hass: HomeAssistant, freezer: Any) -> None:
-    """Nothing is on record at first. The room gets cold and MXZ starts its head: heat, for the
-    room's call. It reaches its target: stopped, at target, later. The other room has no record,
-    and the plan sensor's rows carry none of it."""
+    """No run change is on record at first. The room gets cold and MXZ starts its head: heat,
+    for the room's call. It reaches its target: stopped, at target, later. Nobody asked for
+    anything meanwhile, the other room's head did nothing, and the plan sensor's rows carry
+    none of it."""
     home = await house(hass, freezer, rooms=({}, {}))
-    assert _shown(home) == dict.fromkeys(KEYS)
+    asked = _shown(home)["last_request"]
+    assert (_request(home), _shown(home)["last_run_change"]) == (SET_UP, None)
     await home.room(0, COLD)
     started = _shown(home)["last_run_change"]
     assert (started["change"], started["reason"]) == ("heat", "call")
@@ -169,8 +188,8 @@ async def test_a_run_and_its_end_show_on_the_thermostat(hass: HomeAssistant, fre
     stopped = _shown(home)["last_run_change"]
     assert (stopped["change"], stopped["reason"]) == ("stopped", "at_target")
     assert (_when(stopped) - _when(started)).total_seconds() == pytest.approx(600, abs=2)
-    assert _shown(home)["last_request"] is None
-    assert _shown(home, 1) == dict.fromkeys(KEYS)
+    assert _shown(home)["last_request"] == asked
+    assert _shown(home, 1)["last_run_change"] is None
     assert not set(KEYS) & set(home.row())
 
 
@@ -198,41 +217,48 @@ async def test_who_asked_is_said_only_when_home_assistant_knows(hass: HomeAssist
     The target number and the enable switch record the same way as the thermostat."""
     home = await house(hass, freezer, rooms=({}, {}))
     await _thermostat(home, "set_temperature", Context(parent_id=Context().id), temperature=TARGET + 1)
-    assert _shown(home)["last_request"] | {"at": None} == {"change": "target", "by": "automation", "at": None}
+    assert _request(home) == {"change": "target", "by": "automation"}
     await _thermostat(home, "set_temperature", temperature=TARGET + 2)
-    assert _shown(home)["last_request"] | {"at": None} == {"change": "target", "by": None, "at": None}
+    assert _request(home) == {"change": "target", "by": None}
     await hass.services.async_call(
         "number", "set_value", {"entity_id": home.eid("_primary_target"), "value": TARGET},
         blocking=True, context=await _person(hass),
     )
     await hass.async_block_till_done()
-    assert _shown(home)["last_request"] | {"at": None} == {"change": "target", "by": "person", "at": None}
+    assert _request(home) == {"change": "target", "by": "person"}
     await hass.services.async_call(
         "switch", "turn_off", {"entity_id": home.eid("_primary_enable")},
         blocking=True, context=Context(parent_id=Context().id),
     )
     await hass.async_block_till_done()
-    assert _shown(home)["last_request"] | {"at": None} == {"change": "turned_off", "by": "automation", "at": None}
-    assert _shown(home, 1) == dict.fromkeys(KEYS)
+    assert _request(home) == {"change": "turned_off", "by": "automation"}
+    assert _request(home, 1) == SET_UP  # the other room's record is its own
 
 
 async def test_a_mode_and_a_temperature_asked_together_are_one_request(hass: HomeAssistant, freezer: Any) -> None:
     """Turning a room on with a new temperature in one call is recorded as the turn-on."""
     home = await house(hass, freezer, rooms=({}, {}))
     await _thermostat(home, "turn_off")
+    assert _request(home) == {"change": "turned_off", "by": None}
     await _thermostat(home, "set_temperature", await _person(hass), hvac_mode="heat_cool", temperature=TARGET + 1)
-    assert _shown(home)["last_request"] | {"at": None} == {"change": "turned_on", "by": "person", "at": None}
+    assert _request(home) == {"change": "turned_on", "by": "person"}
 
 
 async def test_a_refused_request_and_one_that_changes_nothing_leave_no_record(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
+    """The record stays the one from setup, time and all: a person's refused temperature, their
+    turn-on of a room already on, and the target it already has, each change nothing."""
     home = await house(hass, freezer, rooms=({}, {}))
+    before = _shown(home)["last_request"]
+    await home.later(60)
     with pytest.raises(ServiceValidationError):
         await _thermostat(home, "set_temperature", await _person(hass), temperature=500)
-    assert _shown(home)["last_request"] is None
+    assert _shown(home)["last_request"] == before
     await _thermostat(home, "turn_on", await _person(hass))  # already on
-    assert _shown(home)["last_request"] is None
+    assert _shown(home)["last_request"] == before
+    await _thermostat(home, "set_temperature", await _person(hass), temperature=TARGET)  # already there
+    assert _shown(home)["last_request"] == before
 
 
 async def test_off_at_the_heads_own_remote_is_recorded_as_the_head(hass: HomeAssistant, freezer: Any) -> None:
@@ -246,7 +272,7 @@ async def test_off_at_the_heads_own_remote_is_recorded_as_the_head(hass: HomeAss
     await hass.async_block_till_done()
     await home.later(30)
     assert hass.states.get(home.eid("_primary_enable")).state == "off"
-    assert _shown(home)["last_request"] | {"at": None} == {"change": "turned_off", "by": "head", "at": None}
+    assert _request(home) == {"change": "turned_off", "by": "head"}
     assert _shown(home)["last_run_change"]["change"] == "stopped"
 
 
@@ -260,6 +286,18 @@ async def test_the_coordinator_switch_going_off_is_why_every_running_room_stoppe
     stopped = _shown(home)["last_run_change"]
     assert (stopped["change"], stopped["reason"]) == ("stopped", "not_driving")
     assert _shown(home, 1)["last_run_change"] is None  # it was not running: nothing changed for it
+
+
+async def test_a_room_left_on_at_its_target_is_on_record_as_stopped(hass: HomeAssistant, freezer: Any) -> None:
+    """The record is of MXZ's run for the room, not of the head. With Leave the head on at
+    target the head stays in heat when the room's call ends, and the record still says the
+    run stopped at the target."""
+    home = await house(hass, freezer, rooms=(LEAVE, {}))
+    await home.left_on("heat")
+    assert home.row()["left_alone"] == "heat"
+    assert hass.states.get(home.heads[0].entity_id).state == "heat"
+    stopped = _shown(home)["last_run_change"]
+    assert (stopped["change"], stopped["reason"]) == ("stopped", "at_target")
 
 
 async def test_neither_record_is_kept_across_a_reload(hass: HomeAssistant, freezer: Any) -> None:

@@ -255,7 +255,7 @@ class MXZTargetNumber(MXZEntity, RestoreNumber):
         holds (``Grid.room_target``: a CN105 shows 65.5 for 65 °F, so the room's target is
         65.5), resets the latch, records the write, saves and recomputes. A dual-setpoint
         room's range moves so it's centered on ``value``, keeping its width."""
-        await self.coordinator.async_request_room(self._zone, RoomRequest(target=value))
+        await self._async_request_room(self._zone, RoomRequest(target=value))
 
 
 class MXZDriftNumber(MXZEntity, RestoreNumber):
@@ -477,6 +477,6 @@ class MXZRangeNumber(MXZEntity, RestoreNumber):
 
     async def async_set_native_value(self, value: float) -> None:
         """Write this edge: the room checks the resulting pair, stores it and recomputes."""
-        await self.coordinator.async_request_room(
+        await self._async_request_room(
             self._zone, RoomRequest(low=value) if self._low else RoomRequest(high=value)
         )

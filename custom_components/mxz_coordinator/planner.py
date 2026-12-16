@@ -753,6 +753,38 @@ def left_alone(
     return None if locked_out(mode, shared.limits) else mode
 
 
+# Why a room MXZ was running is no longer run (:func:`stopped_because`).
+type StoppedBecause = Literal[
+    "not_driving", "disabled", "paused", "no_reading", "dry", "other_mode", "eco", "lockout",
+    "at_target",
+]
+
+
+def stopped_because(
+    room: RoomInput, shared: Shared, decided: RoomDecision, ran: str,
+) -> StoppedBecause:
+    """Why a room whose head ran in ``ran`` is not run by this compute, the first found.
+
+    For the record a person reads afterwards (``last_change.ChangeLog``); nothing is decided
+    from it. In order: the plan does not drive the heads (the Coordinator switch is off, or a
+    standby hold parks them); the room is off; it is paused for its door or window; its
+    reading can't be used; a person runs its head in Dry; it still has a run or a call, so the
+    mode decided is the other one; eco idle holds it; ``ran``'s lockout holds it. With none of
+    those the room has no call left: it is at its target.
+    """
+    checks: tuple[tuple[bool, StoppedBecause], ...] = (
+        (not shared.drives, "not_driving"),
+        (not room.enabled, "disabled"),
+        (room.paused, "paused"),
+        (not room.sensor_ok, "no_reading"),
+        (room.dry, "dry"),
+        (decided.engage in (MODE_COOL, MODE_HEAT), "other_mode"),
+        (shared.limits.eco, "eco"),
+        (locked_out(ran, shared.limits), "lockout"),
+    )
+    return next((why for held, why in checks if held), "at_target")
+
+
 def locked_out(mode: str, limits: CallLimits) -> bool:
     """Whether ``mode``'s lockout holds it off, so no head is left on in it.
 
