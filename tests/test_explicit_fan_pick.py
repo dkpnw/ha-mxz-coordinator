@@ -1069,21 +1069,50 @@ def test_a_queue_that_is_not_a_list_of_speeds_is_not_read() -> None:
         assert record.queue == ()
 
 
-def test_known_limit_a_start_keeps_no_unshown_write_that_no_request_is_behind() -> None:
-    """The limit that is left. Boost's auto is on its way to the head, low is set at the
-    remote and held, and Home Assistant stops and starts with nothing asked for on the
-    thermostat. The hold's record is the one it always was and keeps no write of MXZ's, so
-    after the start medium asked for on the thermostat is ended by that auto when the head
-    shows it. Without the start it is not
-    (``test_an_auto_mxz_sent_is_still_to_come_after_the_echo_memory_starts_again``), and with
-    a request behind the auto the record keeps it
+@pytest.mark.parametrize(
+    ("first", "before", "after"),
+    [
+        (
+            "high",
+            (("reads", 0.0, True), ("remote", "low")),
+            (("asks", "medium"), ("shows", 1)),
+        ),
+        (
+            "quiet",
+            (("reads", 0.0, True), ("reads", 0.0, True)),
+            (("shows", 1), ("remote", "middle"), ("asks", "medium"), ("shows", 1)),
+        ),
+        (
+            "low",
+            (("reads", 0.0, True), ("reads", 0.4, False), ("reads", 0.0, True), ("shows", 1)),
+            (("asks", "quiet"), ("shows", 1), ("shows", 1)),
+        ),
+    ],
+    ids=["behind_a_speed_set_at_the_remote", "sent_twice", "how_far_the_head_had_got"],
+)
+def test_known_limit_a_start_keeps_no_unshown_write_that_no_request_is_behind(
+    first: str, before: tuple[tuple[Any, ...], ...], after: tuple[tuple[Any, ...], ...],
+) -> None:
+    """The limit that is left. An auto of boost's is on its way to the head when Home
+    Assistant stops and starts, with nothing asked for on the thermostat. The record is the
+    one it always was, and it does not keep that auto as still to come in three cases: a
+    speed set at the remote is held, and a hold's record keeps no write of MXZ's; the auto
+    was sent twice, and the record has it once; the head showed an auto with a speed and
+    another auto behind it, and the record does not say which auto the head had got to. A
+    speed asked for on the thermostat after the start is then ended by that auto when the head
+    shows it. The same history with no start keeps the hold, and so does a start with a
+    request behind the auto
     (``test_the_record_keeps_what_mxz_sent_from_a_request_until_the_head_has_shown_it``)."""
-    history = _satisfied_with_its_auto_unshown()
-    history.remote("low")
+    with_no_start = _History(first)
+    with_no_start.run([*before, *after])
+    assert (with_no_start.shown, with_no_start.latch.holds) == (FAN_AUTO, True)
+
+    history = _History(first)
+    history.run(list(before))
+    assert not history.latch.echo.asked and FAN_AUTO in history.states[history.at + 1:]
     history.stops_and_starts()
-    history.asks("medium")
-    assert list(history.latch.echo.older) == ["low", "medium"]
-    history.shows(1)
+    for name, *args in after:
+        getattr(history, name)(*args)
     assert (history.shown, history.latch.holds) == (FAN_AUTO, False)
 
 
