@@ -213,12 +213,19 @@ unless the decision's `cut` lets the call in.
 - Idle actions other than fan_only, the coil-dry wait, vanes, setpoints, notices, `fan_on_pending`.
 - A fan speed asked for on the room's thermostat. The model's person picks at the head's remote,
   where MXZ has only the head's report to go on. The thermostat's request names the speed, so the
-  code holds it with nothing inferred (`fan_latch.fan_pick`), keeps it held until the head shows
-  it, and saves it across a start. `tests/test_explicit_fan_pick.py` covers it: five automatic
-  speeds by five asked-for speeds, a slow head, a refused call, a restart and a crash. The one
-  cost it documents: a head that never shows the speed asked for stays held until Auto is asked
-  for on the thermostat or Fan auto is turned on, so auto at that head's remote does not hand the
-  fan back in that state.
+  code holds it with nothing inferred (`fan_latch.fan_pick`) and saves it across a start. Until
+  the head shows the speed, a report that can be from before the request changes nothing: a
+  write of MXZ's still on its way, its own auto among them, or what the head showed when asked
+  (`fan_latch._read_pick`). An auto that is none of those was set at the head and hands the fan
+  back, as it does for any hold, also on a head that refused the speed, dropped it, or jumped
+  past a write so that its report of the speed reads as an earlier one.
+  `tests/test_explicit_fan_pick.py` covers it: five automatic speeds by five asked-for speeds, a
+  slow head, a head that skips a write, a refused call, a dropped call, a restart and a crash.
+  The one cost it documents: while an auto from before the request can still be the head's
+  report and the head never passes it (it never shows the speed asked for, or shows it only as
+  what reads as an earlier write), auto at that head's remote cannot be told from the earlier
+  one and does not hand the fan back; Auto on the thermostat and the Fan auto switch do
+  (`test_known_cost_auto_at_the_remote_is_not_read_while_an_earlier_auto_can_be_the_report`).
 - A head working through a queue of older fan writes. The model's head reports only the latest,
   and its older writes are a set, so where the code keeps them after a report of a speed written
   twice, the model has forgotten them. And where the code's memory stays as the last write once

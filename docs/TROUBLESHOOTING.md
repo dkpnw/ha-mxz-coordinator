@@ -394,7 +394,9 @@ has a check you can run on the pair first.
 
 Picking a speed makes it a hold, and a hold has no timeout. Changing targets or drift does
 not release it. Turn **Fan auto** on, pick Auto on the room's thermostat, or set the head's
-fan to `auto`. The room's
+fan to `auto`. Setting `auto` at the head is not read in one case: a speed asked for on the
+thermostat that the head never showed, on a head that already showed `auto` or had just been
+handed back to it. Use Fan auto or the thermostat there. The room's
 `fan_hold` on the plan sensor shows whether a hold is set. If Fan auto is unavailable, the
 head may not advertise an exact `auto` fan mode. See
 [Who drives the fan](FEATURES.md#who-drives-the-fan).
