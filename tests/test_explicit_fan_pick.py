@@ -18,12 +18,15 @@ All rooms, heads, sensors and values are invented; nothing here is a hardware re
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from hypothesis import given
+from hypothesis import strategies as st
 
 from custom_components.mxz_coordinator.const import (
     FAN_AUTO,
@@ -45,7 +48,7 @@ from custom_components.mxz_coordinator.fan_latch import (
     observe_fan,
     restored,
 )
-from tests.property_rig import TARGET, Rig, open_rig
+from tests.property_rig import PURE, TARGET, Rig, open_rig
 
 # A room this far over its target in cool runs boost at this speed, reached from high.
 AUTOMATIC = {
@@ -662,3 +665,114 @@ def test_a_waiting_speed_on_a_record_that_is_not_held_is_not_read() -> None:
     assert FanRecord.from_dict({"held": False, "fan_picked": "low"}).picked is None
     assert FanRecord(held=False, picked="low").as_dict().get("fan_picked") is None
     assert FanRecord.from_dict({"held": True, "fan_picked": 3}).picked is None
+
+
+# -- any history, with nobody at the remote (Hypothesis, on the latch) -------------------------
+SPEEDS = LADDER.rungs
+# MXZ reads the head and writes what boost decides: how far off target, and eco idle or not.
+READS = st.tuples(st.just("reads"), st.floats(min_value=0.0, max_value=5.0), st.booleans())
+# The head moves on by this many of the states it has yet to show: one, or a skip.
+SHOWS = st.tuples(st.just("shows"), st.integers(min_value=1, max_value=4))
+STARTS = st.tuples(st.just("starts"))
+
+
+def _asks(tokens: tuple[str, ...]) -> st.SearchStrategy[tuple[str, str]]:
+    return st.tuples(st.just("asks"), st.sampled_from(tokens))
+
+
+class _History:
+    """Every fan state one head has had, in order, the one it shows, and MXZ's latch reading it.
+
+    MXZ's writes and what is asked for on the thermostat join the end as they are sent. The
+    head shows them in that order and may skip any. ``asked`` is the speed the thermostat
+    holds, None once Auto is asked for there.
+    """
+
+    def __init__(self, first: str) -> None:
+        self.states = [first]
+        self.at = 0
+        self.latch = FanLatch(echo=FanEcho(first, first), held=False)
+        self.asked: str | None = None
+
+    def reads(self, delta: float = 3.0, eco_idle: bool = False) -> None:
+        """A delivery's read of the head, with the write boost makes of it."""
+        observed = self.states[self.at]
+        self.latch.echo.caught_up(observed)
+        self.latch, token = fan_step(
+            self.latch, observed, MODE_COOL, delta, limits=replace(LIMITS, eco_idle=eco_idle),
+        )
+        if token is not None:
+            self.latch.echo.wrote(token)
+            self.states.append(token)
+
+    def shows(self, ahead: int) -> None:
+        self.at = min(self.at + ahead, len(self.states) - 1)
+        self.reads()
+
+    def asks(self, token: str) -> None:
+        self.latch = fan_pick(self.latch, token, self.states[self.at], LADDER)
+        self.states.append(token)
+        self.asked = None if token == FAN_AUTO else token
+
+    def starts(self) -> None:
+        """A stop and a start while a speed waits to be shown: the record, and back."""
+        if self.latch.picked is None:
+            return
+        record = FanRecord.from_dict(fan_record(self.latch, self.states[self.at], LADDER).as_dict())
+        self.latch = restored(
+            FanLatch(echo=FanEcho()), record.held, last=record.last, prior=record.prior,
+            older=record.older, on_pending=record.on_pending, own_speeds=record.own_speeds,
+            picked=record.picked,
+        )
+
+    def person(self, token: str) -> None:
+        """Set at the remote: the head's newest state, shown at once."""
+        self.states.append(token)
+        self.at = len(self.states) - 1
+        self.reads()
+
+    def run(self, steps: list[tuple[Any, ...]]) -> None:
+        for name, *args in steps:
+            getattr(self, name)(*args)
+            assert self.asked is None or self.latch.holds, (steps, self.states)
+
+
+@PURE
+@given(
+    st.sampled_from((*SPEEDS, FAN_AUTO)),
+    st.lists(st.one_of(READS, SHOWS, STARTS, _asks((*SPEEDS, FAN_AUTO))), max_size=30),
+)
+def test_nothing_a_head_was_sent_ends_a_hold_asked_for_on_the_thermostat(
+    first: str, steps: list[tuple[Any, ...]],
+) -> None:
+    """Nobody is at the remote, so everything the head shows is a state it already had or a
+    write MXZ sent it: boost's speeds, the auto MXZ hands it back to, speeds and Auto asked
+    for on the thermostat. However late the head shows them and whichever it skips, across a
+    start too, none of them ends a hold asked for on the thermostat: only Auto asked for
+    there does. Then the head works through what is left, and the hold still stands."""
+    history = _History(first)
+    history.run(steps)
+    history.run([("shows", 1)] * (len(history.states) - 1 - history.at))
+
+
+@PURE
+@given(
+    st.sampled_from(SPEEDS),
+    st.lists(st.one_of(READS.map(lambda step: (*step[:2], False)), SHOWS, _asks(SPEEDS)), max_size=20),
+    st.sampled_from(SPEEDS),
+    st.lists(st.one_of(SHOWS, STARTS), max_size=6),
+)
+def test_auto_at_the_remote_always_hands_back_when_the_head_was_sent_no_auto(
+    first: str, before: list[tuple[Any, ...]], asked: str, after: list[tuple[Any, ...]],
+) -> None:
+    """The head never showed auto and MXZ never sent it one: boost ran, and speeds were asked
+    for on the thermostat. Wherever the head has got to in showing them, with the speed asked
+    for last shown or not, an auto at its remote is a person's. It hands the fan back, and
+    MXZ writes the fan a boost speed again."""
+    history = _History(first)
+    history.run([*before, ("asks", asked), *after])
+    assert FAN_AUTO not in history.states
+    sent = len(history.states)
+    history.person(FAN_AUTO)
+    assert (history.latch.holds, history.latch.picked) == (False, None)
+    assert history.states[sent + 1:] and history.states[-1] in SPEEDS
