@@ -529,6 +529,19 @@ def test_an_auto_between_two_writes_of_the_speed_the_head_shows_is_still_to_show
     assert (latch.held, latch.picked) == (True, None)
 
 
+def test_known_cost_auto_at_the_remote_is_not_read_while_an_earlier_auto_can_be_the_report() -> None:
+    """The documented cost. MXZ wrote high and then auto, and the head still shows the high,
+    when high is asked for. The head jumps to that high and never shows MXZ's auto. A person
+    then sets auto at the remote: it reads as the auto MXZ wrote, which a slow head would show
+    at this point too, so the hold stands. Auto on the thermostat hands the fan back."""
+    latch = fan_pick(_running(FAN_AUTO, "high"), "high", "high", LADDER)
+    assert list(latch.echo.older) == ["high", FAN_AUTO, "high"]
+    latch = _reports(latch, "high", FAN_AUTO, FAN_AUTO)
+    assert (latch.holds, latch.picked) == (True, "high")
+    latch = fan_pick(latch, FAN_AUTO, FAN_AUTO, LADDER)
+    assert (latch.holds, latch.picked) == (False, None)
+
+
 def test_a_head_showing_no_speed_when_asked_may_show_its_auto_first() -> None:
     """The head shows no fan speed when low is asked for. What it showed before is not known,
     so the auto it reports first is not read as a person's: the hold stands, and low settles it."""
