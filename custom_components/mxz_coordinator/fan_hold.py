@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
     from .cloud import CloudHead, CloudRecords
+    from .resume import SavedState
     from .room_state import RoomStateStore
 
 _LOGGER = logging.getLogger(__package__)
@@ -77,8 +78,9 @@ class FanHost(ControllerHost, Protocol):
     Read: the fan boost settings (each room's own boost limits through
     ``fan_boost_range``), eco idle, the idle action, whether this entry's
     coordinator switch came back on at a start, the entry (its age),
-    and a cloud head's write record through the head drivers (whether a fan
-    report can be older than its last batch). Called: the delivery queue, for
+    what the room state store held at this start (whether its release kept each
+    head's unshown writes), and a cloud head's write record through the head
+    drivers (whether a fan report can be older than its last batch). Called: the delivery queue, for
     the head service a fan write sends, the room state store, which saves
     the fan record each time it is published, and ``publish_delivery``, which
     writes the room's row after a Fan auto gesture.
@@ -92,6 +94,7 @@ class FanHost(ControllerHost, Protocol):
     idle_action: str
     restored_coordinator_on: bool
     config_entry: ConfigEntry
+    saved: SavedState
     room_state: RoomStateStore
 
     @property
@@ -381,6 +384,7 @@ class FanHold:
         own_speeds: Iterable[str] | None = None,
         picked: str | None = None,
         queue: Iterable[str | None] = (),
+        queue_kept: bool = True,
     ) -> None:
         """Record the restored pre-restart latch truth, replacing any restored before.
 
@@ -398,14 +402,17 @@ class FanHold:
         self._keep(climate_id, restored(
             self._latch(climate_id), held,
             last=last, prior=prior, older=older, on_pending=on_pending, own_speeds=own_speeds,
-            picked=picked, queue=queue,
+            picked=picked, queue=queue, queue_kept=queue_kept,
         ))
 
     def restore_record(self, climate_id: str, record: FanRecord) -> None:
         """``restore`` from a saved record; replaces what an earlier record restored.
 
         An explicit Fan auto on still waiting counts only on an entry that
-        knows when it was created.
+        knows when it was created. Whether a record with no list of unshown writes
+        had none is what the room state store said of its release at this start
+        (``SavedState.fan_queues``), for the store's record and the Fan auto
+        switch's alike: the same release wrote both.
         """
         self.restore(
             climate_id,
@@ -417,6 +424,7 @@ class FanHold:
             own_speeds=record.own_speeds,
             picked=record.picked,
             queue=record.queue,
+            queue_kept=self._host.saved.fan_queues,
         )
 
     def record(self, climate_id: str) -> FanHoldRestoreData:

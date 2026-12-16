@@ -549,10 +549,10 @@ async def test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_
     head = rig.heads[0]
     assert await rig.report_next_fan()
     await rig.temp(0, TARGET)
-    while await rig.report_next_fan():  # the head shows the auto: nothing is on its way
+    while await rig.report_next_fan():  # the head shows the auto
         pass
     assert head.fan == "auto"
-    await _stops_and_starts_as_an_upgrade_with_nothing_unshown(rig)
+    await _stops_and_starts_as_an_upgrade(rig)
     head.lags = True
     switch = rig.hass.states.get(rig.eid("_primary_fan_auto"))
     assert switch.attributes["fan_queue"] == ["auto", None]
@@ -560,27 +560,16 @@ async def test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_
     assert head.fan_writes[-1] == "low"
     assert await rig.report_next_fan()
     assert head.fan == "low"
-    # The low it shows may be one from before the start, so the one sent since stays listed.
+    # The low it shows may be one from before the start, so what was sent since stays listed.
+    # The place for the write not known is gone.
     switch = rig.hass.states.get(rig.eid("_primary_fan_auto"))
-    assert switch.attributes["fan_queue"] == ["low", "low"]
+    assert set(switch.attributes["fan_queue"]) == {"low"}
     await _ask(rig, "medium")
     assert _held(rig)
     await rig.person_fan("auto")
     assert rig.fan_held() is False
     assert rig.fan_auto_switch() == "on"
     await rig.close()
-
-
-async def _stops_and_starts_as_an_upgrade_with_nothing_unshown(rig: Rig) -> None:
-    """An upgrade stop and start where the head had shown everything it was sent: the earlier
-    release's records and this one's differ only in what the room state store says of itself."""
-    await rig.later(0)
-    async with stopped(rig.hass, rig.entry):
-        taken = await fan_saved_as_the_earlier_release_left_it(
-            rig.hass, rig.entry, [rig.eid("_primary_fan_auto"), rig.eid("_secondary_fan_auto")],
-        )
-        assert taken and all(key.startswith("store: ") for key in taken), taken
-    await rig.settle()
 
 
 async def test_a_report_that_passes_a_write_is_saved_though_the_echo_memory_is_unchanged(
@@ -1113,14 +1102,17 @@ class _History:
         """A stop and a start, wherever the head has got to in showing what it was sent."""
         self.stops_and_starts()
 
-    def upgrades(self) -> None:
-        """The first start after an upgrade: the record is what the earlier release wrote,
-        its own keys only, read on a store that does not say its records keep a queue. That
-        start can be read for a head at most one write behind (``FanRecord.queue``): with
-        more on their way it is an ordinary start here."""
-        if len(self.to_come()) > 1:
-            self.stops_and_starts()
-            return
+    def upgrades(self, behind: int) -> None:
+        """The first start after an upgrade, with the head ``behind`` writes behind at the stop
+        (it shows the rest first): the record is what the earlier release wrote, its own keys
+        only, read on a store that does not say its records keep a queue. Nothing was asked
+        for on the thermostat before it: that release held no speed for being asked for."""
+        assert self.asked is None and True not in self.requested
+        # Showing a write can have boost send another, which is then the one it is behind on.
+        while len(self.to_come()) > behind:
+            before = self.at
+            self.shows(1)
+            assert self.at > before
         saved = fan_record(self.latch, self.shown, LADDER).as_dict()
         record = FanRecord.from_dict({key: saved[key] for key in saved if key in EARLIER_FAN_RECORD_KEYS})
         assert record is not None and record.queue == ()
@@ -1403,9 +1395,10 @@ def test_a_record_from_before_queues_were_kept_may_have_an_auto_of_mxzs_still_to
     latch = _reports(latch, "low")
     assert (latch.held, latch.echo.shown, list(latch.echo.unshown)) == (True, "low", [None])
     latch = fan_pick(latch, "medium", "low", LADDER)
-    assert list(latch.echo.older) == ["low", FAN_AUTO, "medium"]
+    assert list(latch.echo.older) == ["low", "?", "medium"]
     latch = _reports(latch, FAN_AUTO)
     assert (latch.holds, latch.picked) == (True, "medium")
+    assert list(latch.echo.older) == [FAN_AUTO, "medium"]
     latch = _reports(latch, "medium")
     assert (latch.held, latch.picked) == (True, None)
     assert None not in latch.echo.unshown
@@ -1539,8 +1532,6 @@ READS = st.tuples(st.just("reads"), st.floats(min_value=0.0, max_value=5.0), st.
 # The head moves on by this many of the states it has yet to show: one, or a skip.
 SHOWS = st.tuples(st.just("shows"), st.integers(min_value=1, max_value=4))
 STARTS = st.tuples(st.just("starts"))
-# The first start after an upgrade, from the earlier release's record.
-UPGRADES = st.tuples(st.just("upgrades"))
 # The room's Fan auto switch, on or off.
 GESTURES = st.tuples(st.just("gesture"), st.booleans())
 # A speed set at the head's remote, shown at once, with older writes still on their way.
@@ -1577,24 +1568,25 @@ def test_nothing_a_head_was_sent_ends_a_hold_asked_for_on_the_thermostat(
 @PURE
 @given(
     st.sampled_from((*SPEEDS, FAN_AUTO)),
+    st.lists(st.one_of(READS, SHOWS, STARTS, GESTURES, REMOTES), max_size=15),
+    st.integers(min_value=0, max_value=1),
     st.lists(
         st.one_of(READS, SHOWS, STARTS, GESTURES, REMOTES, _asks((*SPEEDS, FAN_AUTO))),
-        max_size=15,
-    ),
-    st.lists(
-        st.one_of(READS, SHOWS, STARTS, UPGRADES, GESTURES, REMOTES, _asks((*SPEEDS, FAN_AUTO))),
         max_size=25,
     ),
 )
-def test_nothing_a_head_was_sent_ends_a_hold_across_an_upgrade_start(
-    first: str, before: list[tuple[Any, ...]], after: list[tuple[Any, ...]],
+def test_nothing_a_head_was_sent_ends_a_hold_after_an_upgrade_start(
+    first: str, before: list[tuple[Any, ...]], behind: int, after: list[tuple[Any, ...]],
 ) -> None:
-    """The same, where a start is the first after an upgrade and reads the earlier release's
-    record, which does not say what the head had yet to show. With the head at most one write
-    behind at that stop, whatever that write was and whatever is sent and shown after, a hold
-    asked for on the thermostat is ended by nothing MXZ sent the head."""
+    """The same, after the first start on this release. Before it the earlier release ran:
+    boost, the remote and the Fan auto switch, with nothing held for being asked for. Its
+    record does not say what the head had yet to show. With the head at most one write
+    behind at that stop, whatever that write was and whatever is sent, asked for and shown
+    after, a hold asked for on the thermostat is ended by nothing MXZ sent the head."""
     history = _History(first)
-    history.run([*before, ("upgrades",), *after])
+    history.run(before)
+    history.run([("upgrades", behind)])
+    history.run(after)
     history.run([("shows", 1)] * (len(history.states) - 1 - history.at))
 
 
