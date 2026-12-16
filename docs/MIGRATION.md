@@ -13,7 +13,7 @@ Nothing is stored and there is no step to take, unless an automation, template o
 reads the thermostat's `hvac_action` to learn that MXZ is running a room. Change it to read
 the plan sensor: the room is being run while its `engage` equals the sensor's state (`heat`
 or `cool`). [What the thermostat's action shows](FEATURES.md#what-the-thermostats-action-shows)
-has a template and the table of what shows when.
+has a condition to copy and the table of what shows when.
 
 ## Short sensor dropouts are held, and a re-enabled room reads its head (unreleased)
 

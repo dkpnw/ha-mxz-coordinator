@@ -24,7 +24,6 @@ import pytest
 from homeassistant.components.climate import HVACMode
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.template import Template
 
 from tests.left_on import COLD, HOT, TARGET, House, LeftOnHead, house
 
@@ -155,19 +154,19 @@ async def test_a_head_that_reports_no_action_shows_none_while_it_runs(
 
 @pytest.mark.parametrize("mode", ["heat", "cool"])
 @pytest.mark.parametrize("kind", sorted(HEADS))
-async def test_the_documented_template_says_which_room_mxz_runs(
+async def test_the_documented_condition_says_which_room_mxz_runs(
     hass: HomeAssistant, freezer: Any, kind: str, mode: str,
 ) -> None:
     """docs/FEATURES.md, "What the thermostat's action shows": an automation that took Heating
-    as "MXZ is running this room" reads the plan sensor instead. The template printed there is
-    true for the room MXZ runs, whatever its head does about it, false for the other mode, and
-    false for the room at its target."""
+    as "MXZ is running this room" reads the plan sensor instead, with two state conditions:
+    the sensor's state is the mode, and the room's ``<slug>_engage`` attribute is the mode.
+    Together they are true for the room MXZ runs, whatever its head does about it, false for
+    the other mode, and false for the room at its target."""
     home = await _calling(hass, freezer, kind, mode)
-    plan = home.eid("_plan")
+    plan = hass.states.get(home.eid("_plan"))
 
     def runs(room: str, asked: str) -> bool:
-        text = f"{{{{ is_state('{plan}', '{asked}') and is_state_attr('{plan}', '{room}_engage', '{asked}') }}}}"
-        return Template(text, hass).async_render() is True
+        return plan.state == asked and plan.attributes[f"{room}_engage"] == asked
 
     other = "cool" if mode == "heat" else "heat"
     assert runs("primary", mode)

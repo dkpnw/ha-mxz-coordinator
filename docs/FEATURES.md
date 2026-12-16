@@ -251,8 +251,15 @@ the same:
 
 ```yaml
 # True while MXZ runs the first room for heat.
-{{ is_state('sensor.mxz_coordinator_plan', 'heat')
-   and is_state_attr('sensor.mxz_coordinator_plan', 'primary_engage', 'heat') }}
+condition: and
+conditions:
+  - condition: state
+    entity_id: sensor.mxz_coordinator_plan
+    state: heat
+  - condition: state
+    entity_id: sensor.mxz_coordinator_plan
+    attribute: primary_engage
+    state: heat
 ```
 
 `primary_engage` and `secondary_engage` are the first two rooms; every room has `engage` in
