@@ -1141,20 +1141,43 @@ def test_with_no_request_on_the_thermostat_the_record_keeps_what_the_head_has_ye
     }
 
 
-def test_a_head_never_seen_at_a_speed_still_has_its_unshown_writes_in_the_record() -> None:
+def test_a_speed_given_up_at_fan_auto_on_before_the_first_read_after_a_start_is_still_to_come() -> None:
     """Medium is asked for while boost's auto is on its way, and Home Assistant stops and
     starts. Fan auto on gives the medium up before MXZ has read the head once since the start,
-    so the speed the head was last seen at is not known, and Home Assistant stops again. The
-    record still says what the head was sent, behind a speed that is not known, and a start
+    and Home Assistant stops again. The record still says what the head was sent, and a start
     takes it back: low asked for then is not ended by the auto from before the first stop."""
     history = _satisfied_with_its_auto_unshown()
     history.run([("asks", "medium"), ("starts",), ("gesture", True)])
     record = fan_record(history.latch, "high", LADDER)
-    assert record.queue[1:] == (FAN_AUTO, "medium")
+    assert record.queue == ("high", FAN_AUTO, "medium")
     assert FanRecord.from_dict(record.as_dict()) == record
     history.run([("starts",), ("asks", "low")])
     history.run([("shows", 1)] * 3)
     assert (history.shown, history.latch.held, history.latch.picked) == ("low", True, None)
+
+
+def test_a_head_never_seen_at_any_speed_keeps_what_it_was_sent_across_a_start() -> None:
+    """Auto is asked for on a head that shows no fan speed, and MXZ has not seen it at one
+    since it started. The record keeps the Auto behind a speed that is not known, and a start
+    takes it back. The head then shows low, and medium is asked for. The Auto from before the
+    start is MXZ's own, so the head's report of it does not end the hold, and the medium
+    settles it."""
+    latch = fan_pick(FanLatch(echo=FanEcho()), FAN_AUTO, None, LADDER)
+    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [FAN_AUTO])
+    record = fan_record(latch, None, LADDER)
+    assert record.queue == (None, FAN_AUTO)
+    back = FanRecord.from_dict(record.as_dict())
+    assert back == record
+    kept = {field.name: getattr(back, field.name) for field in fields(back)}
+    latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept)
+    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [FAN_AUTO])
+    latch = _reports(latch, "low")
+    latch = fan_pick(latch, "medium", "low", LADDER)
+    assert list(latch.echo.older) == ["low", FAN_AUTO, "medium"]
+    latch = _reports(latch, FAN_AUTO)
+    assert (latch.holds, latch.picked) == (True, "medium")
+    latch = _reports(latch, "medium")
+    assert (latch.held, latch.picked) == (True, None)
 
 
 def test_a_queue_that_is_not_a_list_of_speeds_is_not_read() -> None:
