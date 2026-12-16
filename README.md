@@ -180,8 +180,12 @@ switches the system to cool for that room and leaves the others alone.
   in Configure → Comfort. The room's row in the plan sensor shows whether its target was
   last set at the head or in Home Assistant, and when
   ([target source](docs/FEATURES.md#where-a-rooms-target-came-from)).
-- **Turn a room off** on its thermostat. MXZ keeps that head off, and the room no longer
-  counts toward heat or cool.
+- **Turn a room off** on its thermostat. Off stops normal heating and cooling: MXZ keeps
+  that head off, and the room no longer counts toward heat or cool. Freeze protection stays
+  on: a room with a [freeze floor](docs/FEATURES.md#freeze-floor-and-overheat-ceiling) is
+  still heated when it drops below it. A new room starts with a 45 °F / 7 °C floor, a room
+  set up before 3.16.0 has none until you enter one, and the floor doesn't run while
+  **Coordinator enable** is off.
 - **Pick a fan speed** on the room's thermostat and MXZ holds it. Pick Auto there, or turn
   the room's **Fan auto** switch on, to give the fan back.
 - **Heating and Cooling on a thermostat come from the head.** They show while the head
@@ -279,8 +283,9 @@ stays its own room with its own target and switches. Thanks to
 
 **A crash keeps your recent changes.** MXZ now keeps each room's state in its own store and
 writes it at once, so a crash or power cut no longer takes back a target, fan speed or switch
-changed shortly before it. A helper disabled in the entity registry no longer resets its room
-at the next start.
+changed shortly before it. Restarts and reloads keep your latest changes. A power cut in the
+short moment before the save can still lose the newest one. A helper disabled in the entity
+registry no longer resets its room at the next start.
 
 **Fixes.** After a restart, a head that shows MXZ's own setpoint late is no longer read as a
 press at the head, and the Heat and Cool lockouts stay as they were until the weather source
@@ -318,7 +323,7 @@ Optional per-room extras, each off until you set it:
 [uneven drift](docs/FEATURES.md#uneven-drift),
 [dual setpoint](docs/FEATURES.md#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint),
 [freeze floor and overheat ceiling](docs/FEATURES.md#freeze-floor-and-overheat-ceiling)
-(a new room starts with a 45 °F / 7 °C floor),
+(a new room starts with a 45 °F / 7 °C floor, which still heats the room while it is off),
 [safety priority](docs/FEATURES.md#safety-priority),
 [comfort priority](docs/FEATURES.md#comfort-priority),
 [running a room from its own remote](docs/FEATURES.md#run-one-room-from-its-own-remote),

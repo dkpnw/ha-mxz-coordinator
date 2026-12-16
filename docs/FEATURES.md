@@ -36,6 +36,10 @@ named here live in Configure; see [Configuration](CONFIGURATION.md) for the menu
   hardware AUTO or heat/cool simultaneously.
 - Turning the tile off disables that room. Disabling a room relinquishes its
   coordination; it does not promise to power the raw head off.
+- Off stops normal heating and cooling. Freeze protection stays on: a room with a
+  [freeze floor](#freeze-floor-and-overheat-ceiling) is still heated when it drops below
+  it (45 °F / 7 °C on a new room; a room from before 3.16.0 has none until you enter one).
+  The floor doesn't run with Coordinator off or under an `off` or `fan_only` standby hold.
 - MXZ keeps a disabled room's head off. If someone turns that head on to heat or cool
   from its own remote, app, or timer, the room is enabled again after about 5 seconds. A
   head turned on in any other mode is turned off again. That is
