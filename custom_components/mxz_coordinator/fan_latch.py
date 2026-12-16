@@ -10,7 +10,9 @@ A speed asked for on the room's thermostat has a known sender, so nothing is wor
 the head's reports: ``fan_pick`` holds it from the moment it is asked for. Until the head shows
 that speed, a report of anything it could still be showing from before the request changes
 nothing (``_read_pick``); an auto that is none of those hands the fan back, as for any hold.
-Once the head shows the speed it is a hold like any other.
+Once the head shows the speed it is a hold like any other. What a head could still be showing
+is what it was last seen at and every write MXZ sent it since (``FanEcho.unshown``), which no
+hold, gesture or start forgets.
 
 One head's state is a ``FanLatch``. Each head report is first passed to
 ``FanLatch.echo.caught_up``, then ``observe_fan`` reads the speed for the next fan write, and
@@ -55,6 +57,7 @@ ATTR_OLDER_FAN_COMMANDS = "older_fan_commands"
 ATTR_FAN_ON_PENDING = "fan_on_pending"
 ATTR_OWN_FAN_SPEEDS = "own_fan_speeds"
 ATTR_FAN_PICKED = "fan_picked"
+ATTR_FAN_QUEUE = "fan_queue"
 
 
 def stored_token(value: Any) -> str | None:
@@ -126,6 +129,14 @@ class FanRecord:
     shows it, so every other record keeps its old shape. With it, ``older`` is
     everything the head may show before that speed, in order and whole, an auto
     at its front too (``_still_to_show``).
+
+    ``queue`` is the speed the head was last seen at and then the writes MXZ sent it
+    since that it has yet to show, in order (``FanEcho.shown``, ``FanEcho.unshown``).
+    It is kept only from a request on the room's thermostat until the head has shown
+    everything it was sent (``FanEcho.asked``), so every record made with no such
+    request keeps its old shape. A hold's record keeps it too: a hold forgets the
+    echo memory, and the writes still on their way to the head are not part of that.
+    A record without it is read as ``FanEcho`` reads any memory with none.
     """
 
     held: bool
@@ -135,6 +146,7 @@ class FanRecord:
     older: tuple[str, ...] = ()
     own_speeds: tuple[str, ...] | None = None
     picked: str | None = None
+    queue: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize for the restore store."""
@@ -153,6 +165,8 @@ class FanRecord:
             data[ATTR_OWN_FAN_SPEEDS] = list(self.own_speeds)
         if self.picked is not None and self.held is True:
             data[ATTR_FAN_PICKED] = self.picked
+        if self.queue:
+            data[ATTR_FAN_QUEUE] = list(self.queue)
         return data
 
     @classmethod
@@ -172,6 +186,7 @@ class FanRecord:
             older_tokens(data.get(ATTR_OLDER_FAN_COMMANDS)),
             own_tokens(data.get(ATTR_OWN_FAN_SPEEDS)),
             stored_token(data.get(ATTR_FAN_PICKED)) if held else None,
+            older_tokens(data.get(ATTR_FAN_QUEUE)),
         )
 
 
@@ -193,16 +208,103 @@ class FanEcho:
     ``own_speeds`` is what a start's record said of the memory it restored: which
     of its speeds can be MXZ's own (``FanRecord.own_speeds``), None for nothing
     said. It goes with that memory as it rolls, and a new baseline starts without it.
+
+    All of that is tolerance for reading a report with no known sender, and a new
+    baseline drops it. What MXZ sent the head is a fact, kept apart from it and through
+    every baseline (``rebased``): ``shown`` is the speed the head was last seen at (None
+    for not known), and ``unshown`` every write MXZ sent it since that its reports have
+    not passed, in the order sent. A speed asked for on the room's thermostat is read on
+    these (``_still_to_show``), so an auto MXZ sent is never taken for a person's. With
+    no ``unshown`` given, the remembered writes are read as it: the older ones, else the
+    last two, at a place in them not yet known.
+
+    ``asked`` is whether one of the unshown writes was asked for on the thermostat, or
+    went out behind one. Only then does a start's record keep them (``FanRecord.queue``)
+    and a report that passes one count as a change to publish: with no such request,
+    everything stored and published is what it was before these were kept.
     """
 
     def __init__(
         self, last: str | None = None, prior: str | None = None, older: Iterable[str] = (),
-        own_speeds: Iterable[str] | None = None,
+        own_speeds: Iterable[str] | None = None, *,
+        shown: str | None = None, unshown: Iterable[str] | None = None, asked: bool = False,
     ) -> None:
         self.last = last
         self.prior = prior
         self.older: deque[str] = deque(older, maxlen=FAN_OLDER_WRITES + 2)
         self.own_speeds = None if own_speeds is None else tuple(own_speeds)
+        self.shown = shown
+        if unshown is None:
+            unshown = tuple(self.older) or tuple(
+                written for written in dict.fromkeys((prior, last)) if written is not None
+            )
+        self.unshown: deque[str] = deque(unshown, maxlen=FAN_OLDER_WRITES + 2)
+        self.asked = asked and bool(self.unshown)
+
+    def rebased(self, observed: str | None = None, prior: str | None = None) -> FanEcho:
+        """A new baseline at the speed the head shows, with what MXZ sent it kept.
+
+        ``observed`` is that speed and ``prior`` the one remembered before it (None for
+        the same speed). With no ``observed`` nothing is remembered at all, as after a
+        standby hold. Either way the writes the head has yet to show stay (``unshown``):
+        a hold, a Fan auto gesture or a stamp of auto is about who drives the fan, and
+        changes nothing about what is still on its way to the head.
+        """
+        if observed is None:
+            return FanEcho(shown=self.shown, unshown=self.unshown, asked=self.asked)
+        return FanEcho(
+            observed, observed if prior is None else prior,
+            shown=observed, unshown=self.unshown_at(observed), asked=self.asked,
+        )
+
+    def unshown_at(self, observed: str) -> tuple[str, ...]:
+        """The writes still unshown once the head is seen at ``observed``, oldest first.
+
+        The speed it was already seen at passes nothing: it has not moved. A speed MXZ
+        sent it is the earliest such write left, and that write and those before it are
+        behind the head. Any other speed was set at the head and passes nothing either:
+        every write MXZ sent is still on its way.
+        """
+        unshown = tuple(self.unshown)
+        if observed == self.shown or observed not in unshown:
+            return unshown
+        return unshown[unshown.index(observed) + 1:]
+
+    def sending(self, token: str, *, asked: bool = False) -> None:
+        """A fan speed is going out to the head: it joins the writes it has yet to show.
+
+        Every one does, a rewrite of the write before it too: the head can show the first,
+        then a speed set at its remote, then the rewrite. So does a write of the speed the
+        head already shows: no report can show it arriving, so it stays unshown until the
+        head shows a later write. Past the memory's length the oldest goes first (F1's
+        limits, docs/formal/PARKED-FINDINGS.md). ``asked`` is whether it was asked for on
+        the room's thermostat.
+        """
+        self.unshown.append(token)
+        self.asked = self.asked or asked
+
+    def queue(self) -> tuple[str, ...]:
+        """What a start's record keeps of these (``FanRecord.queue``): the speed the head was
+        last seen at, then the unshown writes. Nothing with no request among them (``asked``),
+        or before the head has been seen at any speed."""
+        if not self.asked or self.shown is None:
+            return ()
+        return (self.shown, *self.unshown)
+
+    def _seen_at(self, observed: Any) -> bool:
+        """The head is seen at ``observed``: the writes it has passed leave ``unshown``.
+
+        Returns whether that changed what a record keeps (``queue``).
+        """
+        if not isinstance(observed, str) or observed == self.shown:
+            return False
+        kept = self.asked
+        left = self.unshown_at(observed)
+        self.shown = observed
+        if len(left) != len(self.unshown):
+            self.unshown = deque(left, maxlen=self.unshown.maxlen)
+            self.asked = self.asked and bool(left)
+        return kept
 
     def wrote(self, token: str) -> None:
         """Roll the memory for a fan speed MXZ is sending.
@@ -213,6 +315,7 @@ class FanEcho:
         show (F1's cost, docs/formal/PARKED-FINDINGS.md). ``auto`` counts like a
         speed in it: a later report of ``auto`` may be that first one.
         """
+        self.sending(token)
         last = self.last
         if token == last:
             return
@@ -253,14 +356,17 @@ class FanEcho:
         stay echoes until a report rules them out (F1's cost,
         docs/formal/PARKED-FINDINGS.md).
 
+        What MXZ sent the head is read the same way and apart from that (``unshown_at``).
+
         Returns whether the memory changed.
         """
+        seen = self._seen_at(observed)
         memory = self.older
         if not memory or observed not in memory:
-            return False
-        changed = False
+            return seen
+        changed = seen
         if observed == self.last or observed != self.prior:
-            changed = memory[0] != observed
+            changed = seen or memory[0] != observed
             while memory[0] != observed:
                 memory.popleft()
         return changed
@@ -393,7 +499,7 @@ def observe_fan(
             # keeps an empty command memory (the return-to-auto write is
             # idempotency-skipped), so a LATER live pick would arrive as an
             # ambiguous seed instead of a clean departure.
-            echo = FanEcho(FAN_AUTO, FAN_AUTO)
+            echo = echo.rebased(FAN_AUTO)
         return replace(latch, held=False, echo=echo)
 
     seeding = echo.last is None
@@ -409,7 +515,7 @@ def observe_fan(
         if seed_is_own_idle(observed, act, limits):
             # Baseline stamped so a slow echo of this token isn't a
             # departure; the return-to-auto write then proceeds.
-            return replace(latch, held=False, echo=FanEcho(observed, observed))
+            return replace(latch, held=False, echo=echo.rebased(observed))
         idx = seed_matches_boost(observed, act, delta, limits)
         if idx is not None:
             return adopt(latch, observed, idx)
@@ -438,6 +544,9 @@ def fan_pick(
     write of MXZ's own, so the head's report of it, and of anything it had yet to show, is no
     pick. A head that was held resumes from the ladder's top.
 
+    Either one is sent to the head whatever it shows, so it joins the writes the head has yet
+    to show (``FanEcho.unshown``) even when it is the speed the head shows already.
+
     Either replaces a restored truth still waiting for a speed, and a Fan auto on still
     waiting for one; a start's memory is read against the head's ``ladder`` first
     (``read_saved``), as for a Fan auto gesture.
@@ -447,39 +556,40 @@ def fan_pick(
         read_saved(latch, ladder), restored=None, on_pending=False, picked=None, unread=False,
     )
     echo = latch.echo
+    shown = echo.shown if observed is None else observed
+    unshown = tuple(echo.unshown) if observed is None else echo.unshown_at(observed)
     if token == FAN_AUTO:
-        memory = FanEcho(echo.last, echo.prior, echo.older, echo.own_speeds)
+        memory = FanEcho(
+            echo.last, echo.prior, echo.older, echo.own_speeds,
+            shown=shown, unshown=unshown, asked=echo.asked,
+        )
         memory.wrote(FAN_AUTO)
+        memory.asked = True
         return replace(
             latch, held=False, echo=memory, rung=ladder.top if was_held else latch.rung,
         )
-    return replace(
-        latch, held=True, picked=token,
-        echo=FanEcho(token, token, (*_still_to_show(echo, observed), token)),
-    )
+    to_come = (*_still_to_show(echo, observed), token)
+    memory = FanEcho(token, token, to_come, shown=shown, unshown=unshown, asked=echo.asked)
+    memory.sending(token, asked=True)
+    return replace(latch, held=True, picked=token, echo=memory)
 
 
 def _still_to_show(echo: FanEcho, observed: str | None) -> tuple[str, ...]:
     """What a head showing ``observed`` may show before a write made now, oldest first.
 
-    First what it shows, which a late report can repeat. Then MXZ's writes it has not passed:
-    the remembered writes from the earliest one that can be the speed it shows (as
-    ``FanEcho.caught_up`` reads a report), so an auto written after that one is kept in its
-    place. A head caught up on MXZ's last write leaves that speed alone. A head showing a
-    speed MXZ did not write (set at its remote, and not read yet) may show every remembered
-    write after it. With no older write kept, the remembered writes are the last two.
+    First what it shows, which a late report can repeat. Then every write MXZ sent it that it
+    has not passed (``FanEcho.unshown_at``), in the order sent, so an auto among them keeps
+    its place. That is whatever a hold, a Fan auto gesture or a start did to the echo memory
+    since those writes went out: none of them takes a write back.
 
-    A head showing no speed (None) may show its own auto first: what it showed before is not
-    known, so a report of auto from it is not taken for a person's.
+    A head showing no speed (None) may show its own auto first, and then the speed it was last
+    seen at: what it shows next is not known, so a report of auto from it is not taken for a
+    person's.
     """
-    writes = tuple(echo.older) or tuple(
-        written for written in dict.fromkeys((echo.prior, echo.last)) if written is not None
-    )
     if observed is None:
-        return (FAN_AUTO, *writes)
-    if observed in writes:
-        return writes[writes.index(observed):]
-    return (observed, *writes)
+        seen = () if echo.shown is None else (echo.shown,)
+        return (FAN_AUTO, *seen, *echo.unshown)
+    return (observed, *echo.unshown_at(observed))
 
 
 def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
@@ -529,6 +639,10 @@ def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanR
     earlier write of that speed loses its place (F1's limits,
     docs/formal/PARKED-FINDINGS.md).
 
+    ``queue`` is what MXZ sent the head that it has yet to show, behind the speed it was last
+    seen at, from a request on the thermostat until the head has shown it all
+    (``FanEcho.queue``). None of it is trimmed, and a hold's record has it too.
+
     A speed asked for on the thermostat and still waiting to be shown has its own record
     (``_waiting_record``).
     """
@@ -545,6 +659,7 @@ def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanR
         on_pending=latch.on_pending,
         older=tuple(older),
         own_speeds=_own_speeds(latch, ladder),
+        queue=echo.queue(),
     )
 
 
@@ -834,7 +949,7 @@ def reconcile_restored_hold(
     echo = latch.echo
     if observed == FAN_AUTO:
         if echo.last is None:
-            echo = FanEcho(FAN_AUTO, FAN_AUTO)
+            echo = echo.rebased(FAN_AUTO)
         return replace(latch, held=False, echo=echo)
     if held:
         return hold_at(latch, observed)
@@ -852,7 +967,7 @@ def reconcile_restored_hold(
         return hold_at(latch, observed)
     if not remembered:
         # Baseline stamped so a slow echo of this token isn't a departure.
-        echo = FanEcho(observed, observed)
+        echo = echo.rebased(observed)
     rung = latch.rung
     if act in (MODE_COOL, MODE_HEAT):
         rung = limits.ladder.rung_for(observed)
@@ -869,8 +984,12 @@ def hold_at(latch: FanLatch, observed: str) -> FanLatch:
     "standing merge" removal was defeated for slider holds: the departure
     branch kept re-running the max handback, so a max hold still released
     itself on drift.
+
+    The baseline is new; the writes MXZ sent the head that it has yet to show are kept
+    (``FanEcho.rebased``). The hold reads none of them, and a speed asked for on the
+    thermostat later needs every one.
     """
-    return replace(latch, held=True, echo=FanEcho(observed, observed))
+    return replace(latch, held=True, echo=latch.echo.rebased(observed))
 
 
 def adopt(latch: FanLatch, observed: str, rung: int | None) -> FanLatch:
@@ -883,11 +1002,12 @@ def adopt(latch: FanLatch, observed: str, rung: int | None) -> FanLatch:
     that token. ``rung`` is the ladder index to resume from — the seed adopt
     passes the index it matched; the Fan-auto switch passes the ladder's top,
     which only ever ramps down from there (None on a head with no speed).
+
+    The writes MXZ sent the head that it has yet to show are kept, as for a hold
+    (``FanEcho.rebased``).
     """
-    last = latch.echo.last
-    return replace(
-        latch, held=False, echo=FanEcho(observed, observed if last is None else last), rung=rung,
-    )
+    echo = latch.echo
+    return replace(latch, held=False, echo=echo.rebased(observed, echo.last), rung=rung)
 
 
 def seed_matches_boost(observed: str, act: str, delta: float, limits: FanLimits) -> int | None:
@@ -970,6 +1090,7 @@ def restored(
     on_pending: bool,
     own_speeds: Iterable[str] | None = None,
     picked: str | None = None,
+    queue: Iterable[str] = (),
 ) -> FanLatch:
     """A start's record of the head's hold, waiting for the first speed it reports.
 
@@ -1001,20 +1122,28 @@ def restored(
     A held record with ``picked`` is a speed asked for on the room's thermostat that the
     head had not shown at the stop. It has nothing to reconcile: it is held as it was,
     still waiting for the head to show it, after what it may show first (``older``).
+
+    ``queue`` is the speed the head was last seen at and the writes MXZ sent it since that
+    it had yet to show at the stop (``FanRecord.queue``). It comes back whatever else the
+    record says, a hold's too: the head can still show those writes. A record without it
+    is read as ``FanEcho`` reads a memory with none.
     """
     if held and picked is not None:
         return replace(
-            latch, echo=FanEcho(picked, picked, (*older, picked)), unread=False, restored=None,
-            held=True, on_pending=False, picked=picked,
+            latch, echo=FanEcho(picked, picked, (*older, picked), asked=True), unread=False,
+            restored=None, held=True, on_pending=False, picked=picked,
         )
+    seen, *sent = tuple(queue) or (None,)
+    unshown = sent if seen is not None else None
     unread = False
-    echo = FanEcho()
+    echo = FanEcho(shown=seen, unshown=unshown, asked=seen is not None)
     if not held and last is not None:
         unread = True
         before = last if prior is None else prior
         kept = tuple(older)
         echo = FanEcho(
             last, before, (*kept, *dict.fromkeys((before, last))) if kept else (), own_speeds,
+            shown=seen, unshown=unshown, asked=seen is not None,
         )
     return replace(
         latch, echo=echo, unread=unread, restored=held,
@@ -1055,6 +1184,7 @@ def read_saved(latch: FanLatch, ladder: FanLadder) -> FanLatch:
     read = FanEcho(
         eligible(echo.last), eligible(echo.prior),
         (*kept, *dict.fromkeys(eligible(token) for token in last_two)), own,
+        shown=echo.shown, unshown=echo.unshown, asked=echo.asked,
     )
     return replace(latch, echo=read, unread=False)
 
@@ -1113,7 +1243,7 @@ def fan_auto(
     return replace(
         latch,
         restored=None,
-        echo=FanEcho(observed, observed if last is None else last),
+        echo=latch.echo.rebased(observed, last),
         held=True,
         on_pending=False,
         unread=False,

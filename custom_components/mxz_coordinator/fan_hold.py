@@ -376,6 +376,7 @@ class FanHold:
         on_pending: bool = False,
         own_speeds: Iterable[str] | None = None,
         picked: str | None = None,
+        queue: Iterable[str] = (),
     ) -> None:
         """Record the restored pre-restart latch truth, replacing any restored before.
 
@@ -393,7 +394,7 @@ class FanHold:
         self._keep(climate_id, restored(
             self._latch(climate_id), held,
             last=last, prior=prior, older=older, on_pending=on_pending, own_speeds=own_speeds,
-            picked=picked,
+            picked=picked, queue=queue,
         ))
 
     def restore_record(self, climate_id: str, record: FanRecord) -> None:
@@ -411,6 +412,7 @@ class FanHold:
             on_pending=record.on_pending and self._host.config_entry.created_at is not None,
             own_speeds=record.own_speeds,
             picked=record.picked,
+            queue=record.queue,
         )
 
     def record(self, climate_id: str) -> FanHoldRestoreData:
@@ -425,6 +427,7 @@ class FanHold:
             older=record.older,
             own_speeds=record.own_speeds,
             picked=record.picked,
+            queue=record.queue,
         )
 
     def _shown(self, climate_id: str, ladder: FanLadder | None = None) -> str | None:
@@ -467,8 +470,16 @@ class FanHold:
         reconciles restored-truth-vs-observed (the same path a restart takes)
         instead of reading the fan the hold left behind as a fresh user
         departure and latching a phantom hold.
+
+        A speed asked for on the room's thermostat that the head has yet to show is left as
+        it is, as a start leaves it (``fan_latch.restored``): it is held because it was asked
+        for, so there is nothing to reconcile, and its memory of what the head may show first
+        is what keeps MXZ's own auto from ending it. For every other head the echo memory
+        goes and the writes it has yet to show stay (``FanEcho.rebased``).
         """
         for cid in climate_ids:
+            if cid in self._picked:
+                continue
             # An UNCONSUMED startup restore outranks the latch: a restart during
             # the hold seeds the restore slot before any fan write can consume it
             # (fan writes are frozen while held), and the latch is empty at that
@@ -476,7 +487,7 @@ class FanHold:
             # hold on release. Only fill the slot when it is empty.
             if cid not in self._restore:
                 self._restore[cid] = self._latched.get(cid, False)
-            self._echo.pop(cid, None)
+            self._echo[cid] = self._echo[cid].rebased()
             self._unread.discard(cid)
             self._latched.pop(cid, None)
             self._idx.pop(cid, None)
