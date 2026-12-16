@@ -28,6 +28,13 @@ for #184, where each head's own speeds replaced the fixed ladder and the head th
 gets its own speed where the old one wrote nothing; run with
 ``MXZ_PARITY_CAPTURE=1`` to rewrite them, only on a commit whose behavior is known right.
 
+All but ``boost_off`` were captured once more when every fan record began to keep the fan
+writes a head has yet to show (``fan_queue``, ``fan_latch.FanRecord.queue``), so that a speed
+asked for on the room's thermostat after a start is not ended by the head's late report of an
+auto MXZ sent before it. Each record, switch and published record with a write unshown gained
+the key, and a head's report that moves it is published. Taken out again, those recordings
+are the ones from before: every hold, write, switch state and echo memory is unchanged.
+
 ``random_walk`` draws its steps from ``random.Random(SEED)``.
 
 Every room, head, sensor and value is invented; nothing here is a hardware result.

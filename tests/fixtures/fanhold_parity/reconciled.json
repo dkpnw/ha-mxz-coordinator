@@ -49,6 +49,10 @@
      "prior_fan_command": "auto",
      "own_fan_speeds": [
       "medium"
+     ],
+     "fan_queue": [
+      "auto",
+      "medium"
      ]
     },
     {
@@ -77,6 +81,10 @@
      "last_fan_command": "medium",
      "prior_fan_command": "auto",
      "own_fan_speeds": [
+      "medium"
+     ],
+     "fan_queue": [
+      "auto",
       "medium"
      ]
     },
@@ -315,6 +323,18 @@
      "prior_fan_command": "auto",
      "own_fan_speeds": [
       "medium"
+     ],
+     "fan_queue": [
+      "auto",
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "medium"
      ]
     },
     {
@@ -332,6 +352,18 @@
      "last_fan_command": "auto",
      "prior_fan_command": "auto",
      "own_fan_speeds": []
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "medium"
+     ],
+     "fan_queue": [
+      "auto",
+      "medium"
+     ]
     },
     {
      "held": false,
@@ -490,6 +522,10 @@
      "last_fan_command": "middle",
      "prior_fan_command": "medium",
      "own_fan_speeds": [
+      "medium",
+      "middle"
+     ],
+     "fan_queue": [
       "medium",
       "middle"
      ]
@@ -759,6 +795,10 @@
      "own_fan_speeds": [
       "medium",
       "middle"
+     ],
+     "fan_queue": [
+      "medium",
+      "middle"
      ]
     },
     {
@@ -793,6 +833,10 @@
      "last_fan_command": "medium",
      "prior_fan_command": "middle",
      "own_fan_speeds": [
+      "middle",
+      "medium"
+     ],
+     "fan_queue": [
       "middle",
       "medium"
      ]
@@ -955,6 +999,28 @@
      "own_fan_speeds": [
       "middle",
       "medium"
+     ],
+     "fan_queue": [
+      "middle",
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "middle",
+     "own_fan_speeds": [
+      "middle",
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "middle",
+     "own_fan_speeds": [
+      "middle",
+      "medium"
      ]
     }
    ],
@@ -1096,6 +1162,10 @@
      "prior_fan_command": "high",
      "own_fan_speeds": [
       "medium"
+     ],
+     "fan_queue": [
+      "high",
+      "medium"
      ]
     },
     {
@@ -1235,6 +1305,26 @@
   ],
   "published": {
    "climate.property_head_a": [
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "auto",
+     "own_fan_speeds": [
+      "medium"
+     ],
+     "fan_queue": [
+      "auto",
+      "medium"
+     ]
+    },
     {
      "held": false,
      "last_fan_command": "medium",

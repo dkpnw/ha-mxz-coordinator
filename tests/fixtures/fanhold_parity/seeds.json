@@ -40,6 +40,10 @@
      "prior_fan_command": "auto",
      "own_fan_speeds": [
       "medium"
+     ],
+     "fan_queue": [
+      "auto",
+      "medium"
      ]
     },
     {
@@ -197,6 +201,18 @@
      "prior_fan_command": "low",
      "own_fan_speeds": [
       "low"
+     ],
+     "fan_queue": [
+      "low",
+      "auto"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "low",
+     "own_fan_speeds": [
+      "low"
      ]
     },
     {
@@ -322,6 +338,10 @@
      "last_fan_command": "medium",
      "prior_fan_command": "high",
      "own_fan_speeds": [
+      "medium"
+     ],
+     "fan_queue": [
+      "high",
       "medium"
      ]
     },
@@ -506,6 +526,18 @@
      "prior_fan_command": "middle",
      "own_fan_speeds": [
       "middle"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "middle",
+     "own_fan_speeds": [
+      "middle"
+     ],
+     "fan_queue": [
+      "middle",
+      "auto"
      ]
     },
     {

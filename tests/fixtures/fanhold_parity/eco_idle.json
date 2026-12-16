@@ -40,6 +40,10 @@
      "prior_fan_command": "auto",
      "own_fan_speeds": [
       "high"
+     ],
+     "fan_queue": [
+      "auto",
+      "high"
      ]
     },
     {
@@ -185,6 +189,10 @@
      "prior_fan_command": "high",
      "own_fan_speeds": [
       "high"
+     ],
+     "fan_queue": [
+      "high",
+      "auto"
      ]
     },
     {
@@ -547,6 +555,10 @@
      "prior_fan_command": "low",
      "own_fan_speeds": [
       "low"
+     ],
+     "fan_queue": [
+      "low",
+      "auto"
      ]
     },
     {
@@ -708,6 +720,10 @@
      "last_fan_command": "high",
      "prior_fan_command": "auto",
      "own_fan_speeds": [
+      "high"
+     ],
+     "fan_queue": [
+      "auto",
       "high"
      ]
     },

@@ -433,6 +433,35 @@ async def test_a_start_keeps_boosts_unshown_auto_with_no_request_behind_it(
     await rig.close()
 
 
+async def test_a_report_that_passes_a_write_is_saved_though_the_echo_memory_is_unchanged(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Boost wrote high, medium and low, and the head has shown the high. Its report of the
+    medium drops nothing from the echo memory, where it is the write before the last. It does
+    put the medium behind the head, so the record changes, and the change is published: the
+    room state store saves what the head has yet to show as it stands, not as it stood."""
+    rig = await open_rig(hass, freezer, temps=(AUTOMATIC["high"], TARGET), lags=True)
+    head = rig.heads[0]
+    fan, cid = rig.coord.fan, head.entity_id
+    assert await rig.report_next_fan()
+    await rig.temp(0, AUTOMATIC["medium"])
+    await rig.temp(0, AUTOMATIC["low"])
+    # The head's own log of what it received is what it has yet to show, rewrites too.
+    unshown = head.fan_writes[1:]
+    assert unshown[0] == "medium" and unshown[-1] == "low"
+    assert fan.record(cid).queue == ("high", *unshown)
+    memory = (fan.command_memory(cid), list(fan._echo[cid].older))
+    assert memory == (("low", "medium"), ["high", "medium", "low"])
+    saved: list[tuple[str | None, ...]] = []
+    monkeypatch.setattr(rig.coord.room_state, "changed", lambda: saved.append(fan.record(cid).queue))
+    fan.head_reported(cid, "medium")
+    assert (fan.command_memory(cid), list(fan._echo[cid].older)) == memory
+    assert saved == [("medium", *unshown[1:])]
+    fan.head_reported(cid, "medium")  # the same report again changes nothing
+    assert len(saved) == 1
+    await rig.close()
+
+
 GRID = "binary_sensor.property_grid_down"
 
 
@@ -611,8 +640,11 @@ def _reports(latch: FanLatch, *shown: str) -> FanLatch:
 
 
 def _running(last: str, prior: str, *older: str) -> FanLatch:
-    """Boost driving the fan: its last two writes, and any older ones the head has yet to pass."""
-    return FanLatch(echo=FanEcho(last, prior, older), held=False, rung=2)
+    """Boost driving the fan: its last two writes, and any older ones the head has yet to pass.
+    Those are also what MXZ sent the head that it has yet to show: the older writes, else the
+    last two, with where the head has got to in them not yet seen."""
+    unshown = older or tuple(dict.fromkeys((prior, last)))
+    return FanLatch(echo=FanEcho(last, prior, older, unshown=unshown), held=False, rung=2)
 
 
 @pytest.mark.parametrize(
@@ -795,6 +827,7 @@ def test_the_record_keeps_a_waiting_speed_and_a_start_takes_it_back() -> None:
     latch = restored(
         FanLatch(echo=FanEcho()), back.held, last=back.last, prior=back.prior, older=back.older,
         on_pending=back.on_pending, own_speeds=back.own_speeds, picked=back.picked,
+        queue=back.queue,
     )
     assert (latch.holds, latch.held, latch.restored, latch.picked) == (True, True, None, "low")
     for seen in ("high", "low", FAN_AUTO):
@@ -825,6 +858,7 @@ def test_the_record_keeps_every_auto_the_head_may_show_before_the_waiting_speed(
     latch = restored(
         FanLatch(echo=FanEcho()), back.held, last=back.last, prior=back.prior, older=back.older,
         on_pending=back.on_pending, own_speeds=back.own_speeds, picked=back.picked,
+        queue=back.queue,
     )
     assert list(latch.echo.older) == [*kept, "high"]
     latch = _reports(latch, FAN_AUTO)
@@ -929,10 +963,21 @@ class _History:
         """A stop and a start, wherever the head has got to in showing what it was sent."""
         self.stops_and_starts()
 
+    def to_come(self) -> tuple[str, ...]:
+        """What the head was sent and has yet to show, as the head itself has it."""
+        return tuple(self.states[self.at + 1:])
+
     def run(self, steps: list[tuple[Any, ...]]) -> None:
+        """Each step in turn. After each, a hold asked for on the thermostat stands, and what
+        MXZ keeps as unshown ends with everything the head truly has yet to show, as far back
+        as its memory goes: it may keep more (a write the head skipped), never less."""
         for name, *args in steps:
             getattr(self, name)(*args)
             assert self.asked is None or self.latch.holds, (steps, self.states, self.at)
+            kept, truly = tuple(self.latch.echo.unshown), self.to_come()
+            both = min(len(kept), len(truly))
+            assert kept[len(kept) - both:] == truly[len(truly) - both:], (steps, self.states, kept)
+            assert both == len(truly) or len(kept) == self.latch.echo.unshown.maxlen, (steps, kept)
 
 
 def _satisfied_with_its_auto_unshown() -> _History:
@@ -1077,25 +1122,23 @@ def test_with_no_request_on_the_thermostat_the_record_keeps_what_the_head_has_ye
     """Boost's writes and a hold at the remote, with a write of MXZ's still unshown and nothing
     asked for on the thermostat. Each record says what the head was last seen at and what it
     has yet to show, beside everything it always said, because a speed can be asked for after
-    a start. A report that passes one of those writes changes the record, so it is published;
-    a report that passes none changes nothing."""
+    a start. Once the head has shown that write the record is the one it always was."""
     history = _satisfied_with_its_auto_unshown()
     assert fan_record(history.latch, "high", LADDER).as_dict() == {
         "held": False, "last_fan_command": FAN_AUTO, "prior_fan_command": "high",
         "own_fan_speeds": ["high"], "fan_queue": ["high", FAN_AUTO],
     }
-    assert history.latch.echo.caught_up("high") is False
     history.remote("low")
     assert fan_record(history.latch, "low", LADDER).as_dict() == {
         "held": True, "last_fan_command": "low", "prior_fan_command": "low",
         "fan_queue": ["low", FAN_AUTO],
     }
-    assert history.latch.echo.caught_up("low") is False
-    assert history.latch.echo.caught_up(FAN_AUTO) is True
+    history.latch.echo.caught_up("quiet")  # set at the remote: it passes nothing MXZ sent
+    assert fan_record(history.latch, "quiet", LADDER).queue == ("quiet", FAN_AUTO)
+    history.latch.echo.caught_up(FAN_AUTO)
     assert fan_record(history.latch, FAN_AUTO, LADDER).as_dict() == {
         "held": True, "last_fan_command": "low", "prior_fan_command": "low",
     }
-    assert history.latch.echo.caught_up("quiet") is False
 
 
 def test_a_head_never_seen_at_a_speed_still_has_its_unshown_writes_in_the_record() -> None:

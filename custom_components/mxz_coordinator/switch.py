@@ -42,6 +42,7 @@ from .fan_latch import (
     older_tokens,
     own_tokens,
     pending_handback,
+    queue_tokens,
     stored_token,
 )
 from .room_request import RoomRequest
@@ -346,7 +347,7 @@ class MXZZoneFanAutoSwitch(
                     older_tokens(last.attributes.get(ATTR_OLDER_FAN_COMMANDS)),
                     own_tokens(last.attributes.get(ATTR_OWN_FAN_SPEEDS)),
                     stored_token(last.attributes.get(ATTR_FAN_PICKED)) if last.state == "off" else None,
-                    older_tokens(last.attributes.get(ATTR_FAN_QUEUE)),
+                    queue_tokens(last.attributes.get(ATTR_FAN_QUEUE)),
                 )
             elif (extra := await self.async_get_last_extra_data()) is not None:
                 stored = FanHoldRestoreData.from_dict(extra.as_dict())

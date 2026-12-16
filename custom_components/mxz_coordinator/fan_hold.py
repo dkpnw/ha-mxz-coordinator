@@ -321,9 +321,13 @@ class FanHold:
 
         ``shown`` is the fan as the head shows it (its own auto read as ``FAN_AUTO``
         here). It is checked on the head's own report, not only at the next
-        compute: a pick can arrive before that compute runs.
+        compute: a pick can arrive before that compute runs. A report that passes a write
+        MXZ sent changes what the record keeps of them (``FanEcho.queue``), so it is
+        published as a change to the echo memory is.
         """
-        if self._echo[climate_id].caught_up(self.ladder(climate_id).reading(shown)):
+        echo = self._echo[climate_id]
+        unshown = echo.queue()
+        if echo.caught_up(self.ladder(climate_id).reading(shown)) or echo.queue() != unshown:
             self.publish(climate_id)
 
     def _latch(self, climate_id: str) -> FanLatch:
@@ -376,7 +380,7 @@ class FanHold:
         on_pending: bool = False,
         own_speeds: Iterable[str] | None = None,
         picked: str | None = None,
-        queue: Iterable[str] = (),
+        queue: Iterable[str | None] = (),
     ) -> None:
         """Record the restored pre-restart latch truth, replacing any restored before.
 
