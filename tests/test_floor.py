@@ -66,6 +66,7 @@ from tests.ha_test import (
     async_fire_time_changed,
     async_mock_service,
 )
+from tests.head_entity import report_action
 from tests.peek import armed, debug_view
 from tests.restore_store import replace_stored_state, stored_state
 from tests.room_state_store import forget_room_state
@@ -2846,10 +2847,16 @@ async def test_plan_attributes_are_honest_in_each_state(hass: HomeAssistant) -> 
 
 async def test_tile_follows_the_head_only_while_tripped(hass: HomeAssistant) -> None:
     """HomeKit contract: the disabled room's tile keeps hvac_mode off; its
-    hvac_action follows the head while the floor is tripped, off otherwise."""
+    hvac_action follows the head while the floor is tripped, off otherwise.
+    Following the head means its own report: a head MXZ put in heat that has
+    not said it is heating shows no action."""
     f = await _setup(hass)
     tile = _eid(hass, f.entry, "_secondary_thermostat")
     await f.temp(SENSOR_B, 45)
+    state = hass.states.get(tile)
+    assert (state.state, _s(hass, f.b)) == (HVACMode.OFF, "heat")
+    assert "hvac_action" not in state.attributes
+    await report_action(hass, f.b, "heating")
     state = hass.states.get(tile)
     assert (state.state, state.attributes["hvac_action"]) == (HVACMode.OFF, HVACAction.HEATING)
     await f.temp(SENSOR_B, 53)

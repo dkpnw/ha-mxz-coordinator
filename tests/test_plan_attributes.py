@@ -12,7 +12,11 @@ order kept.
 ``tests/plan_attributes.json`` was captured on main ``3bf558d`` before the plan
 became a typed ``Plan``, and the typed plan must render the same bytes. It was
 recaptured once since, when each room row gained ``target_source`` and
-``target_set_at``; those two keys were the only lines that changed. Only ISO
+``target_set_at``; those two keys were the only lines that changed. It was
+recaptured a second time when a room thermostat stopped showing Heating or
+Cooling for a head that reports no ``hvac_action``: three ``hvac_action`` lines
+went (the Study's ``cooling`` and the Attic's ``heating``, twice), and nothing
+else changed. Only ISO
 times and the second counters (``seconds_since_mode_change``, ``*sensor_age``)
 are replaced, the same way on both sides. The thermostats leave out the keys in
 ``HA_CORE_CLIMATE_KEYS``: HA's climate base class adds them on some supported

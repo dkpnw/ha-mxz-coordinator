@@ -44,7 +44,6 @@ from typing import Any
 
 import pytest
 import voluptuous as vol
-from homeassistant.components.climate import HVACAction
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
@@ -1179,15 +1178,15 @@ async def test_a_contradiction_does_not_extend_a_running_hold(hass: HomeAssistan
 
 async def test_a_head_without_hvac_action_votes_by_mode(hass: HomeAssistant) -> None:
     """The head reports no action at all: its room votes by mode, and its row
-    says so. MXZ's own thermostat shows an action it derives from the head's
-    mode; that is display, never an observation."""
+    says so. MXZ's own thermostat shows no action for it: the head's mode alone
+    is not a report of heating."""
     entry, _a, head_b = await _released(hass)
     assert await _vote_after(hass, entry, head_b, "heat", None) == MODE_HEAT
     row = _row(hass, entry, 1)
     assert (row["vote_basis"], row["vote_hold_until"]) == ("mode", None)
     assert _plan(hass, entry).state == MODE_HEAT
     tile = hass.states.get(_eid(hass, entry, "_secondary_thermostat"))
-    assert tile.attributes["hvac_action"] == HVACAction.HEATING  # derived, shown only
+    assert "hvac_action" not in tile.attributes  # no report from the head, so none shown
     assert (await _seen(hass, entry))["seen_action"] is None
     # Once it reports an action, it is judged by it.
     assert await _vote_after(hass, entry, head_b, "heat", "idle") is None

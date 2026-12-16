@@ -8,7 +8,8 @@ target of 21, and then each made unavailable. All eight showed Heating or Coolin
 
 Now Heating and Cooling are shown only when the head itself reports that action. A head that
 honestly reports idle shows idle. A head that is off, refused the request, is unavailable or
-reports no action leaves the action blank (``None``). The request stays readable where it
+reports no action leaves the action blank: the entity's ``hvac_action`` is ``None``, and Home
+Assistant then publishes no ``hvac_action`` attribute at all. The request stays readable where it
 always was: the thermostat's mode and target, the plan sensor's ``engage`` for the room, and
 the room's ``command_status`` for what became of the command.
 
@@ -23,6 +24,7 @@ import pytest
 from homeassistant.components.climate import HVACMode
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.template import Template
 
 from tests.left_on import COLD, HOT, TARGET, House, LeftOnHead, house
 
@@ -101,7 +103,7 @@ async def test_a_head_that_refused_and_reports_off_shows_no_action_and_the_refus
     and the rejected command, and the action is blank because the head is off."""
     home = await _calling(hass, freezer, "refusing", mode)
     shown = _thermostat(home)
-    assert "hvac_action" in shown.attributes and shown.attributes["hvac_action"] is None
+    assert "hvac_action" not in shown.attributes
     assert (shown.state, shown.attributes["temperature"]) == ("heat_cool", TARGET)
     assert shown.attributes["command_status"] == "rejected"
     assert (home.row()["engage"], home.row()["command_status"]) == (mode, "rejected")
@@ -115,7 +117,7 @@ async def test_an_unavailable_head_shows_no_action_and_the_request_stays(
     home = await _calling(hass, freezer, kind, mode)
     await _unavailable(home)
     shown = _thermostat(home)
-    assert shown.attributes["hvac_action"] is None
+    assert "hvac_action" not in shown.attributes
     assert (shown.state, shown.attributes["temperature"]) == ("heat_cool", TARGET)
     assert home.row()["engage"] == mode
 
@@ -149,6 +151,29 @@ async def test_a_head_that_reports_no_action_shows_none_while_it_runs(
     assert (head.state, head.attributes.get("hvac_action")) == (mode, None)
     assert home.tile() is None
     assert home.row()["engage"] == mode
+
+
+@pytest.mark.parametrize("mode", ["heat", "cool"])
+@pytest.mark.parametrize("kind", sorted(HEADS))
+async def test_the_documented_template_says_which_room_mxz_runs(
+    hass: HomeAssistant, freezer: Any, kind: str, mode: str,
+) -> None:
+    """docs/FEATURES.md, "What the thermostat's action shows": an automation that took Heating
+    as "MXZ is running this room" reads the plan sensor instead. The template printed there is
+    true for the room MXZ runs, whatever its head does about it, false for the other mode, and
+    false for the room at its target."""
+    home = await _calling(hass, freezer, kind, mode)
+    plan = home.eid("_plan")
+
+    def runs(room: str, asked: str) -> bool:
+        text = f"{{{{ is_state('{plan}', '{asked}') and is_state_attr('{plan}', '{room}_engage', '{asked}') }}}}"
+        return Template(text, hass).async_render() is True
+
+    other = "cool" if mode == "heat" else "heat"
+    assert runs("primary", mode)
+    assert not runs("primary", other)
+    assert not runs("secondary", mode)
+    assert not runs("secondary", other)
 
 
 async def test_a_satisfied_room_still_shows_idle_and_a_room_turned_off_shows_off(

@@ -184,6 +184,11 @@ switches the system to cool for that room and leaves the others alone.
   counts toward heat or cool.
 - **Pick a fan speed** on the room's thermostat and MXZ holds it. Pick Auto there, or turn
   the room's **Fan auto** switch on, to give the fan back.
+- **Heating and Cooling on a thermostat come from the head.** They show while the head
+  reports them. When the head is off, unavailable, or doesn't say what it is doing, the
+  thermostat shows no action; the mode and target still show what you asked for. An
+  automation that needs "MXZ is running this room" reads the room's `engage` on the plan
+  sensor ([details](docs/FEATURES.md#what-the-thermostats-action-shows)).
 - **Going away?** Turn on **Eco idle**. Rooms ignore their targets, and MXZ heats only
   below 50 °F (10 °C) and cools only above 78 °F (26 °C).
 - **Want the heads back?** Turn off **Coordinator enable**. Each head keeps its last state

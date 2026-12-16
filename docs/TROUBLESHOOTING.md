@@ -73,6 +73,7 @@ section with the detail.
 - [The setpoint on the head is not the room's target](#faq-setpoint)
 - [The wall controller went dark again with Leave the head on at target on](#faq-left-on-dark)
 - [The fan is stuck on one speed](#faq-fan-stuck)
+- [The thermostat shows no Heating or Cooling while the room is being run](#faq-no-action)
 - [I changed a head with its remote or app and it changed back](#faq-changed-back)
 - [I want to run one room from its own remote](#faq-own-remote)
 - [One room needs to win every time, not just by priority order](#faq-win-every-time)
@@ -396,6 +397,20 @@ fan to `auto`. The room's
 `fan_hold` on the plan sensor shows whether a hold is set. If Fan auto is unavailable, the
 head may not advertise an exact `auto` fan mode. See
 [Who drives the fan](FEATURES.md#who-drives-the-fan).
+
+</details>
+
+<a id="faq-no-action"></a>
+
+<details>
+<summary><b>The thermostat shows no Heating or Cooling while the room is being run</b></summary>
+
+The action on a room's thermostat is the head's own report. It is blank when the head is
+off, is unavailable, or doesn't report what it is doing. Look at the room's row on the plan
+sensor: `engage` is what the room calls for, and `command_status` is what became of MXZ's
+command. `rejected` means the head refused it, and `command_error` has its message. A head
+that never reports `hvac_action` never shows Heating or Cooling. See
+[What the thermostat's action shows](FEATURES.md#what-the-thermostats-action-shows).
 
 </details>
 

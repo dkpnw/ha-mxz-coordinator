@@ -71,6 +71,7 @@ from tests.dwell import (
 )
 from tests.flow_pages import default, open_options_page, prefilled, submit
 from tests.ha_test import MockConfigEntry
+from tests.head_entity import report_action
 from tests.peek import armed
 from tests.restore_store import replace_stored_state, stored_state
 from tests.room_state_store import forget_room_state
@@ -603,12 +604,21 @@ async def test_tile_reflects_the_head_a_person_runs(hass: HomeAssistant) -> None
     await _switch(hass, _eid(hass, entry, "_secondary_enable"), False)
     await _recompute(hass, entry)
     assert hass.states.get(tile_id).attributes["hvac_action"] == HVACAction.OFF
-    for mode, action in (("heat", HVACAction.HEATING), ("cool", HVACAction.COOLING),
-                         ("fan_only", HVACAction.FAN), ("off", HVACAction.OFF)):
+    # Heating and cooling show only when the head reports them: a head in heat that says
+    # nothing may be resting at its own setpoint. Fan and off show from the mode alone.
+    for mode, reported, shown in (
+        ("heat", None, None),
+        ("heat", "heating", HVACAction.HEATING),
+        ("cool", "cooling", HVACAction.COOLING),
+        ("cool", None, None),
+        ("fan_only", None, HVACAction.FAN),
+        ("off", None, HVACAction.OFF),
+    ):
         await _remote(hass, head_b, mode)
+        await report_action(hass, head_b, reported)
         tile = hass.states.get(tile_id)
         assert tile.state == HVACMode.OFF
-        assert tile.attributes["hvac_action"] == action, mode
+        assert tile.attributes.get("hvac_action") == shown, (mode, reported)
     await _remote(hass, head_b, "heat")
     await hass.services.async_call(
         "climate", "turn_on", {"entity_id": tile_id}, blocking=True

@@ -218,6 +218,48 @@ echo.
 
 </details>
 
+### What the thermostat's action shows
+
+A room thermostat's action (`hvac_action`, the Heating, Cooling or Idle beside the mode on
+its card) is what the room's head is doing now, as the head itself reports it. The mode and
+the target are what you asked for, and they always show.
+
+| The room | Its thermostat's action |
+| --- | --- |
+| MXZ is running it, and its head reports `heating`, `cooling` or `idle` | That report. |
+| MXZ is running it, and its head is off (the command was refused, was lost, or has not landed yet) or reports no action | None. |
+| Enabled, and its head is unavailable | None. |
+| At its target, or waiting while the outdoor unit runs the other mode | `idle` |
+| Turned off, **Coordinator enable** off, or paused for an open door or window | `off` |
+| A person runs its head: from its own remote while disabled, in Dry, or left on at target; or a disabled room's freeze floor or overheat ceiling is tripped | The head's report. A head that reports none shows `off`, `fan` or `drying` from its mode, and nothing in heat or cool. |
+
+With no action, the thermostat has no `hvac_action` attribute, and a card shows the mode
+with no Heating or Cooling beside it. The thermostat used to show Heating or Cooling
+whenever MXZ had asked the head to run, also when the head had refused the command, was
+unavailable, or was resting at its own setpoint. A head that never reports `hvac_action`
+(some cloud and generic heads) now never shows Heating or Cooling on its room's thermostat.
+
+Home Assistant's HomeKit Bridge changes the state it shows in Apple Home only when it is
+given an action, so Apple Home keeps the last one while the action is blank. Its Google
+Assistant integration leaves the active mode out. Both were read in Home Assistant
+2026.11's code and not tested on a phone.
+
+**If an automation used Heating or Cooling as "MXZ is running this room",** read the plan
+sensor instead. A room's `engage` there is `heat` or `cool` while the room calls, and the
+sensor's state is the mode the outdoor unit runs. MXZ is running the room while the two are
+the same:
+
+```yaml
+# True while MXZ runs the first room for heat.
+{{ is_state('sensor.mxz_coordinator_plan', 'heat')
+   and is_state_attr('sensor.mxz_coordinator_plan', 'primary_engage', 'heat') }}
+```
+
+`primary_engage` and `secondary_engage` are the first two rooms; every room has `engage` in
+its row of `zones`. The row's `command_status` says what became of MXZ's command
+(`rejected` when the head refused it), and `command_error` has the head's message. Both are
+on the room's thermostat too.
+
 ## Drift: when a room starts a run
 
 ### Uneven drift

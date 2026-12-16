@@ -16,6 +16,7 @@ it wrote the old names itself.
 from typing import Any
 
 from homeassistant.components.climate import ClimateEntity
+from homeassistant.core import HomeAssistant
 
 # Read from HA itself, not from the integration's own switch.
 NATIVE = hasattr(ClimateEntity, "native_current_temperature")
@@ -58,3 +59,16 @@ class HeadEntity(ClimateEntity):
                 if (native := f"_attr_native_{name}") in vars(cls):
                     setattr(cls, f"_attr_{name}", vars(cls)[native])
                     delattr(cls, native)
+
+
+async def report_action(hass: HomeAssistant, entity_id: str, action: str | None) -> None:
+    """A test head reports what it is doing, its own ``hvac_action`` (None: it reports none).
+
+    MXZ's room thermostat shows Heating or Cooling only from this report, so a test that
+    expects either one has its head say so, as a real head does.
+    """
+    head = hass.data["entity_components"]["climate"].get_entity(entity_id)
+    head._attr_hvac_action = action
+    head.async_write_ha_state()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).attributes.get("hvac_action") == action

@@ -81,6 +81,7 @@ from tests.ha_test import (
     async_fire_time_changed,
     async_mock_service,
 )
+from tests.head_entity import report_action
 from tests.restart import restart, stopped
 from tests.test_drive import MockHead, _eid, _set_target, _set_temp
 from tests.test_dry_mode import DryHead
@@ -371,6 +372,9 @@ async def test_close_delay_shows_the_resume_time_and_reopening_restarts_it(
     await rig.later(2)
     assert rig.head() == MODE_COOL
     assert rig.opening()["opening_state"] == "closed"
+    # No longer off for the pause. Cooling shows once the head reports it, not before.
+    assert "hvac_action" not in rig.thermostat().attributes
+    await report_action(hass, rig.heads[0], "cooling")
     assert rig.thermostat().attributes["hvac_action"] == HVACAction.COOLING
 
 

@@ -47,7 +47,7 @@ from tests.ha_test import (
     mock_platform,
     mock_restore_cache,
 )
-from tests.head_entity import HeadEntity
+from tests.head_entity import HeadEntity, report_action
 
 SENSOR_A = "sensor.room_a_temp"
 SENSOR_B = "sensor.room_b_temp"
@@ -593,18 +593,23 @@ async def test_turn_off_disables_room(hass: HomeAssistant) -> None:
 
 
 async def test_hvac_mode_and_action(hass: HomeAssistant) -> None:
-    """hvac_mode follows the enable; hvac_action follows the plan engage."""
-    entry, _, _ = await _setup(hass)
+    """hvac_mode follows the enable. hvac_action is the head's own report while MXZ runs the
+    room, and the plan's idle or off while it does not."""
+    entry, head_a, _ = await _setup(hass)
     await _enable(hass, entry, "_primary_enable", "_secondary_enable", "_coordinator_enable")
     prim = _eid(hass, entry, "_primary_thermostat")
 
-    # Hot room -> enabled (heat_cool) and actively cooling.
+    # Hot room -> enabled (heat_cool) and its head told to cool. The head has not said what it
+    # is doing, so the tile claims nothing; once it reports cooling, the tile shows it.
     await _set_temp(hass, SENSOR_A, 75)
     await _set_temp(hass, SENSOR_B, 70)
     await _recompute(hass, entry)
     st = hass.states.get(prim)
-    assert st.state == "heat_cool"
-    assert st.attributes["hvac_action"] == "cooling"
+    assert (st.state, hass.states.get(head_a).state) == ("heat_cool", "cool")
+    assert "hvac_action" not in st.attributes
+    await report_action(hass, head_a, "cooling")
+    assert hass.states.get(prim).attributes["hvac_action"] == "cooling"
+    await report_action(hass, head_a, None)
 
     # Satisfied -> idle.
     await _set_temp(hass, SENSOR_A, 70)
@@ -630,7 +635,7 @@ async def test_hvac_action_idle_while_parked_on_opposite_mode(hass: HomeAssistan
     tile must report idle, not heating/cooling, until the compressor actually
     serves it.
     """
-    entry, _, _ = await _setup(hass)
+    entry, head_a, _ = await _setup(hass)
     await _enable(hass, entry, "_primary_enable", "_secondary_enable", "_coordinator_enable")
 
     # Hysteresis arms at startup (#6): age the clock so this test's flip is allowed.
@@ -643,6 +648,9 @@ async def test_hvac_action_idle_while_parked_on_opposite_mode(hass: HomeAssistan
     await _recompute(hass, entry)
 
     assert hass.states.get(_eid(hass, entry, "_plan")).state == "heat"
+    # The served room shows heating once its head reports it, and nothing before that.
+    assert "hvac_action" not in hass.states.get(_eid(hass, entry, "_primary_thermostat")).attributes
+    await report_action(hass, head_a, "heating")
     assert hass.states.get(_eid(hass, entry, "_primary_thermostat")).attributes["hvac_action"] == "heating"
     sec = hass.states.get(_eid(hass, entry, "_secondary_thermostat"))
     assert sec.attributes["hvac_action"] == "idle"
@@ -669,8 +677,9 @@ async def test_facade_never_writes_head_directly(hass: HomeAssistant) -> None:
 
 
 async def test_auto_flip_updates_thermostat(hass: HomeAssistant) -> None:
-    """A coordinator mode flip is reflected on the tile (CoordinatorEntity sync)."""
-    entry, _, _ = await _setup(hass)
+    """A coordinator mode flip is reflected on the tile (CoordinatorEntity sync), and the head's
+    own report of heating shows there as it arrives, with no compute in between."""
+    entry, head_a, _ = await _setup(hass)
     await _enable(hass, entry, "_primary_enable", "_secondary_enable", "_coordinator_enable")
     prim = _eid(hass, entry, "_primary_thermostat")
 
@@ -682,6 +691,8 @@ async def test_auto_flip_updates_thermostat(hass: HomeAssistant) -> None:
     await _recompute(hass, entry)
 
     assert hass.states.get(_eid(hass, entry, "_plan")).state == "heat"
+    assert "hvac_action" not in hass.states.get(prim).attributes  # asked to heat; no report yet
+    await report_action(hass, head_a, "heating")
     assert hass.states.get(prim).attributes["hvac_action"] == "heating"
 
 

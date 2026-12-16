@@ -4442,8 +4442,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         votes by its mode. A head that has reported one stays on action even
         if a later report lacks it, so a dropped attribute can't hand it a
         vote it isn't running for. Only the head's own attribute counts: MXZ's
-        thermostat derives an action from the head's mode for display, and
-        that is never an observation.
+        thermostat shows nothing as heating or cooling without it.
         """
         if zone.vote_basis != VOTE_BASIS_ACTION:
             return VOTE_BASIS_MODE

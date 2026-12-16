@@ -46,7 +46,7 @@ from homeassistant.components.climate import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -63,15 +63,22 @@ from .coordinator import MXZCoordinator, Zone
 from .entity import MXZEntity
 from .room_request import RoomRequest
 
-# What a head is doing, from its mode, when it reports no hvac_action itself.
+# What a head is doing, from its mode, when it reports no hvac_action itself. Only the modes that
+# do one thing: a head in heat or cool may be running or resting at its own setpoint, and its
+# mode alone is never shown as Heating or Cooling.
 _ACTION_FOR_MODE: dict[str, HVACAction] = {
     HVACMode.OFF: HVACAction.OFF,
-    HVACMode.HEAT: HVACAction.HEATING,
-    HVACMode.COOL: HVACAction.COOLING,
     HVACMode.FAN_ONLY: HVACAction.FAN,
     HVACMode.DRY: HVACAction.DRYING,
 }
 
+
+def _reported_action(head: State) -> HVACAction | None:
+    """What an available head says it is doing; None when it gives nothing to go on."""
+    reported: Any = head.attributes.get("hvac_action")
+    if reported in HVACAction.__members__.values():
+        return HVACAction(reported)
+    return _ACTION_FOR_MODE.get(head.state)
 
 
 def _mode_request(hvac_mode: HVACMode | None) -> RoomRequest:
@@ -302,12 +309,20 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         return HVACMode.HEAT_COOL if self._enabled else HVACMode.OFF
 
     @property
-    def hvac_action(self) -> HVACAction:
-        """What this room's head is ACTUALLY doing under the plan.
+    def hvac_action(self) -> HVACAction | None:
+        """What this room's head is doing now, as far as the head itself says.
 
-        A room may be engaged (wants heat) while the shared compressor runs the
-        other mode — its head is parked, so the action must read IDLE, not
-        HEATING. Only an engagement matching the plan's shared mode is active.
+        Heating and Cooling are the head's own report, never the plan's hope: a head MXZ asked
+        to heat may have refused, may still be off, or may be resting at its own setpoint. A
+        room MXZ is running in the shared mode shows what its head reports, and nothing
+        (``None``) when the head is off or reports no action. An enabled room whose head is
+        unavailable shows nothing either. What was asked for stays where it always was: this
+        entity's mode and target, the room's ``engage`` on the plan sensor, and
+        ``command_status`` for what became of the command.
+
+        What the room itself is doing needs no head: off when the room or the coordinator is
+        off, off while paused for its door/window (the mode stays the room's own), and idle when
+        the plan rests it (satisfied, parked for the opposite mode, or neutral).
 
         A disabled hands-off room shows its head as it is: someone may be
         running it on its own remote, and the tile's action must not say off
@@ -321,44 +336,40 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         So does a room the plan leaves on at its target in the shared mode
         (Leave the head on at target): its head may start and stop on its own.
         """
+        head = self._head()
         if not self._enabled and (
             self._zone.hands_off or self.coordinator.floor.tripped(self._zone.slug)
         ):
-            return self._head_action()
+            return _reported_action(head) if head else None
         if not self.coordinator.coordinator_enable or not self._enabled:
             return HVACAction.OFF
+        if head is None:
+            return None
         if self.coordinator.openings.paused(self._zone):
-            # Paused for its door/window: its head is off by plan. The mode
-            # stays the room's own (heat_cool); only the action says off.
             return HVACAction.OFF
         if self.coordinator.dry.in_dry(self._zone) and self.coordinator.dry.state(
             self._zone.slug
         ) != "parked":
             # Allow Dry mode: a person runs the head in dry, so show the head.
             # (Parked for heat, its engage is satisfied: idle, below.)
-            return self._head_action()
+            return _reported_action(head)
         plan = self.coordinator.data
         room = plan.room(self._zone.slug) if plan else None
-        engage = room.engage if room is not None else None
         shared = plan.state if plan else None
         if room is not None and room.left_alone is not None and room.left_alone == shared:
             # Leave the head on at target: the head's own thermostat runs it, so show the head.
-            return self._head_action()
-        if engage == MODE_COOL and shared == MODE_COOL:
-            return HVACAction.COOLING
-        if engage == MODE_HEAT and shared == MODE_HEAT:
-            return HVACAction.HEATING
+            return _reported_action(head)
+        if room is not None and room.engage == shared and shared in (MODE_COOL, MODE_HEAT):
+            # MXZ asked this head to run. Only the head can say whether it does; a head still
+            # off (the command refused, lost or on its way) is not doing what the room asks.
+            action = _reported_action(head)
+            return None if action is HVACAction.OFF else action
         return HVACAction.IDLE  # satisfied / parked (opposite mode) / neutral
 
-    def _head_action(self) -> HVACAction:
-        """The head's own hvac_action when it reports one, else from its mode."""
+    def _head(self) -> State | None:
+        """The head as Home Assistant has it; None while it is missing or unavailable."""
         head = self.hass.states.get(self._head_id)
-        if head is None or head.state in UNAVAILABLE_STATES:
-            return HVACAction.OFF
-        reported: Any = head.attributes.get("hvac_action")
-        if reported in HVACAction.__members__.values():
-            return HVACAction(reported)
-        return _ACTION_FOR_MODE.get(head.state, HVACAction.IDLE)
+        return None if head is None or head.state in UNAVAILABLE_STATES else head
 
     # -- vane / swing (optional passthrough to a select entity) -------------
     @property
