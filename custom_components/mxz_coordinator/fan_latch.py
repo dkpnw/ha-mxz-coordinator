@@ -7,8 +7,10 @@ back, on the room's Fan auto switch or by the head reading "auto". MXZ's own wri
 head can show late, never latch it (``FanEcho``).
 
 A speed asked for on the room's thermostat has a known sender, so nothing is worked out from
-the head's reports: ``fan_pick`` holds it from the moment it is asked for, and it stays held
-whatever the head shows until the head shows that speed, when it becomes a hold like any other.
+the head's reports: ``fan_pick`` holds it from the moment it is asked for. Until the head shows
+that speed, a report of anything it could still be showing from before the request changes
+nothing (``_read_pick``); an auto that is none of those hands the fan back, as for any hold.
+Once the head shows the speed it is a hold like any other.
 
 One head's state is a ``FanLatch``. Each head report is first passed to
 ``FanLatch.echo.caught_up``, then ``observe_fan`` reads the speed for the next fan write, and
@@ -121,8 +123,9 @@ class FanRecord:
 
     ``picked`` is a speed asked for on the room's thermostat that the head had not
     shown yet (``FanLatch.picked``), kept only with a hold and only until the head
-    shows it, so every other record keeps its old shape. With it, ``older`` is the
-    writes of MXZ's the head may show before that speed.
+    shows it, so every other record keeps its old shape. With it, ``older`` is
+    everything the head may show before that speed, in order and whole, an auto
+    at its front too (``_still_to_show``).
     """
 
     held: bool
@@ -286,8 +289,8 @@ class FanLatch:
     (``FanEcho.caught_up``); the read keeps what they left.
 
     ``picked`` is a speed asked for on the room's thermostat that the head has not
-    shown yet (``fan_pick``). The head is held while it is set, whatever speed the
-    head shows; ``echo`` is then the writes the head may show before that speed.
+    shown yet (``fan_pick``). The head is held while it is set; ``echo.older`` is then
+    what the head may show before that speed, with that speed last (``_still_to_show``).
     """
 
     echo: FanEcho
@@ -369,8 +372,8 @@ def observe_fan(
     Because the coordinator only sees observed state per cycle — not events —
     a re-gesture to the SAME token the head already reports is invisible; that
     limitation is accepted. It is the remote's: a speed asked for on the room's
-    thermostat is held by ``fan_pick`` and is read here only to see whether the
-    head shows it yet (``_read_pick``), before anything else is.
+    thermostat is held by ``fan_pick``, and until the head shows it its reports are
+    read by ``_read_pick`` and nothing below is.
     """
     if latch.picked is not None:
         return _read_pick(latch, observed)
@@ -425,11 +428,11 @@ def fan_pick(
     automation asked for exactly this, and the call goes to the head after it.
 
     A speed is held at once and waits to be shown (``picked``). Until the head shows it the
-    hold stands whatever the head reports (``_read_pick``): its old speed, an older write of
-    MXZ's it had yet to show, MXZ's own auto among them, or nothing at all because it refused
-    the call. So asking for the speed boost is running, or one it ran before, holds like any
-    other. The memory becomes the speeds the head may show before this one, in order
-    (``_still_to_show``), with this one last.
+    hold stands through every report that can be from before the request (``_read_pick``): its
+    old speed, an older write of MXZ's it had yet to show, MXZ's own auto among them, or nothing
+    at all because it refused the call. So asking for the speed boost is running, or one it ran
+    before, holds like any other. The memory becomes what the head may show before this speed,
+    in order (``_still_to_show``), with this one last.
 
     Auto hands the fan back to boost, as the Fan auto switch does, and is remembered as a
     write of MXZ's own, so the head's report of it, and of anything it had yet to show, is no
@@ -457,36 +460,56 @@ def fan_pick(
 
 
 def _still_to_show(echo: FanEcho, observed: str | None) -> tuple[str, ...]:
-    """The speeds a head showing ``observed`` may show before a write made now, oldest first.
+    """What a head showing ``observed`` may show before a write made now, oldest first.
 
-    The speed it shows, when it shows MXZ's last write with no older one left to read as an
-    echo, or when nothing is remembered: such a head has caught up (as ``fan_record`` reads
-    it). Otherwise the head may be behind: the older writes it has not passed, or with none
-    kept, the last two.
+    First what it shows, which a late report can repeat. Then MXZ's writes it has not passed:
+    the remembered writes from the earliest one that can be the speed it shows (as
+    ``FanEcho.caught_up`` reads a report), so an auto written after that one is kept in its
+    place. A head caught up on MXZ's last write leaves that speed alone. A head showing a
+    speed MXZ did not write (set at its remote, and not read yet) may show every remembered
+    write after it. With no older write kept, the remembered writes are the last two.
+
+    A head showing no speed (None) may show its own auto first: what it showed before is not
+    known, so a report of auto from it is not taken for a person's.
     """
-    if echo.last is None or (observed == echo.last and not echo.older_commands()):
-        return () if observed is None else (observed,)
-    if echo.older:
-        return tuple(echo.older)
-    return tuple(written for written in dict.fromkeys((echo.prior, echo.last)) if written is not None)
+    writes = tuple(echo.older) or tuple(
+        written for written in dict.fromkeys((echo.prior, echo.last)) if written is not None
+    )
+    if observed is None:
+        return (FAN_AUTO, *writes)
+    if observed in writes:
+        return writes[writes.index(observed):]
+    return (observed, *writes)
 
 
 def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
     """A head's report read while a speed asked for on the thermostat waits to be shown.
 
-    The hold stands until the head shows that speed with nothing MXZ wrote before it still to
-    come (``latch.echo.older``, which the report has already moved: ``FanEcho.caught_up``).
-    A report of another speed, of auto, or of that speed where it may be an earlier write of
-    MXZ's, changes nothing. Once shown, the speed is a standing hold (``hold_at``), and what
-    the head reports from then on is read as any hold's is: auto at the remote hands the fan
-    back, another speed there moves the hold.
+    ``latch.echo.older`` is what the head may show from before the request, then the speed
+    itself; the report has already moved it (``FanEcho.caught_up``).
 
-    A head that never shows the speed (it refused the call, or names its speeds another way)
-    stays held until Auto is asked for on the thermostat or the Fan auto switch is turned on.
+    * The speed asked for, with nothing before it still to come: it is shown. It becomes a
+      standing hold (``hold_at``), read from then on as any hold is.
+    * Auto, when no auto is still to come: the head was sent none and showed none when the
+      speed was asked for, so a person set it at the remote. It hands the fan back, as the
+      head's auto does for any hold. The memory stays, so the writes the head had yet to
+      show, the speed asked for among them, are not read as picks when they arrive.
+    * Anything else changes nothing and the hold stands: a write of MXZ's on its way, an auto
+      that can be MXZ's own or the one the head showed when asked, that speed where it may be
+      an earlier write, or another speed set at the remote.
+
+    So a head that never shows the speed (it refused the call, dropped it, or jumped past a
+    write so its report reads as an earlier one) stays held until auto is set at its remote,
+    Auto is asked for on the thermostat or Fan auto is turned on. The cost that is left: while
+    an auto from before the request is still to come and the head never passes it, auto at
+    the remote cannot be told from it and does not hand the fan back.
     """
-    if observed != latch.picked or any(written != observed for written in latch.echo.older):
-        return replace(latch, held=True, restored=None)
-    return hold_at(replace(latch, picked=None, restored=None), observed)
+    to_come = latch.echo.older
+    if observed == latch.picked and all(written == observed for written in to_come):
+        return hold_at(replace(latch, picked=None, restored=None), observed)
+    if observed == FAN_AUTO and FAN_AUTO not in to_come:
+        return replace(latch, held=False, picked=None, restored=None)
+    return replace(latch, held=True, restored=None)
 
 
 def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanRecord:
@@ -505,7 +528,12 @@ def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanR
     keeps its old shape. A head in the same state that was really showing an
     earlier write of that speed loses its place (F1's limits,
     docs/formal/PARKED-FINDINGS.md).
+
+    A speed asked for on the thermostat and still waiting to be shown has its own record
+    (``_waiting_record``).
     """
+    if latch.picked is not None and latch.holds:
+        return _waiting_record(latch)
     echo = latch.echo
     older = [] if not echo.older_commands() and observed == echo.last else _older_writes(echo)[0]
     while older and older[0] == FAN_AUTO:
@@ -517,7 +545,21 @@ def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanR
         on_pending=latch.on_pending,
         older=tuple(older),
         own_speeds=_own_speeds(latch, ladder),
-        picked=latch.picked if latch.holds else None,
+    )
+
+
+def _waiting_record(latch: FanLatch) -> FanRecord:
+    """The record of a hold whose speed, asked for on the thermostat, the head has yet to show.
+
+    ``older`` is everything the head may show before that speed, as the latch keeps it
+    (``FanLatch.picked``) less the speed itself, which ``restored`` puts back. Nothing is
+    trimmed: an auto at its front is what tells a start that the head's report of auto is from
+    before the request (``_read_pick``).
+    """
+    echo = latch.echo
+    return FanRecord(
+        held=True, last=echo.last, prior=echo.prior, older=tuple(echo.older)[:-1],
+        picked=latch.picked,
     )
 
 
@@ -958,7 +1000,7 @@ def restored(
 
     A held record with ``picked`` is a speed asked for on the room's thermostat that the
     head had not shown at the stop. It has nothing to reconcile: it is held as it was,
-    still waiting for the head to show it, after the writes it may show first (``older``).
+    still waiting for the head to show it, after what it may show first (``older``).
     """
     if held and picked is not None:
         return replace(
