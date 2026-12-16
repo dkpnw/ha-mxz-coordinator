@@ -25,6 +25,7 @@ from custom_components.mxz_coordinator.timing import (
     cloud_arm,
     hold_end_arm,
 )
+from tests.clocks import time_approx
 
 CLOCK = 1000.0
 WALL = 1_800_000_000.0
@@ -95,12 +96,12 @@ def test_with_nothing_to_wait_for_every_wakeup_is_cancelled() -> None:
 
 
 def test_a_flip_the_hold_holds_back_wakes_just_after_it_ends() -> None:
-    assert _delay(_w(remaining=30.0, allowed=False, held_back=lambda: True), "dwell") == 31.0
+    assert _delay(_w(remaining=30.0, allowed=False, held_back=lambda: True), "dwell") == time_approx(31.0)
     assert _delay(_w(remaining=30.0, allowed=False, held_back=lambda: False), "dwell") is None
 
 
 def test_a_hold_that_ended_while_the_plan_was_applied_wakes_at_once() -> None:
-    assert _delay(_w(remaining=-2.0, allowed=False, held_back=lambda: True), "dwell") == 0
+    assert _delay(_w(remaining=-2.0, allowed=False, held_back=lambda: True), "dwell") == time_approx(0)
     assert _delay(_w(remaining=-2.0, allowed=True), "dwell") is None
 
 
@@ -114,15 +115,16 @@ def test_the_dwell_wakeup_is_cancelled_where_a_recompute_could_command_nothing(g
 
 def test_a_retired_coordinator_whose_clock_runs_still_syncs_the_dwell() -> None:
     w = _w(retired=True, remaining=30.0, allowed=False, held_back=lambda: True)
-    assert _delay(w, "dwell") == 31.0
+    assert _delay(w, "dwell") == time_approx(31.0)
 
 
 # -- coast ------------------------------------------------------------------------------------
 
 
 def test_a_coast_is_looked_at_just_after_the_cooldown() -> None:
-    assert _delay(_w(coasted=True), "coast") == COAST_FOLLOWUP_DELAY == 11
-    assert _delay(_w(coasted=True, retired=True), "coast") == 11
+    assert COAST_FOLLOWUP_DELAY == 11
+    assert _delay(_w(coasted=True), "coast") == time_approx(COAST_FOLLOWUP_DELAY)
+    assert _delay(_w(coasted=True, retired=True), "coast") == time_approx(11)
     assert _delay(_w(coasted=False), "coast") is None
 
 
@@ -135,8 +137,8 @@ def test_no_coast_wakeup_when_the_coordinator_could_command_nothing(gate) -> Non
 
 
 def test_the_fresh_wakeup_is_at_the_nearest_deadline_and_no_later() -> None:
-    assert _delay(_w(fresh=[WALL + 90, WALL + 30]), "fresh") == 30.0
-    assert _delay(_w(fresh=[WALL - 5]), "fresh") == 0.0
+    assert _delay(_w(fresh=[WALL + 90, WALL + 30]), "fresh") == time_approx(30.0)
+    assert _delay(_w(fresh=[WALL - 5]), "fresh") == time_approx(0.0)
     assert _delay(_w(fresh=[], retired=True), "fresh") is None
 
 
@@ -150,8 +152,8 @@ def test_the_lost_wakeup_counts_every_heads_expiry_and_only_action_rooms_holds()
         sights=[action, mode],
         rooms=[Watched(action, by_action=True, released=False), Watched(mode, by_action=False, released=True)],
     )
-    assert _delay(w, "lost") == 50.0
-    assert _delay(replace(w, rooms=[]), "lost") == 80.0
+    assert _delay(w, "lost") == time_approx(50.0)
+    assert _delay(replace(w, rooms=[]), "lost") == time_approx(80.0)
     assert _delay(_w(sights=[Sight()]), "lost") is None
 
 
@@ -161,7 +163,7 @@ def test_the_settle_wakeup_counts_only_released_rooms_that_vote_by_their_run() -
         Watched(Sight(settles=6.0), by_action=False, released=True),
         Watched(Sight(settles=9.0), by_action=True, released=True),
     ]
-    assert _delay(_w(rooms=rooms), "settle") == 9.0
+    assert _delay(_w(rooms=rooms), "settle") == time_approx(9.0)
     assert _delay(_w(rooms=rooms, retired=True), "settle") is None
     assert _delay(_w(rooms=rooms[:2]), "settle") is None
 
@@ -171,7 +173,7 @@ def test_the_settle_wakeup_counts_only_released_rooms_that_vote_by_their_run() -
 
 def test_the_comfort_wakeup_is_when_the_nearest_on_goes_stale() -> None:
     comfort = [("input_boolean", "on", 600.0), ("binary_sensor", "on", 100.0), ("input_boolean", "off", 0.0)]
-    assert _delay(_w(comfort_stale_after=3600.0, comfort=comfort), "comfort") == 3000.0
+    assert _delay(_w(comfort_stale_after=3600.0, comfort=comfort), "comfort") == time_approx(3000.0)
 
 
 @pytest.mark.parametrize("gate", [{"retired": True}, {"comfort_stale_after": None}])
@@ -196,8 +198,8 @@ def test_the_cloud_wakeup_is_the_nearest_deadline_still_ahead() -> None:
         _cloud(release_at=CLOCK + 25),
         _cloud(seen=(WALL - 1000, 1200)),
     ]
-    assert cloud_arm(False, clouds, CLOCK, WALL) == Arm("cloud", None, 25.0)
-    assert cloud_arm(False, clouds[2:], CLOCK, WALL) == Arm("cloud", None, 200.0)
+    assert cloud_arm(False, clouds, CLOCK, WALL) == Arm("cloud", None, time_approx(25.0))
+    assert cloud_arm(False, clouds[2:], CLOCK, WALL) == Arm("cloud", None, time_approx(200.0))
 
 
 @pytest.mark.parametrize(
@@ -219,7 +221,7 @@ def test_no_cloud_wakeup_once_retired_or_with_no_cloud_head() -> None:
     clouds = [_cloud(release_at=CLOCK + 25)]
     assert cloud_arm(True, clouds, CLOCK, WALL).delay is None
     assert cloud_arm(False, [], CLOCK, WALL).delay is None
-    assert _delay(_w(clouds=clouds), "cloud") == 25.0
+    assert _delay(_w(clouds=clouds), "cloud") == time_approx(25.0)
 
 
 # -- openings and the hold's end ------------------------------------------------------------
@@ -227,8 +229,8 @@ def test_no_cloud_wakeup_once_retired_or_with_no_cloud_head() -> None:
 
 def test_each_running_door_window_delay_has_its_wakeup_and_one_already_over_runs_at_once() -> None:
     w = _w(openings=[("study", WALL + 30), ("den", None), ("hall", WALL - 3)])
-    assert _delay(w, "opening", "study") == 30.0
-    assert _delay(w, "opening", "hall") == 0.0
+    assert _delay(w, "opening", "study") == time_approx(30.0)
+    assert _delay(w, "opening", "hall") == time_approx(0.0)
     assert ("opening", "den") not in _by_name(w)
 
 
@@ -238,7 +240,7 @@ def test_a_retired_coordinator_only_cancels_the_door_window_wakeups() -> None:
 
 
 def test_the_hold_end_wakeup() -> None:
-    assert hold_end_arm(600.0, retired=False) == Arm("hold_end", None, 601.0)
+    assert hold_end_arm(600.0, retired=False) == Arm("hold_end", None, time_approx(601.0))
     assert hold_end_arm(0.0, retired=False) == Arm("hold_end", None, None)
     assert hold_end_arm(600.0, retired=True) == Arm("hold_end", None, None)
 

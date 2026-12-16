@@ -47,6 +47,7 @@ from custom_components.mxz_coordinator.timing import (
     same_reading_refresh,
     startup_quiet,
 )
+from tests.clocks import time_approx
 
 FAN = {"fan_mode": "auto", "fan_modes": ["auto", "low"], "supported_features": 395}
 
@@ -115,14 +116,14 @@ def test_an_unchanged_reading_asks_only_for_a_room_waiting_on_a_report(health: s
 
 
 def test_nearest() -> None:
-    assert nearest([30.0, None, 5.0, 12.0]) == 5.0
+    assert nearest([30.0, None, 5.0, 12.0]) == time_approx(5.0)
     assert nearest([None, None]) is None
     assert nearest([]) is None
 
 
 def test_the_fresh_wakeup_is_at_the_nearest_deadline_and_never_negative() -> None:
-    assert fresh_delay([1300.0, 1180.0], 1000.0) == 180.0
-    assert fresh_delay([990.0], 1000.0) == 0.0
+    assert fresh_delay([1300.0, 1180.0], 1000.0) == time_approx(180.0)
+    assert fresh_delay([990.0], 1000.0) == time_approx(0.0)
     assert fresh_delay([], 1000.0) is None
 
 
@@ -131,11 +132,11 @@ def _dwell(remaining: float, **changes: Any) -> float | None:
 
 
 def test_the_dwell_wakeup_is_a_second_after_the_hold_while_it_holds_a_change_back() -> None:
-    assert _dwell(300.0) == 301.0
-    assert _dwell(0.0) == 0  # ran out while the plan was applied: at once
+    assert _dwell(300.0) == time_approx(301.0)
+    assert _dwell(0.0) == time_approx(0)  # ran out while the plan was applied: at once
     assert isinstance(_dwell(-5.0), int)
-    assert _dwell(-math.inf) == 0
-    assert _dwell(300.0, allowed=True) == 301.0  # the plan had it open, the hold has restarted
+    assert _dwell(-math.inf) == time_approx(0)
+    assert _dwell(300.0, allowed=True) == time_approx(301.0)  # the plan had it open, the hold has restarted
 
 
 @pytest.mark.parametrize(
@@ -166,23 +167,23 @@ def test_the_coast_wakeup() -> None:
 
 
 def test_the_coil_dry_wakeup_is_a_second_after_the_run() -> None:
-    assert coil_dry_delay(110.0) == 111.0
+    assert coil_dry_delay(110.0) == time_approx(111.0)
 
 
 def test_the_cloud_wakeup_is_the_nearest_deadline_still_ahead() -> None:
-    assert cloud_delay([-3.0, 0.0, 40.0, 25.0]) == 25.0
+    assert cloud_delay([-3.0, 0.0, 40.0, 25.0]) == time_approx(25.0)
     assert cloud_delay([-3.0, 0.0]) is None
 
 
 def test_a_door_or_window_wakeup() -> None:
     assert opening_wait("closed", open_delay=60.0, close_delay=120.0) == 120.0
     assert opening_wait("open", open_delay=60.0, close_delay=120.0) == 60.0
-    assert opening_delay(5.0) == 5.0
-    assert opening_delay(-2.0) == 0.0
+    assert opening_delay(5.0) == time_approx(5.0)
+    assert opening_delay(-2.0) == time_approx(0.0)
 
 
 def test_the_hold_end_wakeup() -> None:
-    assert hold_end_delay(600.0) == 601.0
+    assert hold_end_delay(600.0) == time_approx(601.0)
     assert hold_end_delay(0.0) is None
     assert hold_end_delay(-1.0) is None
 

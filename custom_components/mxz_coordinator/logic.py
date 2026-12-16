@@ -50,7 +50,10 @@ from .const import (
     OPENING_OVERRIDDEN,
     OPENING_PAUSED,
     OPENING_PAUSED_STATES,
+    SENSOR_DROPOUT_HOLD,
+    SENSOR_RECOVERY_SECONDS,
     STALE_MISSED_REPORTS,
+    UNAVAILABLE_STATES,
     VOTE_EXPIRED,
     VOTE_LIVE,
     VOTE_STALE,
@@ -425,33 +428,179 @@ def sensor_health(
     return HEALTH_STALE
 
 
+@dataclass(frozen=True, slots=True)
+class SensorRecovery:
+    """The saved sample, any loss, and a startup decision waiting for a head report."""
+
+    lost_at: float | None
+    pending_start_at: float | None
+    startup_until: float | None
+    valid_since: float | None
+    recovery_until: float | None
+
+
+@dataclass(slots=True)
+class SensorDropout:
+    """The first loss and the latest valid report, independent of refresh timing.
+
+    A valid reading takes effect immediately. Only the next loss needs to know
+    how long it stayed valid, so recovery needs no timer or extra refresh.
+    """
+
+    lost_at: float | None = None
+    pending_start_at: float | None = None
+    startup_until: float | None = None
+    valid_since: float | None = None
+    health: str | None = None
+    fresh_until: float | None = None
+    # A witnessed report may still be held after a reload, even while the
+    # new coordinator awaits its first report. It supplies no freshness evidence.
+    resumed_until: float | None = None
+
+    def recovery(self) -> dict[str, float]:
+        """Keep the recovery interval and the latest report's absolute hold limit."""
+        record: dict[str, float] = {}
+        if self.lost_at is not None:
+            record["lost_at"] = self.lost_at
+            if self.pending_start_at is not None:
+                record["pending_start_at"] = self.pending_start_at
+            if self.startup_until is not None:
+                record["startup_until"] = self.startup_until
+        # A witnessed sample can outlive this start even before the first loss.
+        if self.valid_since is not None and (self.lost_at is not None or self.cutoff is not None):
+            record["valid_since"] = self.valid_since
+            if (limit := self.cutoff) is not None:
+                record["recovery_until"] = limit
+        return record
+
+    @property
+    def cutoff(self) -> float | None:
+        """The latest witnessed reading's expiry, including across a restart."""
+        return self.resumed_until if self.resumed_until is not None else self.fresh_until
+
+    def resume_recovery(
+        self, recovery: SensorRecovery, started: float, grace_until: float | None,
+    ) -> None:
+        """Restore the loss even when the return did not survive the start."""
+        lost = recovery.lost_at
+        if lost is not None:
+            if lost > started:
+                return
+            self.lost_at = lost
+            self.startup_until = recovery.startup_until
+            if (pending := recovery.pending_start_at) is not None and lost <= pending <= started:
+                self.pending_start_at = pending
+        back, limit = recovery.valid_since, recovery.recovery_until
+        if back is None or back > started or (lost is not None and back < lost):
+            return
+        if limit is not None and started >= limit:
+            # The previous sample expired. Count only the interval it covered.
+            if lost is not None and limit >= back + SENSOR_RECOVERY_SECONDS:
+                self.lost_at = limit
+                self.pending_start_at = None
+                self.startup_until = None
+            return
+        if self.health == HEALTH_AWAITING and limit is not None and grace_until is not None:
+            self.resumed_until = min(limit, grace_until)
+        elif self.health not in HEALTH_ELIGIBLE:
+            return
+        self.valid_since = back
+
+    def start_hold(self, started: float, grace: float | None) -> None:
+        """A running head with a saved reading gets one hold from startup."""
+        # A later loss means the sensor already earned a new hold before
+        # the head returned. Otherwise date the original loss from startup
+        # without replacing the health or expiry of an intervening sample.
+        if self.lost_at is not None and self.lost_at > started:
+            return
+        self.lost_at = started
+        if self.health not in HEALTH_ELIGIBLE:
+            self.health = HEALTH_HOLDING
+        duration = SENSOR_DROPOUT_HOLD if grace is None else min(SENSOR_DROPOUT_HOLD, grace)
+        self.startup_until = started + duration
+
+    def hold_until(self, now: float, until: float | None) -> float | None:
+        """A short return can replace the sample but cannot lengthen the startup hold."""
+        end = dropout_hold(
+            previous=self.health, until=until, lost_at=self.lost_at, fresh_until=self.fresh_until,
+            resumed_until=self.resumed_until, hold=SENSOR_DROPOUT_HOLD, now=now,
+            started=self.startup_until if self.health == HEALTH_HOLDING else None,
+        )
+        if end is None or self.startup_until is None:
+            return end
+        return min(end, self.startup_until) if now < self.startup_until else None
+
+    def reading(self, at: float, health: str, fresh_until: float | None) -> None:
+        # Only reports advance recovery. Account for silence between them
+        # even if no refresh ran at expiry. A replacement right at the
+        # cutoff leaves no gap in coverage.
+        limit = self.cutoff
+        if self.valid_since is not None and limit is not None and at > limit:
+            self.lost(at)
+        if health not in HEALTH_ELIGIBLE:
+            self.valid_since = None
+        elif self.valid_since is None:
+            self.valid_since = at
+        self.health = health
+        self.fresh_until = fresh_until
+        self.resumed_until = None
+
+    def loss_time(self, at: float) -> float:
+        """Which loss governs a missing reading at this instant, even before its callback."""
+        # A late unknown report cannot extend the preceding sample's validity.
+        if self.valid_since is not None and (limit := self.cutoff) is not None:
+            at = min(at, limit)
+        if self.lost_at is None or (
+            self.valid_since is not None and at >= self.valid_since + SENSOR_RECOVERY_SECONDS
+        ):
+            return at
+        return self.lost_at
+
+    def lost(self, at: float) -> None:
+        lost_at = self.loss_time(at)
+        if self.lost_at is None or lost_at > self.lost_at:
+            self.startup_until = None
+            self.pending_start_at = None
+        self.lost_at = lost_at
+        self.valid_since = None
+
+
 def dropout_hold(
     *,
     previous: str | None,
     until: float | None,
-    lost_at: float,
+    lost_at: float | None,
     fresh_until: float | None,
     hold: float,
     now: float,
+    started: float | None = None,
+    resumed_until: float | None = None,
 ) -> float | None:
     """When the hold of a room's last good reading ends, for a reading that is not valid
     now; None for no hold. Pure.
 
-    ``previous`` is the room's health at its last compute (None when it had no last good
-    reading) and ``until`` the end of a hold already under way (None for none). A hold starts
-    only for a room that was eligible (``healthy`` or ``cadence_unknown``): a reading that went
-    bad mid-run, never one bad at the start, stale, or awaiting its first report. It lasts
-    ``hold`` seconds from ``lost_at``, when the reading went bad, and never past ``fresh_until``,
-    when the held reading would have gone stale by its maximum age (None for no cutoff), so a
-    hold never stretches a maximum age. From then on the room is ``invalid``, as it was at
-    once before the hold existed.
+    ``previous`` is the health of the last valid report (None when it had no last good
+    reading) and ``until`` the end of a hold already under way (None for none). A hold needs
+    an eligible report. During recovery across a start, ``resumed_until`` limits how long the
+    report witnessed before the start can be held while awaiting a new one. A cached reading
+    alone cannot start a hold. The hold lasts ``hold`` seconds from
+    ``lost_at``, when the reading went bad, and never past ``fresh_until``, when the held
+    reading would have gone stale by its maximum age (None for no cutoff), so a hold never
+    stretches a maximum age. A start is the other case (``started``, None for none): a room
+    whose head a reload or restart finds running, with a last good reading kept from before
+    it and no usable reading now, holds that reading until ``started``, the same hold measured
+    from the start. Once the hold ends, the room is ``invalid``.
     """
     if until is None:
-        if previous not in HEALTH_ELIGIBLE:
+        if lost_at is not None and (previous in HEALTH_ELIGIBLE or resumed_until is not None):
+            until = lost_at + hold
+            limit = resumed_until if resumed_until is not None else fresh_until
+            if limit is not None:
+                until = min(until, limit)
+        elif started is not None:
+            until = started
+        else:
             return None
-        until = lost_at + hold
-        if fresh_until is not None:
-            until = min(until, fresh_until)
     return until if now < until else None
 
 
@@ -908,6 +1057,9 @@ class HeadWriteMemory:
         self._size = size
         self._apart = apart
         self._entries: deque[list[Any]] = deque(maxlen=size)  # [value, copies]
+        # A local service call while the entity is unavailable can explain
+        # its first report back. It owes no later echo, even across a start.
+        self.offline_park = False
         # The entry of the value the head was last seen to show (a report, a person's value, or
         # a restored record's first entry); None when no entry is. Only ``held`` reads it.
         self._shown: list[Any] | None = None
@@ -1146,6 +1298,7 @@ class HeadWriteMemory:
         between that count no copy, or can no longer land, are passed. Full, the memory keeps
         the newest of them.)
         """
+        self.offline_park = False
         if not self.own(reported, same):
             return
         entries = list(self._entries)
@@ -1220,6 +1373,8 @@ class HeadSight:
 
     def __init__(self, started: float, started_wall: float, settle: float = 0.0) -> None:
         self.mode: str | None = None  # the state last seen; None if never seen
+        # An unknown report ends a vote but cannot confirm a park.
+        self.last_visible: str | None = None
         # The head's own hvac_action last seen; None if it reported none.
         self.action: str | None = None
         # Whether it has reported one at all since MXZ started: a head that
@@ -1262,6 +1417,8 @@ class HeadSight:
         if now is not None and self.mode is not None and mode != self.mode:
             self.changed_at = now
         self.mode = mode
+        if mode not in UNAVAILABLE_STATES:
+            self.last_visible = mode
         self.action = action if isinstance(action, str) else None
         self.reports_action = self.reports_action or self.action is not None
         self.lost_at = None

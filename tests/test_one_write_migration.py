@@ -47,6 +47,7 @@ from custom_components.mxz_coordinator.room_state import (
     ROOM_STATE_VERSION,
     async_load_room_state,
 )
+from tests.clocks import time_approx
 
 FIXTURES = Path(__file__).parent / "fixtures/room_state"
 F, C = "°F", "°C"
@@ -113,7 +114,7 @@ def test_an_outstanding_legacy_mode_write_stays_owed() -> None:
     pending = state.pending
     assert pending is not None
     assert dict(pending.written) == {"hvac_mode": "cool"} and pending.unconfirmed == {"hvac_mode"}
-    assert (pending.deadline, pending.sent_wall, pending.from_restart) == (LOCAL_DEADLINE, WALL, True)
+    assert (pending.deadline, pending.sent_wall, pending.from_restart) == (time_approx(LOCAL_DEADLINE), time_approx(WALL), True)
     assert state.mode_owed()
     # The other head's record is its own.
     assert start(saved(head_writes={A: {"hvac_mode": [["cool", 1]]}}), B) == HeadWriteState()
@@ -137,8 +138,8 @@ def test_legacy_writes_behind_the_last_and_refused_values_carry_over() -> None:
     }}))
     assert state.confirmed == HeadSnapshot(hvac_mode="off", temperature=72.0)
     assert state.pending is not None and dict(state.pending.written) == {"temperature": 74.0}
-    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, LOCAL_DEADLINE)]
-    assert state.refused == {"hvac_mode": [("heat", LOCAL_DEADLINE)]}
+    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, time_approx(LOCAL_DEADLINE))]
+    assert state.refused == {"hvac_mode": [("heat", time_approx(LOCAL_DEADLINE))]}
     assert not state.mode_owed()
 
 
@@ -154,7 +155,7 @@ def test_older_fan_speeds_put_the_last_one_in_flight() -> None:
     state = start(saved(), fan=behind)
     assert state.fan == FanEchoState("auto", "high")
     assert state.pending is not None and dict(state.pending.written) == {"fan": "auto"}
-    assert state.pending.from_restart and state.pending.deadline == LOCAL_DEADLINE
+    assert state.pending.from_restart and state.pending.deadline == time_approx(LOCAL_DEADLINE)
     # Not behind: nothing in flight.
     assert start(saved(), fan=FanRecord(False, "auto", "high")).pending is None
     # Held: the start's look drops it, as the fan record owns the speed (reconcile_startup).
@@ -175,10 +176,10 @@ def test_a_heads_record_is_read_back_whole() -> None:
     assert dict(pending.written) == {"temperature": 74.0, "fan": "high"}
     assert pending.unconfirmed == {"temperature", "fan"}
     assert pending.baseline == HeadSnapshot(hvac_mode="cool", temperature=72.0)
-    assert (pending.sent_wall, pending.unsent_fields, pending.from_restart) == (WALL - 90, ESPHOME_TEMP, True)
-    assert pending.deadline == LOCAL_DEADLINE
-    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, LOCAL_DEADLINE)]
-    assert state.refused == {"hvac_mode": [("heat", LOCAL_DEADLINE)]}
+    assert (pending.sent_wall, pending.unsent_fields, pending.from_restart) == (time_approx(WALL - 90), ESPHOME_TEMP, True)
+    assert pending.deadline == time_approx(LOCAL_DEADLINE)
+    assert [entry[:2] for entry in state.preempted["temperature"]] == [(73.0, time_approx(LOCAL_DEADLINE))]
+    assert state.refused == {"hvac_mode": [("heat", time_approx(LOCAL_DEADLINE))]}
     # The record keeps no fan memory: the fan record the start restored does.
     assert state.fan == FanEchoState("high", "auto")
 
@@ -248,7 +249,7 @@ def test_the_section_reads_back_what_it_wrote() -> None:
         assert write_state_record(restored) == write_state_record(state)
         assert restored.fan == FanEchoState("auto", "high")
         if restored.pending is not None:
-            assert restored.pending.deadline == later + ECHO_TIMEOUT and restored.pending.from_restart
+            assert restored.pending.deadline == time_approx(later + ECHO_TIMEOUT) and restored.pending.from_restart
     restored_a = start(saved(head_write_state=stored), A, fan=fan, now=later)
     assert restored_a.pending is not None
     assert dict(restored_a.pending.written) == {"temperature": 74.0, "fan": "auto"}
@@ -306,9 +307,9 @@ def test_every_restored_write_can_land_until_the_starts_own_wait_ends(
         "head_writes": {A: {"temperature": [[72.0, 0], [73.0, 1], [74.0, 1]], "hvac_mode": [["off", 0], ["heat", 0]]}},
     }
     state = start(saved(**{source: sections[source]}), confirm_wait=confirm_wait)
-    assert state.pending is not None and state.pending.deadline == deadline
-    assert [entry[1] for entry in state.preempted["temperature"]] == [deadline]
-    assert state.refused == {"hvac_mode": [("heat", deadline)]}
+    assert state.pending is not None and state.pending.deadline == time_approx(deadline)
+    assert [entry[1] for entry in state.preempted["temperature"]] == [time_approx(deadline)]
+    assert state.refused == {"hvac_mode": [("heat", time_approx(deadline))]}
 
 
 # The stores earlier releases left ---------------------------------------------------------

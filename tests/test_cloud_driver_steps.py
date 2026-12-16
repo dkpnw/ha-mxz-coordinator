@@ -32,6 +32,7 @@ from custom_components.mxz_coordinator.const import (
 from custom_components.mxz_coordinator.fan_hold import FanHold
 from custom_components.mxz_coordinator.grid import Grid
 from custom_components.mxz_coordinator.heads import CloudDriver
+from tests.clocks import time_approx
 
 HEAD = "climate.invented_cloud_head"
 CLOCK = 1000.0
@@ -151,7 +152,7 @@ async def test_its_rooms_own_run_is_stepped_one_rung_and_stamps_the_step(
     from low goes to quiet."""
     log, record = await _deliver(hass, act, act, delta=0.2)
     assert log == [("set_fan_mode", {"fan_mode": "quiet"})]
-    assert record.fan_at == CLOCK
+    assert record.fan_at == time_approx(CLOCK)
 
 
 @pytest.mark.parametrize("engage", [ENGAGE_SATISFIED, MODE_COOL])

@@ -41,6 +41,8 @@ from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 from tests import headchange_parity, property_rig
 from tests.headchange_parity import Presses
 from tests.property_rig import SENSORS, TARGET, RigHead
+from tests.restart import stopped
+from tests.room_state_store import forget_saved_readings
 from tests.test_drive import _set_temp
 
 FIXTURES = Path(__file__).with_name("fixtures") / "adopt_parity"
@@ -142,12 +144,16 @@ async def enabled_by_heat(holds: Holds) -> None:
 
 async def startup_off(holds: Holds) -> None:
     """A start with the first room's sensor out: its seed waits; an off reported at its head
-    cancels it, so the room does not resume its run when the sensor is back."""
+    cancels it, so the room does not resume its run when the sensor is back. The store keeps no
+    last good reading (one written before it kept them), so the start has none to hold (with
+    one, the start holds it 90 s: tests/test_startup_continuity.py)."""
     rig = await holds.open()
     holds.snap("cooling")
     holds.hass.states.async_set(SENSORS[0], "unavailable")
     await holds.hass.async_block_till_done()
-    await rig.restart()
+    async with stopped(holds.hass, rig.entry):
+        await forget_saved_readings(holds.hass, rig.entry)
+    await rig.settle()
     holds.snap("restarted_seed_waiting")
     await holds.press(mode="off")
     holds.snap("off_reported")

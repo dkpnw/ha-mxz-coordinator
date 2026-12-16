@@ -35,6 +35,7 @@ from .const import (
     DEMAND_NEUTRAL,
     ENGAGE_SATISFIED,
     FINISH_DISTANCE_THRESHOLDS,
+    HEALTH_UNHEALTHY,
     IDLE_ACTION_FAN_ONLY,
     IDLE_ACTION_OFF,
     IDLE_ACTION_OFF_AFTER_DRY,
@@ -135,6 +136,23 @@ class RoomInput:
     leave_alone: bool = False
     # The head's own hvac_action, read only for a leave-alone room (:func:`_seed_latch`).
     action: Any = None
+    # The head shows a mode again after showing none, and no compute has read one since: this
+    # is its first report after an outage, whether or not a compute ran during the outage
+    # (:func:`may_be_on`).
+    back: bool = False
+    # The previous plan parked this room. An empty run latch alone says nothing
+    # about whether the plan has ever controlled the head.
+    was_parked: bool = False
+    # MXZ declined the head as it is on now: a person turned it on during eco/away, a standby
+    # hold or a door/window pause, or the heads have left the plan since (the Coordinator
+    # switch, a fixed standby park). Its park is the documented answer, which the never-off
+    # guard lets out (``NeverOff.declined``), so a switch does not take it as a parked head a
+    # person turned on (:func:`left_alone`). A turn-on to the house's other mode is not one:
+    # MXZ parks that head again, and a switch to its mode before that may take it.
+    declined: bool = False
+    # Last actual mode before an outage. It can rule out an other-mode
+    # park but cannot establish a run on reconnect.
+    last_visible: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +186,13 @@ class Shared:
     # demand_threshold).
     finish_wait: float = DEFAULT_FINISH_WAIT * 60.0
     finish_distance: float | None = None
+    # The mode the heads are planned in (:func:`planned_mode`): the shared mode as the last
+    # applied plan left it, or as it was when the plan began to drive the heads again (the
+    # Coordinator switch back on, the end of a fixed standby park). It differs from ``mode``
+    # only where a person's pick on the shared-mode select changed the mode since. None: no
+    # plan holds the heads (none applied since the start, the Coordinator switch off or a fixed
+    # standby park), so it is ``mode``.
+    planned: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,8 +228,9 @@ class Decision:
     left_alone_ended: frozenset[str]
     # The rooms whose head the plan keeps in a person's fan_only (:func:`keeps_fan_only`).
     kept_fan_only: frozenset[str]
-    # The rooms a person's turn-on at the head in the decided mode leaves alone in it
-    # (:func:`turned_on_alone`, :func:`adopt_head_change`).
+    # The rooms a person's turn-on at the head in the decided mode leaves alone in it, as of
+    # this compute (:func:`turned_on_alone`). The coordinator reads a turn-on from the room as
+    # it is when the head reports (:func:`turned_on`), not from this set.
     alone_if_turned_on: frozenset[str]
     # Finish-first kept a call for the other mode out of this decision (the wait clock starts or
     # goes on).
@@ -543,11 +569,12 @@ def head_run(head: str | None, action: Any, *, by_action: bool) -> str | None:
 
 
 def _seed_latch(
-    room: RoomInput, shared: Shared, latch: dict[str, str], startup: dict[str, str | None]
+    room: RoomInput, shared: Shared, latch: dict[str, str], startup: dict[str, str | None],
+    *, reread: bool = False,
 ) -> bool:
     """Put a resumed or retargeted room's run in the latch before its engage is decided;
-    return whether the latch was seeded from the head now (a start's seed resumed, or a
-    target write's re-seed).
+    return whether the latch was seeded from the head now (a start's seed resumed, a target
+    write's re-seed, or the first report of a head back from an outage, ``reread``).
 
     A start resumes each room's run from its head (``startup``), once the head
     reports and the room has a usable reading; missing startup evidence is kept
@@ -556,7 +583,9 @@ def _seed_latch(
     Leave the head on at target, whose latch is also forgotten by a compute that
     could not judge it (``decide``), takes it only once it has a usable reading
     and its head reports: a head with no state is no evidence of a run or of
-    none, so the latch stays forgotten until it reports. With changes at the head accepted, a
+    none, so the latch stays forgotten until it reports. ``reread`` forgets the latch here, for
+    a head back from an outage whose first report decides (:func:`may_be_on`): no compute
+    need have run while it was away to forget it. With changes at the head accepted, a
     head a person flipped off the shared mode is no run of MXZ's: its heat/cool
     isn't adopted. A leave-alone room's head may sit in heat or cool at its setpoint,
     idling: its run is read from its own hvac_action (:func:`head_run`).
@@ -575,7 +604,9 @@ def _seed_latch(
                 latch[room.slug] = seed
                 startup.pop(room.slug)
                 return True
-    elif room.slug not in latch and room.enabled and (not room.leave_alone or (room.sensor_ok and seen)):
+    elif (room.slug not in latch or reread) and room.enabled and (
+        not room.leave_alone or (room.sensor_ok and seen)
+    ):
         latch[room.slug] = (
             run
             if run is not None and (not shared.accept_head_changes or run == shared.mode)
@@ -615,29 +646,65 @@ def may_leave(room: RoomInput, shared: Shared, *, demand: str, engage: str, dry:
     return room.leave_alone and kept_from_leaving(room, shared, demand=demand, engage=engage, dry=dry) is None
 
 
+def may_be_on(shared: Shared, *, was: str | None) -> bool:
+    """Whether a parked head that shows no mode, or is back from showing none, may have been
+    turned on while it was away: changes at the head are accepted, and the room is not left
+    alone already (``was`` is the mode it was left alone in, None for none).
+
+    Such a head's first report decides whether the plan leaves it on, in a room the plan may
+    leave (:func:`may_leave`): the latch is forgotten and seeded again from that report
+    (:func:`_seed_latch`), so a head back on in the shared mode with no run is left on and any
+    other is parked. A head already left alone keeps that decision.
+
+    The outage is read from the head's reports, not from a compute that happened to run
+    during it. ``decide`` forgets the latch in a compute that finds the head away, and in the
+    first compute after the head is back (``RoomInput.back``) if none did. Either way the
+    returning head is read once, before any park is repeated.
+    """
+    return was is None and shared.accept_head_changes
+
+
+def planned_mode(shared: Shared) -> str:
+    """The mode the heads were planned in going into this compute: the shared mode as the last
+    applied plan left it, or as it was when the plan began to drive the heads again after the
+    Coordinator switch was off or a fixed standby park (``Shared.planned``).
+
+    A decision judges each head against this mode, not against the shared mode it starts from
+    (``Shared.mode``). The two differ after a person's pick on the shared-mode select, which
+    changes the shared mode before any compute runs. The pick is then a switch for every head, as
+    one this decision's own arbitration makes is: a head left on or parked under the old mode is
+    read against the picked one (:func:`left_alone`). A person's turn-on at a head is read
+    against the same stored mode (:func:`turned_on`), so the two never read a pick differently.
+    """
+    return arbitration_mode(shared.mode) if shared.planned is None else shared.planned
+
+
 def parked_because(
-    shared: Shared, *, kept: ParkedBecause | None, fan_only: bool, was: str | None,
+    shared: Shared, *, kept: ParkedBecause | None, fan_only: bool, mode: str | None,
 ) -> ParkedBecause:
     """Why a room with the option that :func:`left_alone` does not leave alone this compute is
     parked.
 
     ``kept`` is what kept it from being left (:func:`kept_from_leaving`), if anything did;
-    ``fan_only`` whether its head is kept in a person's fan_only (:func:`keeps_fan_only`); ``was``
-    the mode it was left alone in going in (None for none). Otherwise a head in its mode's
-    lockout is held off, and any other room waits for its next run to end (or for a person to
-    turn its head on in the shared mode). A room :func:`left_alone` would leave in a mode
-    arbitration does not decide is parked for the other mode (``decide``).
+    ``fan_only`` whether its head is kept in a person's fan_only (:func:`keeps_fan_only`); ``mode``
+    the mode to check for lockout (None defaults to the mode the heads were planned in,
+    :func:`planned_mode`).
+    A lockout holds the head off. Otherwise the room waits for its next run to end or
+    for a person to turn its head on in the shared mode. If :func:`left_alone` returns
+    a different mode from the one arbitration chose, ``decide`` reports ``other_mode``.
     """
     if kept is not None:
         return kept
     if fan_only:
         return "fan_only"
-    if locked_out(was if was in (MODE_COOL, MODE_HEAT) else arbitration_mode(shared.mode), shared.limits):
+    if locked_out(mode if mode in (MODE_COOL, MODE_HEAT) else planned_mode(shared), shared.limits):
         return "lockout"
     return "waiting_for_run"
 
 
-def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, seeded: bool) -> str | None:
+def left_alone(
+    room: RoomInput, shared: Shared, *, state: str, was: str | None, ended: str, seeded: bool,
+) -> str | None:
     """The mode a room the plan may leave (:func:`may_leave`) is left alone in this compute, if
     the shared mode is decided to be that mode; None when it parks as any room does.
 
@@ -645,23 +712,42 @@ def left_alone(room: RoomInput, shared: Shared, *, was: str | None, ended: str, 
     run its latch held before this compute (``""`` for none) and ``seeded`` whether its latch
     was seeded from the head now (:func:`_seed_latch`).
 
-    Never under that mode's lockout, and never a head in fan_only. One left alone stays so. Any
-    other becomes so only when its own run in the shared mode ends with its head showing that
+    A head left alone stays so, in the mode it was left in (``was``) or, where ``state`` is
+    another mode, in ``state`` if its head already shows that one. This compares the room's own
+    memory with the decided mode, so it holds however the mode came to change: by this
+    decision's arbitration or by a person's pick on the select before it.
+
+    Any other head is judged against the mode the heads were planned in (:func:`planned_mode`).
+    On a switch from it, a head already showing ``state`` can stay in it. A run ending now or a
+    fresh seed needs no turn-on. A previously parked head needs Accept changes at the head for
+    that turn-on, and a turn-on MXZ did not decline (``RoomInput.declined``): one made during
+    eco/away, a standby hold or a door/window pause, or with the Coordinator switch off, is not
+    adopted when that ends either, so a head it put in ``state`` parks as it would with no
+    switch.
+
+    Without a switch, a room can enter when its run ends with its head showing the
     mode, or when a seed from the head (a resumed start, or a target write that forgot its
-    latch) finds its head on in the shared mode with no run. So after a park it waits for its
+    latch) finds its head on in the mode with no run. So after a park it waits for its
     next run to end, or for a target write whose re-seed finds its head on in the shared mode
     (a person turned it on at the wall, or the park has not been reported yet): a target write
     forgets the latch, so it cannot tell a parked room from one in its run. MXZ never turns a
     parked head on to idle it.
+
+    Never under the mode's lockout, and never a head in fan_only.
     """
     if room.head == MODE_FAN_ONLY:
         # A person's fan_only at the head takes it out (:func:`keeps_fan_only`).
         return None
-    current = arbitration_mode(shared.mode)
+    planned = planned_mode(shared)
     if was in (MODE_COOL, MODE_HEAT):
-        mode = was
-    elif room.head == current and (ended == current or seeded):
-        mode = current
+        mode = state if room.head == state else was
+    elif state != planned and room.head == state and (
+        ended == planned or seeded
+        or (room.was_parked and shared.accept_head_changes and not room.declined)
+    ):
+        mode = state
+    elif room.head == planned and (ended == planned or seeded):
+        mode = planned
     else:
         return None
     return None if locked_out(mode, shared.limits) else mode
@@ -687,7 +773,9 @@ def turned_on_alone(
 
     The plan still parks those heads: MXZ never turns a parked head on to idle it. A person who
     turns one on in ``state`` is read by :func:`adopt_head_change`, whose adoption puts the room in
-    the left-alone memory, and the next compute keeps it (:func:`left_alone`).
+    the left-alone memory, and the next compute keeps it (:func:`left_alone`). That reading is
+    made from the room as it is when the head reports (:func:`turned_on`), which is this rule
+    without waiting for a compute.
     """
     if locked_out(state, limits):
         return frozenset()
@@ -730,13 +818,15 @@ def decide(
     # The rooms running in the shared mode (runs_on), by slug in room order.
     running_rooms: list[str] = []
     coasted = False
-    # The mode each leave-alone room may be left alone in (left_alone), kept if arbitration
-    # decides it.
-    alone: dict[str, str] = {}
     found: dict[str, str] = {}
-    leavable: list[str] = []
+    # A satisfied room casts no vote. Decide what to leave on once we know
+    # which mode the other rooms chose, retaining the run before its latch changed.
+    leavable: dict[str, tuple[RoomInput, str, bool]] = {}
     parked: dict[str, ParkedBecause] = {}
+    # Arbitration starts from the shared mode as it is now. Each head is judged against the mode
+    # it was planned in, which a pick on the select leaves behind (planned_mode).
     current = arbitration_mode(shared.mode)
+    planned = planned_mode(shared)
     for i, room in enumerate(rooms):
         heat_band, cool_band = demand_bands(shared.demand_threshold, room.heat_drift, room.cool_drift)
         demand = room_call(
@@ -748,14 +838,32 @@ def decide(
             neutral=DEMAND_NEUTRAL,
             **limits,
         )
-        seeded = _seed_latch(room, shared, latch, startup)
+        # A parked head back from an outage is read as a compute during the outage would have
+        # left it to be read (may_be_on), with the room as it is now and the latch as it stood.
+        # A run of its own that ends in this compute needs no re-read: its end with the head
+        # showing the mode leaves it on (left_alone), and it still counts as a coast.
+        held = latch.get(room.slug, "")
+        reread = (
+            room.back and held != planned
+            and may_be_on(shared, was=left.get(room.slug))
+            and may_leave(
+                room, shared, demand=demand, engage=room_engage(room, held or None, limits),
+                dry=room.dry and not room.paused,
+            )
+        )
+        seeded = _seed_latch(room, shared, latch, startup, reread=reread)
         prior_engage = latch.get(room.slug, "")
-        if seeded and not prior_engage and room.leave_alone and room.head == current:
+        if seeded and not prior_engage and room.leave_alone and room.head == planned:
             # A start forgot the memory, or a target write the latch; the seed found this head
-            # on in the shared mode with no run: it is on going into this compute, as a
-            # left-alone head is.
-            found[room.slug] = current
-        engage = room_engage(room, prior_engage or None, limits)
+            # on in the mode it was planned in with no run: it is on going into this compute, as
+            # a left-alone head is.
+            found[room.slug] = planned
+        # A head already running the new call has completed the reversal.
+        # The old latch would force a coast and park it for one compute.
+        if room.leave_alone and demand in (MODE_HEAT, MODE_COOL) and room.head == demand:
+            engage = demand
+        else:
+            engage = room_engage(room, prior_engage or None, limits)
         if room.slug in latch:
             latch[room.slug] = engage if engage in (MODE_COOL, MODE_HEAT) else ""
         if room.leave_alone and not (room.enabled and room.sensor_ok):
@@ -786,22 +894,12 @@ def decide(
         # room (MODE_OFF) is not coasting.
         if prior_engage and engage == ENGAGE_SATISFIED:
             coasted = True
-        was_in = left.get(room.slug)
         if may_leave(room, shared, demand=demand, engage=engage, dry=dry):
-            leavable.append(room.slug)
-            alone_in = left_alone(room, shared, was=was_in, ended=prior_engage, seeded=seeded)
-            if alone_in is not None:
-                alone[room.slug] = alone_in
-            elif keeps_fan_only(room, was=was_in, kept=room.slug in kept_fan_only):
-                fan_only.add(room.slug)
-            if alone_in is None:
-                parked[room.slug] = parked_because(
-                    shared, kept=None, fan_only=room.slug in fan_only, was=was_in,
-                )
+            leavable[room.slug] = room, prior_engage, seeded
         elif room.leave_alone:
             parked[room.slug] = parked_because(
                 shared, kept=kept_from_leaving(room, shared, demand=demand, engage=engage, dry=dry),
-                fan_only=False, was=was_in,
+                fan_only=False, mode=left.get(room.slug),
             )
         # A tripped floor is this disabled room's engage (the latch stays
         # untouched: it belongs to the room's own enabled runs).
@@ -879,9 +977,33 @@ def decide(
         )
     ):
         by_votes = True
-    kept = {slug: mode for slug, mode in alone.items() if mode == state}
-    for slug in alone.keys() - kept.keys():
-        parked[slug] = "other_mode"
+    kept: dict[str, str] = {}
+    for slug, (room, prior_engage, seeded) in leavable.items():
+        was_in = left.get(slug)
+        away = room.head is None or room.head in UNAVAILABLE_STATES
+        if away:
+            # A head left on in the old mode may have reported the new one
+            # just before going offline. The old mode no longer warrants a
+            # park. Read the first fresh report before leaving it on again.
+            if was_in not in (None, state) and room.last_visible == state:
+                latch.pop(slug, None)
+                parked[slug] = parked_because(shared, kept=None, fan_only=False, mode=state)
+                continue
+            if prior_engage == planned or may_be_on(shared, was=was_in):
+                # A run may have ended offline, or a parked head may now be on.
+                latch.pop(slug, None)
+        alone_in = left_alone(room, shared, state=state, was=was_in, ended=prior_engage, seeded=seeded)
+        if alone_in is not None:
+            if alone_in == state:
+                kept[slug] = state
+            else:
+                parked[slug] = "other_mode"
+            continue
+        if keeps_fan_only(room, was=was_in, kept=slug in kept_fan_only):
+            fan_only.add(slug)
+        parked[slug] = parked_because(
+            shared, kept=None, fan_only=slug in fan_only, mode=state if room.head == state else was_in,
+        )
     # The rooms left alone going into this compute, a head a seed found left on included.
     was = {**found, **{room.slug: left[room.slug] for room in rooms if room.slug in left}}
     ended = frozenset(slug for slug in was if slug not in kept)
@@ -1313,7 +1435,8 @@ class ApplyHead:
     reads the head's idle park), and a gate before either leaves both unread. ``head`` is the
     state the head shows (None for none), ``hands_off`` the room's hands-off phase,
     ``released`` whether its parking head has landed, ``busy`` whether a delivery runs on it,
-    ``startup`` whether its startup seed waits. ``floor_clear`` is a tripped floor's clear line
+    ``startup`` whether its mode at the start is still awaited (its startup seed waits, or it
+    has shown no mode since the start and its room is on or a turn-on waits). ``floor_clear`` is a tripped floor's clear line
     (None without a floor want) and ``taken_over`` the person's run a floor run took over.
     ``step`` is the room's target step (``grid.room_step``), which its setpoints and its parked
     setpoint are built on; None for the system's (``ApplyShared.settings``).
@@ -1336,6 +1459,7 @@ class ApplyHead:
     taken_over: tuple[str, float, float] | None
     coil_dry: Callable[[], CoilDryMemory]
     step: float | None = None
+    turn_on_waits: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1366,10 +1490,10 @@ class HeadApply:
     """What one apply does at one head: ``steps``, performed in order.
 
     ``skip`` says why the head gets nothing more than its steps (``vane_kick``, ``settling``,
-    ``paused``: a paused head with no state, ``unavailable``: a startup seed with no state,
-    ``handback``: a released hands-off room's hand-back, if any, is all it gets, ``landed``: a
-    parking hands-off head is off, ``dry``: a person's Dry is held); None for a head that is
-    sent its command.
+    ``paused``: a paused head with no state, ``unavailable``: a head with no state whose mode
+    at the start is awaited, ``handback``: a released hands-off room's hand-back, if any, is all
+    it gets, ``landed``: a parking hands-off head is off, ``dry``: a person's Dry is held); None
+    for a head that is sent its command.
     """
 
     climate_id: str
@@ -1434,9 +1558,17 @@ def _head_apply(
     last_run = memory.last_run
     steps: list[HeadStep] = []
     left = room.left_alone == state
-    if left and (head.head is None or head.head in UNAVAILABLE_STATES):
-        # A head left alone is sent nothing more, and one that shows no state now (a reboot, a
-        # lost link) has nothing to be told: its next report says what it shows (#199).
+    calling = room.leave_alone_status == "parked" and room.engage == state and room.floor_want is None
+    # When the reading recovers at target, the earlier safety park no
+    # longer applies. Wait for the same report that will seed the latch.
+    waiting = room.leave_alone_reason == "waiting_for_run"
+    # A witnessed turn-on supersedes the old disable even if the timer
+    # has ended and the press must wait for a report before adoption.
+    press = head.turn_on_waits and room.floor_want is None and room.sensor_health not in HEALTH_UNHEALTHY
+    if (left or calling or waiting or press) and (head.head is None or head.head in UNAVAILABLE_STATES):
+        # HA drops a run command to an unavailable head. Counting it as a
+        # write would hide a later remote turn-on as an echo. The reconnect
+        # requests a new plan with the real mode, setpoint and fan speed.
         return HeadApply(cid, skip="unavailable")
     if owes_coil_dry(room, head, state, eco=shared.eco):
         # A head left alone in cool has been cooling until now, on its own: its park owes the
@@ -1749,8 +1881,11 @@ class HeadChange:
     is a cloud head run past the target by its drive offset. ``target`` is the
     room target on the room's step that leaves the head at ``setpoint``, held
     to the room's bounds, ``current`` the room's target on that side now, and
-    ``step`` the target step. ``alone_in`` is the plan's mode for a room a turn-on at its
-    head in that mode leaves alone (``RoomPlan.alone_if_turned_on``), else None.
+    ``step`` the target step. ``alone_in`` is the mode the head shows where a turn-on at it
+    leaves its room alone, as the room reads now (:func:`turned_on`), else None; ``declines``
+    whether the room's documented parks apply to such a turn-on now (:func:`turn_on_declined`).
+    ``leave_alone``: Leave the head on at target acts for the room (``coordinator._leaves_alone``):
+    a person's turn-on of its head is judged, not dropped (:func:`kept_turn_on`).
     """
 
     moved: Collection[str]
@@ -1778,6 +1913,8 @@ class HeadChange:
     step: float
     alone_in: str | None = None
     mode_owed: bool = True
+    leave_alone: bool = False
+    declines: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1786,12 +1923,15 @@ class Adoption:
     mode it is left alone in (``left_alone``: a turn-on in the shared mode, :func:`adopt_head_change`).
 
     None of them is a person's change with nothing to adopt, like a heat/cool choice:
-    the head still goes back on the plan.
+    the head still goes back on the plan. ``waits``: a turn-on :func:`kept_turn_on` keeps, made
+    while Home Assistant starts. It asks nothing of the room yet, but it holds like a change that
+    does (:func:`adopted`), so the apply leaves the head alone until it is judged.
     """
 
     enable: bool | None = None
     target: float | None = None
     left_alone: str | None = None
+    waits: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """The change as the coordinator keeps and logs it: ``enable``, ``target``, then
@@ -1816,20 +1956,27 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
     except on a cloud head driven past the target. fan_only is the park, and
     heat_cool, auto and dry are healed: none is adopted. Heat or cool pressed at an
     enabled room's head is nothing to adopt either (MXZ picks the mode), except in a room
-    the plan would leave alone in that mode (``alone_in``, :func:`turned_on_alone`): the
+    MXZ leaves alone in that mode as it reads now (``alone_in``, :func:`turned_on`): the
     head stays on and the room is left alone in the mode. That turn-on is a person's also
     when the mode is the last one MXZ wrote, as long as no mode write of MXZ's is still on
     its way (``mode_owed``): a person's change MXZ neither adopted nor answered with a write
     (a kept fan_only, an off while the Coordinator switch was off) leaves MXZ's memory on it.
+
+    While Home Assistant starts (``starting``) nothing is adopted: a head still loading can
+    report anything. A turn-on :func:`kept_turn_on` keeps waits instead (``Adoption.waits``),
+    and is judged by this rule once the start is over (owner decision A-judge, Dec 11 2026):
+    MXZ's write memory, kept across the start, still tells its own late writes apart.
     """
     if (
         not change.accept or change.retired or not change.coordinator or change.inhibited
-        or change.eco or change.starting or change.mode is None
+        or change.eco or change.mode is None
         # A disabled hands-off room's head is the person's, on purpose; a floor
         # run's is MXZ's until it ends; a paused room's has its own rule.
         or change.hands_off or change.floor or change.paused or change.stale
     ):
         return None
+    if change.starting:
+        return Adoption(waits=True) if kept_turn_on(change) else None
     mode_press = "mode" in change.moved and not change.mode_own
     if change.mode == MODE_OFF:
         if mode_press and change.enabled and change.planned() != MODE_OFF:
@@ -1862,10 +2009,108 @@ def adopt_head_change(change: HeadChange) -> Adoption | None:
     )
 
 
+def kept_turn_on(change: HeadChange) -> bool:
+    """Whether ``change`` is a person's turn-on, in heat or cool, of the head of a room Leave the
+    head on at target acts for (``leave_alone``): a mode change MXZ's writes do not explain, or
+    one to the mode MXZ last wrote with no mode write of its own still on its way
+    (``mode_owed``), as for a turn-on a room is left alone after (:func:`adopt_head_change`).
+
+    Such a turn-on is judged, never dropped unjudged (owner decision A-judge, Dec 11 2026): it
+    waits through startup quiet (:func:`adopt_head_change`) and outlasts a room change in Home
+    Assistant inside its adopt hold (:func:`head_dropped`), so the plan never parks a head a
+    person just turned on in a room it would leave on.
+    """
+    return (
+        change.leave_alone and "mode" in change.moved and (not change.mode_own or not change.mode_owed)
+        and change.mode in (MODE_COOL, MODE_HEAT)
+    )
+
+
+# How a person's turn-on at a head is read from its room as it is now (:func:`turned_on`).
+type TurnedOn = Literal["alone", "parked"]
+
+
+def turned_on(
+    shows: str | None, mode: str, *, on: bool, declined: bool, dry: bool, reading: bool,
+    call: str | None, limits: CallLimits,
+) -> TurnedOn | None:
+    """How a person's turn-on of a head that now shows ``shows`` is read from its room as it is
+    at that moment: ``"alone"`` (the room is left alone in that mode,
+    :func:`adopt_head_change`), ``"parked"`` (the room's documented parks apply, so the turn-on
+    is declined, :func:`turn_on_declined`), or None where nothing is judged here.
+
+    ``mode`` is the mode the heads are planned in now (:func:`planned_mode`): a person's pick
+    on the select is no switch until a compute decides on it, and the person can undo it before
+    one does. ``on``: the plan has the head on already, in a room it leaves alone or runs in the
+    mode the head shows. ``declined``: MXZ declined the head as it is on now
+    (``NeverOff.declined``). ``dry``: the head left a Dry its room let stay, or the room is in
+    Dry. ``reading``: the room has a usable reading now. ``call``: the mode the room calls or
+    runs for now (None: neither, or no usable reading). ``limits``: eco and the seasonal
+    lockouts now.
+
+    The room is read as the head reports and again as its adopt hold ends, never from the last
+    plan. A press at the head asks for no compute, and a switch asks for one the refresh
+    cooldown can hold back, so the newest plan can be older than the room's switches: its row
+    said a turn-on would not be left alone when eco/away had just ended, and said nothing of a
+    lockout that ended before the next compute (review 18). The gates a change at the head
+    passes first (:class:`AdoptGates`) are read the same way.
+
+    In order:
+
+    * Nothing but heat or cool is a turn-on, and neither is the mode of a head the plan has on
+      already: a room it leaves alone is kept, or parked, by the plan's own memory
+      (:func:`left_alone`), and a head it runs shows MXZ's own write.
+    * A turn-on MXZ declined stays declined for as long as the head stays on in that mode, and
+      a head that leaves Dry dries its coil (docs/FEATURES.md, "Leaving Dry dries the coil"):
+      both park, in either mode of the house.
+    * A head in the other mode is parked for it, and a switch to its mode may still take it
+      (:func:`left_alone`): not judged here.
+    * In the planned mode the usual parks apply in a seasonal lockout of that mode and while the
+      room waits for the other mode (docs/FEATURES.md, "Turning a parked head on yourself").
+    * A room with no usable reading is the plan's to judge: it parks the room for as long as
+      it has none, and reads the head again at the first compute with one (:func:`decide`).
+    * Otherwise the head is left on. A room that began to call for the head's mode since the
+      last plan is run by the next one; if that call ends before it, the head is on as one left
+      on is.
+    """
+    if shows not in (MODE_COOL, MODE_HEAT) or on:
+        return None
+    if declined or dry:
+        return "parked"
+    if shows != mode:
+        return None
+    if locked_out(mode, limits) or call not in (None, mode):
+        return "parked"
+    return "alone" if reading else None
+
+
+def turn_on_declined(change: HeadChange) -> bool:
+    """Whether ``change`` is a person's turn-on (:func:`kept_turn_on`) that MXZ's documented
+    rules park: one made during eco/away or a standby hold, or one the room's usual parks apply
+    to as it reads now (``declines``, :func:`turned_on`: a seasonal lockout of the head's mode,
+    the room waiting for the other mode, a head leaving Dry).
+
+    Nothing made at the head during eco/away or a standby hold is adopted, and it is not adopted
+    when the eco or the hold ends either (:func:`adopt_head_change`; docs/FEATURES.md, "Not
+    adopted"). The same holds for the room's usual parks: a compute that falls while one holds
+    parks the head, so one that falls after it has ended must too. So this turn-on is judged
+    where it is made, and declined: the plan parks the head again, at its next compute during
+    the exit or at the first one after it, and that park is the documented answer whenever it
+    goes out. The coordinator tells the never-off guard, which lets it out, and a switch decided
+    meanwhile does not take the head as one a person turned on (``RoomInput.declined``).
+
+    The other gates end by an event of their own: the Coordinator switch coming back on parks
+    every satisfied head, a start judges the turn-on once it is over (``Adoption.waits``), and a
+    turn-on through a door/window pause takes the room over (:class:`TakenOver`).
+    """
+    return kept_turn_on(change) and (change.eco or change.inhibited or change.declines)
+
+
 def adopted(adoption: Adoption | None) -> bool:
     """Whether a change at a head asks anything of its room: a person's change with a target
-    or an enable in it. One with nothing to adopt, like a heat/cool choice, protects nothing."""
-    return adoption is not None and bool(adoption.as_dict())
+    or an enable in it, or a turn-on that waits to be judged (``Adoption.waits``). One with
+    nothing to adopt, like a heat/cool choice, protects nothing."""
+    return adoption is not None and (adoption.waits or bool(adoption.as_dict()))
 
 
 def holds_change(holding: bool, adoption: Callable[[], Adoption | None]) -> bool:
@@ -1887,12 +2132,18 @@ class HeadReport:
     still waiting for the head is no longer owed (a person's change is newer). ``replan``: the
     report ended a hold with nothing adopted (a press taken back, say): the plan skipped the
     head while it held, and arming it disowned any command still waiting, so re-plan.
+    ``seen``: the head-write fields whose memory takes what the head shows now
+    (:class:`Pressed`), for a person's press a room change dropped (:func:`head_dropped`).
+    ``declined``: what moved is a person's turn-on that MXZ's documented rules park
+    (:func:`turn_on_declined`): it holds nothing, and the park that follows is let out.
     """
 
     pending: set[str] | None
     hold: Arm
     disown: bool
     replan: bool
+    seen: tuple[str, ...] = ()
+    declined: bool = False
 
 
 def head_report(
@@ -1902,6 +2153,7 @@ def head_report(
     key: Hashable,
     holding: bool,
     adoption: Callable[[set[str]], Adoption | None],
+    declined: Callable[[set[str]], bool] = lambda _moved: False,
 ) -> HeadReport | None:
     """A head's report against its adopt hold; None when it moved nothing (:func:`head_moved`).
 
@@ -1909,13 +2161,17 @@ def head_report(
     whether it is armed. Each report that moves the mode or the setpoint starts the hold over,
     with everything moved since it began; ``adoption`` judges that (:func:`adopt_head_change`).
     A change with nothing to adopt (a heat/cool flip alone) holds nothing: the head goes back
-    on the plan at the next compute, as with the option off.
+    on the plan at the next compute, as with the option off. ``declined`` says whether such a
+    change is a turn-on MXZ's documented rules park (:func:`turn_on_declined`), read only for
+    one.
     """
     if not moved:
         return None
     moved = moved | set(pending)
     if not adopted(adoption(moved)):
-        return HeadReport(pending=None, hold=Arm("heal", key, None), disown=False, replan=holding)
+        return HeadReport(
+            pending=None, hold=Arm("heal", key, None), disown=False, replan=holding, declined=declined(moved),
+        )
     return HeadReport(pending=moved, hold=Arm("heal", key, ADOPT_DELAY), disown=True, replan=False)
 
 
@@ -1995,6 +2251,13 @@ class OffHealRecheck:
 type AdoptStep = Pressed | LeftAlone | SetTarget | SetEnable | OffHealRecheck
 
 
+def pressed_fields(moved: Collection[str], field: str | None) -> tuple[str, ...]:
+    """The head-write fields a person's press of ``moved`` sets (``HEAD_WRITE_MODE`` for the
+    mode, ``field`` for the setpoint carrying the room's target, :func:`setpoint_field`)."""
+    return (*((HEAD_WRITE_MODE,) if "mode" in moved else ()),
+            *((field,) if "setpoint" in moved and field else ()))
+
+
 def adopt_end(
     moved: Collection[str], adoption: Adoption, *, mode: str, field: str | None, dual: bool
 ) -> AdoptEnd:
@@ -2003,8 +2266,7 @@ def adopt_end(
     ``moved`` is what moved since the hold began, ``mode`` the mode the head shows and
     ``field`` the setpoint carrying the room's target in it (:func:`setpoint_field`).
     """
-    seen = (*((HEAD_WRITE_MODE,) if "mode" in moved else ()),
-            *((field,) if "setpoint" in moved and field else ()))
+    seen = pressed_fields(moved, field)
     number = None
     if adoption.target is not None:
         number = "target"
@@ -2048,10 +2310,13 @@ def startup_report(
 @dataclass(frozen=True, slots=True)
 class HoldEnd:
     """What the end of an adopt hold does: ``steps`` in order, then a compute asked for
-    (``refresh``), also after a write that is refused."""
+    (``refresh``), also after a write that is refused. ``again``: the change waits for the start
+    to be over (``Adoption.waits``): the hold is armed again with what moved, nothing is written
+    and no compute is asked, and its first end after startup quiet judges it."""
 
     steps: tuple[AdoptStep, ...]
     refresh: Refresh = Refresh.REQUEST
+    again: bool = False
 
 
 def hold_end(
@@ -2069,15 +2334,36 @@ def hold_end(
     only asks for a compute. ``mode`` and ``field`` are what the head shows now and the setpoint
     carrying the room's target in it.
     """
+    if adoption is not None and adoption.waits:
+        return HoldEnd(steps=(), again=True)
     if adoption is None or mode is None:
         return HoldEnd(steps=())
     return HoldEnd(steps=adopt_end(moved, adoption, mode=mode, field=field, dual=dual).steps)
 
 
-def head_dropped(key: Hashable) -> HeadReport:
+def head_dropped(
+    key: Hashable, kept: Collection[str] = (), *, held: Collection[str] = (), field: str | None = None,
+) -> HeadReport:
     """A change to the room in Home Assistant (its target, range or enable) during an adopt
-    hold ends the hold with nothing adopted: the later change wins. ``key`` is the hold's."""
-    return HeadReport(pending=None, hold=Arm("heal", key, None), disown=False, replan=False)
+    hold ends the hold with nothing adopted: the later change wins. ``key`` is the hold's.
+
+    ``kept`` is what moved that still holds: a turn-on :func:`kept_turn_on` keeps (``{"mode"}``),
+    which the coordinator finds still waiting in the hold. It is judged at the hold's end, the
+    hold started over; anything else that moved (a setpoint) is dropped (owner decision
+    A-judge, Dec 11 2026).
+
+    ``held`` is what moved in the hold, a person's press (``field``: the setpoint carrying the
+    room's target). What is dropped of it is not adopted, but it is still what the head shows:
+    MXZ's write memory takes it (``seen``, :func:`pressed_fields`), as at a hold's end that
+    adopts. Otherwise the memory keeps MXZ's last write, and the person's next change back to
+    that value reads as MXZ's own (review 3, finding 2: an off pressed at the head, a disable
+    inside its hold, then a turn-on that must enable the room)."""
+    seen = pressed_fields(set(held) - set(kept), field)
+    if kept:
+        return HeadReport(
+            pending=set(kept), hold=Arm("heal", key, ADOPT_DELAY), disown=False, replan=False, seen=seen,
+        )
+    return HeadReport(pending=None, hold=Arm("heal", key, None), disown=False, replan=False, seen=seen)
 
 
 # -- a person's write to a room's target, range or enable ------------------------------------
@@ -2109,13 +2395,15 @@ def range_target(low: float, high: float) -> float:
 
 
 def target_written(
-    head: Hashable, *, startup: bool, coordinator: bool, enabled: bool
+    head: Hashable, *, startup: bool, coordinator: bool, enabled: bool, kept: Collection[str] = (),
+    held: Collection[str] = (), field: str | None = None,
 ) -> tuple[RoomStep, ...]:
     """A person wrote a room's target, or its range (whose middle is the target,
     :func:`range_target`): a fresh decision. What it does, in order.
 
-    ``head`` is the room's head. The adopt hold ends with nothing adopted
-    (:func:`head_dropped`). Then a room whose startup seed still waits (``startup``), under the
+    ``head`` is the room's head. The adopt hold ends with nothing adopted, but for a turn-on it
+    still judges (``kept``, :func:`head_dropped`); a press it drops (``held``, ``field``) is
+    what the head shows. Then a room whose startup seed still waits (``startup``), under the
     Coordinator switch off (``coordinator`` False), or disabled (``enabled`` False) drops the
     seed and decides afresh: new intent must not revive an old pending run. Any other room
     forgets its latch, which its next compute seeds again from its head's mode.
@@ -2124,11 +2412,12 @@ def target_written(
         latch: tuple[RoomStep, ...] = (SeedDropped(), Latch(""))
     else:
         latch = (Latch(None),)
-    return (head_dropped((head, "adopt")), *latch)
+    return (head_dropped((head, "adopt"), kept, held=held, field=field), *latch)
 
 
 def enable_written(
-    head: Hashable, *, was_on: bool, on: bool, leave_alone: bool,
+    head: Hashable, *, was_on: bool, on: bool, leave_alone: bool, kept: Collection[str] = (),
+    held: Collection[str] = (), field: str | None = None, off: bool = False,
 ) -> tuple[RoomStep, ...]:
     """A person turned a room on or off (``on``; it was ``was_on``). What it does, in order,
     once the room's enable is ``on``.
@@ -2140,13 +2429,24 @@ def enable_written(
     compute that can judge it reads its head again, as after a target write (``_seed_latch``).
     A head a disable parked shows off, so the room waits for its next run; a head someone turned
     on in the shared mode with no run, the room at its target, is left on (#198). Last, the
-    adopt hold ends with nothing adopted (:func:`head_dropped`); ``head`` is the room's head.
+    adopt hold ends with nothing adopted (:func:`head_dropped`); ``head`` is the room's head. A
+    turn-on it still judges (``kept``) holds on through an enable turned on; a disable is the
+    person's later change, and drops it. A press it drops (``held``, ``field``) is still what the
+    head shows (:func:`head_dropped`).
+
+    ``off``: the room has Leave the head on at target acting and its head already shows off as
+    the room is turned off. MXZ then sends it no park, so no write of its own would record that
+    the head is off. The off is what the head shows, like a press the hold held: an off pressed
+    at the head that no hold took (pressed while Home Assistant started, or its hold cut short
+    by a reload or restart) would otherwise leave MXZ's memory on the mode it last wrote, and
+    the person's next turn-on would read as MXZ's own and enable nothing (review 13, finding 1).
     """
     latch = Latch(None if on and leave_alone else "")
+    shown = {*held, "mode"} if off and not on else held
     return (
         *((ReleaseEnded(),) if on else ()),
         *((SeedDropped(), latch) if not was_on or not on else ()),
-        head_dropped((head, "adopt")),
+        head_dropped((head, "adopt"), kept if on else (), held=shown, field=field),
     )
 
 
@@ -2242,6 +2542,8 @@ def head_change(
     setpoint_stale: Callable[[float], bool],
     planned: Callable[[], str | None],
     alone_in: str | None = None,
+    leave_alone: bool = False,
+    declines: bool = False,
 ) -> HeadChange:
     """The :class:`HeadChange` a head shows (``state`` and ``attributes``, None and empty for no
     state) for what moved since its adopt hold began.
@@ -2255,8 +2557,10 @@ def head_change(
     the room's Cool to in cool and its Heat to otherwise. ``driven`` is a cloud head run past
     the target by its drive offset. ``mode_stale`` and ``setpoint_stale`` say whether a cloud
     head's poll is from before MXZ's last batch; ``step`` is the room's target step.
-    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any. Whether a
-    mode write of MXZ's is still on its way is read off ``memories`` too
+    ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any, and
+    ``declines``: whether the room's documented parks apply to one, both as the room reads now
+    (:func:`turned_on`); ``leave_alone``: Leave the head on at target acts for the room.
+    Whether a mode write of MXZ's is still on its way is read off ``memories`` too
     (:func:`head_writes.writes_outstanding`).
     """
     mode = state if state is not None and state not in UNAVAILABLE_STATES else None
@@ -2294,6 +2598,8 @@ def head_change(
         current=cool_target if mode == MODE_COOL else heat_target,
         step=step,
         alone_in=alone_in,
+        leave_alone=leave_alone,
+        declines=declines,
     )
 
 
@@ -2372,8 +2678,8 @@ class ReportedHead:
     is a released hands-off room: a floor run the report ended released it), ``dry_reported``
     (Dry's reading of the report, which keeps what it reads; true when it ends a room's Dry),
     ``planned`` (:func:`planned_act`; reading it can rebuild the head's coil-dry memory and arm
-    its wakeup, ``IdlePark.steps``), ``clock`` and ``adoption`` (:func:`adopt_head_change` of
-    :func:`head_change` for what moved).
+    its wakeup, ``IdlePark.steps``), ``clock``, ``adoption`` (:func:`adopt_head_change` of
+    :func:`head_change` for what moved) and ``declined`` (:func:`turn_on_declined` of the same).
     """
 
     key: str
@@ -2405,6 +2711,8 @@ class ReportedHead:
     planned: Callable[[], str | None]
     clock: Callable[[], float]
     adoption: Callable[[set[str]], Adoption | None]
+    mirrored_off: bool = False
+    declined: Callable[[set[str]], bool] = lambda _moved: False
 
 
 def report_steps(r: ReportedHead) -> Iterator[ReportStep]:
@@ -2480,7 +2788,14 @@ def report_steps(r: ReportedHead) -> Iterator[ReportStep]:
         old_setpoint=None if old_mode is None or field is None else r.old_attributes.get(field),
         new_setpoint=None if mode is None or field is None else r.attributes.get(field),
     )
-    report = head_report(moved, r.pending, key=(key, "adopt"), holding=r.holding, adoption=r.adoption)
+    if r.accept and r.mirrored_off and old_mode in (None, *UNAVAILABLE_STATES) and mode in (MODE_HEAT, MODE_COOL):
+        # A mirror follows the head in both directions. Judge only the returning
+        # mode through the normal hold and write memory. Reconnecting never
+        # overrides a deliberate disable or adopts the reconnect's setpoint.
+        moved.add("mode")
+    report = head_report(
+        moved, r.pending, key=(key, "adopt"), holding=r.holding, adoption=r.adoption, declined=r.declined,
+    )
     if report is not None:
         yield report
         replan = replan or report.replan

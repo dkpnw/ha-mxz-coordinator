@@ -51,6 +51,7 @@ from custom_components.mxz_coordinator.planner import (
     no_parked_setpoint,
     wants_no_setpoint,
 )
+from tests.clocks import time_approx
 
 SETTINGS = SetpointSettings(
     clamp_min=50.0, clamp_max=90.0, band=2.0, step=1.0,
@@ -1109,11 +1110,11 @@ def test_a_write_given_up_before_it_was_shown_is_due_at_its_echo_wait_not_before
         guard.wants(HEAD_A, False)
         guard.observe(HEAD_A, MODE_HEAT, 74.5, F_GRID, 5.0)
     outstanding = (68.0, 67.0)
-    assert guard.due(HEAD_A, outstanding, 30.0) == ()
-    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT - 1) == ()
-    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT) == (68.0,)
-    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT + 2) == (68.0, 67.0)
-    assert guard.next_due(HEAD_A, outstanding, 30.0) == ECHO_TIMEOUT
+    assert guard.lapsed(HEAD_A, outstanding, 30.0) == ()
+    assert guard.lapsed(HEAD_A, outstanding, ECHO_TIMEOUT - 1) == ()
+    assert guard.lapsed(HEAD_A, outstanding, ECHO_TIMEOUT) == (68.0,)
+    assert guard.lapsed(HEAD_A, outstanding, ECHO_TIMEOUT + 2) == (68.0, 67.0)
+    assert guard.next_due(HEAD_A, outstanding, 30.0) == time_approx(ECHO_TIMEOUT)
     # Given up is no different from waited for: the expiry is the write's own.
     assert guard.expire(HEAD_A, ECHO_TIMEOUT + 2) is False
 
@@ -1132,8 +1133,8 @@ def test_a_refused_write_is_due_at_its_echo_wait_as_any_other() -> None:
     guard.wrote(HEAD_A, 67.0, 2.0)
     assert guard.stop(HEAD_A) is True
     assert guard.stop(HEAD_A) is False
-    assert guard.due(HEAD_A, (68.0, 67.0), ECHO_TIMEOUT + 1) == (68.0,)
-    assert guard.due(HEAD_A, (68.0, 67.0), ECHO_TIMEOUT + 2) == (68.0, 67.0)
+    assert guard.lapsed(HEAD_A, (68.0, 67.0), ECHO_TIMEOUT + 1) == (68.0,)
+    assert guard.lapsed(HEAD_A, (68.0, 67.0), ECHO_TIMEOUT + 2) == (68.0, 67.0)
 
 
 def test_a_shown_write_stops_nothing_however_the_head_leaves_off_later() -> None:
@@ -1202,11 +1203,11 @@ def test_a_value_is_due_echo_timeout_after_mxz_last_sent_it() -> None:
     guard = ParkedSetpointGuard()
     guard.watch(HEAD_A)
     guard.wrote(HEAD_A, 70.0, 0.0)
-    assert guard.due(HEAD_A, (70.0,), 0.0) == ()
-    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT - 1) == ()
-    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0,), 0.0) == ()
+    assert guard.lapsed(HEAD_A, (70.0,), ECHO_TIMEOUT - 1) == ()
+    assert guard.lapsed(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
     # Found by a look an hour later, it is due then: the hour does not start a new wait.
-    assert guard.due(HEAD_A, (70.0,), 60 * ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0,), 60 * ECHO_TIMEOUT) == (70.0,)
 
 
 def test_only_a_watched_head_has_due_values() -> None:
@@ -1216,14 +1217,14 @@ def test_only_a_watched_head_has_due_values() -> None:
     guard = ParkedSetpointGuard()
     guard.wrote(HEAD_B, 70.0, 0.0)
     for clock in (0.0, ECHO_TIMEOUT, 10 * ECHO_TIMEOUT):
-        assert guard.due(HEAD_B, (70.0,), clock) == ()
+        assert guard.lapsed(HEAD_B, (70.0,), clock) == ()
         assert guard.next_due(HEAD_B, (70.0,), clock) is None
     assert guard.watching(HEAD_B) is False
     guard.watch(HEAD_A)
     assert guard.watching(HEAD_A) is True
     guard.wrote(HEAD_A, 70.0, 0.0)
-    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
-    assert guard.due(HEAD_B, (70.0,), 20 * ECHO_TIMEOUT) == ()
+    assert guard.lapsed(HEAD_A, (70.0,), ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_B, (70.0,), 20 * ECHO_TIMEOUT) == ()
 
 
 def test_each_value_is_timed_from_its_own_last_write() -> None:
@@ -1231,12 +1232,12 @@ def test_each_value_is_timed_from_its_own_last_write() -> None:
     guard.watch(HEAD_A)
     guard.wrote(HEAD_A, 70.0, 0.0)
     guard.wrote(HEAD_A, 68.0, 30.0)
-    assert guard.due(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT - 1) == ()
-    assert guard.due(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT) == (70.0,)
-    assert guard.due(HEAD_A, (70.0, 68.0), 30.0 + ECHO_TIMEOUT - 1) == (70.0,)
-    assert guard.due(HEAD_A, (70.0, 68.0), 30.0 + ECHO_TIMEOUT) == (70.0, 68.0)
-    assert guard.next_due(HEAD_A, (70.0, 68.0), 10.0) == ECHO_TIMEOUT
-    assert guard.next_due(HEAD_A, (68.0,), 10.0) == 30.0 + ECHO_TIMEOUT
+    assert guard.lapsed(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT - 1) == ()
+    assert guard.lapsed(HEAD_A, (70.0, 68.0), ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0, 68.0), 30.0 + ECHO_TIMEOUT - 1) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0, 68.0), 30.0 + ECHO_TIMEOUT) == (70.0, 68.0)
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 10.0) == time_approx(ECHO_TIMEOUT)
+    assert guard.next_due(HEAD_A, (68.0,), 10.0) == time_approx(30.0 + ECHO_TIMEOUT)
 
 
 def test_a_value_written_again_is_timed_from_the_later_write() -> None:
@@ -1246,11 +1247,11 @@ def test_a_value_written_again_is_timed_from_the_later_write() -> None:
     guard.watch(HEAD_A)
     guard.wrote(HEAD_A, 70.0, 0.0)
     guard.wrote(HEAD_A, 70.0, 50.0)
-    assert guard.due(HEAD_A, (70.0,), ECHO_TIMEOUT) == ()
-    assert guard.due(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT - 1) == ()
-    assert guard.due(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0,), ECHO_TIMEOUT) == ()
+    assert guard.lapsed(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT - 1) == ()
+    assert guard.lapsed(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
     guard.wrote(HEAD_B, 70.0, 100.0)
-    assert guard.due(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0,), 50.0 + ECHO_TIMEOUT) == (70.0,)
 
 
 def test_a_value_from_before_the_start_is_timed_from_the_start() -> None:
@@ -1260,12 +1261,12 @@ def test_a_value_from_before_the_start_is_timed_from_the_start() -> None:
     write."""
     guard = ParkedSetpointGuard(started=100.0)
     guard.watch(HEAD_A)
-    assert guard.due(HEAD_A, (70.0,), 100.0 + ECHO_TIMEOUT - 1) == ()
-    assert guard.due(HEAD_A, (70.0,), 100.0 + ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0,), 100.0 + ECHO_TIMEOUT - 1) == ()
+    assert guard.lapsed(HEAD_A, (70.0,), 100.0 + ECHO_TIMEOUT) == (70.0,)
     guard.wrote(HEAD_A, 68.0, 150.0)
-    assert guard.due(HEAD_A, (70.0, 68.0), 100.0 + ECHO_TIMEOUT) == (70.0,)
-    assert guard.due(HEAD_A, (70.0, 68.0), 150.0 + ECHO_TIMEOUT) == (70.0, 68.0)
-    assert guard.next_due(HEAD_A, (70.0, 68.0), 120.0) == 100.0 + ECHO_TIMEOUT
+    assert guard.lapsed(HEAD_A, (70.0, 68.0), 100.0 + ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, (70.0, 68.0), 150.0 + ECHO_TIMEOUT) == (70.0, 68.0)
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 120.0) == time_approx(100.0 + ECHO_TIMEOUT)
 
 
 def test_the_next_look_is_the_earliest_of_an_unshown_write_and_a_due_value() -> None:
@@ -1277,12 +1278,12 @@ def test_the_next_look_is_the_earliest_of_an_unshown_write_and_a_due_value() -> 
     guard.wrote(HEAD_A, 70.0, 0.0)
     _sent(guard, 68.0, at=20.0)
     guard.wrote(HEAD_A, 68.0, 20.0)
-    assert guard.next_due(HEAD_A, (70.0, 68.0), 30.0) == ECHO_TIMEOUT
-    assert guard.next_due(HEAD_A, (68.0,), 30.0) == 20.0 + ECHO_TIMEOUT
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 30.0) == time_approx(ECHO_TIMEOUT)
+    assert guard.next_due(HEAD_A, (68.0,), 30.0) == time_approx(20.0 + ECHO_TIMEOUT)
     # Past due: the look that asks has already acted on it, so it asks for no wakeup for it
     # (one it could not act on must not wake the head again at once, in a loop).
     assert guard.next_due(HEAD_A, (70.0,), 100.0) is None
-    assert guard.next_due(HEAD_A, (70.0, 68.0), 70.0) == 20.0 + ECHO_TIMEOUT
+    assert guard.next_due(HEAD_A, (70.0, 68.0), 70.0) == time_approx(20.0 + ECHO_TIMEOUT)
     assert guard.expire(HEAD_A, 20.0 + ECHO_TIMEOUT) is True
     assert guard.next_due(HEAD_A, (), 20.0 + ECHO_TIMEOUT) is None
 
@@ -1302,14 +1303,14 @@ def test_a_due_value_the_head_also_shows_asks_for_no_wakeup_again() -> None:
     guard.wrote(HEAD_A, 68.0, 50.0)
     outstanding = writes_outstanding(memories, "temperature")
     assert outstanding == (68.0, 70.0)
-    assert guard.due(HEAD_A, outstanding, ECHO_TIMEOUT) == (70.0,)
+    assert guard.lapsed(HEAD_A, outstanding, ECHO_TIMEOUT) == (70.0,)
     assert writes_expired(memories, "temperature", 70.0) is True
     assert memory.record() == [[70.0, 0], [68.0, 1]]
     # Asked with what was outstanding before the look, or with what is left: the same answer.
     left = writes_outstanding(memories, "temperature")
     assert left == (68.0,)
     for values in (outstanding, left):
-        assert guard.next_due(HEAD_A, values, ECHO_TIMEOUT) == 50.0 + ECHO_TIMEOUT
+        assert guard.next_due(HEAD_A, values, ECHO_TIMEOUT) == time_approx(50.0 + ECHO_TIMEOUT)
         assert guard.next_due(HEAD_A, values, 50.0 + ECHO_TIMEOUT) is None
 
 
@@ -1341,8 +1342,8 @@ def test_a_refused_retry_leaves_the_echo_wait_of_an_earlier_write_of_its_value()
     guard.unsent(HEAD_A, 72.0)
     assert guard.landing(HEAD_A, 72.0, ECHO_TIMEOUT - 1) is True
     assert guard.landing(HEAD_A, 72.0, ECHO_TIMEOUT) is False
-    assert guard.due(HEAD_A, (72.0,), ECHO_TIMEOUT) == (72.0,)
-    assert guard.next_due(HEAD_A, (72.0,), 40.0) == ECHO_TIMEOUT
+    assert guard.lapsed(HEAD_A, (72.0,), ECHO_TIMEOUT) == (72.0,)
+    assert guard.next_due(HEAD_A, (72.0,), 40.0) == time_approx(ECHO_TIMEOUT)
 
 
 def test_twenty_refused_retries_leave_the_wait_where_the_write_that_went_out_put_it() -> None:
@@ -1352,7 +1353,7 @@ def test_twenty_refused_retries_leave_the_wait_where_the_write_that_went_out_put
     for retry in range(1, 21):
         guard.wrote(HEAD_A, 72.0, 30.0 * retry)
         guard.unsent(HEAD_A, 72.0)
-    assert guard.due(HEAD_A, (72.0,), ECHO_TIMEOUT) == (72.0,)
+    assert guard.lapsed(HEAD_A, (72.0,), ECHO_TIMEOUT) == (72.0,)
 
 
 def test_a_refused_first_write_of_a_value_leaves_it_timed_from_the_start() -> None:

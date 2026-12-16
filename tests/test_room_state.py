@@ -10,19 +10,30 @@ are invented.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
-from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE
+from homeassistant.const import (
+    ATTR_RESTORED,
+    EVENT_HOMEASSISTANT_FINAL_WRITE,
+    STATE_UNAVAILABLE,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 from custom_components.mxz_coordinator.const import ZONE_DUAL_SETPOINT, ZONE_HANDS_OFF
+from custom_components.mxz_coordinator.room_state import (
+    READINGS_SAVE_DELAY,
+    SAVED_AT_KEY,
+    RoomStateStore,
+)
 from tests.ha_test import async_fire_time_changed
 from tests.property_rig import Rig, open_rig
 from tests.restart import stopped
+from tests.room_state_store import saved_section
 
 # Time for a head to settle, far shorter than restore data's 15-minute dump.
 LATER = 2
@@ -435,5 +446,179 @@ async def test_an_older_dump_cant_make_a_later_boost_speed_a_hold(
         assert not rig.fan_held(0)
         await rig.temp(0, 70)
         assert rig.heads[0].fan == "auto"  # boost still drives it
+    finally:
+        await rig.close()
+
+
+async def test_a_reading_alone_is_written_without_moving_saved_at(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """A room's last good reading is written when it changes, but ``saved_at``, which a start
+    weighs against each entity's restore data, moves only when a value with restore data does."""
+    rooms: dict[str, Any] = {"climate.invented": {"target": 70.0, "reading": 69.5}}
+    store = RoomStateStore(hass, "invented_entry", "°F")
+    store.track(
+        "rooms", lambda: {cid: dict(room) for cid, room in rooms.items()},
+        stamped=lambda record: {cid: {k: v for k, v in room.items() if k != "reading"} for cid, room in record.items()},
+    )
+    key = "mxz_coordinator.invented_entry.room_state"
+
+    async def written() -> dict[str, Any]:
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        return hass_storage[key]["data"]
+
+    store.go_live()
+    first = await written()
+    freezer.tick(timedelta(minutes=5))
+    rooms["climate.invented"]["reading"] = 69.0
+    store.changed()
+    # A reading alone waits READINGS_SAVE_DELAY (review 2, finding 5).
+    assert (await written())["rooms"]["climate.invented"]["reading"] == 69.5
+    freezer.tick(timedelta(seconds=READINGS_SAVE_DELAY))
+    reading = await written()
+    assert reading["rooms"]["climate.invented"]["reading"] == 69.0
+    assert reading[SAVED_AT_KEY] == pytest.approx(first[SAVED_AT_KEY], abs=1e-6)
+    freezer.tick(timedelta(minutes=5))
+    rooms["climate.invented"]["target"] = 72.0
+    store.changed()
+    target = await written()
+    assert target[SAVED_AT_KEY] == pytest.approx(first[SAVED_AT_KEY] + 600 + READINGS_SAVE_DELAY, abs=1e-6)
+    store.retire()
+
+
+def _reading_store(hass: HomeAssistant, entry_id: str) -> tuple[RoomStateStore, dict[str, Any]]:
+    """A store with one room whose reading alone leaves ``saved_at`` where it is."""
+    rooms: dict[str, Any] = {"climate.invented": {"target": 70.0, "reading": 69.5}}
+    store = RoomStateStore(hass, entry_id, "°F")
+    store.track(
+        "rooms", lambda: {cid: dict(room) for cid, room in rooms.items()},
+        stamped=lambda record: {cid: {k: v for k, v in room.items() if k != "reading"} for cid, room in record.items()},
+    )
+    return store, rooms["climate.invented"]
+
+
+async def _settled(hass: HomeAssistant) -> None:
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+async def test_readings_alone_are_written_at_most_once_per_delay(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """Review 2, finding 5: every reading change asks for a compute, and the reading rides in the
+    store's room record, so each one rewrote the whole file. A change of readings alone is now
+    written once, ``READINGS_SAVE_DELAY`` after the first, with the newest reading: 20 changes
+    10 s apart make no write before then and one at it, and the next 20 the same again."""
+    store, room = _reading_store(hass, "invented_entry")
+    key = "mxz_coordinator.invented_entry.room_state"
+    store.go_live()
+    await _settled(hass)
+    seen = [hass_storage[key]["data"]]
+    for burst in range(2):
+        started = dt_util.utcnow()
+        for step in range(20):
+            freezer.tick(timedelta(seconds=10))
+            room["reading"] = round(69.0 - burst - step / 10, 1)
+            store.changed()
+            await _settled(hass)
+            if hass_storage[key]["data"] is not seen[-1]:
+                seen.append(hass_storage[key]["data"])
+        assert len(seen) == 1 + burst
+        freezer.tick(started + timedelta(seconds=10 + READINGS_SAVE_DELAY) - dt_util.utcnow())
+        await _settled(hass)
+        seen.append(hass_storage[key]["data"])
+        assert seen[-1]["rooms"]["climate.invented"]["reading"] == room["reading"]
+        assert seen[-1][SAVED_AT_KEY] == pytest.approx(seen[0][SAVED_AT_KEY], abs=1e-6)
+    assert len(seen) == 3
+    store.retire()
+
+
+async def test_any_other_change_writes_at_once_with_the_newest_reading(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """A change that moves ``saved_at`` is not held back by a reading waiting to be written: it
+    is written at once, with that reading, and the next reading alone waits a fresh delay."""
+    store, room = _reading_store(hass, "invented_entry")
+    key = "mxz_coordinator.invented_entry.room_state"
+    store.go_live()
+    await _settled(hass)
+    room["reading"] = 69.0
+    store.changed()
+    freezer.tick(timedelta(seconds=10))
+    room["target"] = 72.0
+    store.changed()
+    await _settled(hass)
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"] == {"target": 72.0, "reading": 69.0}
+    room["reading"] = 68.5
+    store.changed()
+    freezer.tick(timedelta(seconds=READINGS_SAVE_DELAY - 1))
+    await _settled(hass)
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"]["reading"] == 69.0
+    freezer.tick(timedelta(seconds=1))
+    await _settled(hass)
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"]["reading"] == 68.5
+    store.retire()
+
+
+async def test_a_reading_alone_never_pushes_back_a_change_still_on_its_way_to_disk(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """A change written at once is still waiting for the loop when a reading alone changes in
+    the same moment (a sensor report's compute right after the change's). The reading must not
+    move that write ``READINGS_SAVE_DELAY`` later, where a crash would lose the change: the
+    write lands at once and carries the reading."""
+    store, room = _reading_store(hass, "invented_entry")
+    key = "mxz_coordinator.invented_entry.room_state"
+    store.go_live()
+    await _settled(hass)
+    room["target"] = 72.0
+    store.changed()
+    room["reading"] = 68.0
+    store.changed()
+    freezer.tick(timedelta(seconds=1))
+    await _settled(hass)
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"] == {"target": 72.0, "reading": 68.0}
+    store.retire()
+
+
+async def test_a_reading_waiting_to_be_written_is_written_as_home_assistant_stops(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """Home Assistant's final write takes a reading still waiting, so a clean restart holds the
+    newest one (decision B-hold); only a crash can lose up to ``READINGS_SAVE_DELAY`` of it."""
+    store, room = _reading_store(hass, "invented_entry")
+    key = "mxz_coordinator.invented_entry.room_state"
+    store.go_live()
+    await _settled(hass)
+    room["reading"] = 67.5
+    store.changed()
+    await _settled(hass)
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"]["reading"] == 69.5
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"]["reading"] == 67.5
+    store.retire()
+
+
+async def test_a_coordinator_writes_no_store_for_readings_inside_the_delay(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """Review 2's measurement on the real integration: 20 reading changes of 0.1 degree, each with
+    its compute, wrote the store 19 times. Now none inside the delay, and what a start would read
+    holds the newest reading (Home Assistant serves a write still waiting to the next load)."""
+    rig = await open_rig(hass, freezer)
+    try:
+        key = f"mxz_coordinator.{rig.entry.entry_id}.room_state"
+        await rig.later(READINGS_SAVE_DELAY)
+        before = hass_storage[key]["data"]
+        # Readings 0.1 °F apart around the room's target: nothing else changes, no run starts.
+        for reading in [70.1, 70.2] * 10:
+            await rig.later(11)
+            await rig.temp(0, reading)
+        assert hass_storage[key]["data"] is before
+        assert before["rooms"][rig.heads[0].entity_id]["reading"] == pytest.approx(70.0, abs=1e-6)
+        stored = await saved_section(hass, rig.entry, "rooms")
+        assert stored[rig.heads[0].entity_id]["reading"] == pytest.approx(70.2, abs=1e-6)
     finally:
         await rig.close()

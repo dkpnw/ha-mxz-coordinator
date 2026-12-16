@@ -31,6 +31,7 @@ from .host import ControllerHost
 
 if TYPE_CHECKING:
     from .fan_hold import FanHold
+    from .never_off import NeverOff
 
 _LOGGER = logging.getLogger(__package__)
 
@@ -57,7 +58,8 @@ class DeliveryHost(ControllerHost, Protocol):
 
     Read: the kill switch, the standby hold and the fan hold (each part of what
     a delivery is for), and whether the last update succeeded. Called: the
-    per-head drivers that run one delivery's steps, the memory of MXZ's own head
+    per-head drivers that run one delivery's steps, the never-off guard every
+    call to a head passes, the memory of MXZ's own head
     writes, the floor's record of a refused command, the publication of the
     plan's rows, and Home Assistant's own refresh and listener update.
     """
@@ -65,6 +67,7 @@ class DeliveryHost(ControllerHost, Protocol):
     coordinator_enable: bool
     inhibited: bool
     fan: FanHold
+    never_off: NeverOff
     last_update_success: bool
 
     @property
@@ -92,7 +95,8 @@ class Delivery:
 
     ``owner`` is the queue that issued it. ``next`` is the queue owed one
     current-input refresh when it ends, if a newer plan wanted something else.
-    ``superseded``, ``retired`` and ``manual`` disown what it has not sent yet;
+    ``superseded``, ``retired`` and ``manual`` disown what it has not sent yet, and so does
+    ``refused``, set when the never-off guard refused one of its calls (``never_off``);
     ``locked`` is set once it holds the head's turn. ``number`` names it to the
     write record (``head_writes.issue_or_extend_pending``'s ``delivery_id``).
     """
@@ -104,6 +108,7 @@ class Delivery:
     superseded: bool = False
     retired: bool = False
     manual: bool = False
+    refused: bool = False
     locked: bool = False
     task: asyncio.Task[Any] | None = None
     number: int = field(default_factory=lambda: next(_DELIVERY_NUMBERS))
@@ -383,6 +388,7 @@ class DeliveryQueue:
         return (
             not self.retired and self._host.coordinator_enable
             and not active.superseded and not active.retired and not active.manual
+            and not active.refused
         )
 
     async def _deliver(
@@ -498,11 +504,12 @@ class DeliveryQueue:
             active.manual = True
         if active and active.task is asyncio.current_task() and active.locked:
             await self._wait_cleanup(climate_id)
-            if self.owned(active):
-                await self._async_issue(
-                    climate_id, service, payload, observation=observation,
-                    kind=kind, manual=manual, delivery=active.number,
-                )
+            if self.owned(active) and not await self._async_issue(
+                climate_id, service, payload, observation=observation,
+                kind=kind, manual=manual, delivery=active.number,
+            ):
+                # Refused by the never-off guard: the rest of this delivery is not sent.
+                active.refused = True
             return
         async with self._locks.setdefault(climate_id, asyncio.Lock()):
             await self._wait_cleanup(climate_id)
@@ -542,10 +549,19 @@ class DeliveryQueue:
         self, climate_id: str, service: str, payload: dict[str, Any],
         *, observation: dict[str, Any] | None = None, kind: str = "delivery", manual: bool = False,
         delivery: int | None = None,
-    ) -> None:
+    ) -> bool:
         """One call to a head, step by step (``head_writes.issue_steps``): its writes are
         remembered, then it is sent. ``kind``, ``manual`` and ``delivery`` (the number of the
-        delivery whose step it is, None for a call of its own) are for the write record."""
+        delivery whose step it is, None for a call of its own) are for the write record.
+
+        Every call passes the never-off guard first (``never_off.NeverOff.allows``), here, where
+        each call to a head leaves MXZ. A refused call is not sent and nothing of it is
+        remembered; its status reads ``refused``. Returns whether it was sent."""
+        if not self._host.never_off.allows(climate_id, payload, service):
+            observed = observation if observation is not None else self._observations.setdefault(climate_id, {})
+            observed.update(command_status="refused", command_error="refused by the never-off guard")
+            self._host.publish_delivery(climate_id)
+            return False
         counted = CallWrites({})
         for step in issue_steps(payload):
             match step:
@@ -557,6 +573,7 @@ class DeliveryQueue:
                     await self._async_call(
                         climate_id, service, payload, counted, observation=observation,
                     )
+        return True
 
     async def _async_call(
         self, climate_id: str, service: str, payload: dict[str, Any], counted: CallWrites,

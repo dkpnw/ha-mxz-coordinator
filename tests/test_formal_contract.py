@@ -184,7 +184,8 @@ def _test_exists(node: str) -> bool:
 
 def test_each_code_mutant_finds_its_text_in_one_function_and_names_a_real_test() -> None:
     for name, mutant in code_mutants.MUTANTS.items():
-        assert len(code_mutants.locate(ROOT, mutant)) == 1, name
+        for edit in mutant.edits():
+            assert len(code_mutants.locate(ROOT, edit)) == 1, (name, edit.symbol)
         assert _test_exists(mutant.test), name
 
 
@@ -214,6 +215,29 @@ def test_a_code_mutant_follows_its_function_to_another_module(tmp_path) -> None:
     mutant = code_mutants.Mutant("gate open", "gate", "x >= 1", "True", "tests/x.py::test_x")
     assert code_mutants.apply(root, mutant).name == "moved.py"
     assert "return True" in (root / code_mutants.PACKAGE / "moved.py").read_text()
+
+
+def test_a_code_mutant_makes_each_of_its_changes(tmp_path) -> None:
+    """A break of two functions in one module: both are made, and the first file is named."""
+    root = _package(tmp_path, {"two.py": "def gate(x):\n    return x >= 1\n\ndef latch(y):\n    return y\n"})
+    mutant = code_mutants.Mutant(
+        "gate open, latch blank", "gate", "x >= 1", "True", "tests/x.py::test_x",
+        also=(code_mutants.Edit("latch", "return y", "return ''"),),
+    )
+    assert code_mutants.apply(root, mutant).name == "two.py"
+    assert (root / code_mutants.PACKAGE / "two.py").read_text() == (
+        "def gate(x):\n    return True\n\ndef latch(y):\n    return ''\n"
+    )
+
+
+def test_a_code_mutant_whose_other_change_is_not_in_one_place_is_refused(tmp_path) -> None:
+    root = _package(tmp_path, {"a.py": "def gate(x):\n    return x >= 1\n"})
+    mutant = code_mutants.Mutant(
+        "gate open, latch blank", "gate", "x >= 1", "True", "tests/x.py::test_x",
+        also=(code_mutants.Edit("latch", "return y", "return ''"),),
+    )
+    with pytest.raises(ValueError, match="in 0 places in functions named latch"):
+        code_mutants.apply(root, mutant)
 
 
 @pytest.mark.parametrize(("files", "places"), [
@@ -340,10 +364,12 @@ def test_every_rule_has_a_broken_copy_that_breaks_it() -> None:
 
 def test_the_left_alone_rules_are_checked_in_the_ci_spec() -> None:
     """Leave the head on at target's rules are in a config of the spec CI runs, each with a broken
-    copy that breaks it (review 2 of Ask 1 PR 2, finding 1). The stamp of a votes-only flip
-    (ReversalStamped) stays in verification/modehold/, as this spec has no hands-off votes."""
-    leave = {"AloneInSharedMode", "AloneHasNoCall", "NoWakeToIdle"}
+    copy that breaks it (review 2 of Ask 1 PR 2, finding 1). The never-off rule of #198 and #199
+    is in ci-leave. The stamp of a votes-only flip (ReversalStamped) stays in
+    verification/modehold/, as this spec has no hands-off votes."""
+    leave = {"AloneInSharedMode", "AloneHasNoCall", "NoWakeToIdle", "NoOffWhileLeftOn"}
     assert leave <= all_rules(), leave - all_rules()
+    assert "NoOffWhileLeftOn" in config_rules("ci-leave")
     assert leave <= {rule for *_rest, rule in formal_tlc.MUTANTS.values()}
 
 

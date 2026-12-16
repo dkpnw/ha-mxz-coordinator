@@ -2128,7 +2128,7 @@ async def test_with_default_settings_a_head_that_turns_on_at_its_old_setpoint_af
         await house.recompute()
     assert house.parked_writes() == [_bare(TARGET), _bare(69.0)]
     assert house.shows()[0] == "off"
-    set_at = house.row()["target_set_at"]
+    target_time_iso = house.row()["target_set_at"]
     # 5 s after that write, inside the wake window.
     await house.later(5)
     head.person(mode="heat", setpoint=head.before)
@@ -2138,7 +2138,7 @@ async def test_with_default_settings_a_head_that_turns_on_at_its_old_setpoint_af
     assert house.shows()[0] == "off"
     assert house.row()["target"] == 69.0
     assert house.row()["target_source"] == "home_assistant"
-    assert house.row()["target_set_at"] == set_at
+    assert house.row()["target_set_at"] == target_time_iso
     notes = _notes(caplog)
     assert len(notes) == 1 and "turned on" in notes[0], notes
     await house.target(68.0, temp=68.0)
@@ -2193,19 +2193,19 @@ async def test_a_head_that_turns_on_at_its_old_setpoint_after_every_write_is_sto
     growing after the first ten minutes: no write per target change, none per compute."""
     house = await _house(hass, freezer, options={CONF_ACCEPT_HEAD_CHANGES: False})
     seen, due, counts = len(house.parked_writes()), None, []
-    for clock in range(10, 3601, 10):
+    for second in range(10, 3601, 10):
         await house.later(10)
         if len(house.parked_writes()) > seen:
-            seen, due = len(house.parked_writes()), clock + 20
-        if due is not None and clock >= due:
+            seen, due = len(house.parked_writes()), second + 20
+        if due is not None and second >= due:
             due = None
             house.head.person(mode="heat", setpoint=23.5)
             await hass.async_block_till_done()
-        if clock % 60 == 0:
+        if second % 60 == 0:
             await house.recompute()
-        if clock % 180 == 0:
-            await house.target(72.0 if (clock // 180) % 2 else TARGET, temp=73.0)
-        if clock % 600 == 0:
+        if second % 180 == 0:
+            await house.target(72.0 if (second // 180) % 2 else TARGET, temp=73.0)
+        if second % 600 == 0:
             counts.append(len(house.parked_writes()))
     assert counts == [counts[0]] * 6, counts
     assert counts[0] <= 4, counts
@@ -2855,7 +2855,7 @@ async def test_a_wake_reported_in_two_steps_is_not_adopted(
     await house.later(WAKE_WINDOW + 60)
     await house.target(69.0, temp=69.0)
     assert house.shows() == ("off", 68.9)
-    set_at = house.row()["target_set_at"]
+    target_time_iso = house.row()["target_set_at"]
     await house.later(5)
     house.head.person(mode="heat")
     house.head.person(setpoint=21.0)
@@ -2865,7 +2865,7 @@ async def test_a_wake_reported_in_two_steps_is_not_adopted(
     await house.later(HELD + 5)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (69.0, "home_assistant")
-    assert house.row()["target_set_at"] == set_at
+    assert house.row()["target_set_at"] == target_time_iso
     assert house.shows()[0] == "off"
     # The run is over: a later turn-on at the head is a person's again, and adopted.
     await house.later(3600)

@@ -41,6 +41,7 @@ from custom_components.mxz_coordinator.const import (
     LEAVE_ALONE_OVERRUN_SECONDS,
     OFF_WHILE_ENABLED_DELAY,
     SENSOR_DROPOUT_HOLD,
+    STARTUP_RECOVER_DELAY,
     ZONE_ALLOW_DRY,
     ZONE_DRIFT_COOLER_BY,
     ZONE_DRIFT_WARMER_BY,
@@ -60,10 +61,13 @@ from custom_components.mxz_coordinator.timing import (
 from custom_components.mxz_coordinator.timing import (
     REQUEST_COOLDOWN as REFRESH_COOLDOWN,
 )
+from tests.clocks import time_approx
 from tests.cloud_heads import COMFORT, ESPHOME, SENSORS, past_startup, set_room
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import COLD, HOT, LEAVE, TARGET, House, LeftOnHead, house
+from tests.restart import restart
 from tests.test_drive import MockHead, _set_target
+from tests.test_parked_setpoint import pass_time
 
 HOLD = "binary_sensor.invented_hold"
 WINDOW = "binary_sensor.invented_window"
@@ -87,6 +91,14 @@ def _modes(writes: list[tuple[str, dict[str, Any]]]) -> list[str]:
 def _status(home: House, index: int = 0) -> tuple[Any, Any, Any]:
     row = home.row(index)
     return row["left_alone"], row["leave_alone_status"], row["leave_alone_reason"]
+
+
+async def _later(home: House, seconds: float) -> None:
+    """Time passes timer by timer, each at its own due time, as in a house (``pass_time``).
+    ``House.later`` runs every timer due at the end of one jump, in the order of the event
+    loop's heap, and that order differs between Home Assistant versions. A wait that crosses
+    an adopt hold's end, an opening's delay and the refresh cooldown's end depends on it."""
+    await pass_time(home.hass, home.freezer, seconds)
 
 
 def _reasons(home: House, index: int = 0) -> str:
@@ -237,6 +249,15 @@ async def test_a_demand_flip_parks_a_head_left_on_in_heat_and_starts_the_hold(
     await _parked_until_next_run(home, "cool")
 
 
+async def test_the_mode_hold_counts_fractional_seconds(hass: HomeAssistant, freezer: Any) -> None:
+    home = await house(hass, freezer, options=HOLD_OPTIONS)
+    await home.left_on("heat")
+    await home.later(601)
+    await home.room(1, HOT)
+    await home.later(0.1)
+    assert home.coord.mode_hold_remaining() == time_approx(599.9)
+
+
 async def test_a_flip_out_of_cool_runs_the_full_coil_dry_then_off(hass: HomeAssistant, freezer: Any) -> None:
     home = await house(hass, freezer, options=HOLD_OPTIONS)
     await home.left_on("cool")
@@ -299,7 +320,7 @@ async def test_a_votes_only_flip_with_no_head_left_on_starts_no_hold(hass: HomeA
     await home.left_on("heat")
     await _votes_flip(home)
     assert home.coord.data.state == "cool"
-    assert home.coord.mode_hold_remaining() == 0
+    assert home.coord.mode_hold_remaining() == time_approx(0.0)
 
 
 # -- item 26: a reload ----------------------------------------------------------------------------
@@ -647,6 +668,258 @@ async def test_the_coordinator_switch_off_and_on_before_any_compute_still_parks_
     await home.later(REFRESH_COOLDOWN + 1)
     assert home.shows()[0] == "off"
     await _parked_until_next_run(home)
+
+
+async def _pick(home: House, mode: str) -> None:
+    """A person picks the shared mode on its select in Home Assistant."""
+    await home.hass.services.async_call(
+        "select", "select_option", {"entity_id": home.eid("_shared_mode"), "option": mode}, blocking=True,
+    )
+    await home.hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("pick_first", [False, True], ids=["press-then-pick", "pick-then-press"])
+async def test_a_pick_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on(
+    hass: HomeAssistant, freezer: Any, pick_first: bool,
+) -> None:
+    """Back on parks a satisfied room's head as at a first start, and a change made at the head
+    while the switch is off is not adopted when it comes back on. No plan held the heads in
+    between, so a pick on the select made then is no switch for them: a head someone put in the
+    picked mode is parked like any other, where with the switch on the same press and pick
+    leave it on (tests/test_never_off.py)."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await _coordinator_off(home)
+    if pick_first:
+        await _pick(home, "cool")
+    home.heads[0].person(mode="cool")
+    await hass.async_block_till_done()
+    if not pick_first:
+        await _pick(home, "cool")
+    await home.later(30)
+    await home.recompute()
+    assert home.shows()[0] == "cool"  # untouched, as every head is
+    assert hass.states.get(home.eid("_shared_mode")).state == "cool"
+    assert _status(home) == (None, "parked", "not_driving")
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    assert home.shows()[0] == "fan_only"  # a cool head's park: it dries its coil, then off
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    assert home.coord.never_off.refused == 0
+    await _parked_until_next_run(home, "cool")
+
+
+async def test_a_run_that_ends_unseen_while_the_coordinator_switch_is_off_is_no_run_end_at_a_pick(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The room is still running heat at the last compute made with the switch off. Inside one
+    refresh cooldown it then reaches its target, someone puts its head in cool and picks cool,
+    and the switch comes back on. No plan held the heads in between, so the pick is no switch
+    for them and the heat run's end is not a run ending at a switch with its head already in the
+    new mode: the head is parked, as back on parks any satisfied room's head. (The first plan
+    after the heads leave the plan reads them against no planned mode, ``_forget_left_alone``;
+    since review 17 the pick test above no longer depends on that alone.)"""
+    home = await house(hass, freezer)
+    await home.room(0, COLD)
+    assert home.shows()[0] == "heat"
+    await _coordinator_off(home)
+    await _later(home, 30)
+    await home.recompute()
+    assert home.row()["engage"] == "heat"
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    home.forget()
+    await set_room(hass, SENSORS[0], TARGET)
+    home.heads[0].person(mode="cool")
+    await hass.async_block_till_done()
+    await _pick(home, "cool")
+    await home.switch("_coordinator_enable", True)
+    assert home.coord.data is computed  # no compute saw the run end, the press or the pick
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "cool"
+    assert _modes(home.sent()) == ["fan_only"]  # a cool head's park: it dries its coil, then off
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    assert home.coord.never_off.refused == 0
+
+
+async def _back_on_inside_a_cooldown(home: House, *, parked: bool, picked_while_off: str | None = None) -> Any:
+    """The Coordinator switch goes off and, a second later, on again, so the plan back on asks
+    for waits out the refresh cooldown. Room 0's head is off by then: ``parked`` by an earlier
+    back on, or turned off by a person while the switch is off. Returns the newest plan."""
+    hass = home.hass
+    if parked:
+        await home.switch("_coordinator_enable", False)
+        await _later(home, 13)
+        await home.switch("_coordinator_enable", True)
+        await _later(home, 13)
+        assert home.shows()[0] == "off"
+    await home.switch("_coordinator_enable", False)  # its compute starts the cooldown
+    if not parked:
+        await _press(home, "off")
+    await _later(home, 1)
+    if picked_while_off is not None:
+        await _pick(home, picked_while_off)
+    computed = home.coord.data
+    await home.switch("_coordinator_enable", True)
+    assert hass.states.get(home.heads[0].entity_id).state == "off"
+    return computed
+
+
+@pytest.mark.parametrize("parked", [False, True], ids=["turned-off-while-off", "parked-by-an-earlier-back-on"])
+@pytest.mark.parametrize("picked", ["after-back-on", "while-off"])
+async def test_a_turn_on_just_after_the_coordinator_switch_is_back_on_is_read_against_the_mode_it_came_back_in(
+    hass: HomeAssistant, freezer: Any, picked: str, parked: bool,
+) -> None:
+    """Review 19, finding 1, with the Coordinator switch in place of a standby hold. The switch
+    is back on and the plan that asks for waits out the refresh cooldown. Cool is on the select,
+    picked just after back on or while the switch was off; a person turns the head on in heat
+    and picks heat again. The heads are back in the plan from back on, in the mode the select
+    showed then. A pick made after it and undone changes nothing, so the turn-on is one in the
+    house's mode; a pick made while the switch was off is the mode the heads came back in, so
+    picking heat is a switch that takes the head already in heat. Either way the head is left
+    on, and no park is refused."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    computed = await _back_on_inside_a_cooldown(
+        home, parked=parked, picked_while_off="cool" if picked == "while-off" else None,
+    )
+    if picked == "after-back-on":
+        await _pick(home, "cool")
+    await _press(home, "heat")
+    await _pick(home, "heat")
+    assert home.coord.data is computed  # no compute saw the switch back on, the picks or the press
+    await _later(home, 45)
+    assert home.coord.never_off.refused == 0
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone", None)
+
+
+@pytest.mark.parametrize("pick_first", [False, True], ids=["press-then-pick", "pick-then-press"])
+async def test_a_turn_on_after_the_coordinator_switch_went_off_and_on_unseen_is_taken_by_a_pick_that_stands(
+    hass: HomeAssistant, freezer: Any, pick_first: bool,
+) -> None:
+    """Off and on inside one refresh cooldown, so no plan was made with the switch off and none
+    parked the room. Back on took the room out of the left-alone memory all the same, so its
+    head is a parked one from then: a person who puts it in cool and picks cool, in either
+    order, is left on in cool, as when a compute saw the switch off. Read only from the last
+    plan's reasons, the room was neither left alone nor parked, the switch to cool could not
+    take its head, and only the guard stopped the park."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    await home.switch("_coordinator_enable", False)
+    await home.switch("_coordinator_enable", True)
+    if pick_first:
+        await _pick(home, "cool")
+    await _press(home, "cool")
+    if not pick_first:
+        await _pick(home, "cool")
+    assert home.coord.data is computed  # no compute saw the switch off, the press or the pick
+    await _later(home, 45)
+    assert home.coord.never_off.refused == 0
+    assert home.coord.data.state == "cool"
+    assert home.shows()[0] == "cool"
+    assert _status(home) == ("cool", "left_alone", None)
+
+
+@pytest.mark.parametrize(("pick", "press", "final", "left"), [
+    pytest.param(None, "heat", "heat", "heat", id="no-pick"),
+    pytest.param("cool", "heat", "off", None, id="a-standing-pick-parks-a-heat-head"),
+    pytest.param("cool", "cool", "cool", "cool", id="a-standing-pick-takes-a-cool-head"),
+])
+async def test_a_turn_on_just_after_the_coordinator_switch_is_back_on_follows_a_pick_as_with_the_switch_on(
+    hass: HomeAssistant, freezer: Any, pick: str | None, press: str, final: str, left: str | None,
+) -> None:
+    """The controls of the test above, each as on the head review 19 read: with no pick the
+    turn-on is left on, a pick that stands parks a head turned on in the mode the house leaves,
+    and it keeps on a head turned on in the picked mode."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    computed = await _back_on_inside_a_cooldown(home, parked=False)
+    if pick is not None:
+        await _pick(home, pick)
+    await _press(home, press)
+    assert home.coord.data is computed
+    await _later(home, 45)
+    assert home.coord.never_off.refused == 0
+    assert home.shows()[0] == final
+    assert _status(home)[:2] == (left, "parked" if left is None else "left_alone")
+
+
+async def test_a_pick_after_the_coordinator_switch_is_back_on_is_a_switch_for_a_run_that_ended_unseen(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The test above with the pick made after back on, not before it. The heads are back in
+    the plan from back on, in heat, so this pick is a switch for them as it is with the switch
+    on all along. The room's heat run ends in the plan that switches, with its head already in
+    cool, and a head whose own run ends at a switch stays on with no turn-on to judge
+    (tests/test_leave_alone_plan.py,
+    ``test_a_switch_still_takes_a_head_that_needs_no_turn_on_whatever_was_declined``). Before
+    fix round 19 no pick was a switch until the first plan after back on, and this head was
+    parked."""
+    home = await house(hass, freezer)
+    await home.room(0, COLD)
+    assert home.shows()[0] == "heat"
+    await _coordinator_off(home)
+    await _later(home, 30)
+    await home.recompute()
+    assert home.row()["engage"] == "heat"
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    home.forget()
+    await set_room(hass, SENSORS[0], TARGET)
+    await _press(home, "cool")
+    await home.switch("_coordinator_enable", True)
+    await _pick(home, "cool")
+    assert home.coord.data is computed  # no compute saw the run end, the press or the pick
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "cool"
+    assert _modes(home.sent()) == []  # no park, and no mode: the head shows cool already
+    assert home.shows()[0] == "cool"
+    assert _status(home) == ("cool", "left_alone", None)
+    assert home.coord.never_off.refused == 0
+
+
+@pytest.mark.parametrize("off_first", [False, True], ids=["cool-press", "off-then-cool"])
+@pytest.mark.parametrize("gap", [3, 30])
+async def test_another_rooms_switch_while_the_coordinator_switch_is_off_keeps_no_head_on_when_it_is_back_on(
+    hass: HomeAssistant, freezer: Any, off_first: bool, gap: int,
+) -> None:
+    """Review 17, finding 2. As the pick above, with the house turned by room 2's reading
+    instead: the first plan after the switch is back on decides the switch to cool itself, and
+    still does not take a head someone put in cool while the switch was off. MXZ sent that head
+    nothing in between, so the rows it showed then (``not_driving``) are no park a person turned
+    the head on from."""
+    home = await house(hass, freezer)
+    await home.left_on("heat")
+    await _coordinator_off(home)
+    await _later(home, 30)
+    if off_first:
+        home.heads[0].person(mode="off")
+        await hass.async_block_till_done()
+        await _later(home, 30)
+    home.forget()
+    home.heads[0].person(mode="cool")
+    await hass.async_block_till_done()
+    await _later(home, gap)
+    await set_room(hass, SENSORS[1], HOT)
+    await _later(home, 30)
+    assert home.shows()[0] == "cool"  # untouched, as every head is
+    assert home.sent() == []
+    assert _status(home) == (None, "parked", "not_driving")
+    await home.switch("_coordinator_enable", True)
+    await home.recompute()
+    assert home.coord.data.state == "cool"
+    assert home.shows()[0] == "fan_only"  # a cool head's park: it dries its coil, then off
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    assert home.coord.never_off.refused == 0
+    await _later(home, 300)
+    assert home.shows()[0] != "cool"
+    await _parked_until_next_run(home, "cool")
 
 
 # -- item 29: Ask 2 takes over once parked ----------------------------------------------------
@@ -1089,6 +1362,48 @@ async def test_a_head_that_reports_no_action_is_not_eligible(hass: HomeAssistant
     assert "leave_alone" not in home.row(1)
 
 
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("reports_action", [True, False])
+async def test_a_head_not_seen_since_the_start_is_judged_at_its_first_report(
+    hass: HomeAssistant, freezer: Any, start: str, reports_action: bool,
+) -> None:
+    """Review 13, finding 2: a head that is unavailable when MXZ starts has reported no
+    hvac_action since the start because it has reported nothing. That is not a head that may
+    not be left on: MXZ waits for its first report, sends it nothing meanwhile, and judges it
+    then. A head that comes back on and reports what it is doing is left on; one that reports
+    no action is not eligible and is parked as usual (the negative)."""
+    heads = [LeftOnHead("a"), LeftOnHead("b")]
+    home = await house(hass, freezer, heads=heads)
+    await home.left_on("heat")
+    heads[0]._attr_available = False
+    heads[0].async_write_ha_state()
+    await hass.async_block_till_done()
+    if start == "reload":
+        await home.reload()
+    else:
+        await restart(hass, home.entry)
+    home.forget()
+    await home.later(STARTUP_RECOVER_DELAY + 1)
+    await home.recompute()
+    assert _status(home)[1:] == ("parked", "waiting_for_run")
+    assert "Leave the head on at target" not in _reasons(home)
+    assert home.sent() == []
+    heads[0].reports_action = reports_action
+    heads[0]._attr_available = True
+    heads[0].async_write_ha_state()
+    await hass.async_block_till_done()
+    await home.later(REFRESH_COOLDOWN + 1)
+    await home.recompute()
+    if reports_action:
+        assert _status(home) == ("heat", "left_alone", None)
+        assert home.shows()[0] == "heat"
+        assert _modes(home.sent()) == []
+    else:
+        assert _status(home) == (None, "not_eligible", "no_hvac_action")
+        assert home.shows()[0] == "off"
+        assert _modes(home.sent()) == ["off"]
+
+
 # -- PR 5: a parked head a person turns on at the wall in the shared mode stays on --------------
 # Owner decision Q2 (Nov 30). Room 0 is satisfied and parked off at the first live enable; room 1
 # runs the mode, so the house is in it. A person turns room 0's head on at the wall.
@@ -1217,12 +1532,16 @@ async def test_a_reload_after_a_wall_turn_on_keeps_it_left_on(hass: HomeAssistan
     home = await _parked_in(hass, freezer, "heat")
     await _turn_on(home, "heat")
     assert _status(home) == ("heat", "left_alone", None)
+    # The plan left it on: the never-off guard had nothing to refuse (it would keep the room on
+    # too, and hide a plan that parked it).
+    assert home.coord.never_off.refused == 0
     home.forget()
     await home.reload()
     await home.recompute()
     assert home.sent() == []
     assert home.shows()[0] == "heat"
     assert _status(home) == ("heat", "left_alone", None)
+    assert home.coord.never_off.refused == 0
 
 
 # Each of these turns the head on while it is read exactly as without the option: the same
@@ -1294,6 +1613,572 @@ async def test_a_wall_turn_on_during_an_interaction_is_read_as_without_the_optio
     assert "heat" not in _modes(home.sent())
     if option:
         assert home.row()["left_alone"] is None
+
+
+# -- review 17: a turn-on made during eco/away or a standby hold is not taken when it ends ------
+# docs/FEATURES.md, "Not adopted": a change made at the head during Eco idle or a standby hold
+# "isn't adopted when it ends either". The test above forces a compute while the exit still
+# holds. These end the exit first, with timers only in between: a press at the head asks for no
+# compute, so the first plan after the press is made with the exit over.
+
+def _hold(action: str) -> dict[str, Any]:
+    return {CONF_INHIBIT_ENTITY: HOLD, CONF_INHIBIT_ACTIVE_STATE: "on", CONF_INHIBIT_ACTION: action}
+
+
+# Each exit: its options, the park it makes of a head in heat, and why its row says it parks.
+EXITS = {
+    "eco": ({}, "off", "eco"),
+    "standby_off": (_hold(INHIBIT_ACTION_OFF), "off", "not_driving"),
+    "standby_fan_only": (_hold(INHIBIT_ACTION_FAN_ONLY), "fan_only", "not_driving"),
+    "standby_eco": (_hold(INHIBIT_ACTION_ECO), "off", "eco"),
+}
+
+
+async def _exit(home: House, name: str, on: bool) -> None:
+    """Eco/away, or the standby hold, begins or ends. No compute is forced."""
+    if name == "eco":
+        await home.switch("_eco_idle", on)
+    else:
+        home.hass.states.async_set(HOLD, "on" if on else "off")
+        await home.hass.async_block_till_done()
+
+
+async def _in_exit(hass: HomeAssistant, freezer: Any, name: str, **kwargs: Any) -> House:
+    """Room 0 left on in heat, then ``name`` for a minute: its head is parked for it."""
+    hass.states.async_set(HOLD, "off")
+    options, parked, reason = EXITS[name]
+    home = await house(hass, freezer, options=options, **kwargs)
+    await home.left_on("heat")
+    await _later(home, 30)
+    await _exit(home, name, True)
+    await _later(home, 60)
+    assert home.shows()[0] == parked
+    assert _status(home) == (None, "parked", reason)
+    home.forget()
+    return home
+
+
+async def _press(home: House, mode: str) -> None:
+    home.heads[0].person(mode=mode)
+    await home.hass.async_block_till_done()
+
+
+async def _stays_parked(home: House, mode: str = "heat") -> None:
+    """No park was refused, and the head stays out of ``mode`` until the room's next run ends."""
+    assert home.coord.never_off.refused == 0
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    await _later(home, 300)
+    assert home.shows()[0] != mode
+    assert home.coord.never_off.refused == 0
+    await _parked_until_next_run(home, mode)
+
+
+@pytest.mark.parametrize("gap", [0, 3, 20, 120])
+@pytest.mark.parametrize("name", list(EXITS))
+async def test_a_turn_on_during_eco_or_a_standby_hold_is_parked_when_it_ends_before_a_compute(
+    hass: HomeAssistant, freezer: Any, name: str, gap: int,
+) -> None:
+    """Review 17, finding 1 (its sequences E and S). The plan made when the exit ends parks the
+    head, as documented, and the park goes out: the turn-on was declined when it was made."""
+    home = await _in_exit(hass, freezer, name)
+    computed = home.coord.data
+    await _press(home, "heat")
+    await _later(home, gap)
+    assert home.coord.data is computed  # no compute saw the head on
+    assert home.shows()[0] == "heat"
+    await _exit(home, name, False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert _modes(home.sent()) == ["off"]
+    assert home.shows()[0] == "off"
+    await _stays_parked(home)
+
+
+@pytest.mark.parametrize("name", list(EXITS))
+async def test_a_turn_on_during_eco_or_a_standby_hold_is_parked_again_by_a_compute_during_it(
+    hass: HomeAssistant, freezer: Any, name: str,
+) -> None:
+    """The control: room 2 reports a new value, still at its target, between the press and the
+    end of the exit. That compute parks the head again while the exit holds, and its end sends
+    the head nothing more."""
+    home = await _in_exit(hass, freezer, name)
+    await _press(home, "heat")
+    await set_room(hass, SENSORS[1], TARGET + 0.1)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.shows()[0] == EXITS[name][1]
+    assert _modes(home.sent()) == [EXITS[name][1]]
+    home.forget()
+    await _exit(home, name, False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert "heat" not in _modes(home.sent())
+    assert home.shows()[0] != "heat"
+    await _stays_parked(home)
+
+
+@pytest.mark.parametrize("gap", [0, 20])
+@pytest.mark.parametrize("name", list(EXITS))
+async def test_a_cool_press_during_eco_or_a_standby_hold_is_parked_for_the_other_mode_when_it_ends(
+    hass: HomeAssistant, freezer: Any, name: str, gap: int,
+) -> None:
+    """The control: the house is in heat, so a head put in cool is parked whenever a plan is
+    next made, with or without the exit."""
+    home = await _in_exit(hass, freezer, name)
+    await _press(home, "cool")
+    await _later(home, gap)
+    assert home.shows()[0] == "cool"
+    await _exit(home, name, False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert _modes(home.sent()) == ["fan_only"]  # a cool head's park: it dries its coil, then off
+    assert home.coord.data.state == "heat"
+    await _stays_parked(home, "cool")
+
+
+@pytest.mark.parametrize("gap", [0, 3])
+@pytest.mark.parametrize("name", list(EXITS))
+async def test_a_cool_press_during_eco_or_a_standby_hold_is_not_taken_by_a_switch_as_it_ends(
+    hass: HomeAssistant, freezer: Any, name: str, gap: int,
+) -> None:
+    """Review 17, finding 2, in the other exits. Room 2 turns hot after the press and the exit
+    ends before any compute, so the first plan decides the switch to cool with the head already
+    in cool. The press was made during the exit: the switch does not take it, and it is parked."""
+    home = await _in_exit(hass, freezer, name)
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    await _press(home, "cool")
+    await set_room(hass, SENSORS[1], HOT)
+    await _later(home, gap)
+    assert home.coord.data is computed  # no compute saw the press or room 2
+    await _exit(home, name, False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "cool"
+    assert _modes(home.sent()) == ["fan_only"]
+    assert home.shows()[0] == "fan_only"
+    await _stays_parked(home, "cool")
+
+
+@pytest.mark.parametrize("press", ["heat", "cool"])
+@pytest.mark.parametrize("gap", [0, 20])
+async def test_a_turn_on_through_a_door_window_pause_is_parked_when_it_closes(
+    hass: HomeAssistant, freezer: Any, press: str, gap: int,
+) -> None:
+    """The control: a door/window pause as the exit. The turn-on takes the paused room over, the
+    plan parks the head at once, and closing the opening leaves it parked."""
+    hass.states.async_set(WINDOW, "off")
+    home = await house(hass, freezer, rooms=(
+        {**LEAVE, ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True, ZONE_OPENING_OPEN_DELAY: 60}, {},
+    ))
+    await home.left_on("heat")
+    await _later(home, 30)
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    await _later(home, 90)
+    assert home.shows()[0] == "off"
+    assert _status(home) == (None, "parked", "paused")
+    home.forget()
+    await _press(home, press)
+    await _later(home, gap)
+    hass.states.async_set(WINDOW, "off")
+    await hass.async_block_till_done()
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert _modes(home.sent()) == ["off" if press == "heat" else "fan_only"]
+    await _stays_parked(home, press)
+
+
+@pytest.mark.parametrize("start", ["left", "parked"])
+async def test_a_turn_on_through_a_door_window_pause_is_not_taken_by_a_switch_inside_one_cooldown(
+    hass: HomeAssistant, freezer: Any, start: str,
+) -> None:
+    """A cool press takes the paused room over while the refresh cooldown runs, and room 2 turns
+    the house to cool before the next compute. That plan is the first to see the press and
+    decides the switch itself. The head was turned on during the pause, so it is no parked head a
+    person turned on: it parks, as with no switch and as on f14c60b (the reviewed head of round
+    17 left it on in cool)."""
+    hass.states.async_set(WINDOW, "off")
+    home = await house(hass, freezer, rooms=(
+        {**LEAVE, ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True, ZONE_OPENING_OPEN_DELAY: 30}, {},
+    ))
+    if start == "left":
+        await home.left_on("heat")
+    else:
+        await home.room(1, COLD)
+        await _later(home, 30)
+        await home.room(1, TARGET)
+    await _later(home, 60)
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    await _later(home, 91)
+    assert home.shows()[0] == "off"
+    assert _status(home) == (None, "parked", "paused")
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    home.forget()
+    await _press(home, "cool")
+    await set_room(hass, SENSORS[1], HOT)
+    await hass.async_block_till_done()
+    assert home.coord.data is computed  # no compute has seen the press or room 2's reading
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "cool"
+    assert _modes(home.sent()) == ["fan_only"]  # a cool head's park: it dries its coil, then off
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    assert home.coord.never_off.refused == 0
+    hass.states.async_set(WINDOW, "off")
+    await hass.async_block_till_done()
+    await _later(home, 300)
+    assert home.shows()[0] != "cool"
+    await _parked_until_next_run(home, "cool")
+
+
+async def _parked_at_target(hass: HomeAssistant, freezer: Any, **kwargs: Any) -> House:
+    """Room 0 at its target with its head parked off, the house in heat after room 1's run, and
+    Home Assistant's refresh cooldown just started: what follows inside it meets no compute."""
+    hass.states.async_set(HOLD, "off")
+    home = await _parked_in(hass, freezer, "heat", **kwargs)
+    await _later(home, 30)
+    await home.room(1, TARGET)
+    await _later(home, 60)
+    assert home.shows()[0] == "off"
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    await home.coord.async_request_refresh()
+    await hass.async_block_till_done()
+    home.forget()
+    return home
+
+
+PACKED = {
+    "eco": ({}, "_eco_idle", True),
+    "standby": (_hold(INHIBIT_ACTION_OFF), None, True),
+    "coordinator": ({}, "_coordinator_enable", False),
+}
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["heat", "cool-and-room-2-hot"])
+@pytest.mark.parametrize("name", list(PACKED))
+async def test_a_turn_on_inside_an_exit_no_compute_saw_is_parked(
+    hass: HomeAssistant, freezer: Any, name: str, turned: bool,
+) -> None:
+    """The exit begins, a person turns the parked head on and the exit ends, all inside one
+    refresh cooldown, so no plan was made with the exit on. The turn-on was still made during
+    it: the head is parked, in the shared mode and across a switch room 2 asks for meanwhile."""
+    options, switch, on = PACKED[name]
+    home = await _parked_at_target(hass, freezer, options=options)
+    computed = home.coord.data
+
+    async def flip(begin: bool) -> None:
+        if switch is None:
+            await _exit(home, "standby_off", begin)
+        else:
+            await home.switch(switch, on if begin else not on)
+
+    await flip(True)
+    await _later(home, 1)
+    await _press(home, "cool" if turned else "heat")
+    await _later(home, 1)
+    if turned:
+        await set_room(hass, SENSORS[1], HOT)
+    await _later(home, 1)
+    await flip(False)
+    assert home.coord.data is computed  # no compute saw the exit
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == ("cool" if turned else "heat")
+    assert _modes(home.sent()) == ["fan_only" if turned else "off"]
+    await _stays_parked(home, "cool" if turned else "heat")
+
+
+@pytest.mark.parametrize(("into", "held"), [(1, 6), (3, 2), (3, 6)])
+async def test_a_turn_on_whose_adopt_hold_ends_during_eco_is_parked_when_eco_ends(
+    hass: HomeAssistant, freezer: Any, into: int, held: int,
+) -> None:
+    """A person turns the parked head on, eco/away begins inside the 5 s adopt hold and is still
+    on when the hold ends, so nothing is adopted. Eco ends before any compute: the head is
+    parked, as a turn-on made during eco is."""
+    home = await _parked_at_target(hass, freezer)
+    await _press(home, "heat")
+    await _later(home, into)
+    await home.switch("_eco_idle", True)
+    await _later(home, held)
+    assert home.shows()[0] == "heat"
+    await home.switch("_eco_idle", False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert _modes(home.sent()) == ["off"]
+    await _stays_parked(home)
+
+
+async def test_a_turn_on_whose_adopt_hold_outlasts_eco_is_adopted(hass: HomeAssistant, freezer: Any) -> None:
+    """The negative: eco/away begins and ends inside the adopt hold. The hold's end judges the
+    turn-on with eco over, and the head is left on."""
+    home = await _parked_at_target(hass, freezer)
+    await _press(home, "heat")
+    await _later(home, 1)
+    await home.switch("_eco_idle", True)
+    await _later(home, 2)
+    await home.switch("_eco_idle", False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone", None)
+    assert home.coord.never_off.refused == 0
+
+
+# -- review 18: a turn-on is judged from the room as it reads then, not from the last plan ------
+# A press at the head asks for no compute, and a switch asks for one that the refresh cooldown
+# can hold back for 10 s. So the newest plan can be older than the room's switches when a person
+# turns the head on. Judged against that plan's row, a turn-on made just after an exit ended was
+# not adopted (the row was made with the exit on), and one made during a seasonal lockout, or
+# leaving Dry, was neither adopted nor declined: the next plan parked the head and only the
+# never-off guard stopped it.
+
+# What ends, as ``_flip`` names it: eco/away, a fixed standby park, the Heat lockout switch.
+ENDED = {"eco": {}, "standby_off": _hold(INHIBIT_ACTION_OFF), "heat_lockout": {}}
+
+
+async def _flip(home: House, name: str, on: bool) -> None:
+    """Eco/away, the standby hold or a seasonal lockout switch begins or ends. No compute is
+    forced."""
+    if name.endswith("_lockout"):
+        await home.switch(f"_{name}", on)
+    else:
+        await _exit(home, name, on)
+
+
+@pytest.mark.parametrize("after", [0, 1, 4])
+@pytest.mark.parametrize("cooldown", [True, False], ids=["in_a_cooldown", "no_cooldown"])
+@pytest.mark.parametrize("name", list(ENDED))
+async def test_a_turn_on_just_after_an_exit_ends_is_left_on_whenever_the_next_compute_comes(
+    hass: HomeAssistant, freezer: Any, name: str, cooldown: bool, after: int,
+) -> None:
+    """Review 18, finding 1. Room 2 reports a new value, still at its target, 4 s before the exit
+    ends: the compute the end asks for waits out the refresh cooldown, and the person turns the
+    head on before it. The exit is over when they do, so the head is left on, as it is with no
+    cooldown running (the control), where the compute runs as the exit ends."""
+    hass.states.async_set(HOLD, "off")
+    home = await house(hass, freezer, options=ENDED[name])
+    await home.left_on("heat")
+    await _later(home, 30)
+    await _flip(home, name, True)
+    await _later(home, 300)
+    assert home.shows()[0] == "off"
+    if cooldown:
+        await set_room(hass, SENSORS[1], TARGET + 0.1)
+        await _later(home, 4)
+    computed = home.coord.data
+    await _flip(home, name, False)
+    await _later(home, after)
+    # In a cooldown the newest plan is still the one made with the exit on.
+    assert (home.coord.data is computed) is cooldown
+    home.forget()
+    await _press(home, "heat")
+    await _later(home, REFRESH_COOLDOWN + ADOPT_DELAY + 1)
+    assert home.sent() == []
+    assert home.shows()[0] == "heat"
+    assert _status(home) == ("heat", "left_alone", None)
+    assert home.coord.never_off.refused == 0
+    await _later(home, 600)
+    assert home.sent() == []
+    assert _status(home) == ("heat", "left_alone", None)
+    assert home.coord.never_off.refused == 0
+
+
+async def _locked_out(hass: HomeAssistant, freezer: Any, mode: str) -> tuple[House, str]:
+    """Room 0 left on in ``mode``, then that mode's lockout switch for a minute: its head is
+    parked for it. Returns the house and the park a head in ``mode`` gets."""
+    home = await house(hass, freezer)
+    await home.left_on(mode)
+    await _later(home, 30)
+    await _flip(home, f"{mode}_lockout", True)
+    await _later(home, 60)
+    parked = "off" if mode == "heat" else "fan_only"  # a cool head dries its coil, then off
+    assert home.shows()[0] == parked
+    assert _status(home) == (None, "parked", "lockout")
+    home.forget()
+    return home, parked
+
+
+@pytest.mark.parametrize("gap", [0, 3, 20, 120])
+@pytest.mark.parametrize("mode", ["heat", "cool"])
+async def test_a_turn_on_during_a_seasonal_lockout_is_parked_when_it_ends_before_a_compute(
+    hass: HomeAssistant, freezer: Any, mode: str, gap: int,
+) -> None:
+    """Review 18, finding 2. The usual parks apply to a head turned on in a seasonal lockout of
+    its mode (docs/FEATURES.md), so the turn-on is declined when it is made. The lockout ends
+    with timers only in between: the plan made then parks the head, and the park goes out."""
+    home, parked = await _locked_out(hass, freezer, mode)
+    computed = home.coord.data
+    await _press(home, mode)
+    await _later(home, gap)
+    assert home.coord.data is computed  # no compute saw the head on
+    assert home.shows()[0] == mode
+    await _flip(home, f"{mode}_lockout", False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert _modes(home.sent()) == [parked]
+    assert home.shows()[0] == parked
+    await _stays_parked(home, mode)
+
+
+@pytest.mark.parametrize("mode", ["heat", "cool"])
+async def test_a_turn_on_during_a_seasonal_lockout_is_parked_again_by_a_compute_during_it(
+    hass: HomeAssistant, freezer: Any, mode: str,
+) -> None:
+    """The control: room 2 reports a new value, still at its target, between the press and the
+    lockout's end. That compute parks the head again while the lockout holds, and its end sends
+    the head nothing more. The outcome is the same with or without that compute."""
+    home, parked = await _locked_out(hass, freezer, mode)
+    await _press(home, mode)
+    await set_room(hass, SENSORS[1], TARGET + 0.1)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert _modes(home.sent()) == [parked]
+    assert home.shows()[0] == parked
+    home.forget()
+    await _flip(home, f"{mode}_lockout", False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert mode not in _modes(home.sent())
+    assert home.shows()[0] != mode
+    await _stays_parked(home, mode)
+
+
+@pytest.mark.parametrize("mode", ["heat", "cool"])
+async def test_a_turn_on_whose_adopt_hold_ends_in_a_seasonal_lockout_is_parked_when_it_ends(
+    hass: HomeAssistant, freezer: Any, mode: str,
+) -> None:
+    """The lockout begins inside the 5 s adopt hold of a turn-on and is still on when the hold
+    ends, so the head is not left on; the lockout ends before any compute. The head is parked,
+    as one turned on during the lockout is."""
+    home = await _parked_in(hass, freezer, mode)
+    await _later(home, 30)
+    await home.room(1, TARGET)
+    await _later(home, 60)
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    home.forget()
+    await _press(home, mode)
+    await _later(home, 1)
+    await _flip(home, f"{mode}_lockout", True)
+    await _later(home, 6)
+    assert home.shows()[0] == mode
+    await _flip(home, f"{mode}_lockout", False)
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert _modes(home.sent()) == ["off" if mode == "heat" else "fan_only"]
+    await _stays_parked(home, mode)
+
+
+async def _in_dry(hass: HomeAssistant, freezer: Any, via: str) -> House:
+    """Room 0, with Allow Dry mode, left on in cool; then a person puts its head in Dry, at the
+    head or on the room's thermostat, and the room holds it."""
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_ALLOW_DRY: True}, {}))
+    await home.left_on("cool")
+    await _later(home, 30)
+    if via == "head":
+        await _press(home, "dry")
+    else:
+        await hass.services.async_call(
+            "climate", "set_hvac_mode", {"entity_id": home.eid("_primary_thermostat"), "hvac_mode": "dry"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+    await _later(home, 30)
+    assert home.shows()[0] == "dry"
+    assert _status(home) == (None, "parked", "dry")
+    assert home.row()["dry"] == "held"
+    home.forget()
+    return home
+
+
+@pytest.mark.parametrize("computed", [False, True], ids=["timers_only", "a_compute_after"])
+@pytest.mark.parametrize("via", ["head", "thermostat"])
+async def test_leaving_dry_for_cool_at_the_head_dries_the_coil(
+    hass: HomeAssistant, freezer: Any, via: str, computed: bool,
+) -> None:
+    """Review 18, finding 3. docs/FEATURES.md, "Leaving Dry dries the coil": the head is parked
+    after Dry, in a room with the option too ("a head someone puts in Dry" still parks it). A
+    cool press at the head that leaves Dry is no turn-on of a parked head, so it is declined:
+    the plan parks the head in fan_only for the coil-drying time, and the park goes out."""
+    home = await _in_dry(hass, freezer, via)
+    await _press(home, "cool")
+    if computed:
+        await home.recompute()
+    await _later(home, REFRESH_COOLDOWN + ADOPT_DELAY + 1)
+    assert _modes(home.sent()) == ["fan_only"]
+    assert home.shows()[0] == "fan_only"
+    assert home.coord.never_off.refused == 0
+    assert _status(home) == (None, "parked", "waiting_for_run")
+    await _later(home, COIL_DRY + 60)
+    assert home.shows()[0] == "off"
+    assert "cool" not in _modes(home.sent())
+    assert home.coord.never_off.refused == 0
+    assert _status(home) == (None, "parked", "waiting_for_run")
+
+
+@pytest.mark.parametrize("via", ["head", "thermostat"])
+async def test_leaving_dry_for_cool_with_a_new_setpoint_is_read_by_the_target_write_as_before(
+    hass: HomeAssistant, freezer: Any, via: str,
+) -> None:
+    """The control: a setpoint pressed with the cool is adopted as the room's target, and a
+    target write makes the plan read the head again, as it always has (a target write forgets
+    the room's run, ``planner.left_alone``): it finds the head on in cool with the room at its
+    target and leaves it on. Nothing is parked and nothing is refused, on this change and
+    before it."""
+    home = await _in_dry(hass, freezer, via)
+    home.heads[0].person(mode="cool", setpoint=TARGET + 0.5)
+    await hass.async_block_till_done()
+    await _later(home, REFRESH_COOLDOWN + ADOPT_DELAY + 1)
+    assert home.sent() == []
+    assert home.row()["target"] == TARGET + 0.5
+    assert _status(home) == ("cool", "left_alone", None)
+    assert home.coord.never_off.refused == 0
+
+
+async def test_a_head_put_in_dry_and_back_in_cool_before_any_compute_stays_left_on(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The negative: no plan was made with the room in Dry, so the plan still leaves the head on
+    in cool by its own memory, and a head back in cool is left on. Nothing is parked and
+    nothing is refused."""
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_ALLOW_DRY: True}, {}))
+    await home.left_on("cool")
+    await _later(home, 30)
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    home.forget()
+    await _press(home, "dry")
+    await _later(home, 2)
+    await _press(home, "cool")
+    assert home.coord.data is computed
+    await _later(home, REFRESH_COOLDOWN + ADOPT_DELAY + 1)
+    assert home.sent() == []
+    assert _status(home) == ("cool", "left_alone", None)
+    assert home.coord.never_off.refused == 0
+
+
+async def test_a_turn_on_while_the_room_waits_for_the_other_mode_is_parked_when_the_wait_ends(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The same gap with no switch in it. The house heats for room 2, and room 0 reads warm
+    enough to call for cool: it waits. A person turns its parked head on in heat. The usual
+    parks apply while the room waits for the other mode (docs/FEATURES.md), so the turn-on is
+    declined. The room is back at its target before the next compute, whose plan parks the
+    head; the park goes out."""
+    home = await house(hass, freezer, options=HOLD_OPTIONS)
+    await home.room(1, COLD)
+    assert home.coord.data.state == "heat"
+    await home.room(0, HOT)
+    assert home.row()["demand"] == "cool"
+    assert home.shows()[0] == "off"
+    await _later(home, 30)
+    await home.coord.async_request_refresh()  # starts the cooldown
+    await hass.async_block_till_done()
+    computed = home.coord.data
+    home.forget()
+    await _press(home, "heat")
+    await _later(home, 2)
+    await set_room(hass, SENSORS[0], TARGET)
+    await hass.async_block_till_done()
+    assert home.coord.data is computed  # no compute saw the head on while the room waited
+    await _later(home, REFRESH_COOLDOWN + 1)
+    assert home.coord.data.state == "heat"
+    assert _modes(home.sent()) == ["off"]
+    assert home.coord.never_off.refused == 0
+    assert _status(home) == (None, "parked", "waiting_for_run")
 
 
 @pytest.mark.parametrize("option", [True, False], ids=["option", "no_option"])
@@ -1451,3 +2336,26 @@ async def test_a_turn_on_from_a_fan_only_park_at_another_setpoint_is_sent_the_ta
     for _ in range(3):
         await home.recompute()
     assert len([1 for service, _ in home.sent() if service == "set_temperature"]) == 1
+
+
+async def test_an_overrun_survives_a_second_compute_before_delivery(hass: HomeAssistant, freezer: Any) -> None:
+    home = await house(hass, freezer, rooms=({**LEAVE, ZONE_DRIFT_WARMER_BY: 2.0}, {}))
+    await home.left_on("heat")
+    home.heads[0].run(True)
+    await home.later(SETTLE)
+    await home.room(0, TARGET + 1.0)
+    home.forget()
+    cid = home.heads[0].entity_id
+    async with home.coord.deliveries._locks[cid]:
+        freezer.tick(LEAVE_ALONE_OVERRUN_SECONDS + 1)
+        await home.coord.async_refresh()
+        assert _status(home) == (None, "parked", "overrun")
+        assert home.coord.deliveries.current(cid).act == "off"
+        await home.coord.async_refresh()
+        assert not home.sent()
+        assert _status(home) == (None, "parked", "overrun")
+        assert home.coord.heads.leave_alone_attributes(cid)["leave_alone"]["trips"] == 1
+    await hass.async_block_till_done()
+    assert _modes(home.sent()) == ["off"]
+    assert home.shows()[0] == "off"
+    assert home.coord.never_off.refused == 0

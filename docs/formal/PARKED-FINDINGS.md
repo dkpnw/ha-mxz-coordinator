@@ -116,7 +116,7 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
   value; a person's adopted press of another value then dropped that later write from the memory,
   and it was adopted when it landed. On an ESPHome head MXZ now takes back no copy of a write that
   went out before ECHO_TIMEOUT after it last sent that value, and then takes back every copy left
-  and forgets the value unless the head shows it (`ParkedSetpointGuard.due`,
+  and forgets the value unless the head shows it (`ParkedSetpointGuard.lapsed`,
   `head_writes.writes_expired`, on a wakeup of the guard's own). Mutant A12 (a given-up parked
   write's copy handed back at once, as in fix round 7) breaks `QueuedWriteKept`.
   `test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_is_not_adopted_later`

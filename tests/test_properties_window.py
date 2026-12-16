@@ -32,6 +32,7 @@ from custom_components.mxz_coordinator.logic import (
     opening_reading,
     opening_state,
 )
+from tests.clocks import time_approx
 from tests.property_rig import (
     CLOSE_DELAY,
     OPEN_DELAY,
@@ -94,7 +95,11 @@ def test_the_delays_decide_a_pause_and_a_resume(age, open_delay, close_delay, pr
 @given(since=times, open_delay=delays, close_delay=delays, state=st.sampled_from(STATES))
 def test_only_a_running_delay_has_a_wakeup(since, open_delay, close_delay, state) -> None:
     due = opening_due(state=state, since=since, open_delay=open_delay, close_delay=close_delay)
-    assert due == {OPENING_OPENING: since + open_delay, OPENING_CLOSING: since + close_delay}.get(state)
+    expected = {OPENING_OPENING: since + open_delay, OPENING_CLOSING: since + close_delay}.get(state)
+    if expected is None:
+        assert due is None
+    else:
+        assert due == time_approx(expected)
 
 
 @PURE

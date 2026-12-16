@@ -42,6 +42,8 @@ LAYERS = (
     ("timing", {"timing"}),
     # What one compute decides from what it read: the rooms' calls and the shared mode.
     ("planner", {"planner"}),
+    # Whether a park of a running head in a room with Leave the head on at target goes out.
+    ("never off", {"never_off"}),
     # Whether a fan speed a head shows is a person's pick: the manual fan hold's decision.
     ("fan latch", {"fan_latch"}),
     # What a start takes back from the room state store and the mode record.
@@ -71,7 +73,7 @@ LAYERS = (
 # Kept free of Home Assistant so their math is tested directly (docs/DEVELOPMENT.md).
 STDLIB_ONLY = {
     "const", "units", "logic", "cloud", "grid", "parked_setpoint", "leave_alone", "head_writes", "plan", "planner", "fan_ladder", "fan_latch", "resume",
-    "settings", "timing", "sim_timing",
+    "settings", "timing", "sim_timing", "never_off",
 }
 
 # For a simulator only: no module of the integration imports them. sim_timing models Home

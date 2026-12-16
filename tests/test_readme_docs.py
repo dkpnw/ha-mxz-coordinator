@@ -1412,3 +1412,16 @@ def test_first_demo_check_reports_another_scene_first() -> None:
     other = ('<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="x/images/demo-fan-hold-dark.gif">\n'
              '  <img src="x/images/demo-fan-hold-light.gif" alt="Simulation.">\n</picture>\n')
     assert _first_demo(other + readme) == "demo-fan-hold-light.gif"
+
+
+@pytest.mark.parametrize(("page", "heading"), [
+    ("FEATURES", "**A room sensor that drops out."),
+    ("MIGRATION", "- **A room sensor that goes bad for a moment."),
+    ("CONFIGURATION", "**When a reading goes bad**"),
+])
+def test_dropout_guidance_names_both_limits(page: str, heading: str) -> None:
+    text = Path(f"docs/{page}.md").read_text().split(heading, 1)[1]
+    section = text.lstrip().removeprefix("- ").split("\n- ", 1)[0]
+    guidance = " ".join(section.lower().split())
+    assert "maximum age" in guidance
+    assert "startup grace" in guidance

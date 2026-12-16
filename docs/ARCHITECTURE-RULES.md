@@ -22,7 +22,7 @@ every wait on the clock.
 
 `tools/import_bounds.py` is the one place the layers and exceptions are written. Each
 module of the integration sits in one layer and imports only from layers below its own.
-`const.py`, `units.py`, `logic.py`, `cloud.py`, `grid.py`, `parked_setpoint.py`, `leave_alone.py`, `head_writes.py`, `plan.py`, `planner.py`, `fan_latch.py`, `resume.py` and `timing.py` also import only the standard library,
+`const.py`, `units.py`, `logic.py`, `cloud.py`, `grid.py`, `parked_setpoint.py`, `leave_alone.py`, `head_writes.py`, `plan.py`, `planner.py`, `fan_latch.py`, `resume.py`, `timing.py` and `never_off.py` also import only the standard library,
 so their math runs without Home Assistant. `sim_timing.py` is standard library too, and is for a simulator
 only (`SIMULATOR_ONLY`): no module of the integration may import it.
 
@@ -56,5 +56,54 @@ does not bound `tests/` or `tools/`.
 
 `tests/test_raw_timers.py` runs it in the same jobs as the import check. To run it alone:
 `python3 tools/raw_timers.py`.
+
+## The timing equality check
+
+`tools/timing_equality.py` fails when `==` or `!=` compares a timing value in the integration
+or in `tests/`. A timing value is a clock read (`coord.clock()`, `loop.time()`, `asyncio.get_running_loop().time()`,
+`time.monotonic()`, `.timestamp()`), a name or attribute that holds one by MXZ's naming
+(`deadline`, `sent_at`, `hold_until` and the other suffixes listed in the tool), a call of a
+function or method so named (`guard.next_due(head)`, `next_deadline(state)`), an item of a
+container so named, or arithmetic with one of these in it. The check includes calculated
+delays (`mode_hold_remaining`, `hold_ends_in`, `hold_end_delay`, `fresh_delay`, `wait_for_slot`),
+wakeup `.delay` values and numeric deadline and recovery keys (`lost_at`, `valid_since`,
+`recovery_until`, `startup_until`, `pending_start_at`). Both indexing and `.get()` count as lookups.
+The check follows simple assignments within a function, including `now = coord.clock()`,
+`coord._waited()`, `loss.loss_time(...)` and `row.hold_left()`. It also checks lists
+of deadlines calculated from the simulator’s `hold_left` field. Clock samples keep
+their units when a callback appends them to a list and a helper returns it. Compare
+elapsed times from indexing or `pairwise` with a tolerance and check counts exactly.
+The same rule covers the result of `min` or `max` on timing values and comparisons
+inside comprehensions, including filters and generator expressions.
+For `idle_park` and
+`rebuilt_last_run`, compare the mode exactly and the time with `time_approx`. The same
+rule applies to the time fields in `LastRun`, `ModeStamp` and `Arm`, even inside a tuple.
+A record built in a comparison is checked by its keywords: `FinishWait(mode="cool", since=100.0,
+wall=5000.0, rooms=(...))` and `SensorRecovery(lost_at=10.0, startup_until=100.0, ...)` are
+refused, and each time field takes `time_approx` (`since=time_approx(100.0)`). The check reads
+any class called by its capitalised name and any keyword named as a timing value. It cannot
+name a positional argument, so outside `Copy`, `Arm`, `ModeStamp` and `LastRun` write the
+time fields of a record you compare as keywords.
+This includes `stamp.wall`, names ending in `_wall` or `_clock`, and the time in
+`step.run`, `coord._last_active[head]` and `last_run`.
+Compare startup hold deadlines, sensor cutoffs, `Copy.until` and the second field
+of preempted, displaced and refused write records with `time_approx`. Keep the
+written value, group and call number exact.
+A string key alone tells us nothing about the value's type. Use an `_iso`
+suffix for variables that hold published timestamp strings. Two float times built by
+different arithmetic need not be equal: `(sent_at + wait) - sent_at` is not `wait` once
+`sent_at` is large, which is how an assert that passed on every lane failed in the coverage job
+(PR #197). Compare with a stated tolerance instead: `pytest.approx(x, abs=...)`, the suite's
+`time_approx(x)` from `tests/clocks.py`, or `math.isclose`. A comparison with text, None or a
+bool is not refused, and datetimes are exact and are not timing values here. Tuple, list and
+dict literals are looked into: `(a.deadline, b) == (560.0, c)` is refused as
+`a.deadline == 560.0` is, and is fixed the same way, `(a.deadline, b) == (time_approx(560.0), c)`.
+
+A comparison that must stay exact says why in a comment on its line:
+`# timing-eq-ok: <reason>`. A marker with no reason, or on a line where nothing is refused,
+is itself a violation, so a marker is removed when what it allowed goes away.
+
+`tests/test_timing_equality.py` runs it in the same jobs as the import check. To run it alone:
+`python3 tools/timing_equality.py`.
 
 Rules 1 and 2 are not checked by a machine; review holds them.

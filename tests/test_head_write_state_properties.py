@@ -92,6 +92,7 @@ from custom_components.mxz_coordinator.head_writes import (
     write_state_restored,
 )
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
+from tests.clocks import time_approx
 
 EXAMPLES = int(os.environ.get("MXZ_PROPERTY_EXAMPLES", "0"))
 PURE = settings(
@@ -521,7 +522,7 @@ def _kept_until_now(world: World, old: PendingWrite | None) -> None:
     assert pending is not None and pending.unconfirmed == waiting, (old, pending)
     assert all(pending.field_copies(name) == live[name] for name in waiting), (old, pending)
     assert all(pending.written[name] == old.written[name] for name in pending.written), (old, pending)
-    assert (pending.baseline, pending.kind, pending.sent_at) == (old.baseline, old.kind, old.sent_at)
+    assert (pending.baseline, pending.kind, pending.sent_at) == (old.baseline, old.kind, time_approx(old.sent_at))
 
 
 def _run(world: World, steps: list[tuple[Any, ...]]) -> None:

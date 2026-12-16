@@ -179,7 +179,7 @@ VARIABLES
     writeInHold,        \* ghost: MXZ wrote room 1's setpoint while a hold counted
     pressedQueued,      \* ghost: a person pressed a value MXZ still had queued at the head
     \* WithGiveUp: a head MXZ parks with a setpoint (ParkedSetpointGuard.watch).
-    spDue,              \* values whose echo wait has ended, not yet expired (ParkedSetpointGuard.due)
+    spDue,              \* values whose echo wait has ended, not yet expired (ParkedSetpointGuard.lapsed)
     stolen,             \* ghost: a press of such a value was read as MXZ's own
     pressedUnqueued,    \* ghost: a press of a value the memory holds as to come, not queued
     spBlank,            \* ghost: values MXZ wrote while the head showed no setpoint and the memory
@@ -194,7 +194,9 @@ VARIABLES
     alone,              \* each room: the mode it is left alone in, or None (Decision.left_alone)
     resumed,            \* each room: a start's seed is read at the next Decide
     parked,             \* ghost: each room's head was parked by MXZ and no person turned it on since
-    aloneWoke           \* ghost: a Decide left alone a room whose head MXZ had parked
+    aloneWoke,          \* ghost: a Decide left alone a room whose head MXZ had parked
+    offLeftOn           \* ghost: a Decide parked a head on in the shared mode in a room that
+                        \* is left alone in it or calls or runs in it, with no pause (never_off.py)
 
 splitVars == <<phase, want, left, refused, fresh, picked, trailing, cutShort>>
 refusedVars == <<refusedKept, onlyRefused, refusedStolen>>
@@ -203,7 +205,7 @@ lateVars == <<spDue, stolen, spBlank, shownLost, refusedVars>>
 \* each step but that press sets them back to FALSE (Next), so they split no state but the one
 \* right after the press.
 pulses == <<pressedUnqueued, pressedRefused>>
-leaveVars == <<alone, resumed, parked, aloneWoke>>
+leaveVars == <<alone, resumed, parked, aloneWoke, offLeftOn>>
 adoptVars == <<target, spShown, spQueue, spMem, holding, quiet, shownKind, adopted, writeInHold,
                pressedQueued, lateVars>>
 fanVars == <<fanShown, fanSent, fanCmd, fanPrev, fanOlder, fanIdx, fanLatched, fanRestore, saved>>
@@ -443,7 +445,7 @@ Forgot(queue, vs) == [i \in 1..Len(queue) |-> IF queue[i].kind = "mxz" /\ queue[
                                              THEN [queue[i] EXCEPT !.kind = "forgot"] ELSE queue[i]]
 \* A look at the head (heads._look): before a report is read and before a write is remembered,
 \* at a park, and at the guard's wakeup. Each outstanding value whose echo wait has ended has its
-\* copies taken back and is forgotten (ParkedSetpointGuard.due, MXZCoordinator.expire_head_write).
+\* copies taken back and is forgotten (ParkedSetpointGuard.lapsed, MXZCoordinator.expire_head_write).
 \* It judges the first entry by the head as MXZ has read it (spShown): for the look a report makes,
 \* the state before that report (HeadDrivers.observe_parked's before), which may be a press.
 Gone(mem) == spDue \cap Outstanding(mem)
@@ -487,7 +489,7 @@ TypeOK ==
     /\ refusedKept \in BOOLEAN /\ onlyRefused \subseteq Setpoints /\ refusedStolen \in BOOLEAN
     /\ pressedRefused \in BOOLEAN
     /\ alone \in [RoomIds -> {None} \cup Modes] /\ resumed \in [RoomIds -> BOOLEAN]
-    /\ parked \in [RoomIds -> BOOLEAN] /\ aloneWoke \in BOOLEAN
+    /\ parked \in [RoomIds -> BOOLEAN] /\ aloneWoke \in BOOLEAN /\ offLeftOn \in BOOLEAN
 
 Init ==
     /\ real = 0 /\ boot = 0
@@ -518,6 +520,7 @@ Init ==
     /\ refusedKept = FALSE /\ onlyRefused = {} /\ refusedStolen = FALSE /\ pressedRefused = FALSE
     /\ alone = [r \in RoomIds |-> None] /\ resumed = [r \in RoomIds |-> FALSE]
     /\ parked = [r \in RoomIds |-> TRUE] /\ aloneWoke = FALSE   \* every head starts off
+    /\ offLeftOn = FALSE
 
 (***************************************************************************)
 (* Decide: MXZCoordinator._compute then _apply.                            *)
@@ -546,20 +549,12 @@ DecideAs(cut) ==
                   THEN OpeningState(winRead, real - Max(winChanged, boot), winState, override0 # None)
                   ELSE Closed
         isPaused == newWin \in PausedStates
-        raw == [r \in RoomIds |-> Engage(latch[r], pos[r])]
+        \* A leave-alone head already running the new call needs no coast on reversal.
+        raw == [r \in RoomIds |->
+                  IF WithLeave /\ Demand(pos[r]) \in Modes /\ head[r] = Demand(pos[r])
+                  THEN head[r] ELSE Engage(latch[r], pos[r])]
         nl == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN "" ELSE raw[r]]
         dem == [r \in RoomIds |-> IF r = 1 /\ isPaused THEN None ELSE Demand(pos[r])]
-        \* planner.may_leave and planner.left_alone (WithLeave): a room with no call and no run,
-        \* not paused, its head not in fan_only, stays in the mode it is left alone in, or enters
-        \* the shared mode as its own run in it ends (its latch held that mode) or a start's seed
-        \* is read (resumed), its head showing the mode. It is kept only if decided so (newAl).
-        candAl == [r \in RoomIds |->
-                     IF WithLeave /\ ~(r = 1 /\ isPaused) /\ nl[r] = "" /\ dem[r] = None
-                        /\ head[r] # "fan_only"
-                     THEN IF alone[r] \in Modes THEN alone[r]
-                          ELSE IF head[r] = mode /\ (latch[r] = mode \/ resumed[r]) THEN mode
-                          ELSE None
-                     ELSE None]
         allowed == stamp = NoTime \/ real - stamp >= H
         running == \E r \in RoomIds : nl[r] = mode
         cmd == SelectSeq([k \in 1..Rooms |-> dem[k]], LAMBDA d : d # None)
@@ -568,6 +563,27 @@ DecideAs(cut) ==
         ranked == IF waiting /\ ~cut THEN SelectSeq(cmd, LAMBDA d : d = mode) ELSE cmd
         state == SharedMode(ranked, mode, allowed, running)
         changed == state # mode
+        \* planner.left_alone's `ended` and `seeded`: the room's own run in the mode going in ends
+        \* in this Decide (its latch held that mode), or a start's seed is read (resumed).
+        ended == [r \in RoomIds |-> latch[r] = mode \/ resumed[r]]
+        \* planner.may_leave and planner.left_alone (WithLeave), read once the mode is decided: a
+        \* room with no call and no run, not paused, its head not in fan_only. One left alone
+        \* already stays so, in the decided mode if its head shows that one (a person pressed
+        \* it there before the switch), else in the mode it was left in. Another enters as its
+        \* run ends or its seed is read: at a switch with its head already showing the decided
+        \* mode, otherwise with its head showing the mode going in. It is kept only if that is
+        \* the decided mode (newAl). The code also keeps a head MXZ parked that a person turned
+        \* on in the decided mode before a switch, with Accept changes made at the head on; a
+        \* person's turn-on of a parked head is not taken here (NoWakeToIdle), with or without
+        \* a switch.
+        candAl == [r \in RoomIds |->
+                     IF WithLeave /\ ~(r = 1 /\ isPaused) /\ nl[r] = "" /\ dem[r] = None
+                        /\ head[r] # "fan_only"
+                     THEN IF alone[r] \in Modes THEN IF head[r] = state THEN state ELSE alone[r]
+                          ELSE IF changed /\ head[r] = state /\ ended[r] THEN state
+                          ELSE IF head[r] = mode /\ ended[r] THEN mode
+                          ELSE None
+                     ELSE None]
         newAl == [r \in RoomIds |-> IF candAl[r] = state THEN state ELSE None]
         act1 == IF isPaused THEN "off" ELSE IF nl[1] = state THEN state ELSE "fan_only"
         fan == IF ~WithFan THEN [f |-> Memory, token |-> None]
@@ -639,6 +655,21 @@ DecideAs(cut) ==
     \* The head MXZ commands: parked unless it runs or is left alone.
     /\ parked' = IF WithLeave THEN [r \in RoomIds |-> acts[r] \notin Modes] ELSE parked
     /\ aloneWoke' = (aloneWoke \/ \E r \in RoomIds : newAl[r] # None /\ alone[r] = None /\ parked[r])
+    \* The never-off rule (never_off.verdict): this Decide parks (fan_only, or the pause's off) a
+    \* head showing the mode it decides. The guard reads the head and the shared mode as the
+    \* park goes out, not the plan's memory, so the ghost does too: the room calls or runs in
+    \* that mode, or it has no call and no run and its head was left on (in either mode: a
+    \* person can press a left-on head into the mode a switch then chooses), its run ends in
+    \* this Decide, or a start's seed is read, with or without a switch, even if newAl missed
+    \* it. Nothing a person does in this model asks for such a park, and none of its safety
+    \* rules is modeled.
+    /\ offLeftOn' = (offLeftOn \/ \E r \in RoomIds :
+           /\ WithLeave /\ head[r] = state /\ acts[r] \notin Modes
+           /\ ~(r = 1 /\ isPaused)
+           /\ (newAl[r] = state
+               \/ (/\ dem[r] \in {None, state} /\ nl[r] \in {"", state}
+                   /\ (alone[r] \in Modes \/ dem[r] = state \/ nl[r] = state
+                       \/ resumed[r] \/ latch[r] = mode))))
     /\ UNCHANGED <<real, boot, pos, restoredOn, saved, winRead, winChanged, restoreBroken, gesture>>
     /\ UNCHANGED <<trailing, cutShort, adoptVars>>
 
@@ -707,7 +738,12 @@ Select == WithSelect /\ \E m \in Modes :
     /\ picked' = (picked \/ phase = "applying")
     /\ UNCHANGED <<phase, want, left, refused, trailing, cutShort, adoptVars>>
     /\ UNCHANGED <<real, boot, pos, latch, head, restoredOn, fanVars, winVars>>
-    \* The next Decide takes any room left alone in the old mode out of it.
+    \* The next Decide takes any room left alone in the old mode out of it, unless its head
+    \* already shows the picked mode (candAl). No config checks a pick with WithLeave (ci-leave
+    \* has WithSelect = FALSE). The code reads a run's end and a start's seed against the mode
+    \* the heads were planned in (planner.planned_mode), which a pick leaves behind; Decide
+    \* here reads them against `mode`, which the pick has changed. tests/test_never_off.py and
+    \* the never-off property check a pick with the option on the real integration.
     /\ UNCHANGED leaveVars
     /\ UNCHANGED <<pick, pickKind, pickSeen, gesture, flipInDwell, flipLate,
                    fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind, restoreBroken, pauseBroken, overrideBroken>>
@@ -822,7 +858,7 @@ PersonMode == WithWindow /\ \E m \in {"off", "fan_only"} \cup Modes :
     /\ UNCHANGED <<phase, want, left, refused, picked, trailing, cutShort, adoptVars>>
     \* WithLeave: a head a person turns on is not one MXZ parked. The next Decide reads the rest.
     /\ parked' = IF WithLeave /\ m \in Modes THEN [parked EXCEPT ![1] = FALSE] ELSE parked
-    /\ UNCHANGED <<alone, resumed, aloneWoke>>
+    /\ UNCHANGED <<alone, resumed, aloneWoke, offLeftOn>>
     /\ m # head[1]
     /\ head' = [head EXCEPT ![1] = m]
     /\ IF m # "off" /\ winState \in PausedStates
@@ -871,7 +907,7 @@ Start(process, crash, outage) ==
          latch' = [r \in RoomIds |-> IF head[r] \in Modes /\ ~idle[r] THEN head[r] ELSE ""]
     \* Left alone is in memory only: forgotten, and each room's seed is read at the next Decide.
     /\ alone' = [r \in RoomIds |-> None] /\ resumed' = [r \in RoomIds |-> WithLeave]
-    /\ UNCHANGED <<parked, aloneWoke>>
+    /\ UNCHANGED <<parked, aloneWoke, offLeftOn>>
     /\ mode' = newMode
     /\ stamp' = storedStamp
     /\ restoredOn' = TRUE
@@ -1236,7 +1272,8 @@ ForgottenWriteNeverAdopted == "forgot" \notin adopted
 GivenUpPressIsAPerson == ~stolen
 
 \* Leave the head on at target (WithLeave). After a Decide a room is left alone only in the
-\* shared mode: a flip, or a person's pick of the mode, takes it out at the next Decide.
+\* shared mode: a flip, or a person's pick of the mode, takes it out at the next Decide unless
+\* its head already shows the new mode, and then it is left alone in that one.
 AloneInSharedMode == decided => \A r \in RoomIds : alone[r] \in {None, mode}
 
 \* After a Decide a left-alone room has no call and no run: it asks nothing of arbitration.
@@ -1245,6 +1282,13 @@ AloneHasNoCall == decided => \A r \in RoomIds : alone[r] # None => latch[r] = ""
 \* After MXZ parks a head, its room is left alone again only once its next run ends, or a start
 \* finds the head on in the shared mode: MXZ never turns a parked head on to idle it.
 NoWakeToIdle == ~aloneWoke
+
+\* MXZ never parks a head that is on in the mode a Decide chooses while its room is left alone
+\* (in that mode, or in the old one with its head pressed into the new one before a flip) or
+\* calls or runs in it, unless a pause or a call the other way takes it out
+\* (never_off.py; #198, #199). The code also lets a park out for a person's disable, the
+\* Coordinator switch, a floor, a lost reading and the overrun check, none of which is modeled.
+NoOffWhileLeftOn == ~offLeftOn
 
 (***************************************************************************)
 (* Reachability. Each of these is expected to BREAK, in the config named   *)

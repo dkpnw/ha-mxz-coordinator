@@ -2,18 +2,29 @@
 
 ## Short sensor dropouts are held, and a re-enabled room reads its head (unreleased)
 
-**Nothing to do.** No setting, default or config-entry version changes, and no migration
-writes anything. What changes is how MXZ acts in four cases (#198, #199):
+**Nothing to do.** Your settings and config-entry version stay the same. MXZ changes how
+it handles five cases (#198, #199).
 
 - **A room sensor that goes bad for a moment.** A reading that turns missing, unknown,
   unavailable or non-numeric right after a valid one is held for up to 90 seconds. The room
   keeps its last reading for its calls, its shown `temp` and its room thermostat's current
   temperature, `sensor_health` reads
-  `holding_last_reading`, and `control_reasons` says until when. If no valid reading comes
-  by then, the room is `invalid` and parks by the idle action, as it did at once before. The
-  hold never outlasts the held reading's maximum age, a reading bad at startup gets none,
-  and the freeze floor does not use it: a floor run still ends the moment its reading goes
-  bad. An automation that watched for `invalid` sees it up to 90 seconds later.
+  `holding_last_reading`, and `control_reasons` says until when. MXZ uses a valid reading
+  immediately. Only 10 continuous seconds of valid readings earn another 90 seconds.
+  If the reading is missing at the deadline, the room is `invalid` and parks by the idle action. A
+  mid-run hold ends sooner if the reading reaches its maximum age. A freeze floor run
+  still ends as soon as the sensor fails. If the sensor is missing at reload or restart
+  and the head is running, MXZ holds the saved reading for up to 90 seconds from that
+  start. A shorter startup grace limits this hold. The previous report's age does not.
+  MXZ batches reading changes in the room state store for up to five minutes. A clean
+  stop saves the latest reading, but a crash can lose up to five minutes of changes. The
+  first start after the upgrade has none kept, so it parks such a head at once, as before. An
+  automation that watched for `invalid` sees it up to 90 seconds later.
+- **A turn-on at the head of a room with Leave the head on at target, in the first 40 seconds
+  after Home Assistant starts.** MXZ still takes no change made at a head then. Such a turn-on
+  now leaves the head on, and is taken once those 40 seconds are over, as one made then. Before,
+  it was dropped and the head was parked or turned off. Changing the room's target, or turning
+  its enable on, in Home Assistant within 5 seconds of such a turn-on no longer drops it either.
 - **A room with Leave the head on at target, switched on again, reads its head.** When such
   a room's enable goes from off to on, by its switch or by a turn-on at the head that MXZ
   adopts, MXZ reads what the head shows, as it already did after a target change. A head that
@@ -175,7 +186,8 @@ The step from 3.4.1 below still applies: MXZ compares setpoints on the head's ow
 ## Each room's state is kept in one store (3.23.0)
 
 **Nothing to do.** MXZ now keeps each room's state in its own store,
-`.storage/mxz_coordinator.<entry_id>.room_state`, and writes it at once whenever it changes:
+`.storage/mxz_coordinator.<entry_id>.room_state`, and writes it at once whenever it changes (a
+room's last good reading alone is written at most once every 5 minutes):
 
 - each room's target, Heat to and Cool to, drift override, enable and hands-off release;
 - the Coordinator, eco and lockout switches;

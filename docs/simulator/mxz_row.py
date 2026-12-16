@@ -269,6 +269,9 @@ class Room:
     disowned: bool = False
     sight: HeadSight | None = None
     temp: float | None = None
+    # The reading the last compute read, which the store keeps for a start that finds the
+    # sensor missing (``MXZCoordinator._last_good``). The page's sensors always report.
+    last_good: float | None = None
     # What the head and the sensor showed at their last report.
     shown: tuple[str, dict[str, Any]] | None = None
 
@@ -446,6 +449,7 @@ class MxzRow:
                     "target": room.target, "target_low": None, "target_high": None,
                     "target_source": room.target_source, "target_set_at": room.target_set_at,
                     "drift": None, "enable": room.enable, "hands_off_released": False,
+                    **({"reading": room.last_good} if room.last_good is not None else {}),
                 }
                 for room in self.rooms
             },
@@ -776,6 +780,7 @@ class MxzRow:
             comforts.append(comfort)
             statuses.append(status)
             assert room.temp is not None
+            room.last_good = room.temp
             inputs.append(pl.RoomInput(
                 slug=room.slug, enabled=room.enable, temp=room.temp, sensor_ok=True,
                 target=room.target, heat_target=room.target, cool_target=room.target,

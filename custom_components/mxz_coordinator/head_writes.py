@@ -38,9 +38,10 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import pairwise
 from typing import Any, NamedTuple
 
-from .const import UNAVAILABLE_STATES
+from .const import MODE_OFF, UNAVAILABLE_STATES
 from .grid import Grid
 from .logic import HeadWriteMemory, as_float, finite_number
 from .parked_setpoint import ECHO_TIMEOUT
@@ -230,7 +231,9 @@ def write_is_own(
 ) -> bool:
     """Whether MXZ's own writes of this field explain what the head shows."""
     memory = memories.get(name)
-    return memory is not None and memory.own(shown, same_as(name, grid))
+    return memory is not None and (
+        (memory.offline_park and shown == MODE_OFF) or memory.own(shown, same_as(name, grid))
+    )
 
 
 def write_is_held(
@@ -242,7 +245,9 @@ def write_is_held(
     no copy, also a refused write into a memory of nothing shown). A value MXZ's writes explain
     only as what the head last showed is not held."""
     memory = memories.get(name)
-    return memory is not None and memory.held(shown, same_as(name, grid))
+    return memory is not None and (
+        (memory.offline_park and shown == MODE_OFF) or memory.held(shown, same_as(name, grid))
+    )
 
 
 # The one-write record ------------------------------------------------------------------------
@@ -331,6 +336,20 @@ class Copy(NamedTuple):
     call: int
 
 
+def _explicit_copies(copies: tuple[Copy, ...], deadline: float) -> bool:
+    """The write itself accounts for one restored copy through its deadline.
+
+    Keep every earlier expiry, however close, and every numbered call.
+    A later expiry is invalid and must never be silently dropped.
+    """
+    if len(copies) != 1:
+        return bool(copies)
+    copy = copies[0]
+    if copy.until > deadline:
+        raise ValueError("a copy cannot outlive its pending write")
+    return copy.call != 0 or copy.until < deadline
+
+
 @dataclass(frozen=True, slots=True)
 class PendingWrite:
     """The one write of MXZ's to a head still waiting on its echo.
@@ -377,8 +396,9 @@ class PendingWrite:
         if self.kind not in WRITE_KINDS:
             raise ValueError(f"unknown write kind {self.kind!r}")
         if not all(
-            name in self.written and copies and list(copies) == sorted(copies)
-            and copies[-1].until <= self.deadline and copies != (Copy(self.deadline, 0),)
+            name in self.written and _explicit_copies(copies, self.deadline)
+            and all(left <= right for left, right in pairwise(copies))
+            and copies[-1].until <= self.deadline
             for name, copies in self.copies.items()
         ):
             raise ValueError(f"a pending write keeps the copies of its own fields: {self!r}")
@@ -473,6 +493,14 @@ class HeadWriteState:
     last_confirmed_wall: float | None = None
     last_group: int = 0
     taken: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    offline_park_until: float | None = None
+
+    def attempted_park(self, now: float) -> None:
+        """Only the first report back can show an off attempted while unavailable.
+
+        No copy entered the local head's queue. Leave earlier writes intact.
+        """
+        self.offline_park_until = _call_deadline(self, now)
 
     def mode_owed(self) -> bool:
         """Whether a mode write of MXZ's can still land: one in flight or one it displaced."""
@@ -582,7 +610,7 @@ def _copies(deadline: float, copies: Mapping[str, tuple[Copy, ...]]) -> dict[str
     (``PendingWrite.copies``): sorted, and a start's one copy that ends at ``deadline`` left
     implied. A field with no copy is left out; the caller takes it out of the write."""
     return {
-        name: tuple(sorted(kept)) for name, kept in copies.items() if kept and tuple(kept) != (Copy(deadline, 0),)
+        name: tuple(sorted(kept)) for name, kept in copies.items() if _explicit_copies(kept, deadline)
     }
 
 
@@ -1008,6 +1036,8 @@ def classify_report(
     actors: dict[str, str] = {}
     if reading.get(HEAD_WRITE_MODE) is None:
         return ReportClassification(actors, dropped is not None, False, _settle(state), changed)
+    offline_park = state.offline_park_until is not None and now < state.offline_park_until
+    state.offline_park_until = None
     pending = state.pending
     owed = set(pending.unconfirmed) if pending is not None else set()
     confirmed = state.confirmed
@@ -1037,7 +1067,10 @@ def classify_report(
             state.taken.setdefault(name, []).append((pending.group_of(name), first.call))
             for copy in rest:
                 _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name))
-        elif moved and _take(state.refused, name, value, same) is not None:
+        elif (
+            (moved and _take(state.refused, name, value, same) is not None)
+            or (offline_park and name == HEAD_WRITE_MODE and value == MODE_OFF)
+        ):
             actor = MXZ_ECHO
         elif pending is None and last is not None and same(value, last):
             actor = NO_CHANGE
@@ -1129,6 +1162,8 @@ def _kept_writes(state: HeadWriteState, name: str) -> list[tuple[Any, float]]:
     land, whether or not that time has come: the write in flight (each copy), the displaced
     ones and the refused ones."""
     kept = [(entry[0], entry[1]) for entries in (state.preempted, state.refused) for entry in entries.get(name, ())]
+    if name == HEAD_WRITE_MODE and state.offline_park_until is not None:
+        kept.append((MODE_OFF, state.offline_park_until))
     pending = state.pending
     if pending is not None and name in pending.unconfirmed:
         kept.extend((pending.written[name], copy.until) for copy in pending.field_copies(name))

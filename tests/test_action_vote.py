@@ -56,7 +56,7 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
 )
 from custom_components.mxz_coordinator.logic import HeadSight
-from tests.clocks import pass_time
+from tests.clocks import pass_time, time_approx
 from tests.flow_pages import default, marker_of, open_options_page, prefilled, submit
 from tests.ha_test import async_fire_time_changed
 from tests.peek import armed, debug_view
@@ -198,9 +198,9 @@ def test_sight_running_votes_then_holds_then_drops_half_open() -> None:
     assert sight.hold_ends_in(20.0, HOLD) is None  # running: no hold
     sight.observe("heat", "idle", 100.0)  # stopped: the hold starts here
     sight.observe("heat", "idle", 200.0)  # still idle: the hold doesn't move
-    assert sight.stopped_at == 100.0
+    assert sight.stopped_at == time_approx(100.0)
     assert sight.action_vote(699.999, TTL, HOLD) == "heat"
-    assert sight.hold_ends_in(400.0, HOLD) == 300.0
+    assert sight.hold_ends_in(400.0, HOLD) == time_approx(300.0)
     assert sight.action_vote(700.0, TTL, HOLD) is None  # over AT the hold
     assert sight.hold_ends_in(700.0, HOLD) is None
     sight.observe("heat", "heating", 800.0)  # runs again: votes again
@@ -247,13 +247,13 @@ def test_sight_a_contradiction_neither_extends_nor_refreshes_a_hold() -> None:
     sight.observe("heat", "heating", 0.0)
     sight.observe("heat", "idle", 100.0)
     sight.observe("heat", "cooling", 400.0)  # heat with cooling: not a run
-    assert sight.stopped_at == 100.0  # not refreshed
+    assert sight.stopped_at == time_approx(100.0)  # not refreshed
     assert sight.action_vote(699.0, TTL, HOLD) == "heat"
     assert sight.action_vote(700.0, TTL, HOLD) is None  # not extended
     # A run that ends in a contradicting sighting starts its hold there.
     sight.observe("cool", "cooling", 1000.0)
     sight.observe("cool", "heating", 1100.0)
-    assert (sight.ran, sight.stopped_at) == ("cool", 1100.0)
+    assert (sight.ran, sight.stopped_at) == ("cool", time_approx(1100.0))
     assert sight.action_vote(1699.0, TTL, HOLD) == "cool"
     assert sight.action_vote(1700.0, TTL, HOLD) is None
 
@@ -321,7 +321,7 @@ def test_sight_remembers_a_head_that_reports_an_action() -> None:
     assert sight.reports_action is True
     sight.observe("heat", None, 20.0)
     assert (sight.action, sight.reports_action) == (None, True)
-    assert (sight.ran, sight.stopped_at) == ("heat", 20.0)
+    assert (sight.ran, sight.stopped_at) == ("heat", time_approx(20.0))
     sight.lose(30.0, 30.0)
     sight.observe("heat", None, 40.0)
     assert sight.reports_action is True
@@ -362,7 +362,7 @@ def test_sight_observe_without_now_leaves_no_stale_hold() -> None:
     held.observe("heat", "heating", 0.0)
     held.observe("heat", "idle", 100.0)
     held.observe("heat", "idle")  # still stopped: the hold doesn't move
-    assert held.stopped_at == 100.0
+    assert held.stopped_at == time_approx(100.0)
     assert held.action_vote(699.0, TTL, HOLD) == "heat"
     assert held.action_vote(700.0, TTL, HOLD) is None
 
@@ -748,7 +748,7 @@ def test_sight_a_run_just_after_a_mode_change_waits_out_the_window() -> None:
     sight.observe("heat", "heating", 0.0)  # first sighting: no change seen yet
     assert sight.action_vote(0.0, TTL, HOLD) == "heat"
     sight.observe("off", "off", 100.0)  # MXZ's own off: a mode change
-    assert sight.changed_at == 100.0
+    assert sight.changed_at == time_approx(100.0)
     sight.observe("cool", "off", 102.8)  # a remote's cool
     sight.observe("cool", "cooling", 102.9)  # stale, 0.1 s on
     assert sight.action_vote(102.9, TTL, HOLD) is None
@@ -768,7 +768,7 @@ def test_sight_a_run_just_after_a_mode_change_waits_out_the_window() -> None:
     edge.observe("heat", "heating", 10.0 + SETTLE - 0.001)  # not yet
     assert edge.action_vote(10.0 + SETTLE - 0.001, TTL, HOLD) is None
     assert edge.settles_in(10.0 + SETTLE - 0.001) == pytest.approx(0.001)
-    assert edge.settles_in(10.0 + SETTLE + 5) == 0.0  # past it: a sighting is due
+    assert edge.settles_in(10.0 + SETTLE + 5) == time_approx(0.0)  # past it: a sighting is due
     edge.observe("heat", "heating", 10.0 + SETTLE)  # AT the window's end
     assert edge.action_vote(10.0 + SETTLE, TTL, HOLD) == "heat"
     assert edge.settles_in(10.0 + SETTLE) is None
@@ -790,7 +790,7 @@ def test_sight_the_window_never_holds_back_a_same_mode_run() -> None:
     sight.lose(30.0, 30.0)
     sight.observe("cool", "cooling", 31.0)
     assert sight.action_vote(31.0, TTL, HOLD) == "cool"
-    assert sight.changed_at == 1.0
+    assert sight.changed_at == time_approx(1.0)
 
 
 def test_sight_an_unconfirmed_run_lost_has_no_vote_and_no_wakeup() -> None:
@@ -1163,13 +1163,13 @@ async def test_a_contradiction_does_not_extend_a_running_hold(hass: HomeAssistan
     coord = entry.runtime_data
     await _run_after(hass, entry, head_b, "heat", "heating")
     await _vote_after(hass, entry, head_b, "heat", "idle")
-    until = _row(hass, entry, 1)["vote_hold_until"]
+    until_iso = _row(hass, entry, 1)["vote_hold_until"]
     pass_time(coord, HOLD - 60)
     assert await _vote_after(hass, entry, head_b, "heat", "cooling") == MODE_HEAT
     # Not refreshed: the hold still counts from the stop, 9 minutes back.
     stopped = (await _seen(hass, entry))["seconds_since_stopped"]
     assert stopped == pytest.approx(HOLD - 60, abs=1)
-    assert _row(hass, entry, 1)["vote_hold_until"] != until  # 9 min nearer, not reset
+    assert _row(hass, entry, 1)["vote_hold_until"] != until_iso  # 9 min nearer, not reset
     pass_time(coord, 60)
     assert await _vote_after(hass, entry, head_b, "heat", "cooling") is None
 

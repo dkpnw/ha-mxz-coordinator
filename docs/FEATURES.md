@@ -715,7 +715,10 @@ While the room is enabled and someone has its head in Dry:
   mode, with no room wanting it, parks nothing.
 - **Leaving Dry dries the coil.** Dry wets the coil as cooling does, so with **Dry the
   coil (fan only), then off** the head runs `fan_only` for the coil drying time after it
-  leaves Dry, then turns off.
+  leaves Dry, then turns off. A room with **Leave the head on at target** does the same when
+  you press heat or cool at its head to leave Dry: that press is not a parked head turned on.
+  If you change the setpoint with the same press, the room takes the new target and reads its
+  head again, which leaves a head at that target on.
 - **After a restart** a head still in Dry is left alone, and its vote counts again.
 
 What doesn't change:
@@ -1533,6 +1536,8 @@ actions:
 **Vanes.** If your heads expose vertical and horizontal vane `select` entities, they
 appear as swing modes on the room thermostat. A vane change on a head that is off briefly
 runs it in `fan_only` so the louvre can move (a "vane kick"), then parks it again.
+If you turn the head on before the vane change goes through, MXZ adjusts the vane
+without changing the running mode.
 
 <details>
 <summary>Fan edge cases: missing reports, queued picks, and restore</summary>
@@ -1616,7 +1621,11 @@ It is off by default, and stored as `leave_alone: true` only when on. The room p
 only for a local ESPHome head with one setpoint (not a low and high pair) that reports what it
 is doing (`hvac_action`). A room page that doesn't show it leaves what is stored alone, and a
 raw save that turns it on for any other head is refused. Cloud and generic heads, range heads
-and local heads on other integrations behave as before.
+and local heads on other integrations behave as before. If the head temporarily
+disappears or omits its capabilities, MXZ remembers the last setpoint support it
+reported during this session. MXZ checks a queued park against the last mode it
+saw and the room’s current needs, even while the head is offline. Turning a room
+back on cancels any pending park from the disable or its freeze or overheat run.
 
 **While the head is left on**
 
@@ -1637,7 +1646,8 @@ and local heads on other integrations behave as before.
 **What still parks it.** MXZ parks the head with **When a room reaches target**, as it would
 without the option, when:
 
-- the house changes between heat and cool, for another room's demand, Resting mode or a vote;
+- the house switches between heat and cool for another room, Resting mode or a vote,
+  and the head still shows the old mode
 - the room needs the other mode and waits for it;
 - the room sensor goes stale or invalid;
 - eco/away, a standby hold, a door/window pause, a freeze floor or overheat ceiling run, or a
@@ -1651,6 +1661,43 @@ without the option, when:
 After any park the head stays parked until the room's next run ends. MXZ never turns a parked
 head on just to leave it idling.
 
+**A last check before a park goes out.** Every call that would turn a head off or park it in
+`fan_only` is checked again as it is sent, against the room as MXZ reads it at that moment. If
+the option acts for the head, the head is running heat or cool, and none of the cases above
+holds then, MXZ leaves the head on. If the room needs heat again while an idle park
+is waiting, MXZ cancels that park for a head already in heat. The same applies to cooling.
+MXZ checks the room's own drift even if the house has no reason to switch modes.
+An eco or seasonal lockout park also stops if the temperature crosses the limit
+that calls for the running mode.
+When the house switches modes and the head already runs the new mode that the room needs,
+MXZ keeps it running through the switch. At target, a head already left on that shows the
+new mode stays on too. With **Accept changes made at the head** on, you can turn a
+parked head on in heat while the house is cooling. If the next decision switches the house
+to heat and the head still shows heat, the room reads `left_alone` immediately. The same
+applies when switching to cool. A head still off stays off. A head you turned on during
+eco/away, a standby hold or a door/window pause, or while **Coordinator enable** was off, is
+not kept this way: that turn-on isn't adopted when it ends either, so MXZ parks the head at
+its next update, whether that comes during it or after it has ended. The same goes for a head
+you turned on in a seasonal lockout of its mode, while its room waited for the other mode, or
+by leaving Dry.
+Picking the mode yourself on the **Shared mode** select counts as the same switch: a head that
+already shows the mode you pick stays on, whether MXZ had left it on in the other mode or, with
+**Accept changes made at the head** on, you turned it on from a park. A head still showing the
+other mode is parked.
+If the head reports the new mode just before going offline, MXZ waits for
+its first report after reconnecting. It leaves the head on if it still
+shows the new mode and the room is still at target.
+
+Turning the head off at the remote disables
+the room when **Accept changes made at the head** is on. With that setting on, turning
+the head back on at the remote enables the room again. If you switch the setting off
+while the room is disabled, the room stays disabled and MXZ parks the head again.
+If the room's freeze floor or overheat ceiling then turns the head
+on, the head is parked again when the room recovers, as in any disabled room. Each refused park is logged as a warning naming the room, the head,
+the action and the reason (once an hour for the same refusal, with a count of the repeats), and
+the coordinator's diagnostics keep the count and the last 20 under `never_off`. With everything
+working, nothing is refused; a refusal means MXZ's plan was wrong, and is worth reporting.
+
 **Turning a parked head on yourself.** If you turn a parked head on at the wall controller or
 its remote, in the mode the house is in (heat or cool), while the room is at its target, MXZ
 leaves it on, as if a run had just ended there. After about 5 seconds it takes the head as it
@@ -1658,15 +1705,27 @@ is and sends it no mode. It sends no setpoint either, unless the head's setpoint
 room's target: then it sends the target once. A head parked
 in `fan_only` can show another setpoint, because MXZ sends no setpoint with that park. Its fan goes back to `auto`, as after a run, unless you pick
 a speed as you turn it on: that speed is held. A setpoint you set as you turn it on becomes the
-room's target. This needs **Accept changes made at the head** on. In any other case the head is
-parked again, as without the option: turned on in the other mode, `fan_only`, `dry` or `auto`;
-while the room waits for the other mode; during eco/away, a standby hold or a
-door/window pause; with a stale or invalid room sensor or **Coordinator enable** off; in a
-seasonal lockout of that mode; or on a head that isn't eligible or that the per-head checks
-stopped. In a disabled room the turn-on enables the room, as it does without the option, and the
-enabled room then reads its head: on in the mode the house is in, at the room's target, the head
-is left on (#198). The same holds when the room was disabled by your turning the head off at the
-remote: off and back on at the remote leaves the head on. Turning the head on doesn't count as a mode change for the per-head checks, but
+room's target. This needs **Accept changes made at the head** on. MXZ parks the head again
+if it still shows the other mode when MXZ decides, or if it shows `fan_only`, `dry` or `auto`.
+The usual parks also apply while the room waits for the other mode, during eco/away, a
+standby hold or a door/window pause, with a stale or invalid room sensor or **Coordinator
+enable** off, or in a seasonal lockout of that mode. MXZ reads all of this as you turn the head
+on, and again as the 5 seconds end, not at its last update. So a head you turn on just after
+eco/away, a standby hold or a lockout has ended, or after **Coordinator enable** is back on, is
+left on, however long MXZ's next update takes, also if the Shared mode select is changed and
+changed back before that update. A head you turn on in a seasonal lockout of its mode, or while the room waits for the
+other mode, is parked at that update, also when the lockout or the wait has ended by then;
+turned off and on again after it has ended, the head is left on. A head you turn on while the
+room sensor is stale or invalid is parked by an update that still finds no reading, and left
+on if the reading is back first. A head that isn't eligible or that
+the per-head checks stopped also parks. In a disabled room the turn-on enables the room,
+as it does without the option, and the enabled room then reads its head. If the head is in the shared mode and the room is at target,
+MXZ leaves it on (#198). This also applies when you turn the head back on while the earlier
+off command is still waiting to go out. Changing the room's target, or turning
+its enable on, in Home Assistant within those 5 seconds doesn't undo the turn-on; turning the room
+off does. If you turn the head off at the remote and then turn the room off in Home Assistant
+within those 5 seconds, the room stays off as you set it; turning the head on at the remote later
+still enables the room and leaves the head on. Turning the head on doesn't count as a mode change for the per-head checks, but
 an overrun after it does.
 
 **Coil drying.** MXZ runs no coil-drying step while a head idles in cool: the head is on with
@@ -1694,21 +1753,93 @@ start, also when the `fan_only` was your pick at a head left on: under `Dry the 
 only), then off` it runs for the full Coil drying time from the start and then turns off. The
 room stays on, and the head is left on again when the room's next run ends. Turning the option
 off saves the room's page and reloads MXZ, and the head is parked then, with coil drying after
-cool.
+cool. In the first 40 seconds after Home Assistant starts MXZ takes no change made at a head; a
+head you turn on then stays on, and the turn-on is taken once those 40 seconds are over, as one
+made then. MXZ watches for the turn-on while its switches and other controls load.
+A head you turn on just before a restart or reload, while MXZ is still waiting the
+5 seconds it gives any change at a head, is taken the same way after the start. If MXZ saw
+you turn the head on and the head goes offline during those 5 seconds, MXZ waits for it to
+report again before judging the turn-on. Turning the room off cancels that wait.
+
+If you disabled the room and turn the head on while it is offline, MXZ sees only that
+the head came back in heat or cool. The head could have restarted in that mode on its
+own. MXZ keeps the room disabled and turns the head off again. Once the head is online,
+you can turn it on at the remote to enable the room.
+
+If you turned the head off at the remote and MXZ copied that change to the room,
+the room follows the head. When the head comes back in heat or cool, MXZ checks
+the mode after the usual five seconds and enables the room again. This includes a
+head already back when MXZ starts. During the first 40 seconds after Home Assistant
+starts, MXZ waits to judge the turn-on. It remembers which kind of disable you used
+across a reload or restart.
+
+If the room calls for heat or cooling while the head is offline, MXZ waits
+for the head to reconnect and checks what the room needs then. This keeps
+a missed command from hiding a later turn-on at the remote. MXZ still tries
+to park an offline head when you disable the room or the sensor hold expires.
+If the head reconnects in heat or cool, MXZ can recognize your next remote
+off even if that earlier park never reached the head.
+With Accept changes made at the head on, an enabled room at target checks
+the returning head before repeating an idle park, however short the outage
+was. If the sensor recovers
+while the head is offline, MXZ stops sending the sensor failure park.
+A head back in the shared
+mode stays on while the room can still use its last good reading.
+
+**A room sensor that drops out.** During normal operation MXZ holds the last good
+reading until 90 seconds after the loss or the reading's maximum age, whichever comes first.
+
+If a reload or restart finds the head running and the sensor missing, MXZ holds the
+saved reading for up to 90 seconds from that start. A shorter startup grace ends
+the hold sooner. The previous report's age does not shorten this startup hold.
+A head that starts off gets no startup hold if you turn it on later. If the head
+is unavailable, MXZ checks its first mode when it reconnects. The 90 seconds
+still run from startup. If the sensor returns before the head and drops out
+again within ten seconds, the same startup cutoff applies as when the head
+returns first. A reload during that brief recovery keeps the original cutoff
+even if the head has yet to report a mode.
+For example, with a two-minute maximum age and the default startup grace, a loss
+at age 100 seconds leaves 20 seconds of control. A restart ten seconds later
+with the sensor still missing gives the running head 90 seconds from restart.
+
+MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
+before another dropout gets a fresh 90 seconds. A reload or restart while the reading
+is valid keeps that same ten-second interval. If MXZ first sees the recovery at
+startup, the ten seconds begin then. An earlier dropout still counts if the
+reading fails again inside those ten seconds. This includes the shorter cutoff
+set by startup grace, even if the reading comes back after that cutoff.
+If the room uses sample times or counters, replaying the last sample after
+the hold ends cannot start recovery. If a sample expires before the next one
+arrives, the ten seconds start over with the next fresh sample. MXZ checks the gap
+even if it never ran a refresh while the sample was stale.
+MXZ tracks reports during setup, too. While waiting for the first new report after
+a reload or restart, it can still hold the last reading it witnessed, up to
+that reading's original maximum age. This applies even before the first dropout
+and after ten seconds of recovery. A cached value alone earns no hold. For example, if the sensor returns
+after 80 seconds and drops out again 5 seconds later, only 5 seconds remain. If the reading
+is still missing when the hold ends, MXZ parks the head. The freeze floor and overheat
+ceiling always need a live reading.
 
 **Per-head checks.** MXZ takes the head back, and goes back to parking it, when:
 
 - the room reads 2 °F (1 °C) past its target on the far side for 5 minutes while the head
   reports it is still heating or cooling that way. The head is parked then and left on again
-  after its next run ends. Three of these in 24 hours stop the option for that head;
+  after its next run ends. MXZ checks that the head is still running past the limit
+  before sending a delayed park. If the head goes offline, MXZ checks again when it
+  reconnects. A head still running in the same direction past the limit parks
+  without another five-minute wait. Three trips in 24 hours stop the option for that head;
 - the head changes mode without MXZ and is put back, three times in an hour. That also stops
-  the option for that head.
+  the option for that head. A change counts only if the head leaves and returns to
+  its mode while MXZ keeps leaving it on. Once MXZ adopts an off, turning the head
+  back on starts a new run and does not count as a return.
 
 A stopped head is parked like a room without the option until Home Assistant restarts or MXZ
 Coordinator is reloaded. MXZ logs one warning and raises a repair issue that says why, and the
 room's `control_reasons` says so too. A head that is never eligible (on another integration,
 with a low and high setpoint, or that hasn't reported `hvac_action` since MXZ started) is
-parked as usual, and `control_reasons` says why.
+parked as usual, and `control_reasons` says why. A head that has been offline since MXZ
+started has shown nothing to judge: the room keeps the option until the head's first report,
+and that report decides.
 
 **One wall controller for two heads.** Nothing tells MXZ that two heads share a wall
 controller. If the controller copies one head's mode or setpoint to the other, two rooms with

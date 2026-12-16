@@ -40,7 +40,7 @@ MXZ's write memory keeps every copy it counted for the value until then, also on
 stopped waiting for the write (the head woke, left off or was stopped, or MXZ ran it), and no
 report passes such a write while it can still land (:meth:`ParkedSetpointGuard.landing`): a
 press of a value whose write was lost reads as that write landing, and the writes still on
-their way before it stay MXZ's. Once that wait has ended (:meth:`ParkedSetpointGuard.due`), the
+their way before it stay MXZ's. Once that wait has ended (:meth:`ParkedSetpointGuard.lapsed`), the
 copies are taken back and the value is forgotten unless the head shows it, so a person's press of
 it is a press. A value kept from before a reload or restart was sent before the start: its wait
 ends ``ECHO_TIMEOUT`` after it. The guard's one wakeup per head
@@ -395,7 +395,7 @@ class ParkedSetpointGuard:
     def watch(self, climate_id: str) -> None:
         """This is a local ESPHome head, the only kind MXZ parks with a setpoint: from now on,
         this run, each setpoint MXZ sent it is MXZ's only until it can no longer land
-        (:meth:`due`)."""
+        (:meth:`lapsed`)."""
         self._watched.add(climate_id)
 
     def watching(self, climate_id: str) -> bool:
@@ -408,7 +408,7 @@ class ParkedSetpointGuard:
         """MXZ is sending the head setpoint ``value`` at ``clock``, from any path: the value can
         land until ``ECHO_TIMEOUT`` after this, unless the head refuses the call (:meth:`unsent`).
         A value whose wait has ended is dropped here, as the start then times it the same
-        (:meth:`due`)."""
+        (:meth:`lapsed`)."""
         sent = self._sent.get(climate_id, {})
         self._last[climate_id] = (value, sent.get(value))
         self._sent[climate_id] = {
@@ -443,7 +443,7 @@ class ParkedSetpointGuard:
         and its value's echo wait not over. No report passes such a write (SM-11 path (ii))."""
         return climate_id in self._watched and self._lands_until(climate_id, value) > clock
 
-    def due(self, climate_id: str, values: tuple[float, ...], clock: float) -> tuple[float, ...]:
+    def lapsed(self, climate_id: str, values: tuple[float, ...], clock: float) -> tuple[float, ...]:
         """Of ``values``, the setpoints MXZ's write memory still waits on or holds for this head,
         those no write of which can land any more, in their order: their copies are to be taken
         back and the value forgotten, unless the head shows it. None on a head not watched."""
@@ -459,7 +459,7 @@ class ParkedSetpointGuard:
         return head is not None and not head.stopped and head.ignored(clock)
 
     def next_due(self, climate_id: str, values: tuple[float, ...], clock: float) -> float | None:
-        """When MXZ must next look at this head (:meth:`due`, :meth:`expire`), asked right after a
+        """When MXZ must next look at this head (:meth:`lapsed`, :meth:`expire`), asked right after a
         look at ``clock``: the first end still to come, or None. An end already past was that
         look's to act on; one it could not (a value the head also shows) waits for the next look,
         which comes before any report of the head is read or any write remembered."""

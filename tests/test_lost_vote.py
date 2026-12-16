@@ -44,7 +44,7 @@ from custom_components.mxz_coordinator.const import (
     MODE_HEAT,
 )
 from custom_components.mxz_coordinator.logic import HeadSight
-from tests.clocks import jump_wall_clock, pass_time
+from tests.clocks import jump_wall_clock, pass_time, time_approx
 from tests.dwell import assert_not_restamped, expire_dwell, record_mode_change
 from tests.flow_pages import (
     default,
@@ -176,10 +176,10 @@ def test_sight_live_stale_expired_with_a_half_open_boundary() -> None:
 
     sight.lose(1000.0, 9000.0)
     sight.lose(1030.0, 9030.0)  # still lost: the limit runs from the first call
-    assert (sight.lost_at, sight.lost_wall) == (1000.0, 9000.0)
+    assert (sight.lost_at, sight.lost_wall) == (time_approx(1000.0), time_approx(9000.0))
     assert sight.status(1059.999, 60.0) == "stale"
     assert sight.vote(1059.999, 60.0) == "heat"
-    assert sight.expires_in(1045.0, 60.0) == 15.0
+    assert sight.expires_in(1045.0, 60.0) == time_approx(15.0)
     # Expired AT the limit, not after it (like a sensor's freshness cutoff).
     assert sight.status(1060.0, 60.0) == "expired"
     assert sight.vote(1060.0, 60.0) is None
@@ -192,11 +192,11 @@ def test_sight_live_stale_expired_with_a_half_open_boundary() -> None:
 
 def test_sight_never_seen_is_unknown_and_timed_from_the_start() -> None:
     sight = HeadSight(100.0, 5000.0)
-    assert (sight.lost_at, sight.lost_wall) == (100.0, 5000.0)
+    assert (sight.lost_at, sight.lost_wall) == (time_approx(100.0), time_approx(5000.0))
     sight.lose(150.0, 5050.0)  # out of sight since the start, not since now
     assert sight.status(159.0, 60.0) == "unknown"
     assert sight.vote(159.0, 60.0) is None  # no last vote to keep
-    assert sight.expires_in(150.0, 60.0) == 10.0
+    assert sight.expires_in(150.0, 60.0) == time_approx(10.0)
     assert sight.status(160.0, 60.0) == "expired"
 
 
@@ -228,16 +228,17 @@ async def test_probe1_a_hands_off_heat_vote_goes_stale_then_expires(
     await _recompute(hass, entry)
     plan = _plan(hass, entry)
     assert plan.state == MODE_HEAT
-    vote, status, since = _vote(hass, entry, 1)
+    # The row shows when the head was lost as ISO text.
+    vote, status, since_text = _vote(hass, entry, 1)
     assert (vote, status) == (MODE_HEAT, "stale")
-    assert before <= _since(since) <= dt_util.utcnow()
+    assert before <= _since(since_text) <= dt_util.utcnow()
 
     # Five seconds short of the default 30 minutes: still stale.
     pass_time(coord, DEFAULT_SECONDS - 5)
     expire_dwell(coord)
     await _recompute(hass, entry)
     assert _plan(hass, entry).state == MODE_HEAT
-    assert _vote(hass, entry, 1) == (MODE_HEAT, "stale", since)
+    assert _vote(hass, entry, 1) == (MODE_HEAT, "stale", since_text)
 
     # The rest of it: expired, and the mode goes back to resting cool.
     pass_time(coord, 5)
@@ -245,7 +246,7 @@ async def test_probe1_a_hands_off_heat_vote_goes_stale_then_expires(
     await _recompute(hass, entry)
     plan = _plan(hass, entry)
     assert plan.state == MODE_COOL
-    assert _vote(hass, entry, 1) == (None, "expired", since)
+    assert _vote(hass, entry, 1) == (None, "expired", since_text)
     assert plan.attributes["standoff"] is False
     assert _s(hass, head_a) == "fan_only"
     assert _s(hass, head_b) == "unavailable"
@@ -360,7 +361,7 @@ async def test_probe2_an_enabled_room_with_a_long_lost_head_lets_its_sibling_run
     assert (row["vote_status"], row["demand"]) == ("stale", MODE_COOL)
     assert plan.state == MODE_COOL  # stale: it still holds
     assert plan.attributes["standoff"] is True
-    since = row["lost_since"]
+    lost_iso = row["lost_since"]
 
     pass_time(coord, 3 * 3600)  # three hours, as in the probe
     expire_dwell(coord)
@@ -371,7 +372,7 @@ async def test_probe2_an_enabled_room_with_a_long_lost_head_lets_its_sibling_run
     assert plan.attributes["standoff"] is False
     # The room's own call is still shown; it just no longer counts.
     assert (row["vote_status"], row["lost_since"], row["demand"]) == (
-        "expired", since, MODE_COOL,
+        "expired", lost_iso, MODE_COOL,
     )
     assert plan.attributes["primary_demand"] == MODE_COOL
     assert _row(hass, entry, 1)["vote_status"] == "live"
@@ -495,7 +496,7 @@ async def test_a_wall_clock_step_neither_shortens_nor_stretches_the_limit(
     await _recompute(hass, entry)
     assert _row(hass, entry, 0)["vote_status"] == "stale"  # not cut short
     pass_time(coord, 2)
-    assert coord.mode_hold_remaining() == 0
+    assert coord.mode_hold_remaining() == time_approx(0.0)
     await _recompute(hass, entry)
     assert _row(hass, entry, 0)["vote_status"] == "expired"  # nor stretched
     assert _plan(hass, entry).state == MODE_HEAT
@@ -825,7 +826,7 @@ async def test_a_hands_off_safety_vote_is_stale_then_expires(hass: HomeAssistant
     assert _vote(hass, entry, 1)[:2] == (MODE_HEAT, "stale")
     assert _plan(hass, entry).state == MODE_HEAT
     pass_time(coord, 2)
-    assert coord.mode_hold_remaining() == 0
+    assert coord.mode_hold_remaining() == time_approx(0.0)
     await _recompute(hass, entry)
     assert _vote(hass, entry, 1)[:2] == (None, "expired")
     assert _plan(hass, entry).state == MODE_COOL

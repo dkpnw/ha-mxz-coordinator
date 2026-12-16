@@ -45,6 +45,7 @@ from custom_components.mxz_coordinator.planner import (
     mode_change_stamp,
     mode_write_back,
 )
+from tests.clocks import time_approx
 
 LIMITS = CallLimits(
     eco=False, eco_cool_max=85.0, eco_heat_min=55.0,
@@ -386,13 +387,13 @@ def test_nothing_changed_writes_nothing() -> None:
 def test_a_start_keeps_what_is_left_of_the_hold() -> None:
     wall, now = 1_800_000_000.0, 5_000.0
     assert mode_change_stamp(None, now, wall) is None
-    assert mode_change_stamp(wall - 100.0, now, wall) == now - 100.0
-    assert mode_change_stamp(wall, now, wall) == now
+    assert mode_change_stamp(wall - 100.0, now, wall) == time_approx(now - 100.0)
+    assert mode_change_stamp(wall, now, wall) == time_approx(now)
 
 
 def test_a_stored_time_in_the_future_counts_as_now() -> None:
     wall, now = 1_800_000_000.0, 5_000.0
-    assert mode_change_stamp(wall + 3600.0, now, wall) == now
+    assert mode_change_stamp(wall + 3600.0, now, wall) == time_approx(now)
 
 
 # --- each head's command ------------------------------------------------------------
@@ -487,7 +488,10 @@ def test_off_after_dry_runs_the_fan_only_after_cooling_and_only_until_the_coil_i
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, None, 600.0, 1000.0) == (MODE_OFF, None)
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_HEAT, 900.0), 600.0, 1000.0) == (MODE_OFF, None)
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 900.0), 600.0, 1000.0) == (
-        MODE_FAN_ONLY, 500.0
+        MODE_FAN_ONLY, time_approx(500.0)
+    )
+    assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 2000.0), 600.0, 2100.1) == (
+        MODE_FAN_ONLY, time_approx(499.9)
     )
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 400.0), 600.0, 1000.0) == (MODE_OFF, None)
     assert idle_park(IDLE_ACTION_OFF_AFTER_DRY, (MODE_COOL, 399.0), 600.0, 1000.0) == (MODE_OFF, None)

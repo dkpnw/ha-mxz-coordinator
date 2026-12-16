@@ -247,7 +247,7 @@ def test_the_fields_given_up_values_are_its_own() -> None:
     assert writes_abandoned(memories, "target_temp_low", 70.0) is False
 
 
-# Review fix 8: a value whose write can no longer land (``ParkedSetpointGuard.due``) has every
+# Review fix 8: a value whose write can no longer land (``ParkedSetpointGuard.lapsed``) has every
 # copy still counted taken back and is forgotten, unless the head shows it.
 
 

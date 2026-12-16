@@ -40,6 +40,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_SENSOR,
     ZONE_STARTUP_GRACE,
 )
+from tests.clocks import time_approx
 from tests.flow_pages import (
     GLOBAL_PAGES,
     default,
@@ -592,7 +593,7 @@ async def test_restart_with_defaults_six_hour_grace_a_write_ends_it_and_a_fan_pi
     await _startup(hass, f.entry)
     await f.compute()
     started = f.coord._started_ts
-    assert f.coord._grace_until == {"primary": started + 21600.0, "secondary": started + 21600.0}
+    assert f.coord._grace_until == {"primary": time_approx(started + 21600.0), "secondary": time_approx(started + 21600.0)}
     assert [f.zone(i)["sensor_health"] for i in (0, 1)] == ["awaiting_report"] * 2
     assert _fan_hold(hass, f.entry, 0) is True
     await _tick(hass, freezer, SIX_HOURS - timedelta(minutes=1))

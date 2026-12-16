@@ -58,6 +58,7 @@ from custom_components.mxz_coordinator.const import (
     zone_slug,
 )
 from custom_components.mxz_coordinator.room_state import _room_state_store
+from tests.clocks import time_approx
 from tests.ha_test import (
     MockConfigEntry,
     MockModule,
@@ -297,7 +298,10 @@ class Lab(Timeline):
         for (name, key), wait in sorted(clock._waits.items(), key=lambda item: str(item[0])):
             if name in LEGACY_WAITS:
                 continue  # the delivery queue's own zero-delay wait before HA 2025.11
-            armed = next(a for a in reversed(clock.log) if a.name == name and a.key == key and a.delay == wait.delay)
+            armed = next(
+                a for a in reversed(clock.log)
+                if a.name == name and a.key == key and a.delay == time_approx(wait.delay)
+            )
             out[f"{name} {key}"] = round(armed.at + armed.delay - now, 6)
         return out
 

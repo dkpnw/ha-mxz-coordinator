@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from itertools import product
 from typing import Any
 
 import pytest
@@ -62,6 +63,7 @@ from custom_components.mxz_coordinator.planner import (
     planned_act,
 )
 from custom_components.mxz_coordinator.timing import Arm
+from tests.clocks import time_approx
 
 LIMITS = CallLimits(
     eco=False, eco_cool_max=85.0, eco_heat_min=55.0,
@@ -709,7 +711,7 @@ def _leave_cool(source: RoomInput, last_run: tuple[str, float] | None) -> HeadAp
 
 def test_leaving_cool_owes_the_full_coil_dry_run_from_now() -> None:
     part = _leave_cool(room(head=MODE_COOL), (MODE_COOL, CLOCK - 10 * COIL_DRY))
-    assert part.steps[0] == LastRun((MODE_COOL, CLOCK))
+    assert part.steps[0] == LastRun((MODE_COOL, time_approx(CLOCK)))
     arms = [step for step in part.steps if isinstance(step, Arm)]
     assert len(arms) == 1 and arms[0].name == "dry" and arms[0].delay is not None
     assert queued(part).mode == MODE_FAN_ONLY
@@ -1327,3 +1329,354 @@ def test_after_the_turn_on_the_room_is_left_alone_and_its_head_sent_its_run_setp
     assert again.left_alone == {}
     (part,), _ = apply([on], again, shared=shared)
     assert queued(part).mode != mode
+
+
+# -- a head back from an outage (review 14 of the never-off lane) ------------------------------
+# The rule under test: a head that showed no mode and shows one again is read the same way
+# whether or not a compute ran while it showed none. The oracle is the planner's own two
+# computes, one during the outage and one after it; the flag (``RoomInput.back``) must give
+# the same room in one.
+_BACK_HEADS = [
+    (MODE_HEAT, "idle"), (MODE_HEAT, "heating"), (MODE_OFF, "off"), (MODE_FAN_ONLY, "fan"),
+    (MODE_COOL, "idle"), (MODE_DRY, "drying"),
+]
+_BACK_ROOMS: dict[str, dict[str, Any]] = {
+    "at_target": {},
+    "inside_the_band": {"temp": 69.5},
+    "calling": {"temp": 66.0},
+    "disabled": {"enabled": False},
+    "no_reading": {"sensor_ok": False},
+    "paused": {"paused": True},
+    "dry": {"dry": True},
+    "floor": {"floor": MODE_HEAT, "enabled": False},
+    "no_option": {"leave_alone": False},
+}
+_ECO = replace(SHARED, limits=replace(LIMITS, eco=True))
+_LOCKOUT = replace(SHARED, limits=replace(LIMITS, heat_lockout=True))
+_NO_ACCEPT = replace(SHARED, accept_head_changes=False)
+
+
+def _outcome(decision: Decision) -> tuple[Any, ...]:
+    """What a compute decided for its rooms and what the next compute starts from."""
+    return (
+        decision.rooms, decision.state, decision.latch, decision.startup, decision.left_alone,
+        decision.kept_fan_only, decision.parked_because, decision.alone_if_turned_on,
+    )
+
+
+def _seen_and_unseen(
+    back: RoomInput, shared: Shared, latch: dict[str, str], left: dict[str, str], *,
+    before: tuple[str, str], away: str | None,
+) -> tuple[Decision, Decision]:
+    """The compute after an outage a compute saw (the head showing ``away`` in it), and the one
+    compute after the same outage that none saw. Both start from what a compute before the
+    outage left, the head showing ``before`` (its mode and action) in it, so the only thing
+    that differs between them is whether a compute ran while the head was away."""
+    b = plain("b")
+    mode, action = before
+    settled = decide([replace(back, head=mode, action=action), b], shared, latch, {}, left)
+    memory = (settled.latch, settled.startup, settled.left_alone, settled.kept_fan_only)
+    during = decide([replace(back, head=away, action=None), b], shared, *memory)
+    seen = decide([back, b], shared, during.latch, during.startup, during.left_alone, during.kept_fan_only)
+    unseen = decide([replace(back, back=True), b], shared, *memory)
+    return seen, unseen
+
+
+@pytest.mark.parametrize("shared", [SHARED, _NO_ACCEPT, _ECO, _LOCKOUT], ids=["accept", "no_accept", "eco", "lockout"])
+@pytest.mark.parametrize("situation", list(_BACK_ROOMS))
+def test_a_head_back_from_an_outage_is_read_the_same_whether_or_not_a_compute_saw_it(
+    situation: str, shared: Shared,
+) -> None:
+    """Every head the outage can begin and end on, with or without a run in the room's latch,
+    the room parked or left alone before it, and each way a head shows no mode."""
+    differ = []
+    for before, (head, action), run, was, away in product(
+        _BACK_HEADS[:3], _BACK_HEADS, ("", MODE_HEAT, MODE_COOL), (None, MODE_HEAT), ("unavailable", "unknown", None),
+    ):
+        back = room(head=head, action=action, **_BACK_ROOMS[situation])
+        left = {} if was is None else {"a": was}
+        seen, unseen = _seen_and_unseen(back, shared, {"a": run, "b": ""}, left, before=before, away=away)
+        if _outcome(unseen) != _outcome(seen):
+            differ.append((before, head, action, run, was, away))
+    assert differ == []
+
+
+@pytest.mark.parametrize("run", ["", MODE_HEAT], ids=["parked", "run_ended"])
+@pytest.mark.parametrize("action", ["idle", "heating"])
+def test_a_parked_head_back_in_the_shared_mode_is_left_on_and_one_that_never_left_is_parked(
+    run: str, action: str,
+) -> None:
+    """The finding itself, in the planner: the room is on and at its target with its head parked,
+    and the head comes back from an outage in the shared mode. Its first report decides, so it
+    is left on. The control: the same head with no outage behind it (``back`` False) and no run
+    of its own is parked, as a head MXZ parked that shows the mode again is."""
+    on = room(head=MODE_HEAT, action=action)
+    decision = decide([replace(on, back=True)], SHARED, {"a": run}, {})
+    assert decision.left_alone == {"a": MODE_HEAT}
+    assert "a" not in decision.parked_because
+    (part,), _ = apply([on], decision)
+    assert queued(part).mode == MODE_HEAT
+    stays = decide([on], SHARED, {"a": ""}, {})
+    assert stays.left_alone == {}
+    assert stays.parked_because == {"a": "waiting_for_run"}
+    (part,), _ = apply([on], stays)
+    assert queued(part).mode == MODE_OFF
+
+
+@pytest.mark.parametrize("head", [MODE_OFF, MODE_FAN_ONLY, MODE_COOL, MODE_DRY])
+def test_a_parked_head_back_in_any_other_mode_stays_parked(head: str) -> None:
+    decision = decide([room(head=head, back=True)], SHARED, {"a": ""}, {})
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "waiting_for_run"}
+
+
+@pytest.mark.parametrize(
+    ("changes", "shared", "why"),
+    [
+        ({"enabled": False}, SHARED, "disabled"),
+        ({"sensor_ok": False}, SHARED, "no_reading"),
+        ({"paused": True}, SHARED, "paused"),
+        ({}, _ECO, "eco"),
+        ({}, _LOCKOUT, "lockout"),
+        ({}, _NO_ACCEPT, "waiting_for_run"),
+    ],
+)
+def test_a_head_back_in_the_shared_mode_is_still_parked_where_the_room_may_not_be_left(
+    changes: dict[str, Any], shared: Shared, why: str,
+) -> None:
+    """The negative side: coming back takes nothing back. A room a person turned off (decision
+    D), one with no reading, a paused one, eco, a lockout, and a room that does not accept
+    changes at the head and had no run, all park the returning head as before."""
+    decision = decide([room(head=MODE_HEAT, action="idle", back=True, **changes)], shared, {"a": ""}, {})
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": why}
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
+def test_a_switch_to_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan(
+    mode: str, previous: str,
+) -> None:
+    shared = replace(SHARED, mode=OTHER[mode])
+    a = room(head=mode, action="idle")
+    if previous == "parked":
+        a = replace(a, was_parked=True)
+    rooms = [a, plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
+    latch = {} if previous == "seed" else {"a": OTHER[mode] if previous == "run" else ""}
+    left = {"a": OTHER[mode]} if previous == "left" else {}
+    decision = decide(rooms, shared, latch, {}, left)
+    assert decision.state == mode
+    assert decision.left_alone == {"a": mode}
+    assert "a" not in decision.parked_because
+    assert "a" not in decision.alone_if_turned_on
+    assert "a" not in decision.left_alone_ended
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode == mode
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_switch_does_not_take_a_parked_head_whose_turn_on_was_declined(mode: str) -> None:
+    """A parked head put in the new mode during eco/away, a standby hold or a door/window pause,
+    or with the Coordinator switch off, is not adopted when that ends either (docs/FEATURES.md,
+    "Not adopted"; ``RoomInput.declined``). A switch decided then does not take it as a head a
+    person turned on: it parks, as it would with no switch (review 17, finding 2)."""
+    shared = replace(SHARED, mode=OTHER[mode])
+    rooms = [
+        room(head=mode, action="idle", declined=True, was_parked=True),
+        plain("b", 67.0 if mode == MODE_HEAT else 73.0),
+    ]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.state == mode
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "waiting_for_run"}
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["left", "seed", "run"])
+def test_a_switch_still_takes_a_head_that_needs_no_turn_on_whatever_was_declined(mode: str, previous: str) -> None:
+    """The negative: a head MXZ already left on, one whose own run ends in this plan and one a
+    seed read from the head stay on through the switch without any turn-on to judge, so nothing
+    declined changes them (reviews 15 and 16; the model's ``candAl``)."""
+    shared = replace(SHARED, mode=OTHER[mode])
+    rooms = [room(head=mode, action="idle", declined=True), plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
+    latch = {} if previous == "seed" else {"a": OTHER[mode] if previous == "run" else ""}
+    left = {"a": OTHER[mode]} if previous == "left" else {}
+    decision = decide(rooms, shared, latch, {}, left)
+    assert decision.state == mode
+    assert decision.left_alone == {"a": mode}
+    assert "a" not in decision.parked_because
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_with_no_switch_a_head_left_on_stays_on_whatever_was_declined(mode: str) -> None:
+    """The negative: declining a change is no reason to park a head the plan already leaves on
+    in the mode it still shows (a press away and back inside an exit no compute saw)."""
+    shared = replace(SHARED, mode=mode)
+    rooms = [room(head=mode, action="idle", declined=True), plain("b")]
+    decision = decide(rooms, shared, {"a": ""}, {}, {"a": mode})
+    assert decision.left_alone == {"a": mode}
+    assert decision.parked_because == {}
+
+
+@pytest.mark.parametrize("change", ["disabled", "no_reading", "paused", "no_accept", "eco", "lockout", "off"])
+def test_a_switch_cannot_undo_an_independent_reason_to_park(change: str) -> None:
+    a = room(head=MODE_OFF if change == "off" else MODE_COOL, was_parked=True,
+             enabled=change != "disabled", sensor_ok=change != "no_reading", paused=change == "paused")
+    shared = replace(SHARED, accept_head_changes=change != "no_accept",
+                     limits=replace(LIMITS, eco=change == "eco", cool_lockout=change == "lockout"))
+    rooms = [a, plain("b", 90.0)]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.state == MODE_COOL
+    assert decision.left_alone == {}
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_switch_to_the_heads_locked_out_mode_reports_the_lockout(mode: str) -> None:
+    # Room b is beyond the lockout limit. The satisfied room is still subject to it.
+    limits = replace(LIMITS, heat_lockout=mode == MODE_HEAT, cool_lockout=mode == MODE_COOL)
+    shared = replace(SHARED, mode=OTHER[mode], limits=limits)
+    rooms = [room(head=mode, was_parked=True), plain("b", 50.0 if mode == MODE_HEAT else 90.0)]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.state == mode
+    assert decision.left_alone == {}
+    assert decision.parked_because["a"] == "lockout"
+    assert "a" not in decision.alone_if_turned_on
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("accept", [True, False])
+def test_a_switch_during_an_outage_waits_for_the_head_last_seen_in_the_new_mode(
+    mode: str, accept: bool,
+) -> None:
+    shared = replace(SHARED, mode=OTHER[mode], accept_head_changes=accept)
+    b = plain("b", 67.0 if mode == MODE_HEAT else 73.0)
+    away = room(head="unavailable", last_visible=mode)
+    switch = decide([away, b], shared, {"a": ""}, {}, {"a": OTHER[mode]})
+    assert switch.state == mode
+    assert switch.parked_because == {"a": "waiting_for_run"}
+    assert "a" not in switch.latch
+    # The old report rules out an opposite-mode park. Only a fresh one can
+    # establish that the head is still on.
+    for reported in (MODE_OFF, mode):
+        back = room(head=reported, action="idle", back=True)
+        decision = decide([back, b], replace(shared, mode=mode), switch.latch, switch.startup, switch.left_alone)
+        assert decision.left_alone == ({} if reported == MODE_OFF else {"a": mode})
+
+
+# A person's pick on the shared-mode select changes the shared mode before a compute runs
+# (review 16): ``Shared.mode`` is the picked mode already and ``Shared.planned`` the mode the last
+# applied plan left, which the heads were planned in.
+def _judged(decision: Decision) -> tuple[Any, ...]:
+    """What a decision makes of room a's head."""
+    return (
+        decision.state, decision.left_alone.get("a"), decision.parked_because.get("a"),
+        "a" in decision.kept_fan_only, "a" in decision.alone_if_turned_on, "a" in decision.left_alone_ended,
+        decision.coasted, decision.latch.get("a"),
+    )
+
+
+def _before_the_switch(mode: str, previous: str, head: str | None, shared: Shared) -> tuple[Any, ...]:
+    """Room a as the last plan in the other mode than ``mode`` left it (``previous``), its head
+    now showing ``head``; with room b calling for ``mode``, the latch and the left-alone memory."""
+    a = room(head=head, action="idle", was_parked=previous == "parked", last_visible=None if head == "unavailable" else head)
+    rooms = [a, plain("b", 67.0 if mode == MODE_HEAT else 73.0)]
+    latch = {} if previous == "seed" else {"a": OTHER[mode] if previous == "run" else ""}
+    left = {"a": OTHER[mode]} if previous == "left" else {}
+    return rooms, replace(shared, mode=OTHER[mode]), latch, left
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
+@pytest.mark.parametrize("shows", ["new", "old", MODE_OFF, MODE_FAN_ONLY, "unavailable"])
+@pytest.mark.parametrize("shared", [SHARED, _NO_ACCEPT], ids=["accept", "no_accept"])
+def test_a_pick_on_the_select_judges_each_head_as_a_switch_decided_in_the_compute_does(
+    mode: str, previous: str, shows: str, shared: Shared,
+) -> None:
+    """The same room, head and history, with the house going from the other mode to ``mode``:
+    once by this decision's arbitration (room b calls for it), once by a pick the select made
+    before the compute. Room a's head is judged the same either way."""
+    head = {"new": mode, "old": OTHER[mode]}.get(shows, shows)
+    rooms, before, latch, left = _before_the_switch(mode, previous, head, shared)
+    decided = decide(rooms, before, latch, {}, left)
+    picked = decide(rooms, replace(before, mode=mode, planned=OTHER[mode], elapsed=0.0), latch, {}, left)
+    assert decided.state == picked.state == mode
+    assert _judged(picked) == _judged(decided)
+    # The select stamped the hold at the pick; this decision flips nothing.
+    assert not picked.left_alone_reversed
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("previous", ["parked", "left", "seed", "run"])
+def test_a_pick_of_the_mode_already_on_at_the_head_keeps_it_in_the_same_plan(mode: str, previous: str) -> None:
+    """No room calls: only the pick asks for ``mode``."""
+    rooms, before, latch, left = _before_the_switch(mode, previous, mode, SHARED)
+    rooms = [rooms[0], plain("b")]
+    shared = replace(before, mode=mode, planned=OTHER[mode], elapsed=0.0)
+    decision = decide(rooms, shared, latch, {}, left)
+    assert decision.state == mode
+    assert decision.left_alone == {"a": mode}
+    assert "a" not in decision.parked_because
+    assert "a" not in decision.left_alone_ended
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode == mode
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+def test_a_pick_away_from_the_mode_a_head_is_left_on_in_parks_it_for_the_other_mode(mode: str) -> None:
+    rooms = [room(head=OTHER[mode], action="idle"), plain("b")]
+    shared = replace(SHARED, mode=mode, planned=OTHER[mode], elapsed=0.0)
+    decision = decide(rooms, shared, {"a": ""}, {}, {"a": OTHER[mode]})
+    assert decision.state == mode
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "other_mode"}
+    assert decision.left_alone_ended == {"a"}
+    assert decision.coasted
+    parts, _ = apply(rooms, decision, shared=shared)
+    assert queued(parts[0]).mode in (MODE_OFF, MODE_FAN_ONLY)
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("planned", [None, "same"])
+def test_with_no_pick_a_parked_head_on_in_the_shared_mode_still_waits_to_be_adopted(
+    mode: str, planned: str | None,
+) -> None:
+    """The mode the heads were planned in is the shared mode (or none is on record, after a
+    start): no switch, so a parked head a person turned on is the adoption's to judge
+    (``adopt_head_change``), which can tell a person's press from a park still on its way."""
+    shared = replace(SHARED, mode=mode, planned=None if planned is None else mode)
+    rooms = [room(head=mode, action="idle", was_parked=True), plain("b")]
+    decision = decide(rooms, shared, {"a": ""}, {})
+    assert decision.left_alone == {}
+    assert decision.parked_because == {"a": "waiting_for_run"}
+    assert "a" in decision.alone_if_turned_on
+
+
+@pytest.mark.parametrize("mode", [MODE_HEAT, MODE_COOL])
+@pytest.mark.parametrize("accept", [True, False])
+def test_a_pick_during_an_outage_waits_for_the_head_last_seen_in_the_picked_mode(mode: str, accept: bool) -> None:
+    shared = replace(SHARED, mode=mode, planned=OTHER[mode], elapsed=0.0, accept_head_changes=accept)
+    away = room(head="unavailable", last_visible=mode)
+    pick = decide([away, plain("b")], shared, {"a": ""}, {}, {"a": OTHER[mode]})
+    assert pick.state == mode
+    assert pick.parked_because == {"a": "waiting_for_run"}
+    assert "a" not in pick.latch
+    for reported in (MODE_OFF, mode):
+        back = room(head=reported, action="idle", back=True)
+        decision = decide(
+            [back, plain("b")], replace(shared, planned=mode), pick.latch, pick.startup, pick.left_alone,
+        )
+        assert decision.left_alone == ({} if reported == MODE_OFF else {"a": mode})
+
+
+def test_a_head_left_on_and_adopted_in_the_picked_mode_before_the_compute_stays_on_through_an_outage() -> None:
+    """A turn-on in the picked mode can be adopted before the pick's compute runs. The room's own
+    memory then says the picked mode, so an outage is no reason to read the head afresh."""
+    shared = replace(SHARED, mode=MODE_HEAT, planned=MODE_COOL, elapsed=0.0)
+    away = room(head="unavailable", last_visible=MODE_HEAT)
+    decision = decide([away, plain("b")], shared, {"a": ""}, {}, {"a": MODE_HEAT})
+    assert decision.left_alone == {"a": MODE_HEAT}
+    assert decision.parked_because == {}

@@ -59,6 +59,7 @@ from custom_components.mxz_coordinator.const import (
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator, _read_marker
 from custom_components.mxz_coordinator.logic import evidence_contract, sample_evidence
+from tests.clocks import time_approx
 from tests.ha_test import (
     async_fire_time_changed_exact,
 )
@@ -221,8 +222,8 @@ def test_a_naive_sample_time_is_not_a_sample_time() -> None:
     """A zoneless datetime names no instant, so it cannot date a sample."""
     aware = datetime(2026, 9, 8, 10, 0, tzinfo=UTC)
     assert _read_marker(aware.replace(tzinfo=None), marker_is_a_time=True) is None
-    assert _read_marker(aware, marker_is_a_time=True) == aware.timestamp()
-    assert _read_marker(aware.isoformat(), marker_is_a_time=True) == aware.timestamp()
+    assert _read_marker(aware, marker_is_a_time=True) == time_approx(aware.timestamp())
+    assert _read_marker(aware.isoformat(), marker_is_a_time=True) == time_approx(aware.timestamp())
 
 
 @pytest.mark.parametrize("baseline", [2**53, 2**63], ids=["2**53", "2**63"])
@@ -583,7 +584,7 @@ async def test_an_unchanged_rewrite_of_the_accepted_marker_recovers_nothing(
         await _settle(hass, freezer)
         assert _health(coord) == HEALTH_STALE
         assert hass.states.get(head).state == MODE_FAN_ONLY
-        assert coord._evidence_ts["primary"] == evidence, "the receipt did not move"
+        assert coord._evidence_ts["primary"] == time_approx(evidence), "the receipt did not move"
         assert "primary" not in coord._fresh_deadline
         assert not [r for r in caplog.records if "reporting again" in r.message]
 
@@ -630,8 +631,8 @@ async def test_the_reload_notice_counts_the_rooms_that_start_on_their_own_sample
     coord: MXZCoordinator = entry.runtime_data
     assert coord is not old
     assert _health(coord) == HEALTH_HEALTHY
-    assert coord._evidence_ts["primary"] == old._evidence_ts["primary"]
-    assert coord._fresh_deadline["primary"] == sampled_at + 180
+    assert coord._evidence_ts["primary"] == time_approx(old._evidence_ts["primary"])
+    assert coord._fresh_deadline["primary"] == time_approx(sampled_at + 180)
     assert _health(coord, "secondary") == HEALTH_AWAITING
     assert hass.states.get(head_a).state == hass.states.get(head_b).state == MODE_COOL
 
@@ -728,7 +729,7 @@ async def test_stale_at_the_third_due_instant_with_no_forced_recompute(
     assert hass.states.get(head).state == MODE_COOL
 
     await _exact(hass, freezer, timedelta(seconds=1))
-    assert _now() == deadline
+    assert _now() == time_approx(deadline)
     assert _health(coord) == HEALTH_STALE, "the boundary instant itself is stale"
     assert coord.data.room("primary").demand == DEMAND_NEUTRAL
     assert hass.states.get(head).state == MODE_FAN_ONLY, "parked at the idle action"
@@ -745,19 +746,19 @@ async def test_third_due_instant_requests_refresh_without_one_second_allowance(
     await _drain_startup(hass, freezer)
     await _report(hass, SENSOR_A, HOT[False])
     await _recompute(hass, entry)
-    deadline = hass.states.get(SENSOR_A).last_reported.timestamp() + 180
+    expected = hass.states.get(SENSOR_A).last_reported + timedelta(seconds=180)
     await _advance(hass, freezer, timedelta(seconds=30))
-    calls: list[float] = []
+    calls: list[datetime] = []
     orig = coord.async_request_refresh
 
     async def record() -> None:
-        calls.append(_now() - deadline)
+        calls.append(dt_util.utcnow())
         await orig()
 
     monkeypatch.setattr(coord, "async_request_refresh", record)
-    await _exact(hass, freezer, timedelta(seconds=deadline - _now()))
+    await _exact(hass, freezer, expected - dt_util.utcnow())
     assert calls, "No freshness reconsideration was scheduled at the third due time"
-    assert calls == [0.0], "and none of it is a jitter allowance"
+    assert calls == [expected], "and none of it is a jitter allowance"
     assert _health(coord) == HEALTH_STALE
     assert hass.states.get(head).state == MODE_FAN_ONLY
 
@@ -1277,7 +1278,7 @@ async def test_stale_off_after_dry_uses_the_dwell_reconstructed_after_a_reload(
     assert seeded[0] == MODE_COOL, "the EXISTING reconstruction: observed = cooling"
     assert seeded[1] >= reload_clock, "stamped by this incarnation, not carried over"
     if observed == MODE_FAN_ONLY:
-        assert seeded[1] == reload_clock, "seeded at the first idle resolution, on reload"
+        assert seeded[1] == time_approx(reload_clock), "seeded at the first idle resolution, on reload"
     else:
         assert seeded[1] >= reload_clock + 180, "seeded at the park itself"
     assert hass.states.get(head_a).state == MODE_FAN_ONLY
@@ -1286,7 +1287,7 @@ async def test_stale_off_after_dry_uses_the_dwell_reconstructed_after_a_reload(
     await _exact(hass, freezer, timedelta(seconds=deadline - 1 - time.monotonic()))
     await _recompute(hass, entry)
     assert hass.states.get(head_a).state == MODE_FAN_ONLY, "still inside the dwell"
-    assert coord._last_active[head_a] == seeded, "the stale transition restarted nothing"
+    assert coord._last_active[head_a] is seeded, "the stale transition restarted nothing"
     await _exact(hass, freezer, timedelta(seconds=2))
     await _settle(hass, freezer)
     assert hass.states.get(head_a).state == MODE_OFF, "off at the reconstructed deadline"

@@ -115,8 +115,8 @@ def _at_refresh(
 def _first(entry, seen, generation: int) -> dict[str, State | None]:
     """The states at the first request, which no plan had yet followed."""
     assert seen, "the change never asked for a recompute"
-    at, states = seen[0]
-    assert at == generation, "a plan ran before the change asked for one"
+    plans_then, states = seen[0]
+    assert plans_then == generation, "a plan ran before the change asked for one"
     return states
 
 
@@ -429,15 +429,15 @@ async def test_a_dry_pick_the_head_refuses_leaves_dry_at_once(
         await _mode(hass, tile, "dry")
     assert len(seen) == 2  # the enable's request, then the refusal's
     assert seen[0][1][tile].state == "dry"  # the pick showed at once, as before
-    refused_at, _states = seen[1]
-    assert _plans(rig.entry).count == refused_at  # no plan since the refusal
+    plans_at_refusal, _states = seen[1]
+    assert _plans(rig.entry).count == plans_at_refusal  # no plan since the refusal
     assert not any(holds["dry_pick_pending"] for holds in await _holds(hass, rig.entry))
     at_once = hass.states.get(tile)
     assert at_once.state == "heat_cool"
     assert rig.modes_sent(1) == ["dry"]  # the one refused write, nothing more yet
 
     await rig.later(REQUEST_REFRESH_DEFAULT_COOLDOWN + 1)  # the refusal's plan
-    assert _plans(rig.entry).count == refused_at + 1
+    assert _plans(rig.entry).count == plans_at_refusal + 1
     assert (rig.row(1)["dry"], hass.states.get(tile).state) == (None, "heat_cool")
     # The action shown at once was already the one that plan settles.
     assert hass.states.get(tile).attributes["hvac_action"] == at_once.attributes["hvac_action"]

@@ -56,6 +56,7 @@ from custom_components.mxz_coordinator.planner import (
     report_steps,
 )
 from custom_components.mxz_coordinator.timing import Arm, Refresh
+from tests.clocks import time_approx
 
 HEAD = "climate.a"
 NOW = 5000.0
@@ -123,7 +124,7 @@ def test_a_report_that_does_everything_does_it_in_order() -> None:
         "FanShown", "WritesShown", "FloorYielded", "TakenOver", "Arm", "LastRun", "Arm",
         "HeadReport", "Refresh",
     ]
-    assert steps[5] == LastRun((MODE_COOL, NOW))
+    assert steps[5] == LastRun((MODE_COOL, time_approx(NOW)))
     # Read for the floor run and the pause; a cool report reads it for neither the seed nor the
     # off heal.
     assert planned == ["read", "read"]
@@ -266,6 +267,19 @@ def test_a_hold_a_report_ends_with_nothing_adopted_re_plans() -> None:
     assert not any(isinstance(step, HeadReport) for step in _steps(accept=False, mode=MODE_HEAT))
 
 
+@pytest.mark.parametrize("declined", [True, False])
+def test_a_turn_on_the_report_declines_is_passed_on(declined: bool) -> None:
+    """The report's own judgment of a turn-on made during eco/away or a standby hold
+    (``ReportedHead.declined``) reaches the coordinator on the adopt hold's step."""
+    steps = _steps(
+        mode=MODE_HEAT, old_mode=MODE_OFF, inhibited=True, planned=lambda: MODE_OFF,
+        declined=lambda moved: declined and moved == {"mode"},
+    )
+    [report] = [step for step in steps if isinstance(step, HeadReport)]
+    assert report.pending is None
+    assert report.declined is declined
+
+
 def test_a_released_room_that_votes_by_its_run_asks_at_once() -> None:
     change = {"released_by_action": True, "attributes": {"fan_mode": "auto", "hvac_action": "idle"},
               "old_attributes": {"fan_mode": "auto", "hvac_action": "cooling"}}
@@ -318,6 +332,41 @@ def test_a_change_to_the_room_drops_the_hold() -> None:
     assert head_dropped((HEAD, "adopt")) == HeadReport(
         pending=None, hold=Arm("heal", (HEAD, "adopt"), None), disown=False, replan=False,
     )
+
+
+def test_a_change_to_the_room_keeps_a_turn_on_it_still_judges() -> None:
+    """Owner decision A-judge: what is kept (a Leave the head on at target room's turn-on) holds
+    on, its hold started over; nothing else moved is kept."""
+    assert head_dropped((HEAD, "adopt"), kept={"mode"}) == HeadReport(
+        pending={"mode"}, hold=Arm("heal", (HEAD, "adopt"), ADOPT_DELAY), disown=False, replan=False,
+    )
+
+
+def test_a_press_a_change_to_the_room_drops_is_still_what_the_head_shows() -> None:
+    """Review 3, finding 2: what moved in the hold is not adopted, but the write memory takes
+    what the head shows for it, as at a hold's end that adopts; a kept turn-on is judged later,
+    so only the rest is seen now. Nothing held, nothing seen."""
+    drop = Arm("heal", (HEAD, "adopt"), None)
+    assert head_dropped((HEAD, "adopt"), held={"mode"}, field="temperature") == HeadReport(
+        pending=None, hold=drop, disown=False, replan=False, seen=(HEAD_WRITE_MODE,),
+    )
+    assert head_dropped((HEAD, "adopt"), held={"mode", "setpoint"}, field="temperature").seen == (
+        HEAD_WRITE_MODE, "temperature",
+    )
+    assert head_dropped((HEAD, "adopt"), held={"setpoint"}, field=None).seen == ()
+    assert head_dropped((HEAD, "adopt"), kept={"mode"}, held={"mode", "setpoint"}, field="temperature") == HeadReport(
+        pending={"mode"}, hold=Arm("heal", (HEAD, "adopt"), ADOPT_DELAY), disown=False, replan=False,
+        seen=("temperature",),
+    )
+    assert head_dropped((HEAD, "adopt"), field="temperature").seen == ()
+
+
+def test_a_hold_whose_turn_on_waits_for_the_start_holds_again() -> None:
+    """A turn-on that waits for startup quiet to end writes nothing and asks no compute at its
+    hold's end: the hold is armed again with what moved, and judged once the start is over."""
+    waiting = hold_end({"mode"}, Adoption(waits=True), mode=MODE_HEAT, field="temperature", dual=False)
+    assert waiting == HoldEnd(steps=(), again=True)
+    assert hold_end({"mode"}, None, mode=MODE_HEAT, field=None, dual=False).again is False
 
 
 def test_a_hold_that_ends_with_nothing_to_adopt_only_asks_for_a_compute() -> None:

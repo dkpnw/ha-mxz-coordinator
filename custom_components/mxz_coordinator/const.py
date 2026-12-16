@@ -383,6 +383,8 @@ HEALTH_HOLDING = "holding_last_reading"
 # for about 13 s; 90 s covers that several times over and sits inside the 60-120 s the report
 # suggested, while a sensor really lost still steps aside within a minute and a half.
 SENSOR_DROPOUT_HOLD = 90.0
+# Continuous valid seconds before a later loss starts a new hold.
+SENSOR_RECOVERY_SECONDS = 10.0
 # The states that make a room ineligible for automatic demand. One continuous
 # run of them is ONE unhealthy episode, however the subtype changes inside it.
 HEALTH_UNHEALTHY = (HEALTH_STALE, HEALTH_INVALID)
@@ -684,6 +686,10 @@ LEAVE_ALONE_TRIP_WINDOW = 24 * 3600
 # This many mode changes MXZ did not make and put back, inside this window (s), do the same.
 LEAVE_ALONE_MODE_CHANGES = 3
 LEAVE_ALONE_MODE_CHANGE_WINDOW = 3600
+# The never-off guard (never_off.py): one WARNING per refused park of a head, its action and its
+# reason inside this long (s), and the newest refusals diagnostics keep.
+NEVER_OFF_LOG_SECONDS = 3600
+NEVER_OFF_KEPT = 20
 
 # Vane "kick": a vane change while a head is OFF can't physically move the
 # louvre (and the firmware forgets the position on power-up), so the

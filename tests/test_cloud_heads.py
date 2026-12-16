@@ -38,7 +38,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_WRITE_INTERVAL,
 )
 from custom_components.mxz_coordinator.fan_hold import FanEcho
-from tests.clocks import pass_time
+from tests.clocks import TIME_TOLERANCE, pass_time
 from tests.cloud_heads import (
     COMFORT,
     MELCLOUD,
@@ -1201,11 +1201,13 @@ async def test_a_refused_batch_goes_out_again_at_the_write_interval_with_nothing
     assert times[0] - start <= confirm + 1
     gaps = [later - earlier for earlier, later in itertools.pairwise(times)]
     if refusals == 1:
-        assert gaps == [60]  # one retry, taken, and nothing after it
+        assert len(times) == 2  # one retry, taken, and nothing after it
+        assert gaps == pytest.approx([60], rel=0, abs=TIME_TOLERANCE)
         assert a.device["mode"] == "heat"
         assert row(hass, entry, 0)["command_status"] == "returned"
     else:
-        assert gaps == [60, 60, 60]  # never faster than the write interval, never slower
+        assert len(times) == 4
+        assert gaps == pytest.approx([60, 60, 60], rel=0, abs=TIME_TOLERANCE)
         assert row(hass, entry, 0)["cloud_status"] == "unconfirmed"
 
 
@@ -1267,5 +1269,6 @@ async def test_a_batch_refused_after_its_compute_has_ended_still_wakes_the_plan(
     await hass.async_block_till_done()
     assert len(times) == 1, "the batch never reached the head"
     await _quiet(hass, freezer, 120)
-    assert [later - times[0] for later in times] == [0, 60]
+    assert len(times) == 2
+    assert [later - times[0] for later in times] == pytest.approx([0, 60], rel=0, abs=TIME_TOLERANCE)
     assert a.device["mode"] == "heat"

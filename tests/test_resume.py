@@ -196,6 +196,40 @@ def test_an_enable_brings_its_floor_record_and_only_a_true_release() -> None:
     assert released.rooms[0].enable_record == {"hands_off_released": False}
 
 
+def test_a_disabled_rooms_mirror_mark_comes_back_only_true_and_only_disabled() -> None:
+    """The mark that a disable was MXZ's mirror of an off at the head rides with the enable,
+    only when it is True and the room is stored disabled; a room without it stores and resumes
+    exactly what it did before."""
+    rooms = {
+        A: {"enable": False, "hands_off_released": False, "disabled_at_head": True},
+        B: {"enable": True, "hands_off_released": False, "disabled_at_head": True},
+    }
+    stored = resume(saved(**{SECTION_ROOMS: rooms}), SLOTS, **SYSTEM)
+    assert [room.enable_record for room in stored.rooms] == [
+        {"hands_off_released": False, "disabled_at_head": True}, {"hands_off_released": False},
+    ]
+    other = resume(saved(**{SECTION_ROOMS: {A: {"enable": False, "disabled_at_head": "yes"}}}), SLOTS, **SYSTEM)
+    assert other.rooms[0].enable_record == {"hands_off_released": False}
+
+
+def test_a_last_reading_is_converted_but_never_put_on_a_step() -> None:
+    """The last good reading a start may hold: in the system unit, as read (not on the target
+    step), and None for anything but a number."""
+    fahrenheit = resume(saved(**{SECTION_ROOMS: {A: {"reading": 70.3}, B: {"reading": "warm"}}}), SLOTS, **SYSTEM)
+    assert [room.reading for room in fahrenheit.rooms] == [70.3, None]
+    celsius = resume(saved("°C", **{SECTION_ROOMS: {A: {"reading": 21.0}}}), SLOTS, **SYSTEM)
+    assert celsius.rooms[0].reading == pytest.approx(69.8)
+
+
+def test_a_turn_on_waiting_in_its_hold_is_resumed_only_as_true() -> None:
+    """The mark that a person's turn-on waited in its adopt hold (review 2): only ``True`` is
+    one; anything else, or none, is no turn-on waiting."""
+    rooms = {A: {"turn_on_waits": True}, B: {"turn_on_waits": "yes"}}
+    stored = resume(saved(**{SECTION_ROOMS: rooms}), SLOTS, **SYSTEM)
+    assert [room.turn_on_waits for room in stored.rooms] == [True, False]
+    assert resume(saved(**{SECTION_ROOMS: {A: {}}}), SLOTS, **SYSTEM).rooms[0].turn_on_waits is False
+
+
 def test_a_fan_record_counts_only_with_a_clean_held() -> None:
     fan = {
         A: {"held": True, "last_fan_command": "quiet", "prior_fan_command": "low"},
@@ -270,6 +304,12 @@ def test_a_disabled_room_is_released_only_opted_in_and_with_its_off_landed(
 ) -> None:
     seed = resumed_enable("study", False, hands_off, {"hands_off_released": released}, {}, {})
     assert seed.released is want
+
+
+@pytest.mark.parametrize(("on", "mark", "want"), [(False, True, True), (True, True, False), (False, None, False)])
+def test_only_a_disabled_room_resumes_the_mirror_mark(on: bool, mark: bool | None, want: bool) -> None:
+    record = {"hands_off_released": False, **({} if mark is None else {"disabled_at_head": mark})}
+    assert resumed_enable("study", on, False, record, {}, {}).at_head is want
 
 
 # -- a restart, the way the simulator will run one -------------------------------

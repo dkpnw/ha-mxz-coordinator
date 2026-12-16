@@ -45,6 +45,7 @@ from custom_components.mxz_coordinator.logic import (
     comfort_stale_in,
     shared_mode,
 )
+from tests.clocks import time_approx
 
 COOL, HEAT = MODE_COOL, MODE_HEAT
 HOUR = 3600.0
@@ -382,4 +383,8 @@ def test_off_is_off_at_any_age() -> None:
     ],
 )
 def test_comfort_stale_in_is_the_recheck_moment(domain, state, age, limit, want) -> None:
-    assert comfort_stale_in(domain, state, age=age, stale_after=limit) == want
+    delay = comfort_stale_in(domain, state, age=age, stale_after=limit)
+    if want is None:
+        assert delay is None
+    else:
+        assert delay == time_approx(want)

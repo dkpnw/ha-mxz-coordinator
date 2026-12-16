@@ -18,6 +18,7 @@ from custom_components.mxz_coordinator.cloud import (
     drive_setpoint,
 )
 from custom_components.mxz_coordinator.units import clamp, offset_in_unit, snap_to_step
+from tests.clocks import time_approx
 
 
 @pytest.mark.parametrize(
@@ -79,7 +80,7 @@ def test_startup_window_reads_every_report_as_possibly_stale() -> None:
 def test_a_batch_window_reads_only_older_states_as_stale() -> None:
     head = _head()
     head.sent(2000.0, ("heat", 72.0, "low"), "fan_only", "auto")
-    assert head.window_until == 2090.0
+    assert head.window_until == time_approx(2090.0)
     assert not head.startup
     assert head.intent == ("heat", 72.0, "low")
     # What the head showed before the batch is stale inside the window...
@@ -158,12 +159,13 @@ def test_a_confirmation_forgets_the_last_fan() -> None:
 
 def test_write_interval_slot() -> None:
     head = _head()
-    assert head.wait_for_slot(1000.0) == 0.0  # nothing sent yet
+    assert head.wait_for_slot(1000.0) == time_approx(0.0)  # nothing sent yet
     head.sent(2000.0, ("heat", 72.0, None), "off", None)
-    assert head.wait_for_slot(2000.0) == 60.0
-    assert head.wait_for_slot(2045.0) == 15.0
-    assert head.wait_for_slot(2060.0) == 0.0
-    assert head.wait_for_slot(3000.0) == 0.0
+    assert head.wait_for_slot(2000.0) == time_approx(60.0)
+    assert head.wait_for_slot(2045.0) == time_approx(15.0)
+    assert head.wait_for_slot(2045.1) == time_approx(14.9)
+    assert head.wait_for_slot(2060.0) == time_approx(0.0)
+    assert head.wait_for_slot(3000.0) == time_approx(0.0)
 
 
 def test_status() -> None:
@@ -217,8 +219,8 @@ def test_a_refused_batch_leaves_nothing_to_wait_on_and_keeps_the_rate() -> None:
     assert head.status(101) == CLOUD_PENDING
     head.refused(101)
     assert head.status(101) == CLOUD_UNCONFIRMED
-    assert head.wait_for_slot(101) == 59
-    assert head.release_at == 160  # the plan's wakeup for the next batch
+    assert head.wait_for_slot(101) == time_approx(59)
+    assert head.release_at == time_approx(160)  # the plan's wakeup for the next batch
     assert head.stale(101, mode="fan_only")
     assert not head.stale(101, mode="heat")
     head.sent(160, ("heat", 72.0, None), "fan_only", "auto", 70.0)
@@ -230,7 +232,7 @@ def test_a_refusal_slower_than_the_write_interval_releases_the_next_batch_at_onc
     head = CloudHead(write_interval=60, confirm_wait=600, window_until=0, startup=False)
     head.sent(100, ("heat", 72.0, None), "fan_only", "auto", 70.0)
     head.refused(175)
-    assert head.wait_for_slot(175) == 0
-    assert head.release_at == 175
+    assert head.wait_for_slot(175) == time_approx(0)
+    assert head.release_at == time_approx(175)
     assert head.pending(175)  # the window still reads a late older state as stale
     assert head.status(175) == CLOUD_UNCONFIRMED

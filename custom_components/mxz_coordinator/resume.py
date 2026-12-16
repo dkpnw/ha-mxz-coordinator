@@ -45,7 +45,7 @@ from .head_writes import (
     write_state_record,
     write_state_restored,
 )
-from .logic import HeadWriteMemory, finite_number
+from .logic import HeadWriteMemory, SensorRecovery, finite_number
 from .parked_setpoint import ECHO_TIMEOUT
 from .units import offset_in_unit, snap_to_step, target_in_unit
 
@@ -257,7 +257,13 @@ class RoomResume:
     ``target_source`` and ``target_set_at`` (wall clock) are where that target came from
     and when; both or neither, and only with a resumed target, which they describe.
     ``drift`` None with ``has_drift`` is a stored "follow the global". ``enable_record``
-    is the floor record and the hands-off release that go with a stored enable.
+    is the floor record, the hands-off release and, only when set, the mark that a disable was
+    MXZ's mirror of an off at the head (``disabled_at_head``) that go with a stored enable.
+    ``reading`` is the room's last good reading, in the system unit as it was read (not on a
+    step): a start whose room has no usable reading holds it (``logic.dropout_hold``).
+    ``recovery``: the loss, any return and any limit on holding the last report, in wall seconds.
+    ``turn_on_waits``: a person's turn-on of the room's head was waiting in its adopt hold
+    (``planner.kept_turn_on``); the start arms the hold again, so the turn-on is still judged.
     """
 
     target: float | None = None
@@ -270,6 +276,9 @@ class RoomResume:
     enable_record: dict[str, Any] = field(default_factory=dict)
     fan: FanRecord | None = None
     head_writes: dict[str, HeadWriteMemory] = field(default_factory=dict)
+    reading: float | None = None
+    recovery: SensorRecovery | None = None
+    turn_on_waits: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +292,11 @@ class Resume:
     switches: dict[str, bool]
     rooms: tuple[RoomResume, ...]
     resumed: frozenset[tuple[str, str]]
+
+
+def _saved_time(value: Any) -> float | None:
+    """A finite wall time from the room record."""
+    return float(value) if finite_number(value) else None
 
 
 def saved_temperature(value: Any, saved_in: str | None, unit: str, step: float) -> float | None:
@@ -361,7 +375,25 @@ def resume(
             floor = saved.item(SECTION_FLOOR, cid) or {}
             released = room.get("hands_off_released") is True
             enable, enable_record = on, {**floor, "hands_off_released": released}
+            if not on and room.get("disabled_at_head") is True:
+                enable_record["disabled_at_head"] = True
             resumed.add(("enable", slug))
+        recovery = None
+        lost = _saved_time(room.get("lost_at"))
+        cutoff = _saved_time(room.get("recovery_until"))
+        if lost is not None or cutoff is not None:
+            recovery = SensorRecovery(
+                lost_at=lost,
+                pending_start_at=_saved_time(room.get("pending_start_at")),
+                startup_until=_saved_time(room.get("startup_until")),
+                valid_since=_saved_time(room.get("valid_since")),
+                recovery_until=cutoff,
+            )
+        stored_reading: Any = room.get("reading")
+        # A reading is converted, never put on a step (a step of 0 leaves it as it is).
+        reading = (
+            target_in_unit(float(stored_reading), saved.unit, unit, 0.0) if finite_number(stored_reading) else None
+        )
         fan = None
         if (stored_fan := saved.item(SECTION_FAN, cid)) is not None and (
             fan := FanRecord.from_dict(stored_fan)
@@ -385,6 +417,9 @@ def resume(
                 enable_record=enable_record,
                 fan=fan,
                 head_writes=memories,
+                reading=reading,
+                recovery=recovery,
+                turn_on_waits=room.get("turn_on_waits") is True,
             )
         )
     return Resume(switches=switches, rooms=tuple(resumed_rooms), resumed=frozenset(resumed))
@@ -443,12 +478,14 @@ def resumed_write_state(
 @dataclass(frozen=True, slots=True)
 class EnableResume:
     """What a resumed enable leaves: the engage latch and startup seeds, the hands-off
-    release, and the floor record ``FloorGuard.restore`` takes."""
+    release, the floor record ``FloorGuard.restore`` takes, and whether the room's disable was
+    MXZ's own mirror of an off pressed at its head (``at_head``)."""
 
     latch: dict[str, str]
     startup: dict[str, str | None]
     released: bool
     floor: dict[str, Any]
+    at_head: bool = False
 
 
 def resumed_enable(
@@ -461,13 +498,15 @@ def resumed_enable(
 ) -> EnableResume:
     """A start resumed a room's enable, and a disabled room's release and floor.
 
-    ``saved`` holds ``hands_off_released`` and the floor record (``FloorGuard.record``);
-    ``hands_off`` is whether the room is opted in now. An enabled room resumes a run its
-    head shows: it waits in ``startup`` for its head's first report (``planner.decide``
-    seeds its latch from it). A disabled one has no run. A disabled hands-off room is
-    released only if its off had landed, and a disabled room's floor run or yield comes
-    back only for a floor it still sets (``FloorGuard.restore`` checks that). The latch and
-    the seeds come in as they are and go out advanced, as copies.
+    ``saved`` holds ``hands_off_released``, the floor record (``FloorGuard.record``) and, when
+    set, ``disabled_at_head``; ``hands_off`` is whether the room is opted in now. An enabled
+    room resumes a run its head shows: it waits in ``startup`` for its head's first report
+    (``planner.decide`` seeds its latch from it). A disabled one has no run. A disabled
+    hands-off room is released only if its off had landed, and a disabled room's floor run or
+    yield comes back only for a floor it still sets (``FloorGuard.restore`` checks that). A
+    disable MXZ made mirroring an off at the head is still MXZ's after the start, so the
+    never-off guard reads it as before. The latch and the seeds come in as they are and go out
+    advanced, as copies.
     """
     latch, startup = dict(latch), dict(startup)
     if on:
@@ -480,4 +519,5 @@ def resumed_enable(
         startup=startup,
         released=not on and hands_off and saved.get("hands_off_released") is True,
         floor={} if on else saved,
+        at_head=not on and saved.get("disabled_at_head") is True,
     )

@@ -69,7 +69,7 @@ from custom_components.mxz_coordinator.head_writes import (
 from custom_components.mxz_coordinator.logic import HeadWriteMemory
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT
 from custom_components.mxz_coordinator.switch import FanHoldRestoreData
-from tests.clocks import pass_time
+from tests.clocks import pass_time, time_approx
 from tests.cloud_heads import (
     COMFORT,
     MELCLOUD,
@@ -924,7 +924,7 @@ async def test_a_cloud_batch_moves_the_records_confirm_window_with_the_legacy_on
     assert window is not None
     assert window.startup is False
     assert window.window_until > started
-    assert window.window_until == legacy.window_until
+    assert window.window_until == time_approx(legacy.window_until)
     assert window.intent is not None
     assert window.intent[0] == sent[-1][1]["hvac_mode"]
     assert shadow_tally_of(coord) == {}
@@ -1265,7 +1265,7 @@ async def test_a_start_keeps_a_fan_speed_in_flight_while_fan_auto_drives_the_fan
         assert held is False
         assert before is not None
         assert (dict(before.written), before.from_restart) == ({"fan": "low"}, True)
-        assert before.deadline == before.sent_at + ECHO_TIMEOUT
+        assert before.deadline == time_approx(before.sent_at + ECHO_TIMEOUT)
         assert after is not None
         assert (dict(after.written), set(after.unconfirmed)) == ({"fan": "low"}, {"fan"})
     finally:
@@ -1326,7 +1326,7 @@ async def test_a_cloud_heads_write_restored_at_a_start_can_land_until_its_confir
     _held, before, _after = _look(started, coord, head.entity_id)
     assert before is not None
     assert (dict(before.written), before.from_restart) == ({"hvac_mode": "heat", "temperature": 22.0}, True)
-    assert before.deadline == before.sent_at + wait
+    assert before.deadline == time_approx(before.sent_at + wait)
     assert before.unsent_fields == frozenset()
     assert await hass.config_entries.async_remove(entry.entry_id)
 

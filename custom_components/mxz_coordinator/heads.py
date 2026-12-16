@@ -348,7 +348,7 @@ def _look(
     clock = host.clock()
     if parked.expire(climate_id, clock):
         _warn_ignored(climate_id)
-    for value in parked.due(climate_id, host.head_setpoints(climate_id), clock):
+    for value in parked.lapsed(climate_id, host.head_setpoints(climate_id), clock):
         host.expire_head_write(climate_id, value, state)
 
 
@@ -865,6 +865,7 @@ class HeadDrivers:
         self._parked = ParkedSetpointGuard(host.clock(), wall=lambda: dt_util.utcnow().isoformat())
         self._overrun_line = unit_profile(host.celsius)["leave_alone_overrun"]
         self._leave = LeaveAloneGuard(self._overrun_line)
+        self._features: dict[str, int] = {}
         self._entry_id = entry_id
         self._rooms = {zone.climate_id: zone.name for zone in zones}
         # Per head, the call MXZ is sending it now (``note_write``): its setpoint, or None, and
@@ -876,6 +877,8 @@ class HeadDrivers:
         clock = host.clock()
         for zone in zones:
             self._resolve(zone, entry_id, started, clock)
+            if zone.leave_alone:
+                self.observe_features(zone.climate_id, host.hass.states.get(zone.climate_id))
 
     def _resolve(self, zone: Zone, entry_id: str, started: float, clock: float) -> None:
         """Settle one room's head type, its settings for a cloud head, and its driver.
@@ -1110,15 +1113,24 @@ class HeadDrivers:
         status = self._parked.status(climate_id)
         return {} if status is None else {"parked_setpoint": asdict(status)}
 
-    def leave_alone_ineligible(self, climate_id: str, *, reports_action: bool) -> Ineligible | None:
+    def observe_features(self, climate_id: str, state: State | None) -> None:
+        """An omitted capability report says nothing about the previous one."""
+        if state is not None and isinstance(features := state.attributes.get("supported_features"), int):
+            self._features[climate_id] = features
+
+    def leave_alone_ineligible(
+        self, climate_id: str, *, reports_action: bool, reported: State | None = None,
+    ) -> Ineligible | None:
         """Why this head may not be left on at target, or None (``leave_alone.ineligible``): on
         ESPHome by the registry test the parked setpoint uses (``_esphome``; never a cloud or
-        generic head), one setpoint as the head shows now, and an ``hvac_action`` reported since
+        generic head), one setpoint at the latest capability report, and an ``hvac_action`` reported since
         the start (``reports_action``, ``HeadSight.reports_action``)."""
-        state = self._host.hass.states.get(climate_id)
+        state = reported if reported is not None else self._host.hass.states.get(climate_id)
+        attributes = state.attributes if state is not None else {}
+        features = attributes.get("supported_features", self._features.get(climate_id))
         return ineligible(
             esphome=self._esphome(climate_id),
-            attributes=state.attributes if state is not None else None,
+            attributes={"supported_features": features},
             reports_action=reports_action,
         )
 
