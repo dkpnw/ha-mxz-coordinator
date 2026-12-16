@@ -572,6 +572,50 @@ async def test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_
     await rig.close()
 
 
+async def test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_a_thermostat_speed(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Boost sent low and then auto, and the head had shown neither when a person set quiet at
+    the remote and Home Assistant upgraded. After the start Fan auto is turned on while the
+    room calls (MXZ sends low) and the head shows the first low, which passes the one unknown
+    write kept at the start. Middle is set at the remote, the room is satisfied, and medium
+    is asked for on the thermostat. The head then shows the earlier auto and the writes behind
+    it, and the room calls strongly. The earlier release kept medium held here (its inference
+    latched medium when the head showed it), so this one must too."""
+    rig = await open_rig(hass, freezer, temps=(AUTOMATIC["high"], TARGET), lags=True)
+    head = rig.heads[0]
+    assert await rig.report_next_fan()  # high
+    await rig.temp(0, AUTOMATIC["low"])  # MXZ sends low, not shown
+    await rig.temp(0, TARGET)  # satisfied: MXZ sends auto, not shown
+    await rig.person_fan("quiet")
+    assert _held(rig)
+    await _stops_and_starts_as_an_upgrade(rig)
+    head.lags = True
+    assert _held(rig)
+    await rig.temp(0, AUTOMATIC["low"])
+    await rig.switch("_primary_fan_auto", True)
+    assert head.fan_writes[-1] == "low"
+    assert await rig.report_next_fan()  # head shows the earlier low, passing the unknown place
+    assert head.fan == "low"
+    assert None not in rig.hass.states.get(rig.eid("_primary_fan_auto")).attributes.get("fan_queue", [])
+    await rig.person_fan("middle")
+    assert _held(rig)
+    await rig.temp(0, TARGET)
+    await _ask(rig, "medium")
+    assert _held(rig)
+    while await rig.report_next_fan():
+        pass
+    await rig.later(60)
+    await rig.temp(0, AUTOMATIC["high"])
+    while await rig.report_next_fan():
+        pass
+    await rig.later(60)
+    assert rig.fan_auto_switch() == "off", head.fan_writes
+    assert head.fan == "medium", head.fan_writes
+    assert head.fan_writes[-1] == "medium", head.fan_writes
+    await rig.close()
+
+
 async def test_a_report_that_passes_a_write_is_saved_though_the_echo_memory_is_unchanged(
     hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1588,6 +1632,62 @@ def test_nothing_a_head_was_sent_ends_a_hold_after_an_upgrade_start(
     history.run([("upgrades", behind)])
     history.run(after)
     history.run([("shows", 1)] * (len(history.states) - 1 - history.at))
+
+
+def test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_the_asked_speed_when_satisfied() -> None:
+    """Boost sent low and then auto, and the head had shown neither at the upgrade stop. After
+    the start the room calls and MXZ sends low; the head shows the earlier low, passing the
+    one unknown write. Quiet is set at the remote, the room is satisfied, and medium is asked
+    for on the thermostat. When the earlier auto arrives, MXZ does not keep medium as its own
+    echo during that upgrade run, so the head's report of medium latches as on the earlier
+    release, and boost does not write over it when the room calls again."""
+    history = _History("high")
+    history.run([("reads", 1.2, False), ("reads", 0.0, True)])
+    assert (history.states, history.shown) == (["high", "low", FAN_AUTO], "high")
+    saved = fan_record(history.latch, history.shown, LADDER).as_dict()
+    record = FanRecord.from_dict({key: saved[key] for key in saved if key in EARLIER_FAN_RECORD_KEYS})
+    assert record is not None
+    kept = {field.name: getattr(record, field.name) for field in fields(record)}
+    history.latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept, queue_kept=False)
+    history.reads(1.2, False)
+    history.shows(1)  # earlier low passes None
+    assert list(history.latch.echo.unshown) == ["low"]
+    history.remote("quiet")
+    history.reads(0.0, True)
+    history.asks("medium")
+    while history.at < len(history.states) - 1:
+        history.shows(1)
+    history.reads(4.0, False)
+    while history.at < len(history.states) - 1:
+        history.shows(1)
+    assert history.latch.holds is True, history.states
+    assert history.shown == "medium", history.states
+    assert history.states[-1] == "medium", history.states
+
+
+def test_a_head_two_writes_behind_at_the_upgrade_stop_still_holds_when_calling() -> None:
+    """Same two-writes-behind upgrade stop while the room stays calling at low. When the
+    earlier auto arrives it hands back temporarily as on the earlier release, and medium
+    arriving afterwards still latches instead of letting boost drive the head to high."""
+    history = _History("high")
+    history.run([("reads", 1.2, False), ("reads", 0.0, True)])
+    assert (history.states, history.shown) == (["high", "low", FAN_AUTO], "high")
+    saved = fan_record(history.latch, history.shown, LADDER).as_dict()
+    record = FanRecord.from_dict({key: saved[key] for key in saved if key in EARLIER_FAN_RECORD_KEYS})
+    assert record is not None
+    kept = {field.name: getattr(record, field.name) for field in fields(record)}
+    history.latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept, queue_kept=False)
+    history.reads(1.2, False)
+    history.shows(1)  # earlier low passes None
+    assert list(history.latch.echo.unshown) == ["low"]
+    history.asks("medium")
+    while history.at < len(history.states) - 1:
+        history.shows(1)
+    history.reads(4.0, False)
+    while history.at < len(history.states) - 1:
+        history.shows(1)
+    assert history.latch.holds is True, history.states
+    assert history.shown != "high", history.states
 
 
 @PURE
