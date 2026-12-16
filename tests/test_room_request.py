@@ -291,6 +291,56 @@ async def test_no_plan_sees_half_of_a_combined_request(
     assert seen and set(seen) == {(True, ASKED)}
 
 
+def _watch_thermostat(home: Home) -> list[tuple[Any, ...]]:
+    """Each state the first room's thermostat is written with from now on, as an automation
+    triggered on it reads it: its mode and its target, or its Heat to and Cool to."""
+    shown: list[tuple[Any, ...]] = []
+    thermostat = home.eid("_primary_thermostat")
+
+    def _changed(event: Any) -> None:
+        state = event.data["new_state"]
+        if event.data["entity_id"] == thermostat and state is not None:
+            shown.append((
+                state.state, *(state.attributes.get(key) for key in (
+                    "temperature", "target_temp_low", "target_temp_high",
+                )),
+            ))
+
+    home.hass.bus.async_listen("state_changed", _changed)
+    return shown
+
+
+async def test_the_thermostat_never_shows_half_of_a_combined_request(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A room that is off is turned on at a new target in one call. Its thermostat goes from
+    off at the old target to on at the new one, with no state between them."""
+    home = await _home(hass, HEADS["single_setpoint"]())
+    await pass_time(hass, freezer, 61)
+    shown = _watch_thermostat(home)
+    await _combined(home)
+    assert shown
+    assert set(shown) == {("heat_cool", ASKED, None, None)}
+
+
+async def test_a_range_rooms_thermostat_never_shows_half_of_a_combined_request(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """The same for a dual-setpoint room turned on with a new Heat to and Cool to. Its
+    thermostat showed the new range with the room still off first, for one state write."""
+    home = await _home(hass, HEADS["range"](), first_room={ZONE_DUAL_SETPOINT: True})
+    await pass_time(hass, freezer, 61)
+    shown = _watch_thermostat(home)
+    await home.thermostat(
+        "set_temperature", hvac_mode="heat_cool", target_temp_low=17.0, target_temp_high=19.0,
+    )
+    assert shown
+    assert set(shown) == {("heat_cool", None, 17.0, 19.0)}
+    # The range's own numbers show it at once too, with no plan needed first.
+    assert float(home.state("_primary_target_low").state) == 17.0
+    assert float(home.state("_primary_target_high").state) == 19.0
+
+
 async def test_the_rooms_switch_and_number_show_what_a_thermostat_request_did(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
