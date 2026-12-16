@@ -221,10 +221,15 @@ unless the decision's `cut` lets the call in.
   past a write so that its report of the speed reads as an earlier one.
   `tests/test_explicit_fan_pick.py` covers it: five automatic speeds by five asked-for speeds, a
   slow head, a head that skips a write, a refused call, a dropped call, a restart and a crash.
-  The one cost it documents: while an auto from before the request can still be the head's
-  report and the head never passes it (it never shows the speed asked for, or shows it only as
-  what reads as an earlier write), auto at that head's remote cannot be told from the earlier
-  one and does not hand the fan back; Auto on the thermostat and the Fan auto switch do
+  Two properties run on the latch over drawn histories of boost writes, requests, late and
+  skipped reports and a start: nothing the head was sent ends a hold asked for on the
+  thermostat, and where the head was sent no auto, auto at its remote always hands the fan
+  back.
+  The one cost it documents: while the memory still holds an auto from before the request (one
+  the head has not passed, or has passed in a report MXZ's memory could not place: a report
+  that reads as an earlier write of the same speed, `FanEcho.caught_up`), auto at that head's
+  remote cannot be told from it and does not hand the fan back; Auto on the thermostat and
+  the Fan auto switch do
   (`test_known_cost_auto_at_the_remote_is_not_read_while_an_earlier_auto_can_be_the_report`).
 - A head working through a queue of older fan writes. The model's head reports only the latest,
   and its older writes are a set, so where the code keeps them after a report of a speed written

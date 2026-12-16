@@ -1569,10 +1569,13 @@ in. It runs each head on that head's own speeds; see
 
 A speed asked for on the thermostat is held before the head shows it, and setting the head's
 fan to `auto` at its remote releases that hold too, also on a head that refused the speed or
-never shows it. One case is left where it does not. If the head showed `auto` when you asked,
-or MXZ had just handed its fan back to `auto`, and the head then never shows the speed you
-asked for, MXZ cannot tell an `auto` set at the remote from the earlier one, and the hold
-stays. Turn **Fan auto** on or pick Auto on the room's thermostat.
+never shows it. One case is left where it does not: MXZ set that head's fan to `auto` itself
+before you asked, or the head was showing `auto` when you asked, and MXZ has not yet seen the
+head move past that `auto` to the speed you asked for. That happens when the head refuses the
+speed or never shows it, and it can happen when speeds and Auto are asked for one after
+another faster than the head reports them. MXZ then cannot tell an `auto` set at the remote
+from the earlier one, and the hold stays. Turn **Fan auto** on or pick Auto on the room's
+thermostat.
 
 A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to
 `auto` when its run ends, unless you hold a speed; a speed you pick while it is left on is held
