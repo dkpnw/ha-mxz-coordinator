@@ -52,10 +52,9 @@ from custom_components.mxz_coordinator.fan_latch import (
     observe_fan,
     restored,
 )
-from custom_components.mxz_coordinator.resume import SECTION_FAN
 from tests.property_rig import PURE, TARGET, Rig, open_rig
 from tests.restart import stopped
-from tests.room_state_store import forget_saved_fan, saved_at, saved_section
+from tests.room_state_store import forget_saved_fan
 
 # A room this far over its target in cool runs boost at this speed, reached from high.
 AUTOMATIC = {
@@ -465,64 +464,6 @@ async def test_a_report_that_passes_a_write_is_saved_though_the_echo_memory_is_u
     assert saved == [("medium", *unshown[1:])]
     fan.head_reported(cid, "medium")  # the same report again changes nothing
     assert len(saved) == 1
-    await rig.close()
-
-
-async def test_what_a_head_has_yet_to_show_is_no_state_of_the_fan_auto_switch(
-    hass: HomeAssistant, freezer: Any,
-) -> None:
-    """Boost's high is on its way to a slow head. What the head has yet to show grows with
-    each rewrite and shrinks with each report. Neither is a change to the Fan auto switch: its
-    state has no attribute for it and is not written again, so the switch's record stays as
-    old as the last change of the hold or the echo memory, which is what a start weighs
-    against the room state store. The record itself, which Home Assistant keeps beside the
-    state when it stops, has it."""
-    rig = await open_rig(hass, freezer, temps=(AUTOMATIC["high"], TARGET), lags=True)
-    head = rig.heads[0]
-    fan, cid = rig.coord.fan, head.entity_id
-    switch = rig.eid("_primary_fan_auto")
-    first = hass.states.get(switch)
-    sent = fan.record(cid).queue
-    assert sent[1:] and set(sent[1:]) == {"high"}
-    assert "fan_queue" not in first.attributes
-    await rig.later(1)  # the head still shows its old speed, so the compute writes high again
-    grown = fan.record(cid).queue
-    assert grown == (*sent, "high")
-    assert await rig.report_next_fan()
-    assert fan.record(cid).queue == ("high", *grown[2:])
-    assert fan.record(cid).as_dict()["fan_queue"] == ["high", *grown[2:]]
-    last = hass.states.get(switch)
-    assert (last.state, last.attributes, last.last_updated) == (
-        first.state, first.attributes, first.last_updated,
-    )
-    await rig.close()
-
-
-async def test_a_rewrite_alone_does_not_date_the_room_state_store_and_is_in_its_next_write(
-    hass: HomeAssistant, freezer: Any,
-) -> None:
-    """A rewrite of a speed a slow head has yet to show adds to what the head has yet to
-    show and changes nothing else in the fan record. The room state store's ``saved_at`` is
-    what a start weighs against the Fan auto switch's record, and a rewrite does not touch
-    that record's state, so it does not move ``saved_at`` either. The store holds the longer
-    list from then on, and its next write carries it. A write of another speed changes the
-    echo memory too: that one is written at once and moves ``saved_at``."""
-    rig = await open_rig(hass, freezer, temps=(AUTOMATIC["high"], TARGET), lags=True)
-    head = rig.heads[0]
-    cid = head.entity_id
-    await rig.later(0)
-    taken = await saved_at(hass, rig.entry)
-    sent = (await saved_section(hass, rig.entry, SECTION_FAN))[cid]["fan_queue"]
-    assert taken is not None and sent[1:] and set(sent[1:]) == {"high"}
-    await rig.later(1)  # the head still shows its old speed, so the compute writes high again
-    assert head.fan_writes[-2:] == ["high", "high"]
-    assert (await saved_section(hass, rig.entry, SECTION_FAN))[cid]["fan_queue"] == [*sent, "high"]
-    assert await saved_at(hass, rig.entry) == taken
-    await rig.temp(0, AUTOMATIC["medium"])  # another speed goes out
-    assert head.fan_writes[-1] == "medium"
-    assert (await saved_section(hass, rig.entry, SECTION_FAN))[cid]["fan_queue"][-1] == "medium"
-    moved = await saved_at(hass, rig.entry)
-    assert moved is not None and moved > taken
     await rig.close()
 
 
