@@ -400,6 +400,39 @@ async def test_a_hold_set_at_the_remote_keeps_an_unshown_auto_of_mxzs_across_a_r
     await rig.close()
 
 
+@pytest.mark.parametrize(
+    "start", [None, "the_room_state_store", "the_fan_auto_switch"],
+    ids=["no_start", "a_start_from_the_room_state_store", "a_start_from_the_fan_auto_switch"],
+)
+async def test_a_start_keeps_boosts_unshown_auto_with_no_request_behind_it(
+    hass: HomeAssistant, freezer: Any, start: str | None,
+) -> None:
+    """Boost ran high and the head showed it. The room is satisfied, MXZ sends auto, and the
+    head has yet to show it when a person sets low at the remote: the low is held, and nothing
+    was asked for on the thermostat. Home Assistant stops and starts, and medium is asked for.
+    The head then shows the auto MXZ sent it before the stop. Nobody set that auto, so the
+    medium is still held, as it is with no start, and as it was before a thermostat request
+    carried its own hold."""
+    rig = await open_rig(hass, freezer, temps=(AUTOMATIC["high"], TARGET), lags=True)
+    head = rig.heads[0]
+    assert await rig.report_next_fan()  # the head shows boost's high
+    await rig.temp(0, TARGET)  # satisfied: MXZ sends auto, not shown yet
+    assert (head.fan, head.fan_writes[-1]) == ("high", "auto")
+    await rig.person_fan("low")
+    assert _held(rig)
+    if start is not None:
+        async with stopped(rig.hass, rig.entry):
+            if start == "the_fan_auto_switch":
+                await forget_saved_fan(rig.hass, rig.entry)
+        await rig.settle()
+        head.lags = True
+        assert _held(rig)
+    await _ask(rig, "medium")
+    assert _held(rig)
+    await _the_head_shows_the_rest_and_the_hold_stands(rig, "medium")
+    await rig.close()
+
+
 GRID = "binary_sensor.property_grid_down"
 
 
@@ -893,12 +926,7 @@ class _History:
         self.latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept)
 
     def starts(self) -> None:
-        """A stop and a start, wherever the head has got to, while something asked for on the
-        thermostat is among what it has yet to show. With no request among it, the start comes
-        once the head has shown everything: a record no request is behind keeps its old shape
-        (``test_known_limit_a_start_keeps_no_unshown_write_that_no_request_is_behind``)."""
-        while not any(self.requested[self.at + 1:]) and self.at < len(self.states) - 1:
-            self.shows(len(self.states))
+        """A stop and a start, wherever the head has got to in showing what it was sent."""
         self.stops_and_starts()
 
     def run(self, steps: list[tuple[Any, ...]]) -> None:
@@ -1045,28 +1073,65 @@ def test_a_speed_asked_for_and_then_given_up_at_the_switch_is_still_to_come_afte
     assert (history.shown, history.latch.held, history.latch.picked) == ("low", True, None)
 
 
-def test_with_no_request_on_the_thermostat_a_record_and_a_report_are_what_they_were() -> None:
+def test_with_no_request_on_the_thermostat_the_record_keeps_what_the_head_has_yet_to_show() -> None:
     """Boost's writes and a hold at the remote, with a write of MXZ's still unshown and nothing
-    asked for on the thermostat: each record has its old shape, and a report that passes no
-    remembered write is still no change to publish."""
+    asked for on the thermostat. Each record says what the head was last seen at and what it
+    has yet to show, beside everything it always said, because a speed can be asked for after
+    a start. A report that passes one of those writes changes the record, so it is published;
+    a report that passes none changes nothing."""
     history = _satisfied_with_its_auto_unshown()
     assert fan_record(history.latch, "high", LADDER).as_dict() == {
         "held": False, "last_fan_command": FAN_AUTO, "prior_fan_command": "high",
-        "own_fan_speeds": ["high"],
+        "own_fan_speeds": ["high"], "fan_queue": ["high", FAN_AUTO],
     }
-    assert history.latch.echo.caught_up("low") is False
+    assert history.latch.echo.caught_up("high") is False
     history.remote("low")
     assert fan_record(history.latch, "low", LADDER).as_dict() == {
         "held": True, "last_fan_command": "low", "prior_fan_command": "low",
+        "fan_queue": ["low", FAN_AUTO],
     }
-    assert history.latch.echo.caught_up(FAN_AUTO) is False
+    assert history.latch.echo.caught_up("low") is False
+    assert history.latch.echo.caught_up(FAN_AUTO) is True
+    assert fan_record(history.latch, FAN_AUTO, LADDER).as_dict() == {
+        "held": True, "last_fan_command": "low", "prior_fan_command": "low",
+    }
+    assert history.latch.echo.caught_up("quiet") is False
+
+
+def test_a_head_never_seen_at_a_speed_still_has_its_unshown_writes_in_the_record() -> None:
+    """Medium is asked for while boost's auto is on its way, and Home Assistant stops and
+    starts. Fan auto on gives the medium up before MXZ has read the head once since the start,
+    so the speed the head was last seen at is not known, and Home Assistant stops again. The
+    record still says what the head was sent, behind a speed that is not known, and a start
+    takes it back: low asked for then is not ended by the auto from before the first stop."""
+    history = _satisfied_with_its_auto_unshown()
+    history.run([("asks", "medium"), ("starts",), ("gesture", True)])
+    record = fan_record(history.latch, "high", LADDER)
+    assert record.queue[1:] == (FAN_AUTO, "medium")
+    assert FanRecord.from_dict(record.as_dict()) == record
+    history.run([("starts",), ("asks", "low")])
+    history.run([("shows", 1)] * 3)
+    assert (history.shown, history.latch.held, history.latch.picked) == ("low", True, None)
 
 
 def test_a_queue_that_is_not_a_list_of_speeds_is_not_read() -> None:
-    for saved in ("auto", ["low", 3], None):
+    for saved in ("auto", ["low", 3], None, ["low", None], [None], [], [3, "low"]):
         record = FanRecord.from_dict({"held": True, "fan_queue": saved})
         assert record is not None
-        assert record.queue == ()
+        assert record.queue == (), saved
+
+
+def test_a_queue_behind_a_speed_that_is_not_known_is_read() -> None:
+    """The first place is the speed the head was last seen at, which a start may not know."""
+    record = FanRecord.from_dict({"held": False, "fan_queue": [None, FAN_AUTO, "low"]})
+    assert record is not None
+    assert record.queue == (None, FAN_AUTO, "low")
+    assert record.as_dict()["fan_queue"] == [None, FAN_AUTO, "low"]
+    latch = restored(
+        FanLatch(echo=FanEcho()), False, last=None, prior=None, older=(), on_pending=False,
+        queue=record.queue,
+    )
+    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [FAN_AUTO, "low"])
 
 
 @pytest.mark.parametrize(
@@ -1090,30 +1155,28 @@ def test_a_queue_that_is_not_a_list_of_speeds_is_not_read() -> None:
     ],
     ids=["behind_a_speed_set_at_the_remote", "sent_twice", "how_far_the_head_had_got"],
 )
-def test_known_limit_a_start_keeps_no_unshown_write_that_no_request_is_behind(
+def test_a_start_keeps_every_unshown_write_that_no_request_is_behind(
     first: str, before: tuple[tuple[Any, ...], ...], after: tuple[tuple[Any, ...], ...],
 ) -> None:
-    """The limit that is left. An auto of boost's is on its way to the head when Home
-    Assistant stops and starts, with nothing asked for on the thermostat. The record is the
-    one it always was, and it does not keep that auto as still to come in three cases: a
-    speed set at the remote is held, and a hold's record keeps no write of MXZ's; the auto
-    was sent twice, and the record has it once; the head showed an auto with a speed and
-    another auto behind it, and the record does not say which auto the head had got to. A
-    speed asked for on the thermostat after the start is then ended by that auto when the head
-    shows it. The same history with no start keeps the hold, and so does a start with a
-    request behind the auto
-    (``test_the_record_keeps_what_mxz_sent_from_a_request_until_the_head_has_shown_it``)."""
+    """An auto of boost's is on its way to the head when Home Assistant stops and starts, with
+    nothing asked for on the thermostat. Three cases the echo memory's own record cannot tell
+    apart: a speed set at the remote is held, and a hold keeps no echo memory; the auto was sent
+    twice, and the echo memory has it once; the head showed an auto with a speed and another
+    auto behind it, and the echo memory does not say which auto the head had got to. The record
+    says what the head has yet to show in each, so a speed asked for on the thermostat after
+    the start is not ended by that auto when the head shows it, as in the same history with no
+    start."""
     with_no_start = _History(first)
     with_no_start.run([*before, *after])
     assert (with_no_start.shown, with_no_start.latch.holds) == (FAN_AUTO, True)
 
     history = _History(first)
     history.run(list(before))
-    assert not history.latch.echo.asked and FAN_AUTO in history.states[history.at + 1:]
+    assert FAN_AUTO in history.states[history.at + 1:]
     history.stops_and_starts()
-    for name, *args in after:
-        getattr(history, name)(*args)
-    assert (history.shown, history.latch.holds) == (FAN_AUTO, False)
+    history.run(list(after))
+    assert (history.shown, history.latch.holds) == (FAN_AUTO, True)
+    assert history.states == with_no_start.states
 
 
 def test_after_a_standby_hold_the_writes_a_head_has_yet_to_show_are_still_to_come() -> None:
