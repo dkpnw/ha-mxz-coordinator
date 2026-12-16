@@ -1572,10 +1572,21 @@ fan to `auto` at its remote releases that hold too, also on a head that refused 
 never shows it. One case is left where it does not: MXZ set that head's fan to `auto` itself
 before you asked, or the head was showing `auto` when you asked, and MXZ has not yet seen the
 head move past that `auto` to the speed you asked for. That happens when the head refuses the
-speed or never shows it, and it can happen when speeds and Auto are asked for one after
-another faster than the head reports them. MXZ then cannot tell an `auto` set at the remote
-from the earlier one, and the hold stays. Turn **Fan auto** on or pick Auto on the room's
-thermostat.
+speed or never shows it, and it can happen when the head is slow to show what it was sent or
+when speeds and Auto are asked for one after another faster than the head reports them. An
+`auto` MXZ sent counts until MXZ sees the head change to it or to something MXZ sent after
+it, whatever was set at the remote or on the **Fan auto** switch in between. One sent while
+the head already showed `auto` counts until the head shows something MXZ sent later. MXZ
+then cannot tell an `auto` set at the remote from the earlier one, and the hold stays. Turn
+**Fan auto** on or pick Auto on the room's thermostat.
+
+A restart of Home Assistant has one limit here. From a thermostat request until the head has
+shown everything it was sent, MXZ saves exactly what it sent the head and what the head has
+shown of it. At other times it saves the shorter record it saved before this change, which
+can leave out an `auto` MXZ sent or lose how far the head had got. If Home Assistant restarts
+while a head has yet to show an `auto` MXZ sent it and no thermostat request is waiting with
+it, and you then ask for a speed before the head shows that `auto`, the head's late `auto`
+can release the hold. Ask for the speed again.
 
 A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to
 `auto` when its run ends, unless you hold a speed; a speed you pick while it is left on is held
