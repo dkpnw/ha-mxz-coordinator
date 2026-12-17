@@ -326,7 +326,7 @@
       "generic_esphome_head": "This head is on ESPHome, which MXZ drives as a local (CN105) head. Choose Local.",
       "generic_unsupported_options": "A generic head (beta) takes no vanes, airflow sensor, dual setpoint or vote by action. Clear those, or choose Local.",
       "single_head_needs_generic": "This entry has one head, which MXZ allows only for a generic head (beta). Keep Generic, or use Reconfigure to add heads first.",
-      "leave_alone_unsupported": "Leave the head on at target works only for a local ESPHome head with one setpoint that reports what it is doing. Turn it off for this room.",
+      "leave_alone_unsupported": "Leave the head on at target needs an ESPHome head with one setpoint that reports what it is doing.",
       "opening_entity_invalid": "Pick an existing binary sensor (or a group of them) for the door/window.",
       "opening_entity_required": "Pick a door/window sensor to pause this room.",
       "opening_delay_invalid": "Enter each delay in seconds, inside the range shown.",

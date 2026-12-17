@@ -940,15 +940,22 @@ def _cloud_problem(
     return None
 
 
-def _leave_alone_offered(hass: HomeAssistant, climate_id: str) -> bool:
+def _leave_alone_offered(
+    hass: HomeAssistant, climate_id: str, entry: ConfigEntry | None = None,
+) -> bool:
     """Whether the room page offers Leave the head on at target for this head: a local head
-    on ESPHome that shows one setpoint without a range and an ``hvac_action`` now
-    (``leave_alone.ineligible``, the test the coordinator makes at every compute)."""
+    on ESPHome that shows one setpoint without a range and has reported ``hvac_action`` since
+    MXZ started (asking the running coordinator when loaded, falling back to live state when
+    not loaded)."""
+    coordinator: Any = getattr(entry, "runtime_data", None)
+    if coordinator is not None and callable(check := getattr(coordinator, "leave_alone_eligible", None)):
+        if (eligible := check(climate_id)) is not None:
+            return bool(eligible)
     state = hass.states.get(climate_id)
     return ineligible(
         esphome=_platform(hass, climate_id) == "esphome",
         attributes=state.attributes if state is not None else None,
-        reports_action=state is not None and state.attributes.get(ATTR_HVAC_ACTION) is not None,
+        reports_action=state is not None and isinstance(state.attributes.get(ATTR_HVAC_ACTION), str),
     ) is None
 
 
@@ -969,6 +976,8 @@ def _room_problem(
     values: dict[str, Any],
     temperature_unit: str,
     rooms: int,
+    *,
+    entry: ConfigEntry | None = None,
 ) -> tuple[str, str, frozenset[str]] | None:
     """(error, where, sections to open) for the first check a room page fails.
 
@@ -992,7 +1001,8 @@ def _room_problem(
         # A 1-head entry exists only for a generic head (beta).
         return "single_head_needs_generic", "base", frozenset()
     if values.get("leave_alone") is True and (
-        values.get("head_type") in OFFSET_HEAD_TYPES or not _leave_alone_offered(hass, climate_id)
+        values.get("head_type") in OFFSET_HEAD_TYPES
+        or not _leave_alone_offered(hass, climate_id, entry)
     ):
         return "leave_alone_unsupported", "base", frozenset()
     return None
@@ -2537,7 +2547,7 @@ class MXZOptionsFlow(OptionsFlow):
         unit = str(self.hass.config.units.temperature_unit)
         title = {"room": _room_name(zone, index)}
         dry = head_lists_dry(self.hass, zone[ZONE_CLIMATE])
-        leave_alone = _leave_alone_offered(self.hass, zone[ZONE_CLIMATE])
+        leave_alone = _leave_alone_offered(self.hass, zone[ZONE_CLIMATE], self.config_entry)
         speeds = _boost_speeds(self.hass, zone[ZONE_CLIMATE])
         if user_input is None:
             return self.async_show_form(
@@ -2549,7 +2559,9 @@ class MXZOptionsFlow(OptionsFlow):
                 description_placeholders=title,
             )
         values = _flatten(user_input)
-        if refusal := _room_problem(self.hass, zone[ZONE_CLIMATE], values, unit, len(zones)):
+        if refusal := _room_problem(
+            self.hass, zone[ZONE_CLIMATE], values, unit, len(zones), entry=self.config_entry,
+        ):
             error, where, expand = refusal
             return self.async_show_form(
                 step_id="room",
