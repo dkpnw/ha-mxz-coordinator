@@ -20,7 +20,7 @@ none went out for a reason that had already cleared, and the guard refused nothi
 sequences reported in #198 and #199 are tests/test_never_off.py's.
 
 Seeded from the property's own source (``tests/property_rig.py``): 400 derandomized sequences of
-one to four such moves, each on a fresh entry. tests/test_never_off.py
+two to four such moves, each on a fresh entry. tests/test_never_off.py
 ``test_the_committed_draw_holds_the_shapes_of_198_and_199`` replays that draw without the house
 (:func:`committed_draw`) and checks that it holds those shapes, so a change to the generator
 cannot quietly lose them. About a minute on one core when run alone (52 s on py312-ha2024.12.5,
