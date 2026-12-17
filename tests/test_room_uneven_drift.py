@@ -745,9 +745,9 @@ async def test_room_page_shows_both_blank_with_the_drift_bounds(
     assert drift.options["collapsed"] is True
     assert [marker.schema for marker in drift.schema.schema] == [FIELD_COOLER, FIELD_WARMER]
     top = [marker.schema for marker in result["data_schema"].schema]
-    # In the comfort part of the page: after the hands-off switch, before the
+    # In the comfort part of the page: after the own-remote section, before the
     # sensor and floor sections.
-    assert top.index("hands_off") < top.index(SECTION) < top.index("freshness")
+    assert top.index("own_remote") < top.index(SECTION) < top.index("freshness")
     comfort = await open_options_page(hass, entry, "comfort")
     _, allowed = marker_of(comfort, CONF_ENGAGE_DEADBAND)
     for key in (FIELD_COOLER, FIELD_WARMER):
