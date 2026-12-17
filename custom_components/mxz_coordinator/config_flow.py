@@ -963,9 +963,12 @@ def _leave_alone_offered(
     MXZ started (asking the running coordinator when loaded, falling back to live state when
     not loaded)."""
     coordinator: Any = getattr(entry, "runtime_data", None)
-    if coordinator is not None and callable(check := getattr(coordinator, "leave_alone_eligible", None)):
-        if (eligible := check(climate_id)) is not None:
-            return bool(eligible)
+    if (
+        coordinator is not None
+        and callable(check := getattr(coordinator, "leave_alone_eligible", None))
+        and (eligible := check(climate_id)) is not None
+    ):
+        return bool(eligible)
     state = hass.states.get(climate_id)
     return ineligible(
         esphome=_platform(hass, climate_id) == "esphome",
@@ -1025,9 +1028,7 @@ def _room_problem(
         return error, "opening", frozenset({"opening"})
     if _fan_boost_inverted(values, _boost_speeds(hass, climate_id)):
         return "fan_boost_inverted", "fan", frozenset({"fan"})
-    effective_head_type = (
-        values["head_type"] if "head_type" in values else stored_head_type
-    )
+    effective_head_type = values.get("head_type", stored_head_type)
     if rooms < MIN_ZONES and effective_head_type != HEAD_TYPE_GENERIC:
         # A 1-head entry exists only for a generic head (beta).
         return "single_head_needs_generic", "base", frozenset({"wiring"})

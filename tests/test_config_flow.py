@@ -3141,7 +3141,7 @@ def test_the_leave_alone_copy_is_translated_and_labelled_beta() -> None:
         room = strings["options"]["step"]["room"]
         assert "leave_alone" not in room["data"]
         assert "leave_alone" not in room["data_description"]
-        assert list(room["sections"])[0] == "at_target"
+        assert next(iter(room["sections"])) == "at_target"
         at_target = room["sections"]["at_target"]
         copies.append((
             at_target["name"],
@@ -3173,7 +3173,7 @@ async def test_at_target_section_is_first_and_opens_when_stored_on(
 
     on_page = await open_options_page(hass, entry, "room_1")
     on_sections = sections(on_page)
-    assert list(on_sections)[0] == "at_target"
+    assert next(iter(on_sections)) == "at_target"
     assert on_sections["at_target"].options["collapsed"] is False
     assert on_page["description_placeholders"]["leave_on_url"].endswith(
         "docs/FEATURES.md#leave-the-head-on-at-target-beta"
@@ -3182,7 +3182,7 @@ async def test_at_target_section_is_first_and_opens_when_stored_on(
 
     off_page = await open_options_page(hass, entry, "room_2")
     off_sections = sections(off_page)
-    assert list(off_sections)[0] == "at_target"
+    assert next(iter(off_sections)) == "at_target"
     assert off_sections["at_target"].options["collapsed"] is True
     hass.config_entries.options.async_abort(off_page["flow_id"])
 
@@ -3542,6 +3542,7 @@ async def test_leave_alone_unsupported_error_agrees_with_returned_form_on_raw_sa
     """L5 repro: a raw save turning leave_alone on for an ineligible head returns an error
     that agrees with the returned form (which hides leave_alone)."""
     from homeassistant.helpers.translation import async_get_translations
+
     from tests.cloud_heads import ESPHOME
     from tests.left_on import LeftOnHead
     from tests.test_drive import MockHead
