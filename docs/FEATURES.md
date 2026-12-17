@@ -655,9 +655,9 @@ What the records don't say:
 ## Run one room from its own remote
 
 **Let its own remote run it while disabled** is a per-room setting in Configure → Rooms →
-(room). It is off for every room until you turn it on. With it off, MXZ keeps a disabled
-room's head off, and a head turned on to heat or cool at the head enables its room again.
-That is [Accept changes made at the head](#accept-changes-made-at-the-head), which is on by
+(room) → **Own remote**. It is off for every room until you turn it on. With it off, MXZ
+keeps a disabled room's head off, and a head turned on to heat or cool at the head enables
+its room again. That is [Accept changes made at the head](#accept-changes-made-at-the-head), which is on by
 default for every install. To have MXZ turn the head back off instead, turn that option off
 in Configure → Comfort.
 
@@ -896,8 +896,8 @@ the same outdoor unit wins heat. Both are covered by tests with invented heads o
 ## Safety priority
 
 Any room, enabled or run from its own remote, can be marked **Safety priority** in
-Configure → Rooms → (room): an optional binary sensor reference. It is unset for every
-room, so nothing changes until you wire one.
+Configure → Rooms → (room) → **Priority**: an optional binary sensor reference. It is
+unset for every room, so nothing changes until you wire one.
 
 While that sensor reads `on`, the room's want for heat or cool outranks every other
 room's, enabled or run from its own remote, regardless of room priority. That includes
@@ -944,8 +944,8 @@ start heat or cool.
 
 When rooms on one outdoor unit want opposite modes, the room higher in the room order
 wins. **Comfort priority** lets an occupied room go first instead. It is an optional
-entity per room, in Configure → Rooms → (room), directly under Safety priority. It is
-unset for every room, so nothing changes until you wire one.
+entity per room, in Configure → Rooms → (room) → **Priority**, directly under Safety
+priority. It is unset for every room, so nothing changes until you wire one.
 
 The entity can be an on/off entity (`binary_sensor` or `input_boolean`, such as an
 occupancy sensor) or a number entity (`number`, `input_number`, or a `sensor` with a
@@ -1070,7 +1070,8 @@ MELCloud or Kumo Cloud, can be coordinated too, as a beta. It's opt-in for each 
 `kumo_cloud` integration ([comfort_HA](https://github.com/jjustinwilson/comfort_HA)), or
 the `kumo` integration ([hass-kumo](https://github.com/dlarrick/hass-kumo)), with
 **Cloud (beta)** filled in for you to confirm. For any other head, or later, use
-Configure → Rooms → (room) → **Head type**. An ESPHome head is always local. Upgrading
+Configure → Rooms → (room) → **Head and wiring** → **Head type**. An ESPHome head is always
+local, so its room page doesn't show Head type. Upgrading
 changes nothing: every existing room stays local until you choose cloud on its page. A
 room's page shows **Head type** as Local until you choose Cloud (beta) there, so saving
 the page for anything else never makes a room cloud.
@@ -1162,8 +1163,8 @@ devices it refuses by brand.
   (beta) too, but fills in Cloud (beta).
 - Reconfigure keeps each room's stored type. It keeps a one-head entry only when that head
   is already stored as generic; it doesn't ask about a head it adds.
-- An ESPHome head can't be generic: setup and the room page refuse it, and a generic type
-  stored for one is driven as local.
+- An ESPHome head can't be generic: setup refuses it, its room page doesn't show Head type
+  and refuses a raw save that sets it, and a generic type stored for one is driven as local.
 
 **One outdoor unit or many.** An MXZ entry is one outdoor unit: its heads share one mode,
 chosen by room order and votes. A generic head usually has its own compressor, so the
