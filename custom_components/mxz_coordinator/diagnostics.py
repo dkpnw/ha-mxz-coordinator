@@ -25,7 +25,6 @@ from datetime import time as dt_time
 from enum import Enum
 from typing import Any, cast
 
-from homeassistant.components.climate.const import ATTR_HVAC_ACTION
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
@@ -37,6 +36,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
 from .capabilities import head_capabilities
+from .climate_attrs import ATTR_HVAC_ACTION
 from .const import DOMAIN
 
 # Keys whose values never leave, matched at any depth after normalizing (lower case,

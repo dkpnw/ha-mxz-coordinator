@@ -24,10 +24,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
-from homeassistant.components.climate import (
-    ATTR_HVAC_ACTION,
-    ClimateEntityFeature,
-)
+from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     EVENT_CORE_CONFIG_UPDATE,
@@ -56,6 +53,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .capabilities import head_fan_modes, head_has_fan_auto
+from .climate_attrs import ATTR_HVAC_ACTION
 from .clock import Clock
 from .const import (
     ACTION_VOTE_HOLD,

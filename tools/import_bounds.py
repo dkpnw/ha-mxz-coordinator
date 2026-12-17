@@ -25,6 +25,8 @@ LAYERS = (
     ("units", {"units"}),
     # Monotonic seconds and every wait; the one caller of async_call_later (tools/raw_timers.py).
     ("clock", {"clock"}),
+    # Version-neutral climate attribute/argument keys across HA 2024.12+ and 2027.1+.
+    ("climate attrs", {"climate_attrs"}),
     # Which of a head's own fan speeds boost may write, in order, and where it steps.
     ("fan ladder", {"fan_ladder"}),
     ("helpers", {"logic", "cloud", "capabilities", "host", "settings"}),

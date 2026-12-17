@@ -661,7 +661,8 @@ async def run_steps(
 
 # The time a move leaves after each of its events: none, a few seconds (#198's 6 s, #199's 13 s),
 # either side of the 90 s hold, and about 300 s (review 1 of #198).
-WAITS = st.sampled_from((0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600))
+WAIT_SECONDS = (0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600)
+WAITS = st.sampled_from(WAIT_SECONDS)
 # A person's own acts at the head, and on the room's enable.
 AT_HEAD = st.tuples(st.just("head"), st.sampled_from(("off", "heat", "cool")))
 ENABLES = st.tuples(st.just("enable"), st.booleans(), st.booleans())
@@ -680,10 +681,12 @@ PARKS_HEAT = (("eco",), ("standby",), ("lockout", "heat"))
 # by no compute.
 UNSEEN = ("temp2", TARGET + 0.1)
 # A standby hold and what meets just after it, before the wait the hold lasts is put in
-# (``_race``, "exit_pick"): each run with and without room 2's report before it.
+# (``_race``, "exit_pick"): each run as it falls among the other moves, after a wait that outlasts
+# the refresh cooldown (so a compute sees the hold wherever the run falls), and after room 2's
+# report (so none does).
 _HOLD = (("standby", True), ("standby", False))
 _PICK_UNDONE = (("select", "cool"), ("head", "heat"), ("select", "heat"))
-EXIT_PICKS = st.sampled_from([
+EXIT_PICK_RUNS = tuple(
     (*before, *run)
     for run in (
         (*_HOLD, *_PICK_UNDONE),
@@ -691,8 +694,8 @@ EXIT_PICKS = st.sampled_from([
         (_HOLD[0], _PICK_UNDONE[0], ("wait", 1), _HOLD[1], *_PICK_UNDONE[1:]),
         (*_HOLD, ("head", "cool"), ("select", "cool")),
     )
-    for before in ((), (UNSEEN,))
-])
+    for before in ((), (("wait", REFRESH_COOLDOWN),), (UNSEEN,))
+)
 EVENTS = st.one_of(
     st.tuples(st.just("temp2"), st.sampled_from((COLD, TARGET, HOT))),
     st.tuples(st.just("temp"), st.sampled_from((COLD, TARGET - 0.5, TARGET, TARGET + 0.5))),
@@ -708,11 +711,11 @@ EVENTS = st.one_of(
 # The two halves of what comes in pairs in a house: an off at the head and a turn-on, a dropout
 # and the reading back, a node down and up, a person's disable and enable, a press at the head
 # and the change of shared mode it meets (room 2's reading, or a pick on the select), eco/away,
-# a standby hold or the Heat lockout beginning and ending with a press at the head inside it. Each with what may
-# fall between them: any event, or more often the one that races it. The person acts in the
-# other place they can (the room's enable between an off and a turn-on at the head, the head
-# between a disable and an enable), where an adopt hold meets a room change in Home Assistant
-# (review 3, finding 2); a start falls inside a dropout or a reboot (decision B-hold).
+# a standby hold or a seasonal lockout beginning and ending with a press at the head inside it.
+# Each with what may fall between them: any event, or more often the one that races it. The person
+# acts in the other place they can (the room's enable between an off and a turn-on at the head,
+# the head between a disable and an enable), where an adopt hold meets a room change in Home
+# Assistant (review 3, finding 2); a start falls inside a dropout or a reboot (decision B-hold).
 PAIRS = st.one_of(
     st.just((("temp2", HOT), ("temp2", COLD), st.just(("head", "heat")))),
     st.just((("head", "cool"), ("temp2", HOT), ENABLES)),
@@ -724,6 +727,7 @@ PAIRS = st.one_of(
     st.tuples(st.booleans(), st.booleans()).map(
         lambda bare: (("enable", False, bare[0]), ("enable", True, bare[1]), AT_HEAD),
     ),
+    st.just((("lockout", "cool", True), ("lockout", "cool", False), AT_HEAD)),
     st.sampled_from(PARKS_HEAT).map(lambda name: ((*name, True), (*name, False), AT_HEAD)),
 )
 
@@ -745,26 +749,56 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
     return steps + _then_wait(second, draw(WAITS))
 
 
-# Exercise the races directly as well as drawing the events independently. A disable
-# inside the off hold and a change of shared mode can both precede the next compute.
-RACES = ("disable", "switch", "exit", "after_exit", "off_on", "dropout", "exit_pick")
+# Exercise each required race sub-shape directly in one flat table, so multi-case races (exits,
+# after-exit cooldowns, standby exit picks) and single-case races (reboots, disables) each keep
+# balanced coverage across Hypothesis versions rather than starving under span mutation. Each
+# race's cases split what it may draw without leaving any of it out: every wait it may draw, with
+# and without a start between.
+_PRESSED_SHORT = tuple(seconds for seconds in WAIT_SECONDS if seconds < REFRESH_COOLDOWN)
+_PRESSED_LONG = tuple(seconds for seconds in WAIT_SECONDS if seconds >= REFRESH_COOLDOWN)
+RACE_CASES: tuple[tuple[str, Any], ...] = (
+    ("disable", None),
+    ("switch", False),
+    ("switch", False),
+    ("switch", True),
+    *(("exit", (name, short)) for name in PARKS_HEAT for short in (True, False)),
+    *(("exit", (name, short)) for name in PARKS_HEAT for short in (True, False)),
+    *(("after_exit", (name, inside)) for name in PARKS_HEAT for inside in (True, False)),
+    *(("off_on", (waited, with_start)) for waited in (6, 300) for with_start in (False, True)),
+    *(
+        ("dropout", (waits, with_start))
+        for waits in ((6, 13), (85, 90, 95), (120, 300))
+        for with_start in (False, True)
+    ),
+    ("reboot", None),
+    *(("exit_pick", run) for run in EXIT_PICK_RUNS),
+)
 
 
 @st.composite
 def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
-    kind = draw(st.sampled_from(RACES))
+    kind, arg = draw(st.sampled_from(RACE_CASES))
     if kind == "dropout":
         # #199: the room's reading is lost for a few seconds, or for about the 90 s hold or
         # well past it. Sometimes Home Assistant starts in between (decision B-hold).
-        steps = [("sensor", "lost"), ("wait", draw(st.sampled_from((6, 13, 85, 90, 95, 120, 300))))]
-        if draw(st.booleans()):
+        waits, with_start = arg
+        steps = [("sensor", "lost"), ("wait", draw(st.sampled_from(waits)))]
+        if with_start:
             steps += _then_wait(draw(STARTS), draw(WAITS))
         return [*steps, ("sensor", "back")]
+    if kind == "reboot":
+        # #199: the head's node reboots and comes back a few seconds later (or longer, or across
+        # a start).
+        steps = [("node", "down"), ("wait", draw(st.sampled_from((4, 6, 13, 30, 120))))]
+        if draw(st.booleans()):
+            steps += _then_wait(draw(STARTS), draw(WAITS))
+        return [*steps, ("node", "up")]
     if kind == "off_on":
         # #198: a person turns the head off and, 6 s or about 300 s later, on again. Sometimes
         # Home Assistant starts in between (review 1 of #198).
-        steps = [("head", "off"), ("wait", draw(st.sampled_from((6, 300))))]
-        if draw(st.booleans()):
+        waited, with_start = arg
+        steps = [("head", "off"), ("wait", waited)]
+        if with_start:
             steps += _then_wait(draw(STARTS), draw(WAITS))
         return [*steps, ("head", "heat")]
     if kind == "disable":
@@ -776,19 +810,21 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
         # Eco/away, a standby hold or the Heat lockout parks the head; a person turns it on in
         # heat; the exit ends with nothing else asking for a compute in between (review 17;
         # review 18, finding 2).
-        name = draw(st.sampled_from(PARKS_HEAT))
+        name, short = arg
+        pressed_for = draw(st.sampled_from(_PRESSED_SHORT if short else _PRESSED_LONG))
         return [
             (*name, True), ("wait", draw(st.sampled_from((13, 30, 300)))), ("head", "heat"),
-            ("wait", draw(WAITS)), (*name, False),
+            ("wait", pressed_for), (*name, False),
         ]
     if kind == "after_exit":
         # The exit ends, and a person turns the head on in heat before or just after the
         # compute its end asked for, which the refresh cooldown can hold back (review 18,
         # finding 1).
-        name = draw(st.sampled_from(PARKS_HEAT))
+        name, inside = arg
+        after = draw(st.sampled_from((0, 1, 4) if inside else (13, 30)))
         return [
             (*name, True), ("wait", draw(st.sampled_from((3, 13, 300)))), (*name, False),
-            ("wait", draw(st.sampled_from((0, 1, 4, 13, 30)))), ("head", "heat"),
+            ("wait", after), ("head", "heat"),
         ]
     if kind == "exit_pick":
         # A standby hold ends, and before the compute its end asked for a pick on the select
@@ -799,18 +835,18 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
         # exits only the hold takes the heads out of the plan (the Coordinator switch, which
         # does too, is not among this house's events).
         held = ("wait", draw(st.sampled_from((1, 3, 13, 300))))
-        steps = [*draw(EXIT_PICKS)]
+        steps = [*arg]
         steps[steps.index(("standby", True)) + 1:steps.index(("standby", True)) + 1] = [held]
         return steps
     # The house goes to cool and parks the head; a person turns it on in heat; the house goes
     # back to heat, by room 2's reading or by a pick on the select (review 16).
     parked_for, pressed_for = draw(st.sampled_from((13, 30, 300))), draw(WAITS)
-    cool, heat = (("select", "cool"), ("select", "heat")) if draw(st.booleans()) else (("temp2", HOT), ("temp2", COLD))
+    cool, heat = (("select", "cool"), ("select", "heat")) if arg else (("temp2", HOT), ("temp2", COLD))
     return [cool, ("wait", parked_for), ("head", "heat"), ("wait", pressed_for), heat]
 
 
 # A sequence of events for ``run_steps``: one to four moves, then the wait that outlasts a start.
-SEQUENCES = st.lists(st.one_of(_move(), _race()), min_size=1, max_size=4).map(
+SEQUENCES = st.lists(st.one_of(_move(), _race(), _race()), min_size=1, max_size=4).map(
     lambda moves: [*(step for move in moves for step in move), ("wait", OUTLAST)],
 )
 

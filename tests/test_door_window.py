@@ -397,7 +397,19 @@ async def test_a_paused_room_never_votes(hass: HomeAssistant, freezer) -> None:
 async def test_a_pause_and_a_resume_never_touch_the_hold(hass: HomeAssistant, freezer) -> None:
     rig = await _setup(hass, freezer, hysteresis=600)
     coord = rig.coord
+    # With no hold running, neither a pause nor a resume starts one.
+    assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (None, None)
+    await rig.open_and_pause()
+    assert rig.head() == "off"
+    assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (None, None)
+    await rig.window("off")
+    await rig.later(CLOSE + 1)
+    assert rig.head() == MODE_COOL
+    assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (None, None)
+    # With a hold running, neither a pause nor a resume resets or clears it.
+    coord._stamp_mode_change()
     stamp, at = coord._last_mode_change_ts, coord._last_mode_change_at
+    assert stamp is not None and at is not None
     await rig.open_and_pause()
     assert rig.head() == "off"
     assert (coord._last_mode_change_ts, coord._last_mode_change_at) == (time_approx(stamp), time_approx(at))
