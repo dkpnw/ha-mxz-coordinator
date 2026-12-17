@@ -1586,11 +1586,19 @@ speed you ask for after the restart is not released by the head's late report of
 The first start after an upgrade from a version that did not save this has nothing to read.
 MXZ then keeps a place for an unknown write from before the upgrade until the head shows a
 fan write sent since that start, so a late `auto` from before the upgrade does not end a
-speed you ask for on the thermostat; if a head was further behind and an earlier `auto`
-arrives after that place is passed, MXZ falls back to normal inference when the asked speed
-arrives, as the earlier version did. While that unknown-write place is still open, `auto`
-set at the head's remote does not release a speed the head has yet to show: turn **Fan auto**
-on or pick Auto on the room's thermostat.
+speed you ask for on the thermostat. While that place is open, `auto` set at the head's
+remote does not release a speed the head has yet to show: turn **Fan auto** on or pick Auto
+on the room's thermostat.
+
+A head can be more than one write behind, and the earlier version did not save how far. So
+until MXZ has sent that head 22 fan writes since that first start (more than MXZ remembers
+for any head; restarts in between do not start the count again), `auto` set at the head's
+remote while a speed you asked for on the thermostat is still on its way is read as the
+earlier version read it. The fan is handed back, and the head's next report of a speed MXZ
+did not send after that `auto` is held, the speed you asked for included, even when you set
+the `auto`. Turn **Fan auto** on to hand it back. Once the 22 writes are sent, `auto` at the
+remote is read as on any other start. A head held at its remote gets no fan writes, so this
+lasts until MXZ drives its fan again.
 
 A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to
 `auto` when its run ends, unless you hold a speed; a speed you pick while it is left on is held

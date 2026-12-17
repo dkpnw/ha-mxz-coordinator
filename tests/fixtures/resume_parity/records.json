@@ -876,7 +876,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -902,7 +903,8 @@
       "fan_queue": [
        "auto",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -1262,7 +1264,8 @@
        "fan_queue": [
         "middle",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -1287,7 +1290,8 @@
        "fan_queue": [
         "quiet",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -1544,7 +1548,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -1569,7 +1574,8 @@
       "fan_queue": [
        "quiet",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -2156,7 +2162,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -2181,7 +2188,8 @@
       "fan_queue": [
        "low",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -2557,7 +2565,8 @@
        "fan_queue": [
         "middle",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -2582,7 +2591,8 @@
        "fan_queue": [
         "quiet",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -2850,7 +2860,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -2875,7 +2886,8 @@
       "fan_queue": [
        "quiet",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -3251,7 +3263,8 @@
        "fan_queue": [
         "middle",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -3276,7 +3289,8 @@
        "fan_queue": [
         "low",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -3549,7 +3563,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -3574,7 +3589,8 @@
       "fan_queue": [
        "low",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -3953,7 +3969,8 @@
        "fan_queue": [
         "middle",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -3978,7 +3995,8 @@
        "fan_queue": [
         "quiet",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -4249,7 +4267,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -4274,7 +4293,8 @@
       "fan_queue": [
        "quiet",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -4653,7 +4673,8 @@
        "fan_queue": [
         "middle",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -4678,7 +4699,8 @@
        "fan_queue": [
         "low",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -4949,7 +4971,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -4974,7 +4997,8 @@
       "fan_queue": [
        "low",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -5367,7 +5391,8 @@
        "fan_queue": [
         "middle",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -5392,7 +5417,8 @@
        "fan_queue": [
         "quiet",
         null
-       ]
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -5670,7 +5696,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -5695,7 +5722,8 @@
       "fan_queue": [
        "quiet",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -6378,7 +6406,8 @@
       "fan_queue": [
        "low",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -6927,7 +6956,8 @@
       "fan_queue": [
        "middle",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -6952,7 +6982,8 @@
       "fan_queue": [
        "quiet",
        null
-      ]
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }

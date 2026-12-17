@@ -385,6 +385,7 @@ class FanHold:
         picked: str | None = None,
         queue: Iterable[str | None] = (),
         queue_kept: bool = True,
+        upgrade: int = 0,
     ) -> None:
         """Record the restored pre-restart latch truth, replacing any restored before.
 
@@ -402,7 +403,7 @@ class FanHold:
         self._keep(climate_id, restored(
             self._latch(climate_id), held,
             last=last, prior=prior, older=older, on_pending=on_pending, own_speeds=own_speeds,
-            picked=picked, queue=queue, queue_kept=queue_kept,
+            picked=picked, queue=queue, queue_kept=queue_kept, upgrade=upgrade,
         ))
 
     def restore_record(self, climate_id: str, record: FanRecord) -> None:
@@ -425,6 +426,7 @@ class FanHold:
             picked=record.picked,
             queue=record.queue,
             queue_kept=self._host.saved.fan_queues,
+            upgrade=record.upgrade,
         )
 
     def record(self, climate_id: str) -> FanHoldRestoreData:
@@ -440,6 +442,7 @@ class FanHold:
             own_speeds=record.own_speeds,
             picked=record.picked,
             queue=record.queue,
+            upgrade=record.upgrade,
         )
 
     def _shown(self, climate_id: str, ladder: FanLadder | None = None) -> str | None:

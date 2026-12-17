@@ -35,6 +35,7 @@ from .fan_latch import (
     ATTR_FAN_ON_PENDING,
     ATTR_FAN_PICKED,
     ATTR_FAN_QUEUE,
+    ATTR_FAN_UPGRADE,
     ATTR_LAST_FAN_COMMAND,
     ATTR_OLDER_FAN_COMMANDS,
     ATTR_OWN_FAN_SPEEDS,
@@ -44,6 +45,7 @@ from .fan_latch import (
     pending_handback,
     queue_tokens,
     stored_token,
+    upgrade_writes,
 )
 from .room_request import RoomRequest
 
@@ -348,6 +350,7 @@ class MXZZoneFanAutoSwitch(
                     own_tokens(last.attributes.get(ATTR_OWN_FAN_SPEEDS)),
                     stored_token(last.attributes.get(ATTR_FAN_PICKED)) if last.state == "off" else None,
                     queue_tokens(last.attributes.get(ATTR_FAN_QUEUE)),
+                    upgrade_writes(last.attributes.get(ATTR_FAN_UPGRADE)),
                 )
             elif (extra := await self.async_get_last_extra_data()) is not None:
                 stored = FanHoldRestoreData.from_dict(extra.as_dict())
@@ -402,9 +405,13 @@ class MXZZoneFanAutoSwitch(
         if (picked := self.coordinator.fan.picked(self._zone.climate_id)) is not None:
             # A speed asked for on the room's thermostat that the head hasn't shown yet.
             attributes[ATTR_FAN_PICKED] = picked
-        if queue := self.coordinator.fan.record(self._zone.climate_id).queue:
+        record = self.coordinator.fan.record(self._zone.climate_id)
+        if record.queue:
             # The speed the head was last seen at, then MXZ's writes it has yet to show.
-            attributes[ATTR_FAN_QUEUE] = list(queue)
+            attributes[ATTR_FAN_QUEUE] = list(record.queue)
+        if record.upgrade:
+            # Writes still to send before an earlier release's are behind the head.
+            attributes[ATTR_FAN_UPGRADE] = record.upgrade
         return attributes
 
     @property

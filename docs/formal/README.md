@@ -283,14 +283,42 @@ unless the decision's `cut` lets the call in.
   bound it on both sides. A third property,
   `test_nothing_a_head_was_sent_ends_a_hold_after_an_upgrade_start`, draws what the earlier
   release did before the upgrade (boost, the remote, the Fan auto switch), a head none or one
-  write behind at the stop, and anything after. If a head was two or more writes behind at
-  that upgrade stop and reports an earlier `auto` after passing that one unknown place,
-  `FanEcho.legacy` rebases the echo memory to `auto` on that release (`_read_pick`) instead
-  of keeping the asked speed as MXZ's own echo, so the asked speed arriving afterwards
-  latches through normal inference as the earlier release latched it
-  (`test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_a_thermostat_speed`,
-  `test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_the_asked_speed_when_satisfied`,
-  `test_a_head_two_writes_behind_at_the_upgrade_stop_still_holds_when_calling`).
+  write behind at the stop, and anything after.
+  A head can be further behind than that at the upgrade stop, and the earlier release's
+  record does not say how far: its echo memory forgets writes at a hold or a Fan auto on,
+  and any report can be an earlier write of the same speed, so no report proves that
+  nothing from before the upgrade is still to come. What bounds it is the lag every other
+  echo rule already assumes: a head is never more writes behind than MXZ remembers
+  (`FAN_OLDER_WRITES + 2`, F1's bound), so once MXZ has sent the head that many writes since
+  the upgrade start, every write from before it is behind the head. Until then
+  (`FanEcho.legacy`, a count of `UPGRADE_WRITES` less each write sent), an `auto` that
+  releases a speed waiting on the thermostat starts the echo memory again at `auto`
+  (`_read_pick`), so the head's later report of the asked speed is held as the earlier
+  release held it. A person's `auto` there cannot be told from the earlier release's, and is
+  read the same way: the earlier release ends that history held too
+  (`test_auto_at_the_remote_and_the_late_report_of_the_asked_speed_after_a_start`,
+  `test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_the_remote_is_read`).
+  The count rides every record (`FanRecord.upgrade`, `fan_upgrade_writes_left` on the Fan
+  auto switch), so a later start reads the head as the run before it did
+  (`test_a_second_start_before_the_earlier_auto_shows_keeps_the_thermostat_speed`,
+  `test_a_start_after_the_head_passes_the_unknown_write_still_reads_as_the_earlier_release`),
+  and it ends at the bound
+  (`test_the_earlier_release_reading_lasts_until_mxz_has_sent_more_writes_than_a_head_lags`).
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_a_thermostat_speed`,
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_the_asked_speed_when_satisfied` and
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_still_holds_when_calling` cover a head two
+  writes behind.
+  Two costs are measured, not closed. Both were measured in random upgrade histories run
+  through the earlier release's latch (`main` at `f0984f5`) and this one side by side, with
+  restarts after the upgrade. First, the
+  reading starts the whole echo memory again, where the earlier release kept its own: in 148
+  of 200,000 histories (head at most four writes behind) a person's `auto` at the remote is
+  followed by a hold on a speed the earlier release still read as its own. Second, a head three
+  or more writes behind whose earlier writes include the asked speed and then an `auto` can
+  settle the waiting speed on the earlier write; the `auto` then ends that hold and the asked
+  speed arriving later is read as MXZ's own, where the earlier release held it: 2 of 200,000
+  (one at the exact asked speed). Reading every such release the same way closes the second
+  and multiplies the first about fivefold.
 - A head working through a queue of older fan writes. The model's head reports only the latest,
   and its older writes are a set, so where the code keeps them after a report of a speed written
   twice, the model has forgotten them. And where the code's memory stays as the last write once

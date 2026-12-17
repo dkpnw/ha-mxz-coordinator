@@ -60,6 +60,7 @@ ATTR_FAN_ON_PENDING = "fan_on_pending"
 ATTR_OWN_FAN_SPEEDS = "own_fan_speeds"
 ATTR_FAN_PICKED = "fan_picked"
 ATTR_FAN_QUEUE = "fan_queue"
+ATTR_FAN_UPGRADE = "fan_upgrade_writes_left"
 
 
 def stored_token(value: Any) -> str | None:
@@ -94,6 +95,18 @@ def queue_tokens(value: Any) -> tuple[str | None, ...]:
         return ()
     return (seen, first, *sent)
 
+
+def upgrade_writes(value: Any) -> int:
+    """A restored ``FanRecord.upgrade``: a count above none, else none (0)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+# How many fan writes MXZ sends a head, from the first start on this release from an earlier
+# release's record, before every write that release sent it is behind the head. No head lags
+# further than MXZ remembers its writes (``FanEcho``, F1's bound, docs/formal/PARKED-FINDINGS.md):
+# a write from before that start still on its way after this many since would put the head
+# further behind than that.
+UPGRADE_WRITES = FAN_OLDER_WRITES + 2
 
 # What a start reads where a record should have a queue and its release kept none
 # (``restored``): the head was last seen at a speed that is not known, and may have one write
@@ -171,6 +184,11 @@ class FanRecord:
     release's record keeps a first place for the write it does not know (None,
     ``QUEUE_NOT_KEPT``), and that place stays in every record made after it until the head
     shows a write sent since (``FanEcho.unshown_at``).
+
+    ``upgrade`` is how many more fan writes MXZ sends the head before every write the earlier
+    release sent it is behind it (``FanEcho.legacy``), from the first start on this release
+    from that release's record. Every record made before then has it, so a later start reads
+    the head as that run did. Absent (0) otherwise, so other records keep their shape.
     """
 
     held: bool
@@ -181,6 +199,7 @@ class FanRecord:
     own_speeds: tuple[str, ...] | None = None
     picked: str | None = None
     queue: tuple[str | None, ...] = ()
+    upgrade: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize for the restore store."""
@@ -201,6 +220,8 @@ class FanRecord:
             data[ATTR_FAN_PICKED] = self.picked
         if self.queue:
             data[ATTR_FAN_QUEUE] = list(self.queue)
+        if self.upgrade > 0:
+            data[ATTR_FAN_UPGRADE] = self.upgrade
         return data
 
     @classmethod
@@ -221,6 +242,7 @@ class FanRecord:
             own_tokens(data.get(ATTR_OWN_FAN_SPEEDS)),
             stored_token(data.get(ATTR_FAN_PICKED)) if held else None,
             queue_tokens(data.get(ATTR_FAN_QUEUE)),
+            upgrade_writes(data.get(ATTR_FAN_UPGRADE)),
         )
 
 
@@ -253,12 +275,19 @@ class FanEcho:
     worked out from the echo memory. The first of ``unshown`` is None after a start from a
     record that kept no queue (``restored``): one write from before that start, which is not
     known, may still be on its way.
+
+    ``legacy`` is how many more writes MXZ sends the head before every write an earlier release
+    sent it is behind it (``UPGRADE_WRITES`` from the first start on this release from that
+    release's record, none otherwise). Each write sent counts one, and the count goes with the
+    memory through every baseline and into every record (``FanRecord.upgrade``). While any are
+    left, the head's late report of a speed asked for on the thermostat after an auto at its
+    remote is read as the earlier release read it (``_read_pick``).
     """
 
     def __init__(
         self, last: str | None = None, prior: str | None = None, older: Iterable[str] = (),
         own_speeds: Iterable[str] | None = None, *,
-        shown: str | None = None, unshown: Iterable[str | None] = (), legacy: bool = False,
+        shown: str | None = None, unshown: Iterable[str | None] = (), legacy: int = 0,
     ) -> None:
         self.last = last
         self.prior = prior
@@ -266,9 +295,6 @@ class FanEcho:
         self.own_speeds = None if own_speeds is None else tuple(own_speeds)
         self.shown = shown
         self.unshown: deque[str | None] = deque(unshown, maxlen=FAN_OLDER_WRITES + 2)
-        # True during a run that restored from an earlier release's record (or a record that
-        # still carried its unknown-write marker), where the head could be more than one
-        # write behind before the upgrade stop (``_read_pick``).
         self.legacy = legacy
 
     def rebased(self, observed: str | None = None, prior: str | None = None) -> FanEcho:
@@ -313,9 +339,12 @@ class FanEcho:
         then a speed set at its remote, then the rewrite. So does a write of the speed the
         head already shows: no report can show it arriving, so it stays unshown until the
         head shows a later write. Past the memory's length the oldest goes first (F1's
-        limits, docs/formal/PARKED-FINDINGS.md).
+        limits, docs/formal/PARKED-FINDINGS.md). It is one of the writes still to send before
+        an earlier release's writes are behind the head (``legacy``).
         """
         self.unshown.append(token)
+        if self.legacy > 0:
+            self.legacy -= 1
 
     def queue(self) -> tuple[str | None, ...]:
         """What a start's record keeps of these (``FanRecord.queue``): the speed the head was
@@ -655,13 +684,16 @@ def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
       standing hold (``hold_at``), read from then on as any hold is.
     * Auto, when no auto is still to come: the head was sent none and showed none when the
       speed was asked for, so a person set it at the remote. It hands the fan back, as the
-      head's auto does for any hold. On a start from this release's records the memory stays,
-      so the writes the head had yet to show, the speed asked for among them, are not read as
-      picks when they arrive. On a run that started from an earlier release's record
-      (``FanEcho.legacy``), a head two or more writes behind at the upgrade stop can still
-      report an earlier auto after the one unknown-write place was passed; rebasing the echo
-      memory to ``auto`` there lets the head's later report of the speed asked for latch as
-      the earlier release latched it.
+      head's auto does for any hold. The memory stays, so the writes the head had yet to show,
+      the speed asked for among them, are not read as picks when they arrive.
+
+      Until MXZ has sent the head ``UPGRADE_WRITES`` writes since the first start on this
+      release from an earlier release's record (``FanEcho.legacy``), that auto can instead be
+      one the earlier release sent, still on its way from a head further behind at the upgrade
+      stop than the one place that start kept. The two can't be told apart, so the fan is
+      handed back and the memory starts again at auto, as that release had it: the head's
+      later report of the speed asked for is then held, as that release held it, whoever set
+      the auto.
     * Anything else changes nothing and the hold stands: a write of MXZ's on its way, an auto
       that can be MXZ's own or the one the head showed when asked, that speed where it may be
       an earlier write, or another speed set at the remote. While a write from before a start
@@ -721,6 +753,7 @@ def fan_record(latch: FanLatch, observed: str | None, ladder: FanLadder) -> FanR
         older=tuple(older),
         own_speeds=_own_speeds(latch, ladder),
         queue=echo.queue(),
+        upgrade=echo.legacy,
     )
 
 
@@ -736,7 +769,7 @@ def _waiting_record(latch: FanLatch) -> FanRecord:
     echo = latch.echo
     return FanRecord(
         held=True, last=echo.last, prior=echo.prior, older=tuple(echo.older)[:-1],
-        picked=latch.picked, queue=echo.queue(),
+        picked=latch.picked, queue=echo.queue(), upgrade=echo.legacy,
     )
 
 
@@ -1154,6 +1187,7 @@ def restored(
     picked: str | None = None,
     queue: Iterable[str | None] = (),
     queue_kept: bool = True,
+    upgrade: int = 0,
 ) -> FanLatch:
     """A start's record of the head's hold, waiting for the first speed it reports.
 
@@ -1200,14 +1234,18 @@ def restored(
     (``QUEUE_NOT_KEPT``). The write may be an auto, so the head's report of auto does not
     end that hold (``_still_to_show``, ``FanEcho.caught_up``), where the earlier release
     held the speed again when the head showed it. The place goes at the head's first report
-    of a write sent since the start (``FanEcho.unshown_at``). If the head was two or more
-    writes behind at that upgrade stop and a pre-upgrade auto still arrives while a speed
-    asked for on the thermostat is waiting, ``FanEcho.legacy`` rebases the echo memory to
-    ``auto`` on that release (``_read_pick``), so the asked speed arriving afterwards latches
-    through normal inference just as the earlier release latched it.
+    of a write sent since the start (``FanEcho.unshown_at``).
+
+    The head may have been further behind than that, and nothing says how far. So from that
+    start until MXZ has sent the head ``UPGRADE_WRITES`` writes, more than any head lags, an
+    auto at its remote while a speed asked for on the thermostat waits is read as the earlier
+    release read it (``FanEcho.legacy``, ``_read_pick``). ``upgrade`` is how many of those
+    writes are left, from a record made before they were all sent (``FanRecord.upgrade``), so
+    no later start ends that early. A record that still has the place and does not say starts
+    the count again.
     """
     seen, *unshown = tuple(queue) or ((None,) if queue_kept else QUEUE_NOT_KEPT)
-    legacy = None in unshown
+    legacy = upgrade or (UPGRADE_WRITES if None in unshown else 0)
     if held and picked is not None:
         return replace(
             latch,
