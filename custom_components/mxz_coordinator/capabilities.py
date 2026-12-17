@@ -10,7 +10,6 @@ from homeassistant.const import ATTR_FRIENDLY_NAME, ATTR_SUPPORTED_FEATURES
 from homeassistant.core import HomeAssistant, State
 
 from .climate_attrs import ATTR_FAN_MODES, ATTR_HVAC_MODES
-
 from .const import (
     IDLE_ACTION_FAN_ONLY,
     IDLE_ACTION_OFF,
