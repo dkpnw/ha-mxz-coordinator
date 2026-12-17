@@ -3133,6 +3133,14 @@ async def test_a_raw_save_turning_leave_alone_on_is_refused_where_it_cannot_work
     assert _room_problem(hass, head, {**values, "leave_alone": False}, unit, 2) is None
 
 
+# The approved L5 text (PROPOSAL.md L5, Discussion #166), written here independently of
+# strings.json so a drift in either copy fails.
+L5_ERROR = (
+    "Leave the head on at target needs an ESPHome head with one setpoint that reports what it is"
+    " doing."
+)
+
+
 def test_the_leave_alone_copy_is_translated_and_labelled_beta() -> None:
     root = Path("custom_components/mxz_coordinator")
     copies = []
@@ -3157,8 +3165,7 @@ def test_the_leave_alone_copy_is_translated_and_labelled_beta() -> None:
     assert "{leave_on_url}" in description
     assert "cool" in description.lower() and "wall controller" in description
     assert "both or neither" in description
-    assert "ESPHome" in error
-    assert "turn it off" not in error.lower()
+    assert error == L5_ERROR
 
 
 async def test_at_target_section_is_first_and_opens_when_stored_on(
@@ -3530,10 +3537,10 @@ async def test_leave_alone_unsupported_error_agrees_with_returned_form_after_hea
 
     translations = await async_get_translations(hass, "en", "options", [DOMAIN])
     error_text = translations[f"component.{DOMAIN}.options.error.leave_alone_unsupported"]
-    if "leave_alone" not in fields(returned):
-        assert "turn it off" not in error_text.lower(), (
-            f"Returned form hides leave_alone, but error instructs user to turn it off: {error_text!r}"
-        )
+    # The returned form hides the toggle, so the error must not name it: it is the approved
+    # L5 sentence, which states the requirement and asks for no action on the page.
+    assert "leave_alone" not in fields(returned)
+    assert error_text == L5_ERROR
 
 
 async def test_leave_alone_unsupported_error_agrees_with_returned_form_on_raw_save(
@@ -3563,7 +3570,7 @@ async def test_leave_alone_unsupported_error_agrees_with_returned_form_on_raw_sa
 
     translations = await async_get_translations(hass, "en", "options", [DOMAIN])
     error_text = translations[f"component.{DOMAIN}.options.error.leave_alone_unsupported"]
-    if "leave_alone" not in fields(returned):
-        assert "turn it off" not in error_text.lower(), (
-            f"Returned form hides leave_alone, but error instructs user to turn it off: {error_text!r}"
-        )
+    # The returned form hides the toggle, so the error must not name it: it is the approved
+    # L5 sentence, which states the requirement and asks for no action on the page.
+    assert "leave_alone" not in fields(returned)
+    assert error_text == L5_ERROR
