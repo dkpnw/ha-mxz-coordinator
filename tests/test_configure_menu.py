@@ -330,7 +330,13 @@ async def test_a_room_page_follows_its_room_through_a_reorder(
     """
     entry = _entry(hass)
     result = await open_options_page(hass, entry, "room_2")
-    assert result["description_placeholders"] == {"room": "Bedroom"}
+    assert result["description_placeholders"] == {
+        "room": "Bedroom",
+        "leave_on_url": (
+            "https://github.com/dkpnw/ha-mxz-coordinator/blob/main/"
+            "docs/FEATURES.md#leave-the-head-on-at-target-beta"
+        ),
+    }
     submission = {**prefilled(result), "stage": "sensor.bedroom_new_stage"}
     swapped = deepcopy(entry.data["zones"])
     swapped[0], swapped[1] = swapped[1], swapped[0]

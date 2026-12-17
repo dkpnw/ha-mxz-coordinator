@@ -442,15 +442,20 @@ STORE_HOOK = "hook"  # stored by the room page itself (head type and cloud setti
 # Bounds that follow the system unit: 0 up to the unit's largest drive offset.
 DRIVE_OFFSET = "drive_offset"
 
-# The room page's collapsed sections, in display order.
-ROOM_SECTIONS = ("drift", "freshness", "floor", "dual", "fan", "cloud", "opening")
+# The room page's sections, in display order.
+ROOM_SECTIONS = (
+    "at_target", "wiring", "priority", "own_remote",
+    "drift", "freshness", "floor", "dual", "fan", "cloud", "opening",
+)
 
 # What a room-page field can need of its head to be shown (RoomField.needs): the head lists
-# dry (Allow Dry mode), it may be left on at target (leave_alone.ineligible says None), or it
-# lists a fan speed boost can write (the room's fan boost limits).
+# dry (Allow Dry mode), it may be left on at target (leave_alone.ineligible says None), it
+# lists a fan speed boost can write (the room's fan boost limits), or it is not on ESPHome
+# (Head type: an ESPHome head is always local).
 NEEDS_DRY = "dry"
 NEEDS_LEAVE_ALONE = "leave_alone"
 NEEDS_FAN = "fan"
+NEEDS_HEAD_TYPE = "head_type"
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,24 +486,35 @@ class RoomField:
 
 
 ROOM_FIELDS: tuple[RoomField, ...] = (
+    RoomField("allow_dry", ZONE_ALLOW_DRY, kind=FLAG, store=STORE_TRUE, needs=NEEDS_DRY),
     RoomField(
-        "head_type", ZONE_HEAD_TYPE, kind=CHOICE, store=STORE_HOOK, default=HEAD_TYPE_LOCAL,
-        choices=HEAD_TYPES, translation_key="head_type",
+        "leave_alone", ZONE_LEAVE_ALONE, "at_target", kind=FLAG, store=STORE_TRUE,
+        needs=NEEDS_LEAVE_ALONE,
+    ),
+    RoomField(
+        "head_type", ZONE_HEAD_TYPE, "wiring", kind=CHOICE, store=STORE_HOOK,
+        default=HEAD_TYPE_LOCAL, choices=HEAD_TYPES, translation_key="head_type",
+        needs=NEEDS_HEAD_TYPE,
     ),
     # Wiring. ESPHome text_sensors register in the sensor domain, so a sensor
     # picker covers the airflow (stage) sensor.
-    RoomField("stage", ZONE_STAGE_SENSOR, domains=("sensor",)),
-    RoomField("vane_vertical", ZONE_VANE_VERTICAL, domains=("select",)),
-    RoomField("vane_horizontal", ZONE_VANE_HORIZONTAL, domains=("select",)),
-    RoomField("safety_priority_entity", ZONE_SAFETY_PRIORITY_ENTITY, domains=("binary_sensor",)),
-    RoomField("comfort_priority_entity", ZONE_COMFORT_PRIORITY_ENTITY, domains=COMFORT_DOMAINS),
-    RoomField("hands_off", ZONE_HANDS_OFF, kind=FLAG, store=STORE_TRUE),
+    RoomField("stage", ZONE_STAGE_SENSOR, "wiring", domains=("sensor",)),
+    RoomField("vane_vertical", ZONE_VANE_VERTICAL, "wiring", domains=("select",)),
+    RoomField("vane_horizontal", ZONE_VANE_HORIZONTAL, "wiring", domains=("select",)),
     RoomField(
-        "hands_off_vote_basis", ZONE_HANDS_OFF_VOTE_BASIS, kind=CHOICE, store=STORE_CHOICE,
-        default=VOTE_BASIS_MODE, choices=VOTE_BASES, translation_key="hands_off_vote_basis",
+        "safety_priority_entity", ZONE_SAFETY_PRIORITY_ENTITY, "priority",
+        domains=("binary_sensor",),
     ),
-    RoomField("allow_dry", ZONE_ALLOW_DRY, kind=FLAG, store=STORE_TRUE, needs=NEEDS_DRY),
-    RoomField("leave_alone", ZONE_LEAVE_ALONE, kind=FLAG, store=STORE_TRUE, needs=NEEDS_LEAVE_ALONE),
+    RoomField(
+        "comfort_priority_entity", ZONE_COMFORT_PRIORITY_ENTITY, "priority",
+        domains=COMFORT_DOMAINS,
+    ),
+    RoomField("hands_off", ZONE_HANDS_OFF, "own_remote", kind=FLAG, store=STORE_TRUE),
+    RoomField(
+        "hands_off_vote_basis", ZONE_HANDS_OFF_VOTE_BASIS, "own_remote", kind=CHOICE,
+        store=STORE_CHOICE, default=VOTE_BASIS_MODE, choices=VOTE_BASES,
+        translation_key="hands_off_vote_basis",
+    ),
     # The room's own uneven drift. The page keys differ from the global
     # CONF_DRIFT_* keys on purpose: page keys are scrubbed from flat storage,
     # and the global ones are stored flat.
@@ -587,17 +603,32 @@ ROOM_FIELDS: tuple[RoomField, ...] = (
 ROOM_FIELD: dict[str, RoomField] = {field.key: field for field in ROOM_FIELDS}
 
 
-def shows(field: RoomField, *, dry: bool, leave_alone: bool, fan: bool) -> bool:
+def shows(
+    field: RoomField, *, dry: bool, leave_alone: bool, fan: bool, head_type: bool = True,
+) -> bool:
     """Whether a room page shows ``field`` for its head: one that lists dry (``dry``), may be
-    left on at target (``leave_alone``) and lists a speed fan boost can write (``fan``) shows
-    every field."""
-    met = {NEEDS_DRY: dry, NEEDS_LEAVE_ALONE: leave_alone, NEEDS_FAN: fan}
+    left on at target (``leave_alone``), lists a speed fan boost can write (``fan``), and is not
+    on ESPHome (``head_type``) shows every field."""
+    met = {
+        NEEDS_DRY: dry,
+        NEEDS_LEAVE_ALONE: leave_alone,
+        NEEDS_FAN: fan,
+        NEEDS_HEAD_TYPE: head_type,
+    }
     return field.needs is None or met[field.needs]
 
 
 def room_fields(section: str | None) -> tuple[RoomField, ...]:
     """The room page's fields in one section (None: the top of the page), in order."""
     return tuple(field for field in ROOM_FIELDS if field.section == section)
+
+
+def room_section_groups() -> dict[str, tuple[str, ...]]:
+    """{section: field keys} for every room-page section, in display order."""
+    return {
+        name: tuple(field.key for field in room_fields(name))
+        for name in ROOM_SECTIONS
+    }
 
 
 def number_bounds(
@@ -648,6 +679,7 @@ def store_room(
     dry: bool,
     leave_alone: bool = True,
     fan: bool = True,
+    head_type: bool = True,
 ) -> None:
     """Fold one room page's submitted ``values`` into the room's record ``zone``.
 
@@ -655,10 +687,10 @@ def store_room(
     value, so an absent or empty field is the user clearing it. A field the
     page didn't show (:func:`shows`: Allow Dry for a head that lists no dry,
     ``dry``, Leave the head on at target for a head that may not be left on,
-    ``leave_alone``, and the fan boost limits for a head that lists no speed boost can write,
-    ``fan``) leaves what is stored alone, and the hook fields are the
-    page's own to store. A wholly empty freshness profile is an explicit return
-    to the unknown cadence.
+    ``leave_alone``, the fan boost limits for a head that lists no speed boost can write,
+    ``fan``, and Head type for an ESPHome head, ``head_type``) leaves what is stored alone,
+    and the hook fields are the page's own to store. A wholly empty freshness profile is an
+    explicit return to the unknown cadence.
     """
     empty_profile = all(
         values.get(field.key) in (None, "", EVIDENCE_UNKNOWN)
@@ -666,7 +698,9 @@ def store_room(
         for field in room_fields("freshness")
     )
     for field in ROOM_FIELDS:
-        if field.store == STORE_HOOK or not shows(field, dry=dry, leave_alone=leave_alone, fan=fan):
+        if field.store == STORE_HOOK or not shows(
+            field, dry=dry, leave_alone=leave_alone, fan=fan, head_type=head_type,
+        ):
             continue
         value: Any = values.get(field.key)
         if field.store == STORE_TRUE:

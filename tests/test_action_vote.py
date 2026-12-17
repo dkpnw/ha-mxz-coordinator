@@ -1507,6 +1507,7 @@ def test_strings_name_the_selector_and_both_options() -> None:
     for path in (root / "strings.json", *sorted((root / "translations").glob("*.json"))):
         strings = json.loads(path.read_text())
         room = strings["options"]["step"]["room"]
-        assert room["data"][BASIS], path
-        assert "10 minutes" in room["data_description"][BASIS], path
+        own_remote = room["sections"]["own_remote"]
+        assert own_remote["data"][BASIS], path
+        assert "10 minutes" in own_remote["data_description"][BASIS], path
         assert set(strings["selector"][BASIS]["options"]) == {"mode", "action"}, path

@@ -169,9 +169,19 @@ def test_each_requirement_gates_only_its_own_field() -> None:
     assert zone == {"allow_dry": True}
 
 
-def test_leave_alone_sits_beside_the_other_room_flags() -> None:
-    keys = [field.key for field in room_fields(None)]
-    assert keys.index("leave_alone") == keys.index("allow_dry") + 1
+def test_leave_alone_has_the_first_room_section_and_top_fields_are_grouped() -> None:
+    assert ROOM_SECTIONS[:4] == ("at_target", "wiring", "priority", "own_remote")
+    assert [field.key for field in room_fields(None)] == ["allow_dry"]
+    assert [field.key for field in room_fields("at_target")] == ["leave_alone"]
+    assert [field.key for field in room_fields("wiring")] == [
+        "head_type", "stage", "vane_vertical", "vane_horizontal",
+    ]
+    assert [field.key for field in room_fields("priority")] == [
+        "safety_priority_entity", "comfort_priority_entity",
+    ]
+    assert [field.key for field in room_fields("own_remote")] == [
+        "hands_off", "hands_off_vote_basis",
+    ]
 
 
 # -- The room's own fan boost limits (#184): shown only for a head with a speed boost can write --

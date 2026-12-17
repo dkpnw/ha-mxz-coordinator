@@ -139,19 +139,22 @@ async def _entry(hass: HomeAssistant, platforms: list[str], extras: list[dict] |
         (MELCLOUD, None, HEAD_TYPE_LOCAL),  # never asked: local, no suggestion
         (COMFORT, None, HEAD_TYPE_LOCAL),
         ("kumo", None, HEAD_TYPE_LOCAL),
-        (ESPHOME, None, HEAD_TYPE_LOCAL),
+        (ESPHOME, None, None),  # C2: Head type is hidden on ESPHome
         ("mqtt", None, HEAD_TYPE_LOCAL),
         (MELCLOUD, HEAD_TYPE_LOCAL, HEAD_TYPE_LOCAL),  # answered: kept
         ("mqtt", HEAD_TYPE_CLOUD, HEAD_TYPE_CLOUD),
     ],
 )
 async def test_room_page_shows_the_stored_type_or_local(
-    hass: HomeAssistant, platform: str, stored: str | None, shown: str
+    hass: HomeAssistant, platform: str, stored: str | None, shown: str | None
 ) -> None:
     extra = {} if stored is None else {ZONE_HEAD_TYPE: stored}
     _h, entry = await _entry(hass, [platform, ESPHOME], [extra, {}])
     result = await open_options_page(hass, entry, "room_1")
-    assert default(result, "head_type") == shown
+    if shown is None:
+        assert "head_type" not in fields(result)
+    else:
+        assert default(result, "head_type") == shown
     assert sections(result)["cloud"].options["collapsed"] is (shown != HEAD_TYPE_CLOUD)
     hass.config_entries.options.async_abort(result["flow_id"])
 
@@ -358,7 +361,7 @@ async def test_a_cn105_room_page_save_stores_what_it_stored_before(hass: HomeAss
     _h, entry = await _entry(hass, [ESPHOME, ESPHOME])
     before = [dict(zone) for zone in entry.data["zones"]]
     result = await open_options_page(hass, entry, "room_2")
-    assert default(result, "head_type") == HEAD_TYPE_LOCAL
+    assert "head_type" not in fields(result)
     await submit(hass.config_entries.options, result, prefilled(result))
     await hass.async_block_till_done()
     assert entry.data["zones"] == before
@@ -377,11 +380,26 @@ async def test_a_cn105_room_page_save_stores_what_it_stored_before(hass: HomeAss
 async def test_room_page_refuses_what_a_cloud_head_cannot_do(
     hass: HomeAssistant, platform: str, change: dict, error: str
 ) -> None:
+    from custom_components.mxz_coordinator.config_flow import MXZOptionsFlow
+
     hass.states.async_set("select.vane", "auto", {"options": ["auto"]})
     hass.states.async_set("sensor.stage", "LOW")
-    _h, entry = await _entry(hass, [platform, ESPHOME])
+    heads, entry = await _entry(hass, [platform, ESPHOME])
     before = [dict(zone) for zone in entry.data["zones"]]
     result = await open_options_page(hass, entry, "room_1")
+    if platform == ESPHOME:
+        # C2 hides Head type in the UI for ESPHome heads; a raw save must still be refused.
+        assert "head_type" not in fields(result)
+        hass.config_entries.options.async_abort(result["flow_id"])
+        flow = MXZOptionsFlow()
+        flow.hass = hass
+        flow.handler = entry.entry_id
+        flow._room_head = heads[0].entity_id
+        result = await flow.async_step_room({"head_type": HEAD_TYPE_CLOUD, **change})
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": error}
+        assert entry.data["zones"] == before
+        return
     result = await submit(
         hass.config_entries.options, result,
         {**prefilled(result), "head_type": HEAD_TYPE_CLOUD, **change},

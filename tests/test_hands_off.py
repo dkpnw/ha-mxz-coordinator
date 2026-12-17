@@ -1555,8 +1555,8 @@ def test_room_page_copy_is_translated() -> None:
     root = Path("custom_components/mxz_coordinator")
     copies = []
     for path in (root / "strings.json", root / "translations/en.json"):
-        room = json.loads(path.read_text())["options"]["step"]["room"]
-        copies.append((room["data"]["hands_off"], room["data_description"]["hands_off"]))
+        own_remote = json.loads(path.read_text())["options"]["step"]["room"]["sections"]["own_remote"]
+        copies.append((own_remote["data"]["hands_off"], own_remote["data_description"]["hands_off"]))
     assert copies == [(_HANDS_OFF_LABEL, _HANDS_OFF_DESCRIPTION)] * 2
 
 
