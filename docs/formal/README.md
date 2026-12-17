@@ -289,9 +289,9 @@ unless the decision's `cut` lets the call in.
   and any report can be an earlier write of the same speed, so no report proves that
   nothing from before the upgrade is still to come. What bounds it is the lag every other
   echo rule already assumes: a head is never more writes behind than MXZ remembers
-  (`FAN_OLDER_WRITES + 2`, F1's bound), so once MXZ has sent the head that many writes since
-  the upgrade start, every write from before it is behind the head. Until then
-  (`FanEcho.legacy`, a count of `UPGRADE_WRITES` less each write sent), an `auto` that
+  (`FAN_OLDER_WRITES + 2`, 22 writes, F1's bound), so once MXZ has sent the head those 22
+  writes since the upgrade start, every write from before it is behind the head. Until then
+  (`FanEcho.legacy`, a count of `UPGRADE_WRITES`, 22, less each write sent), an `auto` that
   releases a speed waiting on the thermostat starts the echo memory again at `auto`
   (`_read_pick`), so the head's later report of the asked speed is held as the earlier
   release held it. A person's `auto` there cannot be told from the earlier release's, and is
@@ -308,17 +308,25 @@ unless the decision's `cut` lets the call in.
   `test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_the_asked_speed_when_satisfied` and
   `test_a_head_two_writes_behind_at_the_upgrade_stop_still_holds_when_calling` cover a head two
   writes behind.
-  Two costs are measured, not closed. Both were measured in random upgrade histories run
-  through the earlier release's latch (`main` at `f0984f5`) and this one side by side, with
-  restarts after the upgrade. First, the
-  reading starts the whole echo memory again, where the earlier release kept its own: in 148
-  of 200,000 histories (head at most four writes behind) a person's `auto` at the remote is
-  followed by a hold on a speed the earlier release still read as its own. Second, a head three
-  or more writes behind whose earlier writes include the asked speed and then an `auto` can
-  settle the waiting speed on the earlier write; the `auto` then ends that hold and the asked
-  speed arriving later is read as MXZ's own, where the earlier release held it: 2 of 200,000
-  (one at the exact asked speed). Reading every such release the same way closes the second
-  and multiplies the first about fivefold.
+  Two costs are measured, not closed; both can happen only inside that upgrade window, which
+  ends for good after 22 fan writes sent to that head since the upgrade start. Both were
+  measured in random upgrade histories run through the earlier release's latch (`main` at
+  `f0984f5`) and this one side by side. First, the reading starts the whole echo memory again,
+  where the earlier release kept its own: a person's `auto` at the remote is followed by a
+  hold on a speed the earlier release still read as its own in 148 of 200,000 histories with
+  restarts after the upgrade and the head at most 4 writes behind at the upgrade stop (165 of
+  200,000 at most 8 behind, 82 of 100,000 at most 22 behind, and 73 of 100,000 with no restart
+  after the upgrade at most 4 behind). Second, a head three or more writes behind at the
+  upgrade stop whose earlier writes include the asked speed and then an `auto` can settle the
+  waiting speed on the earlier write; the `auto` then ends that hold and the asked speed
+  arriving later is read as MXZ's own, where the earlier release held it. With restarts after
+  the upgrade, that happened in 2 of 200,000 histories at most 4 writes behind (1 at the exact
+  asked speed; without the earlier-release reading, 40 of 200,000, 14 exact), 4 of 200,000 at
+  most 8 writes behind (1 exact), and 2 of 100,000 at most 22 writes behind (0 exact); with no
+  restart after the upgrade, 0 of 100,000 (at most 4 writes behind). Once 22 fan writes have
+  been sent since the upgrade start, that window is over for good and neither cost applies.
+  Reading every such release the same way closes the second cost and multiplies the first
+  about fivefold.
 - A head working through a queue of older fan writes. The model's head reports only the latest,
   and its older writes are a set, so where the code keeps them after a report of a speed written
   twice, the model has forgotten them. And where the code's memory stays as the last write once
