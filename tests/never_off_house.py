@@ -661,7 +661,8 @@ async def run_steps(
 
 # The time a move leaves after each of its events: none, a few seconds (#198's 6 s, #199's 13 s),
 # either side of the 90 s hold, and about 300 s (review 1 of #198).
-WAITS = st.sampled_from((0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600))
+WAIT_SECONDS = (0, 1, 4, 6, 13, 30, 60, 85, 90, 95, 120, 290, 300, 600)
+WAITS = st.sampled_from(WAIT_SECONDS)
 # A person's own acts at the head, and on the room's enable.
 AT_HEAD = st.tuples(st.just("head"), st.sampled_from(("off", "heat", "cool")))
 ENABLES = st.tuples(st.just("enable"), st.booleans(), st.booleans())
@@ -680,7 +681,9 @@ PARKS_HEAT = (("eco",), ("standby",), ("lockout", "heat"))
 # by no compute.
 UNSEEN = ("temp2", TARGET + 0.1)
 # A standby hold and what meets just after it, before the wait the hold lasts is put in
-# (``_race``, "exit_pick"): each run with and without room 2's report before it.
+# (``_race``, "exit_pick"): each run as it falls among the other moves, after a wait that outlasts
+# the refresh cooldown (so a compute sees the hold wherever the run falls), and after room 2's
+# report (so none does).
 _HOLD = (("standby", True), ("standby", False))
 _PICK_UNDONE = (("select", "cool"), ("head", "heat"), ("select", "heat"))
 EXIT_PICK_RUNS = tuple(
@@ -691,7 +694,7 @@ EXIT_PICK_RUNS = tuple(
         (_HOLD[0], _PICK_UNDONE[0], ("wait", 1), _HOLD[1], *_PICK_UNDONE[1:]),
         (*_HOLD, ("head", "cool"), ("select", "cool")),
     )
-    for before in ((("wait", REFRESH_COOLDOWN),), (UNSEEN,))
+    for before in ((), (("wait", REFRESH_COOLDOWN),), (UNSEEN,))
 )
 EVENTS = st.one_of(
     st.tuples(st.just("temp2"), st.sampled_from((COLD, TARGET, HOT))),
@@ -748,23 +751,26 @@ def _move(draw: st.DrawFn) -> list[tuple[Any, ...]]:
 
 # Exercise each required race sub-shape directly in one flat table, so multi-case races (exits,
 # after-exit cooldowns, standby exit picks) and single-case races (reboots, disables) each keep
-# balanced coverage across Hypothesis versions rather than starving under span mutation.
+# balanced coverage across Hypothesis versions rather than starving under span mutation. Each
+# race's cases split what it may draw without leaving any of it out: every wait it may draw, with
+# and without a start between.
+_PRESSED_SHORT = tuple(seconds for seconds in WAIT_SECONDS if seconds < REFRESH_COOLDOWN)
+_PRESSED_LONG = tuple(seconds for seconds in WAIT_SECONDS if seconds >= REFRESH_COOLDOWN)
 RACE_CASES: tuple[tuple[str, Any], ...] = (
     ("disable", None),
-    ("reboot", None),
-    ("off_on", (6, False)),
-    ("off_on", (300, False)),
-    ("off_on", (6, True)),
-    ("dropout", ((6, 13), False)),
-    ("dropout", ((85, 90, 95), False)),
-    ("dropout", ((120, 300), False)),
-    ("dropout", ((6, 13), True)),
     ("switch", False),
     ("switch", False),
     ("switch", True),
     *(("exit", (name, short)) for name in PARKS_HEAT for short in (True, False)),
     *(("exit", (name, short)) for name in PARKS_HEAT for short in (True, False)),
     *(("after_exit", (name, inside)) for name in PARKS_HEAT for inside in (True, False)),
+    *(("off_on", (waited, with_start)) for waited in (6, 300) for with_start in (False, True)),
+    *(
+        ("dropout", (waits, with_start))
+        for waits in ((6, 13), (85, 90, 95), (120, 300))
+        for with_start in (False, True)
+    ),
+    ("reboot", None),
     *(("exit_pick", run) for run in EXIT_PICK_RUNS),
 )
 
@@ -778,7 +784,7 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
         waits, with_start = arg
         steps = [("sensor", "lost"), ("wait", draw(st.sampled_from(waits)))]
         if with_start:
-            steps += _then_wait(draw(STARTS), draw(st.sampled_from((0, 6, 13, 30))))
+            steps += _then_wait(draw(STARTS), draw(WAITS))
         return [*steps, ("sensor", "back")]
     if kind == "reboot":
         # #199: the head's node reboots and comes back a few seconds later (or longer, or across
@@ -805,7 +811,7 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
         # heat; the exit ends with nothing else asking for a compute in between (review 17;
         # review 18, finding 2).
         name, short = arg
-        pressed_for = draw(st.sampled_from((0, 1, 4, 6) if short else (60, 120, 300)))
+        pressed_for = draw(st.sampled_from(_PRESSED_SHORT if short else _PRESSED_LONG))
         return [
             (*name, True), ("wait", draw(st.sampled_from((13, 30, 300)))), ("head", "heat"),
             ("wait", pressed_for), (*name, False),
@@ -839,8 +845,8 @@ def _race(draw: st.DrawFn) -> list[tuple[Any, ...]]:
     return [cool, ("wait", parked_for), ("head", "heat"), ("wait", pressed_for), heat]
 
 
-# A sequence of events for ``run_steps``: two to four moves, then the wait that outlasts a start.
-SEQUENCES = st.lists(st.one_of(_move(), _race(), _race()), min_size=2, max_size=4).map(
+# A sequence of events for ``run_steps``: one to four moves, then the wait that outlasts a start.
+SEQUENCES = st.lists(st.one_of(_move(), _race(), _race()), min_size=1, max_size=4).map(
     lambda moves: [*(step for move in moves for step in move), ("wait", OUTLAST)],
 )
 
