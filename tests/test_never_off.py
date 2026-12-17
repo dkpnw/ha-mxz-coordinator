@@ -1259,11 +1259,15 @@ def test_the_committed_draw_holds_the_shapes_of_198_and_199() -> None:
     assert 6 in off_on_after
     assert 300 in off_on_after
     assert any(started for _, started in off_on)
+    # Review 1 of #198: the start also falls inside the long off/on, not only the 6 s one.
+    assert any(started and waited >= 290 for waited, started in off_on)
     lost_for = [waited for waited, _ in dropouts]
     assert any(0 < waited <= 13 for waited in lost_for)
     assert any(85 <= waited <= 95 for waited in lost_for)
     assert any(waited >= 120 for waited in lost_for)
     assert any(started and waited < 90 for waited, started in dropouts)
+    # Decision B-hold: a start inside a dropout that outlasts the hold, too.
+    assert any(started and waited >= SENSOR_DROPOUT_HOLD for waited, started in dropouts)
     assert any(0 < waited <= 13 for waited, _ in reboots)
     # Review 3, finding 2: an off at the head, the person's disable inside its adopt hold, then a
     # turn-on at the head.
