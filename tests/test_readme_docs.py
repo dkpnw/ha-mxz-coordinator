@@ -77,7 +77,10 @@ def _rooms_rows(configuration: str) -> str:
 
 
 def _room_page_fields() -> list[str]:
-    return list(ROOM_STEP["data"].values())
+    fields = list(ROOM_STEP["data"].values())
+    for section in ROOM_STEP["sections"].values():
+        fields.extend(section["data"].values())
+    return fields
 
 
 def _room_page_sections() -> list[str]:

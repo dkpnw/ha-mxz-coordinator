@@ -1755,21 +1755,30 @@ Facts to know before you switch:
 ### Leave the head on at target (beta)
 
 A head that MXZ parks goes dark on its wall controller, which then shows no setpoint. With
-**Leave the head on at target** on for a room (Configure → Rooms → the room), MXZ doesn't park
-that room's head when the room reaches its target. The head stays in heat or cool at the
-room's target, and its own thermostat starts and stops it from there, so a wall controller
-stays lit and shows the target. The room can then sit a little further from its target than
-MXZ would hold it, because the head goes by its own temperature reading.
+**Leave the head on at target (beta)** on for a room, MXZ doesn't park that room's head when
+the room reaches its target. The head stays in heat or cool at the room's target, and its own
+thermostat starts and stops it from there, so a wall controller stays lit and shows the target.
+The room can then sit a little further from its target than MXZ would hold it, because the head
+goes by its own temperature reading.
 
-It is off by default, and stored as `leave_alone: true` only when on. The room page shows it
-only for a local ESPHome head with one setpoint (not a low and high pair) that reports what it
-is doing (`hvac_action`). A room page that doesn't show it leaves what is stored alone, and a
-raw save that turns it on for any other head is refused. Cloud and generic heads, range heads
-and local heads on other integrations behave as before. If the head temporarily
-disappears or omits its capabilities, MXZ remembers the last setpoint support it
-reported during this session. MXZ checks a queued park against the last mode it
-saw and the room’s current needs, even while the head is offline. Turning a room
-back on cancels any pending park from the disable or its freeze or overheat run.
+**Where it is.** Configure → Rooms → the room → **When this room reaches target**. It is off
+by default. **When a room reaches target** on the Fan and idle page still sets what every other
+room's head does, and what this room's head does whenever MXZ parks it.
+
+**Which heads.** The section appears only for an ESPHome head that takes one setpoint (not a
+low and high pair) and reports what it is doing (`hvac_action`). Cloud and generic heads, heads
+with a low and high setpoint, and local heads on other integrations don't show it and behave as
+before. It is stored as `leave_alone: true` only when on; a room page that doesn't show it
+leaves what is stored alone, and a raw save that turns it on for any other head is refused. If
+the head temporarily disappears or omits its capabilities, MXZ remembers the last setpoint
+support and `hvac_action` report it saw during this session. MXZ checks a queued park against
+the last mode it saw and the room's current needs, even while the head is offline. Turning a
+room back on cancels any pending park from the disable or its freeze or overheat run.
+
+**Before you turn it on.** MXZ still parks the head in the cases listed under "What still parks
+it" below, so a wall controller can go dark for a while. Cooling is not measured yet. Two heads
+on one wall controller need the same sensor and target, and the option on for both or neither.
+Each has its own paragraph below.
 
 **While the head is left on**
 
