@@ -6,7 +6,6 @@ import math
 from typing import Any, cast
 
 import voluptuous as vol
-from homeassistant.components.climate.const import ATTR_HVAC_ACTION
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -27,6 +26,7 @@ from .capabilities import (
     head_mode_problem,
     supported_idle_actions,
 )
+from .climate_attrs import ATTR_HVAC_ACTION
 from .const import (
     CLOUD_PLATFORMS,
     CONF_DRIFT_COOLER_BY,

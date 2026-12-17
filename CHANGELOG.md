@@ -10,6 +10,7 @@ on your equipment.
 
 ## Unreleased
 
+- Ready for Home Assistant 2027.1: MXZ no longer uses climate constants that Home Assistant is deprecating.
 - **Leave the head on at target (beta)** now has its own section first on the room's page, **When this room reaches target**, with a shorter description, and stays visible when a qualifying head is temporarily offline; Fan and idle says where to find it and which heads qualify. A room's page now groups its head and wiring, priority, and own-remote fields into sections and hides Head type on ESPHome heads, and the setup and reconfigure summaries use shorter sensor-freshness wording. Nothing stored changes.
 - **Behavior change: a request on a room's thermostat is applied whole.** Turning a room on and giving it a new temperature in one call (`climate.set_temperature` with `hvac_mode` and `temperature`) now behaves like setting the target first and then turning the room on. Before, the room was turned on at its old target for a moment, so a head could be started in heat for the old target and then switched to cool for the new one after the mode-change wait: seven head commands in the tested case, where two are sent now (#17). A request MXZ refuses changes nothing, the room's mode included.
 - The room's thermostat and its target number round a temperature the same way: to the room's own step, with a value halfway between two steps going up. They used to disagree on some halfway values (#17).
