@@ -71,6 +71,11 @@ SECTION_FIELDS: dict[str, tuple[str, ...]] = {
 }
 # Room-page-only sections (no global page owns them).
 ROOM_SECTION_FIELDS: dict[str, tuple[str, ...]] = {
+    # Shown for a local ESPHome single-setpoint head that reports hvac_action.
+    "at_target": ("leave_alone",),
+    "wiring": ("head_type", "stage", "vane_vertical", "vane_horizontal"),
+    "priority": ("safety_priority_entity", "comfort_priority_entity"),
+    "own_remote": ("hands_off", "hands_off_vote_basis"),
     "drift": ("room_cooler_by", "room_warmer_by"),
     "floor": ("floor_low", "floor_high"),
     "dual": ("dual_setpoint",),
@@ -83,14 +88,9 @@ ROOM_SECTION_FIELDS: dict[str, tuple[str, ...]] = {
     ),
 }
 ROOM_FIELDS: tuple[str, ...] = (
-    "head_type",
-    "stage",
-    "vane_vertical",
-    "vane_horizontal",
-    "safety_priority_entity",
-    "comfort_priority_entity",
-    "hands_off",
-    "hands_off_vote_basis",
+    *ROOM_SECTION_FIELDS["wiring"],
+    *ROOM_SECTION_FIELDS["priority"],
+    *ROOM_SECTION_FIELDS["own_remote"],
     *ROOM_SECTION_FIELDS["drift"],
     *SECTION_FIELDS["freshness"],
     *ROOM_SECTION_FIELDS["floor"],
@@ -103,7 +103,8 @@ GLOBAL_PAGES = tuple(PAGE_FIELDS)
 # Every key that exists only as flow input and must never be stored flat.
 FLOW_ONLY_KEYS = frozenset(
     {
-        *SECTION_FIELDS, *ROOM_SECTION_FIELDS, *ROOM_FIELDS, "next_step_id",
+        *SECTION_FIELDS, *ROOM_SECTION_FIELDS, *ROOM_FIELDS,
+        "allow_dry", "leave_alone", "next_step_id",
         # The setup flow's head type confirmation, one per priority slot.
         *(f"head_type_{slot}" for slot in range(1, 9)),
     }

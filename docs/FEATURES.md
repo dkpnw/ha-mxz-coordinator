@@ -655,9 +655,9 @@ What the records don't say:
 ## Run one room from its own remote
 
 **Let its own remote run it while disabled** is a per-room setting in Configure → Rooms →
-(room). It is off for every room until you turn it on. With it off, MXZ keeps a disabled
-room's head off, and a head turned on to heat or cool at the head enables its room again.
-That is [Accept changes made at the head](#accept-changes-made-at-the-head), which is on by
+(room) → **Own remote**. It is off for every room until you turn it on. With it off, MXZ
+keeps a disabled room's head off, and a head turned on to heat or cool at the head enables
+its room again. That is [Accept changes made at the head](#accept-changes-made-at-the-head), which is on by
 default for every install. To have MXZ turn the head back off instead, turn that option off
 in Configure → Comfort.
 
@@ -896,8 +896,8 @@ the same outdoor unit wins heat. Both are covered by tests with invented heads o
 ## Safety priority
 
 Any room, enabled or run from its own remote, can be marked **Safety priority** in
-Configure → Rooms → (room): an optional binary sensor reference. It is unset for every
-room, so nothing changes until you wire one.
+Configure → Rooms → (room) → **Priority**: an optional binary sensor reference. It is
+unset for every room, so nothing changes until you wire one.
 
 While that sensor reads `on`, the room's want for heat or cool outranks every other
 room's, enabled or run from its own remote, regardless of room priority. That includes
@@ -944,8 +944,8 @@ start heat or cool.
 
 When rooms on one outdoor unit want opposite modes, the room higher in the room order
 wins. **Comfort priority** lets an occupied room go first instead. It is an optional
-entity per room, in Configure → Rooms → (room), directly under Safety priority. It is
-unset for every room, so nothing changes until you wire one.
+entity per room, in Configure → Rooms → (room) → **Priority**, directly under Safety
+priority. It is unset for every room, so nothing changes until you wire one.
 
 The entity can be an on/off entity (`binary_sensor` or `input_boolean`, such as an
 occupancy sensor) or a number entity (`number`, `input_number`, or a `sensor` with a
@@ -1070,7 +1070,8 @@ MELCloud or Kumo Cloud, can be coordinated too, as a beta. It's opt-in for each 
 `kumo_cloud` integration ([comfort_HA](https://github.com/jjustinwilson/comfort_HA)), or
 the `kumo` integration ([hass-kumo](https://github.com/dlarrick/hass-kumo)), with
 **Cloud (beta)** filled in for you to confirm. For any other head, or later, use
-Configure → Rooms → (room) → **Head type**. An ESPHome head is always local. Upgrading
+Configure → Rooms → (room) → **Head and wiring** → **Head type**. An ESPHome head is always
+local, so its room page doesn't show Head type. Upgrading
 changes nothing: every existing room stays local until you choose cloud on its page. A
 room's page shows **Head type** as Local until you choose Cloud (beta) there, so saving
 the page for anything else never makes a room cloud.
@@ -1162,8 +1163,8 @@ devices it refuses by brand.
   (beta) too, but fills in Cloud (beta).
 - Reconfigure keeps each room's stored type. It keeps a one-head entry only when that head
   is already stored as generic; it doesn't ask about a head it adds.
-- An ESPHome head can't be generic: setup and the room page refuse it, and a generic type
-  stored for one is driven as local.
+- An ESPHome head can't be generic: setup refuses it, its room page doesn't show Head type
+  and refuses a raw save that sets it, and a generic type stored for one is driven as local.
 
 **One outdoor unit or many.** An MXZ entry is one outdoor unit: its heads share one mode,
 chosen by room order and votes. A generic head usually has its own compressor, so the
@@ -1755,21 +1756,30 @@ Facts to know before you switch:
 ### Leave the head on at target (beta)
 
 A head that MXZ parks goes dark on its wall controller, which then shows no setpoint. With
-**Leave the head on at target** on for a room (Configure → Rooms → the room), MXZ doesn't park
-that room's head when the room reaches its target. The head stays in heat or cool at the
-room's target, and its own thermostat starts and stops it from there, so a wall controller
-stays lit and shows the target. The room can then sit a little further from its target than
-MXZ would hold it, because the head goes by its own temperature reading.
+**Leave the head on at target (beta)** on for a room, MXZ doesn't park that room's head when
+the room reaches its target. The head stays in heat or cool at the room's target, and its own
+thermostat starts and stops it from there, so a wall controller stays lit and shows the target.
+The room can then sit a little further from its target than MXZ would hold it, because the head
+goes by its own temperature reading.
 
-It is off by default, and stored as `leave_alone: true` only when on. The room page shows it
-only for a local ESPHome head with one setpoint (not a low and high pair) that reports what it
-is doing (`hvac_action`). A room page that doesn't show it leaves what is stored alone, and a
-raw save that turns it on for any other head is refused. Cloud and generic heads, range heads
-and local heads on other integrations behave as before. If the head temporarily
-disappears or omits its capabilities, MXZ remembers the last setpoint support it
-reported during this session. MXZ checks a queued park against the last mode it
-saw and the room’s current needs, even while the head is offline. Turning a room
-back on cancels any pending park from the disable or its freeze or overheat run.
+**Where it is.** Configure → Rooms → the room → **When this room reaches target**. It is off
+by default. **When a room reaches target** on the Fan and idle page still sets what every other
+room's head does, and what this room's head does whenever MXZ parks it.
+
+**Which heads.** The section appears only for an ESPHome head that takes one setpoint (not a
+low and high pair) and reports what it is doing (`hvac_action`). Cloud and generic heads, heads
+with a low and high setpoint, and local heads on other integrations don't show it and behave as
+before. It is stored as `leave_alone: true` only when on; a room page that doesn't show it
+leaves what is stored alone, and a raw save that turns it on for any other head is refused. If
+the head temporarily disappears or omits its capabilities, MXZ remembers the last setpoint
+support and `hvac_action` report it saw during this session. MXZ checks a queued park against
+the last mode it saw and the room's current needs, even while the head is offline. Turning a
+room back on cancels any pending park from the disable or its freeze or overheat run.
+
+**Before you turn it on.** MXZ still parks the head in the cases listed under "What still parks
+it" below, so a wall controller can go dark for a while. Cooling is not measured yet. Two heads
+on one wall controller need the same sensor and target, and the option on for both or neither.
+Each has its own paragraph below.
 
 **While the head is left on**
 

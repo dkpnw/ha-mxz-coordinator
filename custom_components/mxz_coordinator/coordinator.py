@@ -2194,6 +2194,24 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         why = self.heads.leave_alone_ineligible(cid, reports_action=reports_action, reported=head)
         return None if why is None else ("not_eligible", why)
 
+    def leave_alone_eligible(self, climate_id: str) -> bool | None:
+        """Whether ``climate_id`` may be offered Leave the head on at target on its room page:
+        a local ESPHome head with one setpoint that has reported ``hvac_action`` since MXZ
+        started (or is reporting one now). None if this coordinator does not track the head."""
+        sight = self._sight.get(climate_id)
+        if sight is None:
+            return None
+        head = self.hass.states.get(climate_id)
+        reports_action = sight.reports_action or (
+            head is not None and isinstance(head.attributes.get(ATTR_HVAC_ACTION), str)
+        )
+        return (
+            self.heads.leave_alone_ineligible(
+                climate_id, reports_action=reports_action, reported=head,
+            )
+            is None
+        )
+
     def _leaves_alone(self, zone: Zone, *, reported: State | None = None) -> bool:
         """Whether Leave the head on at target acts for this room's head now: the room has the
         option and the per-head guard allows it (:meth:`_leave_alone_off`)."""

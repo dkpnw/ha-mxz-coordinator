@@ -2306,7 +2306,7 @@ async def test_reconfigure_review_discloses_effective_freshness_profiles(
 
     assert result["type"] is FlowResultType.MENU
     summary = result["description_placeholders"]["summary"]
-    assert summary.count("Cadence: unknown") == 1
+    assert summary.count("Never counts as stale.") == 1
     assert "expected every 1 min" in summary
     assert "maximum age 3 min (explicit; overrides three-report default)" in summary
     assert "startup grace 2 min (explicit)" in summary
@@ -2619,7 +2619,7 @@ async def test_reconfigure_stored_ha_write_profile_matches_consumer(
     assert "maximum age 6 min (three expected reports)" in primary
     assert "startup grace 6 min (defaults to maximum age)" in primary
     assert "evidence: each HA state write (source contract required)" in primary
-    assert "Cadence: unknown — MXZ does not time out this sensor." in secondary
+    assert "Never counts as stale." in secondary
     assert _entry_snapshot(entry) == before
 
 
@@ -2670,7 +2670,7 @@ async def test_options_ha_write_unused_marker_rejection_preserves_entry(
 @pytest.mark.parametrize(
     ("profile", "disclosure"),
     [
-        ({}, "Cadence: unknown"),
+        ({}, "Never counts as stale."),
         ({ZONE_REPORT_INTERVAL: 2.0, ZONE_MAX_AGE: 1.0,
           ZONE_EVIDENCE_BASIS: "ha_state_write"}, "Cadence: invalid stored profile"),
         ({ZONE_REPORT_INTERVAL: 2.0, ZONE_EVIDENCE_BASIS: "sample_timestamp",
@@ -2701,7 +2701,10 @@ async def test_reconfigure_unenforced_profile_matches_consumer(
     summary = await _stored_freshness_review(hass, entry)
     primary = summary.split("Priority 1", 1)[1].split("Priority 2", 1)[0]
     assert disclosure in primary
-    assert "does not time out this sensor" in primary
+    if profile:
+        assert "does not time out this sensor" in primary
+    else:
+        assert "Counts as stale after" not in primary
     assert _entry_snapshot(entry) == before
 
 
@@ -3130,20 +3133,444 @@ async def test_a_raw_save_turning_leave_alone_on_is_refused_where_it_cannot_work
     assert _room_problem(hass, head, {**values, "leave_alone": False}, unit, 2) is None
 
 
+# The approved L5 text (PROPOSAL.md L5, Discussion #166), written here independently of
+# strings.json so a drift in either copy fails.
+L5_ERROR = (
+    "Leave the head on at target needs an ESPHome head with one setpoint that reports what it is"
+    " doing."
+)
+
+
 def test_the_leave_alone_copy_is_translated_and_labelled_beta() -> None:
     root = Path("custom_components/mxz_coordinator")
     copies = []
     for path in (root / "strings.json", root / "translations/en.json"):
         strings = json.loads(path.read_text())
         room = strings["options"]["step"]["room"]
+        assert "leave_alone" not in room["data"]
+        assert "leave_alone" not in room["data_description"]
+        assert next(iter(room["sections"])) == "at_target"
+        at_target = room["sections"]["at_target"]
         copies.append((
-            room["data"]["leave_alone"], room["data_description"]["leave_alone"],
+            at_target["name"],
+            at_target["data"]["leave_alone"],
+            at_target["data_description"]["leave_alone"],
             strings["options"]["error"]["leave_alone_unsupported"],
         ))
     assert copies[0] == copies[1]
-    label, description, error = copies[0]
-    assert label == "Leave the head on at target"
-    assert "(beta)" in description
+    section_name, label, description, error = copies[0]
+    assert section_name == "When this room reaches target"
+    assert label == "Leave the head on at target (beta)"
+    assert "(beta)" in label
+    assert "{leave_on_url}" in description
     assert "cool" in description.lower() and "wall controller" in description
     assert "both or neither" in description
-    assert "ESPHome" in error
+    assert error == L5_ERROR
+
+
+async def test_at_target_section_is_first_and_opens_when_stored_on(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """L1: 'When this room reaches target' is first among room sections, collapsed when off,
+    open by itself when stored on, and passes leave_on_url."""
+    from tests.left_on import LEAVE
+
+    home = await _left_on_house(hass, freezer, rooms=(LEAVE, {}))
+    entry = home.entry
+
+    on_page = await open_options_page(hass, entry, "room_1")
+    on_sections = sections(on_page)
+    assert next(iter(on_sections)) == "at_target"
+    assert on_sections["at_target"].options["collapsed"] is False
+    assert on_page["description_placeholders"]["leave_on_url"].endswith(
+        "docs/FEATURES.md#leave-the-head-on-at-target-beta"
+    )
+    hass.config_entries.options.async_abort(on_page["flow_id"])
+
+    off_page = await open_options_page(hass, entry, "room_2")
+    off_sections = sections(off_page)
+    assert next(iter(off_sections)) == "at_target"
+    assert off_sections["at_target"].options["collapsed"] is True
+    hass.config_entries.options.async_abort(off_page["flow_id"])
+
+
+async def test_room_page_groups_top_fields_into_sections_and_routes_section_errors(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """C1: top fields are grouped into Head and wiring, Priority, and Own remote sections,
+    leaving Allow Dry mode top-level; errors on sectioned fields map to their section keys."""
+    from custom_components.mxz_coordinator.config_flow import _errors_by_section
+    from custom_components.mxz_coordinator.settings import room_section_groups
+
+    home = await _left_on_house(hass, freezer, rooms=({}, {}))
+    page = await open_options_page(hass, home.entry, "room_1")
+    top_keys = [
+        marker.schema
+        for marker, value in page["data_schema"].schema.items()
+        if marker.schema not in sections(page)
+    ]
+    assert top_keys == ["allow_dry"]
+    assert list(sections(page))[:4] == ["at_target", "wiring", "priority", "own_remote"]
+    hass.config_entries.options.async_abort(page["flow_id"])
+
+    groups = room_section_groups()
+    assert _errors_by_section(groups, {"head_type": "e1"}) == {"wiring": "e1"}
+    assert _errors_by_section(groups, {"stage": "e2"}) == {"wiring": "e2"}
+    assert _errors_by_section(groups, {"safety_priority_entity": "e3"}) == {"priority": "e3"}
+    assert _errors_by_section(groups, {"hands_off": "e4"}) == {"own_remote": "e4"}
+    assert _errors_by_section(groups, {"leave_alone": "e5"}) == {"at_target": "e5"}
+    assert _errors_by_section(groups, {"allow_dry": "e6"}) == {"allow_dry": "e6"}
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {},
+        {ZONE_HEAD_TYPE: "local"},
+        {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD, "drive_offset": 3.0},
+        {ZONE_HEAD_TYPE: HEAD_TYPE_GENERIC, "drive_offset": 2.5},
+    ],
+    ids=["none", "local", "cloud_with_offset", "generic_with_offset"],
+)
+async def test_c2_esphome_save_hides_head_type_and_preserves_stored_value(
+    hass: HomeAssistant, stored: dict[str, Any],
+) -> None:
+    """C2: an ESPHome room page hides Head type, and saving from it keeps any stored
+    head_type and cloud settings untouched."""
+    from tests.cloud_heads import ESPHOME, register, setup_rooms
+    from tests.test_drive import MockHead
+
+    heads = [MockHead("a"), MockHead("b")]
+    await register(hass, {ESPHOME: heads})
+    entry = await setup_rooms(hass, [(heads[0], stored), (heads[1], {})])
+    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+
+    result = await open_options_page(hass, entry, "room_1")
+    assert "head_type" not in fields(result)
+    saved = await submit(hass.config_entries.options, result, prefilled(result))
+    assert saved["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.data[CONF_ZONES] == before
+
+
+async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hidden(
+    hass: HomeAssistant,
+) -> None:
+    """C2: on a 1-head entry whose head is on ESPHome (Head type hidden), a save with stored
+    head_type=generic succeeds and keeps it, while a save with stored local/absent still trips
+    single_head_needs_generic."""
+    from tests.cloud_heads import ESPHOME
+
+    registry = er.async_get(hass)
+    head_id = registry.async_get_or_create(
+        "climate", ESPHOME, "single_esphome_c2", suggested_object_id="single_c2",
+    ).entity_id
+    hass.states.async_set(
+        head_id, "heat",
+        {
+            "hvac_modes": ["off", "heat", "cool"],
+            "supported_features": int(ClimateEntityFeature.TARGET_TEMPERATURE),
+        },
+    )
+    hass.states.async_set("sensor.single_c2_temp", "70", {"unit_of_measurement": "°F"})
+
+    # Stored generic: save succeeds and keeps head_type=generic.
+    generic_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_ZONES: [
+                {
+                    ZONE_NAME: "Solo",
+                    ZONE_CLIMATE: head_id,
+                    ZONE_SENSOR: "sensor.single_c2_temp",
+                    ZONE_HEAD_TYPE: HEAD_TYPE_GENERIC,
+                }
+            ]
+        },
+        title="Single generic on ESPHome",
+        version=2,
+    )
+    generic_entry.add_to_hass(hass)
+    page = await open_options_page(hass, generic_entry, "room_1")
+    assert "head_type" not in fields(page)
+    saved = await submit(hass.config_entries.options, page, prefilled(page))
+    assert saved["type"] is FlowResultType.CREATE_ENTRY
+    assert generic_entry.data[CONF_ZONES][0][ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
+
+    # Stored local/absent on 1-head entry: save must NOT bypass single_head_needs_generic.
+    local_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_ZONES: [
+                {
+                    ZONE_NAME: "Solo Local",
+                    ZONE_CLIMATE: head_id,
+                    ZONE_SENSOR: "sensor.single_c2_temp",
+                }
+            ]
+        },
+        title="Single local on ESPHome",
+        version=2,
+    )
+    local_entry.add_to_hass(hass)
+    page = await open_options_page(hass, local_entry, "room_1")
+    assert "head_type" not in fields(page)
+    refused = await submit(hass.config_entries.options, page, prefilled(page))
+    assert refused["type"] is FlowResultType.FORM
+    assert refused["errors"] == {"base": "single_head_needs_generic"}
+
+
+def test_approved_copy_l3_c7_c11_and_setup_configure_parity() -> None:
+    """L3, C7, C11 wording matches the approved copy in strings.json and en.json,
+    and setup/Configure shared pages stay identical."""
+    root = Path("custom_components/mxz_coordinator")
+    raw_strings = (root / "strings.json").read_bytes()
+    raw_en = (root / "translations/en.json").read_bytes()
+    assert raw_strings == raw_en
+    data = json.loads(raw_strings)
+
+    # L3: Fan and idle pointer (both setup and Configure copies).
+    expected_idle = (
+        "Fan only keeps air moving. Off stops the fan and closes the vanes. "
+        "Dry the coil (fan only), then off runs the fan for a while after cooling, "
+        "or after the head's own Dry mode, then turns off, which helps prevent a musty smell. "
+        "One room can leave its head on instead (beta, for an ESPHome head with one setpoint): "
+        "Configure → Rooms → the room → When this room reaches target."
+    )
+    assert data["config"]["step"]["fan_idle"]["data_description"]["idle_action"] == expected_idle
+    assert data["options"]["step"]["fan_idle"]["data_description"]["idle_action"] == expected_idle
+
+    # C7: Away/eco subtitle and help (both setup and Configure copies).
+    expected_subtitle = "Limits while Eco idle is on, and the heads' setpoint range"
+    expected_heat = (
+        "With Eco idle on, or during an Eco standby hold, heat only if a room gets colder than this."
+    )
+    expected_cool = (
+        "With Eco idle on, or during an Eco standby hold, cool only if a room gets warmer than this."
+    )
+    assert data["config"]["step"]["tuning"]["menu_option_descriptions"]["limits"] == expected_subtitle
+    assert data["options"]["step"]["init"]["menu_option_descriptions"]["limits"] == expected_subtitle
+    for section_key in ("config", "options"):
+        desc = data[section_key]["step"]["limits"]["data_description"]
+        assert desc["eco_heat_min"] == expected_heat
+        assert desc["eco_cool_max"] == expected_cool
+
+    # C11: notify_service description (both setup and Reconfigure copies).
+    expected_notify = (
+        "A notify service, such as notify.mobile_app_phone, for MXZ's notices. "
+        "With none set, freeze floor and overheat ceiling notices go to Home Assistant's notifications."
+    )
+    assert data["config"]["step"]["user"]["data_description"]["notify_service"] == expected_notify
+    assert data["config"]["step"]["reconfigure"]["data_description"]["notify_service"] == expected_notify
+
+
+async def test_leave_alone_stays_offered_when_loaded_head_goes_unavailable(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """L6 repro: an eligible ESPHome head that reported hvac_action since MXZ started
+    still offers Leave the head on at target while temporarily unavailable."""
+    home = await _left_on_house(hass, freezer, rooms=({}, {}))
+    entry = home.entry
+    head_id = home.heads[0].entity_id
+    initial = hass.states.get(head_id)
+    assert initial is not None and initial.attributes.get("hvac_action") is not None
+
+    home.heads[0]._attr_available = False
+    home.heads[0].async_write_ha_state()
+    await hass.async_block_till_done()
+
+    offline = hass.states.get(head_id)
+    assert offline is not None and offline.state == "unavailable"
+    assert offline.attributes.get("hvac_action") is None
+
+    result = await open_options_page(hass, entry, "room_1")
+    assert "leave_alone" in fields(result)
+
+    saved = await submit(
+        hass.config_entries.options, result, {**prefilled(result), "leave_alone": True},
+    )
+    assert saved["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.data[CONF_ZONES][0]["leave_alone"] is True
+
+
+async def test_leave_alone_stays_offered_when_loaded_head_drops_hvac_action(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """L6 repro: a loaded ESPHome head that already reported hvac_action since MXZ started
+    still offers Leave the head on at target if a later state update omits hvac_action."""
+    home = await _left_on_house(hass, freezer, rooms=({}, {}))
+    entry = home.entry
+    head_id = home.heads[0].entity_id
+    assert hass.states.get(head_id).attributes.get("hvac_action") is not None
+
+    home.heads[0].reports_action = False
+    home.heads[0].async_write_ha_state()
+    await hass.async_block_till_done()
+    assert hass.states.get(head_id).attributes.get("hvac_action") is None
+
+    result = await open_options_page(hass, entry, "room_1")
+    assert "leave_alone" in fields(result)
+
+
+@pytest.mark.parametrize("kind", ["never_reported_offline", "not_esphome", "range"])
+async def test_leave_alone_remains_hidden_for_ineligible_loaded_heads(
+    hass: HomeAssistant, freezer: Any, kind: str,
+) -> None:
+    """L6 companion: a loaded head that never reported hvac_action (even after going
+    unavailable), is not ESPHome, or uses a low/high setpoint still hides leave_alone."""
+    from tests.cloud_heads import ESPHOME
+    from tests.left_on import LeftOnHead
+    from tests.test_drive import MockHead
+
+    heads: list[Any] = [LeftOnHead("a"), LeftOnHead("b")]
+    platforms = (ESPHOME, ESPHOME)
+    if kind == "never_reported_offline":
+        heads[0].reports_action = False
+    elif kind == "not_esphome":
+        platforms = ("invented_house", ESPHOME)
+    else:
+        heads = [MockHead("a"), LeftOnHead("b")]
+
+    home = await _left_on_house(hass, freezer, rooms=({}, {}), heads=heads, platforms=platforms)
+    if kind == "never_reported_offline":
+        heads[0]._attr_available = False
+        heads[0].async_write_ha_state()
+        await hass.async_block_till_done()
+    assert "leave_alone" not in fields(await open_options_page(hass, home.entry, "room_1"))
+
+
+async def test_leave_alone_unloaded_entry_falls_back_to_live_state(
+    hass: HomeAssistant,
+) -> None:
+    """L6 companion: when the config entry is not loaded, room-page eligibility falls back
+    to checking the head's current state (platform, single setpoint, live hvac_action)."""
+    from tests.cloud_heads import ESPHOME
+
+    registry = er.async_get(hass)
+    esphome_head = registry.async_get_or_create(
+        "climate", ESPHOME, "unloaded_esphome_head", suggested_object_id="unloaded_a",
+    ).entity_id
+    other_head = registry.async_get_or_create(
+        "climate", "invented_house", "unloaded_other_head", suggested_object_id="unloaded_b",
+    ).entity_id
+    hass.states.async_set(
+        esphome_head, "heat",
+        {
+            "hvac_modes": ["off", "heat", "cool"],
+            "supported_features": int(ClimateEntityFeature.TARGET_TEMPERATURE),
+            "hvac_action": "idle",
+        },
+    )
+    hass.states.async_set(
+        other_head, "heat",
+        {
+            "hvac_modes": ["off", "heat", "cool"],
+            "supported_features": int(ClimateEntityFeature.TARGET_TEMPERATURE),
+            "hvac_action": "idle",
+        },
+    )
+    unloaded = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ZONES: _zones(esphome_head, other_head)},
+        title="Unloaded MXZ",
+        version=2,
+    )
+    unloaded.add_to_hass(hass)
+    assert getattr(unloaded, "runtime_data", None) is None
+
+    assert "leave_alone" in fields(await open_options_page(hass, unloaded, "room_1"))
+    assert "leave_alone" not in fields(await open_options_page(hass, unloaded, "room_2"))
+
+    # Unloaded entry with head offline (hvac_action absent) falls back to live check -> hidden.
+    hass.states.async_set(
+        esphome_head, "unavailable",
+        {
+            "hvac_modes": ["off", "heat", "cool"],
+            "supported_features": int(ClimateEntityFeature.TARGET_TEMPERATURE),
+        },
+    )
+    assert "leave_alone" not in fields(await open_options_page(hass, unloaded, "room_1"))
+
+    # Unloaded entry with range head -> hidden.
+    hass.states.async_set(
+        esphome_head, "heat",
+        {
+            "hvac_modes": ["off", "heat", "cool"],
+            "supported_features": int(ClimateEntityFeature.TARGET_TEMPERATURE_RANGE),
+            "hvac_action": "idle",
+        },
+    )
+    assert "leave_alone" not in fields(await open_options_page(hass, unloaded, "room_1"))
+
+
+async def test_leave_alone_unsupported_error_agrees_with_returned_form_after_head_changes(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """L5 repro: if the head stops qualifying between opening the room page and submitting,
+    the error text and the returned form must agree."""
+    from homeassistant.helpers.translation import async_get_translations
+
+    home = await _left_on_house(hass, freezer, rooms=({}, {}))
+    entry = home.entry
+    result = await open_options_page(hass, entry, "room_1")
+    assert "leave_alone" in fields(result)
+
+    # Head switches to low/high range setpoint before submit.
+    head_id = home.heads[0].entity_id
+    current = hass.states.get(head_id)
+    assert current is not None
+    hass.states.async_set(
+        head_id, current.state,
+        {
+            **current.attributes,
+            "supported_features": int(ClimateEntityFeature.TARGET_TEMPERATURE_RANGE),
+        },
+    )
+    await hass.async_block_till_done()
+
+    returned = await submit(
+        hass.config_entries.options, result, {**prefilled(result), "leave_alone": True},
+    )
+    assert returned["type"] is FlowResultType.FORM
+    assert returned["errors"] == {"base": "leave_alone_unsupported"}
+
+    translations = await async_get_translations(hass, "en", "options", [DOMAIN])
+    error_text = translations[f"component.{DOMAIN}.options.error.leave_alone_unsupported"]
+    # The returned form hides the toggle, so the error must not name it: it is the approved
+    # L5 sentence, which states the requirement and asks for no action on the page.
+    assert "leave_alone" not in fields(returned)
+    assert error_text == L5_ERROR
+
+
+async def test_leave_alone_unsupported_error_agrees_with_returned_form_on_raw_save(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """L5 repro: a raw save turning leave_alone on for an ineligible head returns an error
+    that agrees with the returned form (which hides leave_alone)."""
+    from homeassistant.helpers.translation import async_get_translations
+
+    from tests.cloud_heads import ESPHOME
+    from tests.left_on import LeftOnHead
+    from tests.test_drive import MockHead
+
+    home = await _left_on_house(
+        hass, freezer, rooms=({}, {}),
+        heads=[MockHead("a"), LeftOnHead("b")],
+        platforms=(ESPHOME, ESPHOME),
+    )
+    flow = MXZOptionsFlow()
+    flow.hass = hass
+    flow.handler = home.entry.entry_id
+    flow._room_head = home.heads[0].entity_id
+
+    returned = await flow.async_step_room({"leave_alone": True})
+    assert returned["type"] is FlowResultType.FORM
+    assert returned["errors"] == {"base": "leave_alone_unsupported"}
+
+    translations = await async_get_translations(hass, "en", "options", [DOMAIN])
+    error_text = translations[f"component.{DOMAIN}.options.error.leave_alone_unsupported"]
+    # The returned form hides the toggle, so the error must not name it: it is the approved
+    # L5 sentence, which states the requirement and asks for no action on the page.
+    assert "leave_alone" not in fields(returned)
+    assert error_text == L5_ERROR

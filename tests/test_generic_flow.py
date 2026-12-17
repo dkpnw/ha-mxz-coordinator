@@ -319,10 +319,25 @@ async def test_a_head_that_turns_cool_only_is_refused_on_the_room_page(hass: Hom
 async def test_the_room_page_refuses_what_a_generic_head_cannot_do(
     hass: HomeAssistant, platform: str, change: dict, error: str
 ) -> None:
+    from custom_components.mxz_coordinator.config_flow import MXZOptionsFlow
+
     hass.states.async_set("select.vane", "auto", {"options": ["auto"]})
-    entry = await _entry(hass, [(RichHead("a"), {}), (RichHead("b"), {})], platform)
+    head_a = RichHead("a")
+    entry = await _entry(hass, [(head_a, {}), (RichHead("b"), {})], platform)
     before = [dict(zone) for zone in entry.data["zones"]]
     result = await open_options_page(hass, entry, "room_1")
+    if platform == ESPHOME:
+        # C2 hides Head type in the UI for ESPHome heads; a raw save must still be refused.
+        assert "head_type" not in fields(result)
+        hass.config_entries.options.async_abort(result["flow_id"])
+        flow = MXZOptionsFlow()
+        flow.hass = hass
+        flow.handler = entry.entry_id
+        flow._room_head = head_a.entity_id
+        result = await flow.async_step_room({"head_type": HEAD_TYPE_GENERIC, **change})
+        assert result["errors"] == {"base": error}
+        assert entry.data["zones"] == before
+        return
     result = await submit(
         hass.config_entries.options, result,
         {**prefilled(result), "head_type": HEAD_TYPE_GENERIC, **change},

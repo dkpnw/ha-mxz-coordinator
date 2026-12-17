@@ -2,6 +2,9 @@
 
 - Configuration's settings table names each room page field and section by the label
   the page shows (strings.json is the oracle).
+- A room page path in the guides written as bold steps (Configure → Rooms → (room) →
+  **Section** → **Field**) is one the page has, so a field inside a section is reached
+  through that section (strings.json is the oracle).
 - The feature guide states the Mushroom climate card's +/- wait as Mushroom v5.2.3 ships it:
   ``DEFAULT_DEBOUCE_TIME = 2000`` (milliseconds) in ``src/shared/input-number.ts``,
   overridable by a theme through ``--mush-input-number-debounce``
@@ -77,7 +80,10 @@ def _rooms_rows(configuration: str) -> str:
 
 
 def _room_page_fields() -> list[str]:
-    return list(ROOM_STEP["data"].values())
+    fields = list(ROOM_STEP["data"].values())
+    for section in ROOM_STEP["sections"].values():
+        fields.extend(section["data"].values())
+    return fields
 
 
 def _room_page_sections() -> list[str]:
@@ -116,6 +122,53 @@ def test_rooms_rows_stop_at_the_next_page() -> None:
     """Negative: a row of the next page doesn't count as a Rooms row."""
     table = "| **Rooms** | Head type | x |\n| | Allow Dry mode | x |\n| **Other** | Mine | x |\n"
     assert _rooms_rows(table).split("\n") == [" Head type ", " Allow Dry mode "]
+
+
+# A room page path written as bold steps after the room, as the guides write them:
+# "Configure → Rooms → (room) → **Section** → **Field**", or "the room" for "(room)".
+ROOM_PATH = re.compile(r"Rooms\s+→\s+(?:\(room\)|the room)((?:\s+→\s+\*\*[^*]+\*\*)+)")
+
+
+def _room_path_problems(text: str) -> list[str]:
+    """Each bold room-page path that the page doesn't have: a first step that is neither a
+    section nor a field outside the sections, or a second step that isn't in that section."""
+    top = set(ROOM_STEP["data"].values())
+    sections = {s["name"]: set(s["data"].values()) for s in ROOM_STEP["sections"].values()}
+    problems = []
+    for match in ROOM_PATH.finditer(text):
+        steps = re.findall(r"\*\*([^*]+)\*\*", match.group(1))
+        first, rest = steps[0], steps[1:]
+        if first in top and not rest:
+            continue
+        if first in sections and (not rest or (len(rest) == 1 and rest[0] in sections[first])):
+            continue
+        problems.append(" → ".join(steps))
+    return problems
+
+
+# MIGRATION.md is left out: each of its notes describes the page as that release added it.
+GUIDES = [Path("README.md"), *(p for p in sorted(Path("docs").glob("*.md")) if p.name != "MIGRATION.md")]
+
+
+def test_room_page_paths_in_the_guides_are_on_the_page() -> None:
+    """A field inside a section is reached through its section (strings.json is the oracle)."""
+    found = {str(path): _room_path_problems(path.read_text()) for path in GUIDES}
+    assert {path: problems for path, problems in found.items() if problems} == {}
+    assert any(ROOM_PATH.search(path.read_text()) for path in GUIDES)
+
+
+def test_room_path_check_reports_a_field_without_its_section_or_in_the_wrong_one() -> None:
+    """Negative: a sectioned field named straight after the room, or under another section,
+    or an unknown step, is caught; a section, or a section then its field, passes."""
+    assert _room_path_problems("Configure → Rooms → (room) → **Head type**.") == ["Head type"]
+    assert _room_path_problems("Rooms → the room → **Priority** → **Head type**") == [
+        "Priority → Head type"
+    ]
+    assert _room_path_problems("Rooms →\n(room) → **Head wiring**") == ["Head wiring"]
+    assert _room_path_problems(
+        "Rooms → (room) → **Head and wiring** → **Head type**; Rooms → the room → "
+        "**Door/window pause**; Rooms → (room) → **Allow Dry mode**"
+    ) == []
 
 
 COMFORT_STEP = json.loads(

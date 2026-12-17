@@ -312,7 +312,7 @@ Coordinator → Configure** for a menu of six pages. Each saves only what it sho
 | **Seasons** | A weather source and the heat and cool lockout temperatures, with safety overrides. |
 | **Away and setpoint limits** | The away band, and the lowest and highest setpoint a head may get. |
 | **Standby hold** | An optional hold signal, its active state, and what heads do during a hold. |
-| **Rooms** | One page per room: its head type, vanes, priority sensors, own-remote, Dry and Leave the head on at target (beta) options, and sections for uneven drift, sensor freshness, freeze floor and overheat ceiling, dual setpoint, cloud or generic head timing, and door/window pause. |
+| **Rooms** | One page per room: Allow Dry mode (where the head offers it), and sections for what the room does at target (Leave the head on at target, beta), head and wiring, priority sensors, own remote, uneven drift, sensor freshness, freeze floor and overheat ceiling, dual setpoint, fan boost limits, cloud or generic head timing, and door/window pause. |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-dark.png">

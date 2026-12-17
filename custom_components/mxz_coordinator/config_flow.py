@@ -118,6 +118,7 @@ from .settings import (
     page_fields,
     page_layout,
     room_fields,
+    room_section_groups,
     room_view,
     shown_choice,
     shows,
@@ -137,6 +138,11 @@ _ROOM_NAME_SELECTOR = selector.TextSelector()
 # Reserved slug for a record parked mid-reorder. zone_slug() only ever returns
 # "primary", "secondary" or "zone_N", so this can collide with no real room.
 _PARKED_SLUG = "reordering"
+
+_LEAVE_ON_URL = (
+    "https://github.com/dkpnw/ha-mxz-coordinator/blob/main/"
+    "docs/FEATURES.md#leave-the-head-on-at-target-beta"
+)
 
 
 def _notify_options(hass: HomeAssistant) -> list[str]:
@@ -847,19 +853,19 @@ def _room_schema(
     dry: bool = False,
     leave_alone: bool = False,
     speeds: tuple[str, ...] = (),
+    show_head_type: bool = True,
     expanded: frozenset[str] = frozenset(),
 ) -> vol.Schema:
-    """The room page: head type and wiring at the top, then the room's
-    uneven drift, the freshness profile, the freeze floor / overheat ceiling,
-    the dual setpoint opt-in, a cloud head's settings and the door/window
-    pause in sections, each collapsed unless named in ``expanded`` (the cloud
-    section is open for a cloud or generic head). With ``dry`` (the head
-    lists dry), Allow Dry mode follows the vote basis; with ``leave_alone``
-    (the head may be left on at target, :func:`_leave_alone_offered`), Leave
-    the head on at target follows that. With ``speeds`` (the speeds of its head fan boost
-    can write, :func:`_boost_speeds`), the fan boost section offers them; a stored limit the
-    head no longer lists is offered too, so saving the page for anything else keeps it. A
-    section with no field to show (the fan boost section without ``speeds``) is left out.
+    """The room page: Allow Dry mode (when the head lists dry), then sections in
+    ``ROOM_SECTIONS`` order (When this room reaches target, Head and wiring, Priority,
+    Own remote, Uneven drift, Sensor freshness, Freeze floor and overheat ceiling,
+    Dual setpoint, Fan boost limits, Cloud or generic head (beta), and Door/window pause).
+    Each section is collapsed unless named in ``expanded``; When this room reaches target
+    opens by itself when Leave the head on at target is stored on, and Cloud or generic
+    head (beta) opens by itself for a cloud or generic head. Head type is omitted for an
+    ESPHome head (``show_head_type=False``). A section with no field to show (such as
+    When this room reaches target without ``leave_alone``, or Fan boost limits without
+    ``speeds``) is left out.
 
     Suggested values show what is wired now, and an untouched field is
     submitted back with its value, so only an explicit clear removes wiring.
@@ -876,7 +882,13 @@ def _room_schema(
     def fields(section: str | None) -> dict[vol.Marker, Any]:
         out: dict[vol.Marker, Any] = {}
         for field in room_fields(section):
-            if not shows(field, dry=dry, leave_alone=leave_alone, fan=bool(speeds)):
+            if not shows(
+                field,
+                dry=dry,
+                leave_alone=leave_alone,
+                fan=bool(speeds),
+                head_type=show_head_type,
+            ):
                 continue
             value = view.get(field.key)
             kept = isinstance(value, str) and value and value not in speeds
@@ -899,9 +911,12 @@ def _room_schema(
     for name in ROOM_SECTIONS:
         if not (group := fields(name)):
             continue  # the frontend would draw an empty section as a heading with nothing in it
-        collapsed = (
-            head_type not in OFFSET_HEAD_TYPES if name == "cloud" else name not in expanded
-        )
+        if name == "at_target":
+            collapsed = not (view.get("leave_alone") is True or name in expanded)
+        elif name == "cloud":
+            collapsed = not (head_type in OFFSET_HEAD_TYPES or name in expanded)
+        else:
+            collapsed = name not in expanded
         schema[vol.Required(name)] = section(vol.Schema(group), {"collapsed": collapsed})
     return vol.Schema(schema)
 
@@ -940,15 +955,25 @@ def _cloud_problem(
     return None
 
 
-def _leave_alone_offered(hass: HomeAssistant, climate_id: str) -> bool:
+def _leave_alone_offered(
+    hass: HomeAssistant, climate_id: str, entry: ConfigEntry | None = None,
+) -> bool:
     """Whether the room page offers Leave the head on at target for this head: a local head
-    on ESPHome that shows one setpoint without a range and an ``hvac_action`` now
-    (``leave_alone.ineligible``, the test the coordinator makes at every compute)."""
+    on ESPHome that shows one setpoint without a range and has reported ``hvac_action`` since
+    MXZ started (asking the running coordinator when loaded, falling back to live state when
+    not loaded)."""
+    coordinator: Any = getattr(entry, "runtime_data", None)
+    if (
+        coordinator is not None
+        and callable(check := getattr(coordinator, "leave_alone_eligible", None))
+        and (eligible := check(climate_id)) is not None
+    ):
+        return bool(eligible)
     state = hass.states.get(climate_id)
     return ineligible(
         esphome=_platform(hass, climate_id) == "esphome",
         attributes=state.attributes if state is not None else None,
-        reports_action=state is not None and state.attributes.get(ATTR_HVAC_ACTION) is not None,
+        reports_action=state is not None and isinstance(state.attributes.get(ATTR_HVAC_ACTION), str),
     ) is None
 
 
@@ -969,6 +994,9 @@ def _room_problem(
     values: dict[str, Any],
     temperature_unit: str,
     rooms: int,
+    *,
+    entry: ConfigEntry | None = None,
+    stored_head_type: str | None = None,
 ) -> tuple[str, str, frozenset[str]] | None:
     """(error, where, sections to open) for the first check a room page fails.
 
@@ -983,25 +1011,47 @@ def _room_problem(
     if _room_drift_error(values):
         return "not_a_number", "drift", frozenset({"drift"})
     if cloud := _cloud_problem(hass, climate_id, values):
-        return cloud[0], cloud[1], frozenset()
+        err, where = cloud
+        if where == "cloud":
+            expand = frozenset({"cloud"})
+        elif err in ("cloud_esphome_head", "generic_esphome_head"):
+            expand = frozenset({"wiring"})
+        else:
+            open_sections = {"wiring"}
+            if values.get("dual_setpoint") is True:
+                open_sections.add("dual")
+            if values.get("hands_off_vote_basis") == VOTE_BASIS_ACTION:
+                open_sections.add("own_remote")
+            expand = frozenset(open_sections)
+        return err, where, expand
     if error := _opening_error(hass, values):
         return error, "opening", frozenset({"opening"})
     if _fan_boost_inverted(values, _boost_speeds(hass, climate_id)):
         return "fan_boost_inverted", "fan", frozenset({"fan"})
-    if rooms < MIN_ZONES and values.get("head_type") != HEAD_TYPE_GENERIC:
+    effective_head_type = values.get("head_type", stored_head_type)
+    if rooms < MIN_ZONES and effective_head_type != HEAD_TYPE_GENERIC:
         # A 1-head entry exists only for a generic head (beta).
-        return "single_head_needs_generic", "base", frozenset()
+        return "single_head_needs_generic", "base", frozenset({"wiring"})
     if values.get("leave_alone") is True and (
-        values.get("head_type") in OFFSET_HEAD_TYPES or not _leave_alone_offered(hass, climate_id)
+        values.get("head_type") in OFFSET_HEAD_TYPES
+        or not _leave_alone_offered(hass, climate_id, entry)
     ):
         return "leave_alone_unsupported", "base", frozenset()
     return None
 
 
 def _store_head_type(
-    hass: HomeAssistant, zone: dict[str, Any], values: dict[str, Any], temperature_unit: str
+    hass: HomeAssistant,
+    zone: dict[str, Any],
+    values: dict[str, Any],
+    temperature_unit: str,
+    *,
+    head_type_shown: bool = True,
 ) -> None:
     """Fold the room page's head type and cloud settings into the room's record.
+
+    When the page did not show Head type (an ESPHome head, ``head_type_shown=False``),
+    leave any stored head type and cloud settings alone.
 
     Head type: stored as cloud or generic; as local only where the head's
     platform suggests cloud and the room already had an answer (it was cloud
@@ -1015,6 +1065,8 @@ def _store_head_type(
     set offset keeps the unit it was set in, so a later °F/°C switch converts
     it (see units.offset_in_unit).
     """
+    if not head_type_shown:
+        return
     head_type = values.get("head_type")
     shown = _cloud_defaults(
         temperature_unit, generic=zone.get(ZONE_HEAD_TYPE) == HEAD_TYPE_GENERIC
@@ -1129,7 +1181,7 @@ def _freshness_summary(zone: dict[str, Any]) -> str:
     """Describe the profile without claiming an unenforced cutoff."""
     profile = _zone_freshness_profile(zone)
     if not profile:
-        return "Cadence: unknown — MXZ does not time out this sensor."
+        return "Never counts as stale."
     interval = profile.get("report_interval")
     explicit_max = profile.get("max_age")
     explicit_grace = profile.get("startup_grace")
@@ -1147,6 +1199,16 @@ def _freshness_summary(zone: dict[str, Any]) -> str:
     # Only the consumer's window and contract decide whether a cutoff applies.
     if (window is None or contract is None) and _freshness_error(profile):
         return "Cadence: invalid stored profile — MXZ does not time out this sensor."
+    if (
+        interval is None
+        and explicit_grace is None
+        and window is not None
+        and window[0] == NEW_ROOM_MAX_AGE
+        and contract == (EVIDENCE_HA_WRITE, None, False)
+        and not profile.get("sample_timestamp_attribute")
+        and not profile.get("sample_sequence_attribute")
+    ):
+        return "Counts as stale after 6 h without a report."
 
     parts: list[str] = []
     if interval is not None:
@@ -2535,36 +2597,46 @@ class MXZOptionsFlow(OptionsFlow):
             return await self.async_step_rooms()
         zone = zones[index]
         unit = str(self.hass.config.units.temperature_unit)
-        title = {"room": _room_name(zone, index)}
+        placeholders = {"room": _room_name(zone, index), "leave_on_url": _LEAVE_ON_URL}
         dry = head_lists_dry(self.hass, zone[ZONE_CLIMATE])
-        leave_alone = _leave_alone_offered(self.hass, zone[ZONE_CLIMATE])
+        leave_alone = _leave_alone_offered(self.hass, zone[ZONE_CLIMATE], self.config_entry)
         speeds = _boost_speeds(self.hass, zone[ZONE_CLIMATE])
+        show_head_type = _platform(self.hass, zone[ZONE_CLIMATE]) != "esphome"
         if user_input is None:
             return self.async_show_form(
                 step_id="room",
                 data_schema=_room_schema(
                     _room_view(zone, unit), temperature_unit=unit, dry=dry,
                     leave_alone=leave_alone, speeds=speeds,
+                    show_head_type=show_head_type,
                 ),
-                description_placeholders=title,
+                description_placeholders=placeholders,
             )
         values = _flatten(user_input)
-        if refusal := _room_problem(self.hass, zone[ZONE_CLIMATE], values, unit, len(zones)):
+        if refusal := _room_problem(
+            self.hass, zone[ZONE_CLIMATE], values, unit, len(zones),
+            entry=self.config_entry, stored_head_type=zone.get(ZONE_HEAD_TYPE),
+        ):
             error, where, expand = refusal
+            room_errors = _errors_by_section(room_section_groups(), {where: error})
+            expand = expand | (frozenset(room_errors) & frozenset(ROOM_SECTIONS))
             return self.async_show_form(
                 step_id="room",
                 data_schema=_room_schema(
                     values, temperature_unit=unit, dry=dry, leave_alone=leave_alone,
-                    speeds=speeds, expanded=expand,
+                    speeds=speeds, show_head_type=show_head_type, expanded=expand,
                 ),
-                errors={where: error},
-                description_placeholders=title,
+                errors=room_errors,
+                description_placeholders=placeholders,
             )
         was_dual = zone.get(ZONE_DUAL_SETPOINT) is True
-        store_room(zone, values, dry=dry, leave_alone=leave_alone, fan=bool(speeds))
+        store_room(
+            zone, values, dry=dry, leave_alone=leave_alone, fan=bool(speeds),
+            head_type=show_head_type,
+        )
         if (zone.get(ZONE_DUAL_SETPOINT) is True) != was_dual:
             self._hand_off_dual(zone, now_dual=not was_dual)
-        _store_head_type(self.hass, zone, values, unit)
+        _store_head_type(self.hass, zone, values, unit, head_type_shown=show_head_type)
         return self._save({}, zones=zones)
 
     def _hand_off_dual(self, zone: dict[str, Any], *, now_dual: bool) -> None:
