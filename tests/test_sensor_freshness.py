@@ -698,7 +698,7 @@ async def test_a_stale_room_keeps_showing_its_last_reading(
     assert _health(coord) == HEALTH_STALE
     assert coord.data.room("primary").temp == HOT[False]
     assert coord.data.room("primary").sensor_age >= int(WINDOW.total_seconds())
-    zone_view = coord.data.rooms[0].to_attributes()
+    zone_view = coord.room_rows()[0]
     assert zone_view["sensor_health"] == HEALTH_STALE
     assert zone_view["temp"] == HOT[False]
     # The neighbour's reading was never borrowed to fill the gap.

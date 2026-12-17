@@ -27,7 +27,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.mxz_coordinator.const import ADOPT_DELAY, ZONE_DUAL_SETPOINT
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
-from custom_components.mxz_coordinator.number import MXZRangeTargetNumber
+from custom_components.mxz_coordinator.number import MXZTargetNumber
 from custom_components.mxz_coordinator.resume import (
     SECTION_ROOMS,
     RoomSlot,
@@ -197,10 +197,10 @@ async def test_a_refused_adopt_leaves_no_head_mark_behind(
     rig = await _cooling(hass, freezer)
     before = _provenance(rig)
 
-    async def refuse(self: MXZRangeTargetNumber, value: float) -> None:
+    async def refuse(self: MXZTargetNumber, value: float) -> None:
         raise HomeAssistantError("refused")
 
-    monkeypatch.setattr(MXZRangeTargetNumber, "async_set_native_value", refuse)
+    monkeypatch.setattr(MXZTargetNumber, "async_set_native_value", refuse)
     await _press_and_adopt(rig, low=64, high=66)
     monkeypatch.undo()
     assert _provenance(rig) == before

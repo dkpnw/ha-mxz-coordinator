@@ -552,6 +552,122 @@ def own_fan_speeds(recorded: dict[str, Any]) -> dict[str, Any]:
     return want
 
 
+# A room thermostat shows Heating or Cooling only when its head reports them. 3.9.0 took both
+# from the plan (and, for a head a person runs, from the head's mode), and this scenario's heads
+# report no hvac_action at all. A replay takes hvac_action out of each room thermostat with
+# take_room_actions and checks it against room_actions, read off the record: where 3.9.0 showed
+# heating or cooling the thermostat now has no action, and its idle and off stand as recorded.
+ACTIONS_ONLY_A_HEAD_REPORTS = ("heating", "cooling")
+
+
+def _room_thermostats(step: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each room thermostat's attributes in ``step`` (the dicts themselves), by name."""
+    return {
+        name: entity["attributes"]
+        for name, entity in step["entities"].items()
+        if name.endswith("_thermostat") and entity["attributes"] is not None
+    }
+
+
+def take_room_actions(step: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``step`` without hvac_action on its room thermostats, and each one's value."""
+    step = deepcopy(step)
+    taken = {
+        name: attributes.pop("hvac_action", "<missing>")
+        for name, attributes in _room_thermostats(step).items()
+    }
+    return step, taken
+
+
+def room_actions(recorded: dict[str, Any]) -> dict[str, Any]:
+    """What take_room_actions must find in a replay of ``recorded``."""
+    assert not any("hvac_action" in head["attributes"] for head in recorded["heads"].values())
+    return {
+        name: "<missing>" if action in ACTIONS_ONLY_A_HEAD_REPORTS else action
+        for name, action in take_room_actions(recorded)[1].items()
+    }
+
+
+# Each room thermostat shows last_request and last_run_change: the last thing asked of the
+# room, and the last thing MXZ did with its head and why. The 3.9.0 record predates both. A
+# replay takes them out with take_last_changes and checks them against last_changes, read off
+# the record step by step:
+# - Nothing is kept across a start, and the first plan after one records nothing: both are
+#   None at "boot" and at the restart, whatever the room was doing.
+# - A request is on record from the step a room's switch or target differs from the step
+#   before. The scenario makes bare service calls, so nobody is named.
+# - A room's head is run when the plan's mode is heat or cool and the room's row engages in
+#   it. A step where that differs from the step before is a run change: a start, for the
+#   room's floor where the row's floor_want is that mode and for its own call otherwise, or a
+#   stop. A room in this scenario stops for one of three reasons, each on the recorded step:
+#   the room is off, eco idle is on, or neither (its call ended at its target).
+LAST_CHANGE_KEYS = ("last_request", "last_run_change")
+STARTS = ("boot", "restart_mid_heat")
+ROOM_SLUGS = ("primary", "secondary")
+STAMPED = "<time>"
+
+
+def take_last_changes(step: dict[str, Any]) -> tuple[dict[str, Any], dict[str, tuple[Any, ...]]]:
+    """``step`` without the two records on its room thermostats, and each one's pair."""
+    step = deepcopy(step)
+    taken = {
+        name: tuple(attributes.pop(key, "<missing>") for key in LAST_CHANGE_KEYS)
+        for name, attributes in _room_thermostats(step).items()
+    }
+    return step, taken
+
+
+def _room_run(step: dict[str, Any], index: int) -> str | None:
+    """The mode the room's head is run in at a recorded ``step``, or None."""
+    plan = step["entities"]["plan"]
+    engage = plan["attributes"]["zones"][index]["engage"]
+    return engage if plan["state"] in ("heat", "cool") and engage == plan["state"] else None
+
+
+def _run_change(step: dict[str, Any], index: int, mode: str | None) -> dict[str, Any]:
+    row = step["entities"]["plan"]["attributes"]["zones"][index]
+    if mode is not None:
+        reason = "floor" if row["floor_want"] == mode else "call"
+        return {"change": mode, "reason": reason, "at": STAMPED}
+    if not row["enabled"]:
+        reason = "disabled"
+    elif step["entities"]["eco_idle"]["state"] == "on":
+        reason = "eco"
+    else:
+        reason = "at_target"
+    return {"change": "stopped", "reason": reason, "at": STAMPED}
+
+
+def _request(before: dict[str, Any], step: dict[str, Any], slug: str) -> dict[str, Any] | None:
+    """The request the recorded ``step`` made of the room since ``before``, if it made one."""
+    was, now = before["entities"], step["entities"]
+    if now[f"{slug}_enable"]["state"] != was[f"{slug}_enable"]["state"]:
+        change = "turned_on" if now[f"{slug}_enable"]["state"] == "on" else "turned_off"
+    elif now[f"{slug}_target"]["state"] != was[f"{slug}_target"]["state"]:
+        change = "target"
+    else:
+        return None
+    return {"change": change, "by": None, "at": STAMPED}
+
+
+def last_changes(steps: list[dict[str, Any]]) -> list[dict[str, tuple[Any, ...]]]:
+    """What take_last_changes must find, step by step, in a replay of the scenario ``steps``."""
+    wanted: list[dict[str, tuple[Any, ...]]] = []
+    requests: dict[str, Any] = {}
+    runs: dict[str, Any] = {}
+    for at, step in enumerate(steps):
+        if step["step"] in STARTS:
+            requests, runs = dict.fromkeys(ROOM_SLUGS), dict.fromkeys(ROOM_SLUGS)
+        else:
+            for index, slug in enumerate(ROOM_SLUGS):
+                requests[slug] = _request(steps[at - 1], step, slug) or requests[slug]
+                mode = _room_run(step, index)
+                if mode != _room_run(steps[at - 1], index):
+                    runs[slug] = _run_change(step, index, mode)
+        wanted.append({f"{slug}_thermostat": (requests[slug], runs[slug]) for slug in ROOM_SLUGS})
+    return wanted
+
+
 # 3.18 keeps the time of the last real mode change and shows the hold it sets
 # on every room thermostat (mode_change_hold_remaining, mode_change_hold_until);
 # the 3.9.0 record predates both. A replay takes them out with take_mode_hold

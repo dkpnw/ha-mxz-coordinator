@@ -3,11 +3,12 @@
 Each room (primary, secondary) is exposed as a single-setpoint thermostat that
 HomeKit/Google render as a clean Tesla/Nest-style "Auto" tile: one number, the
 system picks heat vs cool. These entities own NO state of their own. They READ the
-coordinator's plan/targets for display and WRITE by driving the integration's own
-``number.*_target`` / ``switch.*_enable`` entities (the single source of truth +
-restore layer) -- exactly as the echavet proxy's ``coordinator_single_target`` mode
-drives the legacy ``input_number``/``input_boolean`` helpers, redirected to this
-integration's entities. The coordinator stays the sole writer to the real heads.
+coordinator's plan/targets for display and WRITE by handing the coordinator one request
+for the room (``MXZCoordinator.async_request_room``), whatever the call carries: a mode,
+a target, or both together. The room's ``number.*_target`` and ``switch.*_enable``
+entities hand it the same kind of request and show the same room, so the thermostat
+never calls them and works with either one disabled. The coordinator stays the sole
+writer to the real heads.
 
 Optional vane ``select`` entities are mirrored as swing modes so the native tile
 keeps vane control, removing the need for the proxy entirely.
@@ -31,6 +32,7 @@ The same entity switches in place, so it never goes unavailable on the way.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, ClassVar
 
 from homeassistant.components.climate import (
@@ -44,16 +46,13 @@ from homeassistant.components.climate import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE
-from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .capabilities import head_fan_modes
 from .const import (
-    DOMAIN,
     FAN_AUTO,
     MODE_COOL,
     MODE_HEAT,
@@ -62,17 +61,42 @@ from .const import (
 )
 from .coordinator import MXZCoordinator, Zone
 from .entity import MXZEntity
-from .logic import RangeError, resolve_range
-from .number import range_error
+from .room_request import RoomRequest
 
-# What a head is doing, from its mode, when it reports no hvac_action itself.
+# What a head is doing, from its mode, when it reports no hvac_action itself. Only the modes that
+# do one thing: a head in heat or cool may be running or resting at its own setpoint, and its
+# mode alone is never shown as Heating or Cooling.
 _ACTION_FOR_MODE: dict[str, HVACAction] = {
     HVACMode.OFF: HVACAction.OFF,
-    HVACMode.HEAT: HVACAction.HEATING,
-    HVACMode.COOL: HVACAction.COOLING,
     HVACMode.FAN_ONLY: HVACAction.FAN,
     HVACMode.DRY: HVACAction.DRYING,
 }
+
+
+def _reported_action(head: State) -> HVACAction | None:
+    """What an available head says it is doing; None when it gives nothing to go on."""
+    reported: Any = head.attributes.get("hvac_action")
+    if reported in HVACAction.__members__.values():
+        return HVACAction(reported)
+    return _ACTION_FOR_MODE.get(head.state)
+
+
+def _mode_request(hvac_mode: HVACMode | None) -> RoomRequest:
+    """What picking ``hvac_mode`` on a room's thermostat asks of the room (None: nothing).
+
+    Dry turns the room on and picks Dry. Heat/Cool turns it on and Off turns it off, and
+    either takes the room out of a Dry it was in.
+    """
+    if hvac_mode is None:
+        return RoomRequest()
+    if hvac_mode == HVACMode.DRY:
+        return RoomRequest(enable=True, dry=True)
+    return RoomRequest(enable=hvac_mode != HVACMode.OFF, dry=False)
+
+
+def _asked(value: Any) -> float | None:
+    return None if value is None else float(value)
+
 
 # Independent horizontal swing was added in HA 2024.12; guard for older cores.
 _HAS_HORIZONTAL_SWING = hasattr(ClimateEntityFeature, "SWING_HORIZONTAL_MODE")
@@ -97,7 +121,7 @@ async def async_setup_entry(
 
 
 class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity):
-    """A single-target thermostat facade over one zone's helper entities."""
+    """A single-target thermostat facade over one zone."""
 
     # ClassVar for ruff's RUF012; Home Assistant declares this as an instance attribute.
     _attr_hvac_modes: ClassVar[list[HVACMode]] = [HVACMode.OFF, HVACMode.HEAT_COOL]  # type: ignore[misc]
@@ -164,6 +188,10 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         ``parked_setpoint`` (``HeadDrivers.parked_attributes``); any other adds nothing.
         A room whose call for the other mode waits for a running room to finish adds
         ``waiting_for`` and ``waiting_until`` (``MXZCoordinator.waiting_attributes``).
+
+        Last, ``last_request`` and ``last_run_change``: what was last asked of the room, by
+        whom if known, and what MXZ last did with its head and why (``last_change.ChangeLog``).
+        They are here and not on the plan sensor's row because this entity's history is kept.
         """
         return {
             **self.coordinator.deliveries.attributes(self._head_id),
@@ -173,6 +201,7 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
             **self.coordinator.mode_hold_attributes(),
             **self.coordinator.openings.attributes(self._zone),
             **self.coordinator.waiting_attributes(self._zone),
+            **self.coordinator.changes.attributes(self._zone.slug),
         }
 
     @property
@@ -203,17 +232,6 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
     @callback
     def _handle_head_change(self, _event: Event[Any]) -> None:
         self.async_write_ha_state()
-
-    def _sibling_eid(self, platform: str, key: str) -> str | None:
-        """Resolve a sibling number/switch entity_id by its unique_id suffix.
-
-        Resolved lazily (not cached at add-time): platforms are forwarded
-        concurrently, so the number/switch entities may not be registered yet
-        when this climate entity is added. By the time a write fires, they are.
-        """
-        reg = er.async_get(self.hass)
-        entry_id = self.coordinator.config_entry.entry_id
-        return reg.async_get_entity_id(platform, DOMAIN, f"{entry_id}_{key}")
 
     # -- room-state plumbing ------------------------------------------------
     @property
@@ -296,12 +314,20 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         return HVACMode.HEAT_COOL if self._enabled else HVACMode.OFF
 
     @property
-    def hvac_action(self) -> HVACAction:
-        """What this room's head is ACTUALLY doing under the plan.
+    def hvac_action(self) -> HVACAction | None:
+        """What this room's head is doing now, as far as the head itself says.
 
-        A room may be engaged (wants heat) while the shared compressor runs the
-        other mode — its head is parked, so the action must read IDLE, not
-        HEATING. Only an engagement matching the plan's shared mode is active.
+        Heating and Cooling are the head's own report, never the plan's hope: a head MXZ asked
+        to heat may have refused, may still be off, or may be resting at its own setpoint. A
+        room MXZ is running in the shared mode shows what its head reports, and nothing
+        (``None``) when the head is off or reports no action. An enabled room whose head is
+        unavailable shows nothing either. What was asked for stays where it always was: this
+        entity's mode and target, the room's ``engage`` on the plan sensor, and
+        ``command_status`` for what became of the command.
+
+        What the room itself is doing needs no head: off when the room or the coordinator is
+        off, off while paused for its door/window (the mode stays the room's own), and idle when
+        the plan rests it (satisfied, parked for the opposite mode, or neutral).
 
         A disabled hands-off room shows its head as it is: someone may be
         running it on its own remote, and the tile's action must not say off
@@ -315,44 +341,40 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         So does a room the plan leaves on at its target in the shared mode
         (Leave the head on at target): its head may start and stop on its own.
         """
+        head = self._head()
         if not self._enabled and (
             self._zone.hands_off or self.coordinator.floor.tripped(self._zone.slug)
         ):
-            return self._head_action()
+            return _reported_action(head) if head else None
         if not self.coordinator.coordinator_enable or not self._enabled:
             return HVACAction.OFF
+        if head is None:
+            return None
         if self.coordinator.openings.paused(self._zone):
-            # Paused for its door/window: its head is off by plan. The mode
-            # stays the room's own (heat_cool); only the action says off.
             return HVACAction.OFF
         if self.coordinator.dry.in_dry(self._zone) and self.coordinator.dry.state(
             self._zone.slug
         ) != "parked":
             # Allow Dry mode: a person runs the head in dry, so show the head.
             # (Parked for heat, its engage is satisfied: idle, below.)
-            return self._head_action()
+            return _reported_action(head)
         plan = self.coordinator.data
         room = plan.room(self._zone.slug) if plan else None
-        engage = room.engage if room is not None else None
         shared = plan.state if plan else None
         if room is not None and room.left_alone is not None and room.left_alone == shared:
             # Leave the head on at target: the head's own thermostat runs it, so show the head.
-            return self._head_action()
-        if engage == MODE_COOL and shared == MODE_COOL:
-            return HVACAction.COOLING
-        if engage == MODE_HEAT and shared == MODE_HEAT:
-            return HVACAction.HEATING
+            return _reported_action(head)
+        if room is not None and room.engage == shared and shared in (MODE_COOL, MODE_HEAT):
+            # MXZ asked this head to run. Only the head can say whether it does; a head still
+            # off (the command refused, lost or on its way) is not doing what the room asks.
+            action = _reported_action(head)
+            return None if action is HVACAction.OFF else action
         return HVACAction.IDLE  # satisfied / parked (opposite mode) / neutral
 
-    def _head_action(self) -> HVACAction:
-        """The head's own hvac_action when it reports one, else from its mode."""
+    def _head(self) -> State | None:
+        """The head as Home Assistant has it; None while it is missing or unavailable."""
         head = self.hass.states.get(self._head_id)
-        if head is None or head.state in UNAVAILABLE_STATES:
-            return HVACAction.OFF
-        reported: Any = head.attributes.get("hvac_action")
-        if reported in HVACAction.__members__.values():
-            return HVACAction(reported)
-        return _ACTION_FOR_MODE.get(head.state, HVACAction.IDLE)
+        return None if head is None or head.state in UNAVAILABLE_STATES else head
 
     # -- vane / swing (optional passthrough to a select entity) -------------
     @property
@@ -436,95 +458,55 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         return commanded
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        """Fan is independent of the coordinator's mode/setpoints -> drive the head.
+        """A fan speed asked for here is held until Auto is asked for (``FanHold.async_pick``).
 
-        Forwarded verbatim to the head (unchanged manual-hold semantics). Note:
-        if the tile is currently DISPLAYING a mapped rung (e.g. "low" mirrored
-        from stage GENTLE while the firmware runs its own `auto`) and the user
-        selects that same "low", this issues set_fan_mode low on the head — a
-        genuine manual hold at low, exactly as intended (the coordinator's latch
-        picks it up as a deliberate departure from `auto`)."""
-        await self.coordinator.deliveries.async_send(
-            self._head_id, "set_fan_mode", {"fan_mode": fan_mode}, manual=True,
-        )
+        The fan is independent of the coordinator's mode and setpoints, so the speed goes to
+        the head as asked. Whoever calls this, a person or an automation, chose the speed:
+        the hold is recorded with the request and not worked out from the head's next report,
+        so asking for the speed the head already shows, or one boost ran before, holds too.
+        Auto hands the fan back to boost.
 
-    # -- write paths (drive the helper entities; never coordinator state) ---
+        If the tile is DISPLAYING a mapped rung (e.g. "low" mirrored from stage GENTLE while
+        the firmware runs its own `auto`) and the user selects that same "low", this sends
+        low to the head and holds it there, exactly as intended."""
+        await self.coordinator.fan.async_pick(self._head_id, fan_mode)
+
+    # -- write paths (one request to the room; never a head) -----------------
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Single-target write -> drive the room's number entity.
+        """A target, with a mode when the caller sends one, as one request to the room.
 
-        Honors ``hvac_mode`` when the caller includes it: HA's
-        ``climate.set_temperature`` service passes it straight through in
+        HA's ``climate.set_temperature`` service passes ``hvac_mode`` straight through in
         kwargs, and entities are expected to apply it, so a script that sends
-        ``hvac_mode: heat_cool`` + a temperature to a room that is OFF must
-        turn the room on rather than silently drop the mode (#17).
+        ``hvac_mode: heat_cool`` + a temperature to a room that is OFF turns the room on
+        rather than silently dropping the mode (#17).
 
-        Applied FIRST, through the same enable switch ``async_set_hvac_mode``
-        drives (never the head): the mode then still lands if the temperature
-        half is a no-op (no ``temperature`` key, or the number entity isn't
-        resolvable). Both writes are absorbed by one debounced recompute, so
-        the plan sees the new mode and setpoint together.
+        Both go to the room together (``MXZCoordinator.async_request_room``): checked before
+        anything is written, so a refused call changes nothing, its mode included, and
+        written in one step, so no plan sees the room turned on at its old target.
         """
-        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
-            await self.async_set_hvac_mode(hvac_mode)
-        temp = kwargs.get(ATTR_TEMPERATURE)
-        target_eid = self._sibling_eid("number", f"{self._zone.slug}_target")
-        if temp is None or target_eid is None:
-            return
-        # Snap to the room's step. The number entity puts it on a setpoint the
-        # head holds, seeds the coordinator and recomputes (number.py).
-        step = self.coordinator.heads.grid.step(self._head_id)
-        value = round(float(temp) / step) * step
-        await self.hass.services.async_call(
-            "number",
-            "set_value",
-            {"entity_id": target_eid, "value": value},
-            blocking=True,
+        await self._async_request_room(
+            self._zone, self._with_temperatures(_mode_request(kwargs.get(ATTR_HVAC_MODE)), kwargs)
         )
+
+    def _with_temperatures(self, request: RoomRequest, kwargs: dict[str, Any]) -> RoomRequest:
+        """``request`` with the temperatures a ``set_temperature`` call asks for."""
+        return replace(request, target=_asked(kwargs.get(ATTR_TEMPERATURE)))
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """The room's switch, and (3.16.0) the head's Dry for a room that offers it.
+        """The room on or off, and (3.16.0) the head's Dry for a room that offers it.
 
         Dry enables the room and sends the head dry once, nothing else (no
         fan, vane or setpoint write), checked before anything is written.
         Heat/Cool or Off from Dry takes the head out of it: Heat/Cool back to
         the plan, Off with the room disabled.
         """
-        if hvac_mode == HVACMode.DRY:
-            await self._pick_dry()
-            return
-        self.coordinator.dry.release(self._zone)
-        await self._set_enable(hvac_mode != HVACMode.OFF)
-
-    async def _pick_dry(self) -> None:
-        if (refusal := self.coordinator.dry.pick_refusal(self._zone)) is not None:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key=refusal,
-                translation_placeholders={"zone": self._zone.name},
-            )
-        send = self.coordinator.dry.start_pick(self._zone)
-        await self._set_enable(True)
-        if send:
-            await self.coordinator.dry.async_send(self._zone)
+        await self._async_request_room(self._zone, _mode_request(hvac_mode))
 
     async def async_turn_on(self) -> None:
-        await self._set_enable(True)
+        await self._async_request_room(self._zone, RoomRequest(enable=True))
 
     async def async_turn_off(self) -> None:
-        self.coordinator.dry.release(self._zone)
-        await self._set_enable(False)
-
-    async def _set_enable(self, on: bool) -> None:
-        enable_eid = self._sibling_eid("switch", f"{self._zone.slug}_enable")
-        if enable_eid is None:
-            return
-        # The switch entity seeds the coordinator + recomputes (switch.py).
-        await self.hass.services.async_call(
-            "switch",
-            "turn_on" if on else "turn_off",
-            {"entity_id": enable_eid},
-            blocking=True,
-        )
+        await self._async_request_room(self._zone, _mode_request(HVACMode.OFF))
 
 
 class MXZRangeRoomClimate(MXZRoomClimate):
@@ -568,43 +550,20 @@ class MXZRangeRoomClimate(MXZRoomClimate):
         target_temperature_low = property(lambda self: self._target_temperature_low())
         target_temperature_high = property(lambda self: self._target_temperature_high())
 
-    async def async_set_temperature(self, **kwargs: Any) -> None:
-        """A range write: the final pair, checked, then stored in one step.
+    def _with_temperatures(self, request: RoomRequest, kwargs: dict[str, Any]) -> RoomRequest:
+        """A dual-setpoint room is asked for its edges, never a single target.
 
-        A single-target room's write is :class:`MXZRoomClimate`'s. In a dual
-        room, HA only reaches here with both edges (or neither: a mode-only
-        call), already inside min_temp/max_temp. A HomeKit threshold change
-        arrives as a pair with the other edge unchanged, so the push rule
-        applies to it; a pair that moves both edges too close together, or
-        crosses them, is refused with a translated error. The pair is checked
-        before anything is written, so a refused call changes nothing (its
-        mode included). Then ``hvac_mode`` goes first, as on the
-        single-target tile (#17), and the pair is stored at once, not one
+        HA only reaches a dual room's ``set_temperature`` with both edges (or neither: a
+        mode-only call), already inside min_temp/max_temp. A HomeKit threshold change
+        arrives as a pair with the other edge unchanged, so the push rule applies to it; a
+        pair that moves both edges too close together, or crosses them, is refused with a
+        translated error (``room_request.checked``). The pair is stored at once, not one
         number at a time, so no recompute sees half a move.
         """
         if not self._zone.dual:
-            await super().async_set_temperature(**kwargs)
-            return
-        new = self._checked_range(kwargs)
-        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
-            await self.async_set_hvac_mode(hvac_mode)
-        if new is not None:
-            self.coordinator.set_zone_range(self._zone, *new)
-            await self.coordinator.async_user_changed()
-
-    def _checked_range(self, kwargs: dict[str, Any]) -> tuple[float, float] | None:
-        zone = self._zone
-        low, high = kwargs.get(ATTR_TARGET_TEMP_LOW), kwargs.get(ATTR_TARGET_TEMP_HIGH)
-        if (low is None and high is None) or zone.target_low is None or zone.target_high is None:
-            return None
-        try:
-            return resolve_range(
-                low=zone.target_low, high=zone.target_high,
-                new_low=zone.target_low if low is None else float(low),
-                new_high=zone.target_high if high is None else float(high),
-                gap=self.coordinator.dual_min_gap,
-                bounds=self.coordinator.heads.grid.target_bounds(zone.climate_id),
-                step=self.coordinator.heads.grid.step(zone.climate_id),
-            )
-        except RangeError as err:
-            raise range_error(self.coordinator, zone, err) from err
+            return super()._with_temperatures(request, kwargs)
+        return replace(
+            request,
+            low=_asked(kwargs.get(ATTR_TARGET_TEMP_LOW)),
+            high=_asked(kwargs.get(ATTR_TARGET_TEMP_HIGH)),
+        )

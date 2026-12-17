@@ -121,7 +121,7 @@ def _room(engage: str) -> RoomPlan:
         hands_off_vote=None, vote_status="none", lost_since=None, vote_basis={},
         safety_priority=False, comfort_priority_entity=None, comfort_priority=0.0,
         comfort_priority_status="off", floor_low=None, floor_high=None, floor_want=None,
-        dry={}, opening={}, fan_hold=False, control_reasons=[], floor={}, delivery={}, head={},
+        dry={}, opening={},
     )
 
 

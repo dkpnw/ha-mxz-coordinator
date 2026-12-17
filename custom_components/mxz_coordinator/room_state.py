@@ -9,7 +9,8 @@ floor run (``floor``), the shared mode and its last change (``mode``), each door
 pause (``openings``) and each head's memory of MXZ's mode and setpoint writes, which a head
 can still show after a restart (``head_writes``). Each section is its owner's record, by head where it is per room: a
 reorder moves a room's slot, never its head. The file also holds when it was taken
-(``saved_at``, wall clock) and the unit its temperatures are in (``unit``). A start reads it as a
+(``saved_at``, wall clock), the unit its temperatures are in (``unit``), and that its fan records
+keep the writes a head has yet to show (``fan_queues``, below). A start reads it as a
 ``resume.SavedState``; the section names are ``resume``'s, which reads them.
 
 A change is written at once, so a crash loses only a write still on its way to disk; HA's
@@ -56,6 +57,13 @@ ROOM_STATE_VERSION = 1
 READINGS_SAVE_DELAY = 300.0
 SAVED_AT_KEY = "saved_at"
 UNIT_KEY = "unit"
+# True in every store this release writes: each head's fan record keeps the writes the head has
+# yet to show (fan_latch.FanRecord.queue), so a record with no such list had none. A release
+# before those lists wrote no such key, and its records say nothing of them
+# (resume.SavedState.fan_queues). An earlier release that reads this store skips the key, and
+# its own next write leaves it out, so a start after a rollback reads that release's records
+# as what they are.
+FAN_QUEUES_KEY = "fan_queues"
 _UNITS = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
 
 
@@ -96,6 +104,7 @@ async def async_load_room_state(hass: HomeAssistant, entry_id: str) -> SavedStat
             key: value for key, value in stored.items()
             if key not in (SAVED_AT_KEY, UNIT_KEY) and isinstance(value, dict)
         },
+        fan_queues=stored.get(FAN_QUEUES_KEY) is True,
     )
 
 
@@ -253,4 +262,7 @@ class RoomStateStore:
 
     def _data(self) -> dict[str, Any]:
         self._write_due = False
-        return {SAVED_AT_KEY: self._saved_at, UNIT_KEY: self._unit, **(self._last or {})}
+        return {
+            SAVED_AT_KEY: self._saved_at, UNIT_KEY: self._unit, FAN_QUEUES_KEY: True,
+            **(self._last or {}),
+        }

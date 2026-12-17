@@ -10,6 +10,7 @@ named here live in Configure; see [Configuration](CONFIGURATION.md) for the menu
 - [Give a room separate heat and cool setpoints (dual setpoint)](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint)
 - [Accept changes made at the head](#accept-changes-made-at-the-head)
 - [Where a room's target came from](#where-a-rooms-target-came-from)
+- [The last change in a room](#the-last-change-in-a-room)
 - [Run one room from its own remote](#run-one-room-from-its-own-remote):
   [count its vote only while it runs](#count-its-vote-only-while-it-runs)
 - [Allow Dry mode](#allow-dry-mode)
@@ -35,6 +36,10 @@ named here live in Configure; see [Configuration](CONFIGURATION.md) for the menu
   hardware AUTO or heat/cool simultaneously.
 - Turning the tile off disables that room. Disabling a room relinquishes its
   coordination; it does not promise to power the raw head off.
+- Off stops normal heating and cooling. Freeze protection stays on: a room with a
+  [freeze floor](#freeze-floor-and-overheat-ceiling) is still heated when it drops below
+  it (45 °F / 7 °C on a new room; a room from before 3.16.0 has none until you enter one).
+  The floor doesn't run with Coordinator off or under an `off` or `fan_only` standby hold.
 - MXZ keeps a disabled room's head off. If someone turns that head on to heat or cool
   from its own remote, app, or timer, the room is enabled again after about 5 seconds. A
   head turned on in any other mode is turned off again. That is
@@ -217,6 +222,55 @@ early. After a room coasts, a follow-up refresh lets it progress without needing
 echo.
 
 </details>
+
+### What the thermostat's action shows
+
+A room thermostat's action (`hvac_action`, the Heating, Cooling or Idle beside the mode on
+its card) is what the room's head is doing now, as the head itself reports it. The mode and
+the target are what you asked for, and they always show.
+
+| The room | Its thermostat's action |
+| --- | --- |
+| MXZ is running it, and its head reports `heating`, `cooling` or `idle` | That report. |
+| MXZ is running it, and its head is off (the command was refused, was lost, or has not landed yet) or reports no action | None. |
+| Enabled, and its head is unavailable | None. |
+| At its target, or waiting while the outdoor unit runs the other mode | `idle` |
+| Turned off, **Coordinator enable** off, or paused for an open door or window | `off` |
+| A person runs its head: from its own remote while disabled, in Dry, or left on at target; or a disabled room's freeze floor or overheat ceiling is tripped | The head's report. A head that reports none shows `off`, `fan` or `drying` from its mode, and nothing in heat or cool. |
+
+With no action, the thermostat has no `hvac_action` attribute, and a card shows the mode
+with no Heating or Cooling beside it. The thermostat used to show Heating or Cooling
+whenever MXZ had asked the head to run, also when the head had refused the command, was
+unavailable, or was resting at its own setpoint. A head that never reports `hvac_action`
+(some cloud and generic heads) now never shows Heating or Cooling on its room's thermostat.
+
+Home Assistant's HomeKit Bridge changes the state it shows in Apple Home only when it is
+given an action, so Apple Home keeps the last one while the action is blank. Its Google
+Assistant integration leaves the active mode out. Both were read in Home Assistant
+2026.11's code and not tested on a phone.
+
+**If an automation used Heating or Cooling as "MXZ is running this room",** read the plan
+sensor instead. A room's `engage` there is `heat` or `cool` while the room calls, and the
+sensor's state is the mode the outdoor unit runs. MXZ is running the room while the two are
+the same:
+
+```yaml
+# True while MXZ runs the first room for heat.
+condition: and
+conditions:
+  - condition: state
+    entity_id: sensor.mxz_coordinator_plan
+    state: heat
+  - condition: state
+    entity_id: sensor.mxz_coordinator_plan
+    attribute: primary_engage
+    state: heat
+```
+
+`primary_engage` and `secondary_engage` are the first two rooms; every room has `engage` in
+its row of `zones`. The row's `command_status` says what became of MXZ's command
+(`rejected` when the head refused it), and `command_error` has the head's message. Both are
+on the room's thermostat too.
 
 ## Drift: when a room starts a run
 
@@ -486,8 +540,10 @@ Each room's row in `sensor.*_plan` shows where its target last came from and whe
 - `target_source` is `head` when the target was adopted from a change made at the head
   ([Accept changes made at the head](#accept-changes-made-at-the-head)), and
   `home_assistant` when it was set through the room's thermostat or its target, Heat to or
-  Cool to number. MXZ doesn't read Home Assistant's context, so a dashboard, a voice
-  assistant, Apple Home, a script and an automation are all `home_assistant`. It is `null`
+  Cool to number. A dashboard, a voice assistant, Apple Home, a script and an automation
+  are all `home_assistant` here; the thermostat's
+  [`last_request`](#the-last-change-in-a-room) says a person or an automation when Home
+  Assistant knows which. It is `null`
   until the target is first set after installing, and when the target came back from data
   that has no source (a store written by an earlier release, or a target an earlier release
   changed after a rollback).
@@ -541,6 +597,60 @@ entity changes, so a sensor that counts down every minute recomputes every minut
 
 The idea is [@danolson1](https://github.com/danolson1)'s
 ([Discussion #166](https://github.com/dkpnw/ha-mxz-coordinator/discussions/166)).
+
+## The last change in a room
+
+Each room's thermostat (`climate.*_thermostat`) shows two short records, so its history can
+answer "why did this room stop?" the next day. The plan sensor's history leaves the room rows
+out to stay under the Recorder's size limit, and the thermostat's history is kept.
+
+- `last_request` is the last thing asked of the room. `change` is `turned_on`, `turned_off`
+  or `target` (a new target, Heat to or Cool to), `by` is who asked, and `at` is when, in UTC
+  to the second. A mode and a temperature asked in one call are one request, the turn-on. A
+  request MXZ refuses, one that changes nothing, a fan speed and a Dry pick are not recorded.
+- `last_run_change` is the last thing MXZ did with the room's head. `change` is `heat` or
+  `cool` when MXZ started running the room in that mode and `stopped` when it stopped,
+  `reason` is why, and `at` is when.
+
+| `by` | Who asked |
+| --- | --- |
+| `person` | A signed-in Home Assistant user, on a dashboard or through a script they ran. |
+| `automation` | An automation, or a script it called, that another change set off. |
+| `head` | A change made at the head that MXZ adopted ([Accept changes made at the head](#accept-changes-made-at-the-head)). |
+| `null` | Home Assistant doesn't say. A time-triggered automation, Apple Home and any call made without a user all read this way. MXZ doesn't guess. |
+
+| `change` | `reason` | Meaning |
+| --- | --- | --- |
+| `heat`, `cool` | `call` | The room called for that mode and the outdoor unit is in it. |
+| `heat`, `cool` | `floor` | The room's [freeze floor or overheat ceiling](#freeze-floor-and-overheat-ceiling) tripped. |
+| `stopped` | `at_target` | The room has no call left. |
+| `stopped` | `other_mode` | The room calls for the mode the outdoor unit isn't in. |
+| `stopped` | `disabled` | The room is off. After a freeze floor run, the room is off and no longer below its floor. |
+| `stopped` | `paused` | Its [door or window pause](#doorwindow-pause) holds it. |
+| `stopped` | `no_reading` | Its temperature reading can't be used. |
+| `stopped` | `dry` | A person runs its head in [Dry](#allow-dry-mode). |
+| `stopped` | `eco` | Eco idle is on, and the room is inside its wider band. |
+| `stopped` | `lockout` | The lockout of the mode it ran in is on. |
+| `stopped` | `not_driving` | MXZ isn't driving the heads: the Coordinator switch is off, or a standby hold parks them. |
+
+When more than one reason holds, the record gives the first in this order: `not_driving`,
+`disabled`, `paused`, `no_reading`, `dry`, `other_mode`, `eco`, `lockout`, `at_target`.
+
+The two are separate, so neither hides the other: a room a person turned off shows
+`turned_off` by `person`, and `stopped` for `disabled`.
+
+What the records don't say:
+
+- Neither is saved. After a restart or a reload both are `null` until something changes, and
+  the first plan after a start records nothing, so a run that was already going leaves
+  `last_run_change` empty until it ends.
+- `last_run_change` is about MXZ's run for the room, and the head can differ. A room with
+  [Leave the head on at target](#leave-the-head-on-at-target-beta) shows `stopped` for
+  `at_target` while its head stays on, and a head that refuses a command still shows the
+  start. For what the head itself reports, read the thermostat's
+  [action](#what-the-thermostats-action-shows) and the room's `command_status`.
+- They are only a record. MXZ doesn't read them to decide anything. They are on the
+  thermostat only: the plan sensor's rows and diagnostics don't carry them.
 
 ## Run one room from its own remote
 
@@ -1451,10 +1561,44 @@ in. It runs each head on that head's own speeds; see
 
 | You do | What happens |
 | --- | --- |
-| Pick a recognized manual speed | It becomes a hold. |
+| Pick a speed on the room's thermostat, or call `climate.set_fan_mode` on it from an automation | It is held until Auto, including the speed the fan is already running and one it ran before. If the head refuses the speed, the call fails with the head's error and MXZ still writes the fan no other speed. |
+| Pick a speed at the head's own remote | It becomes a hold when MXZ can tell it from its own writes: a speed MXZ did not just set. To hold the speed the head already shows, turn **Fan auto** OFF. |
 | Turn **Fan auto** OFF | Requests a hold at the current speed. At `auto` that action is a no-op. |
-| Turn **Fan auto** ON, or set the head's fan to `auto` | Releases the hold. |
+| Turn **Fan auto** ON, pick Auto on the room's thermostat, or set the head's fan to `auto` | Releases the hold. |
 | Change targets or room drift | Nothing: they do not release the hold. The hold has no timeout. |
+
+A speed asked for on the thermostat is held before the head shows it, and setting the head's
+fan to `auto` at its remote releases that hold too, also on a head that refused the speed or
+never shows it. One case is left where it does not: MXZ set that head's fan to `auto` itself
+before you asked, or the head was showing `auto` when you asked, and MXZ has not yet seen the
+head move past that `auto` to the speed you asked for. That happens when the head refuses the
+speed or never shows it, and it can happen when the head is slow to show what it was sent or
+when speeds and Auto are asked for one after another faster than the head reports them. An
+`auto` MXZ sent counts until MXZ sees the head change to it or to something MXZ sent after
+it, whatever was set at the remote or on the **Fan auto** switch in between. One sent while
+the head already showed `auto` counts until the head shows something MXZ sent later. MXZ
+then cannot tell an `auto` set at the remote from the earlier one, and the hold stays. Turn
+**Fan auto** on or pick Auto on the room's thermostat.
+
+A restart of Home Assistant changes none of this. While a head has yet to show a fan speed
+or an `auto` MXZ sent it, MXZ saves what it sent and the speed it last saw the head at, so a
+speed you ask for after the restart is not released by the head's late report of that `auto`.
+The first start after an upgrade from a version that did not save this has nothing to read.
+MXZ then keeps a place for an unknown write from before the upgrade until the head shows a
+fan write sent since that start, so a late `auto` from before the upgrade does not end a
+speed you ask for on the thermostat. While that place is open, `auto` set at the head's
+remote does not release a speed the head has yet to show: turn **Fan auto** on or pick Auto
+on the room's thermostat.
+
+A head can be more than one write behind, and the earlier version did not save how far. So
+until MXZ has sent that head 22 fan writes since that first start (more than MXZ remembers
+for any head; restarts in between do not start the count again), `auto` set at the head's
+remote while a speed you asked for on the thermostat is still on its way is read as the
+earlier version read it. The fan is handed back, and the head's next report of a speed MXZ
+did not send after that `auto` is held, the speed you asked for included, even when you set
+the `auto`. Turn **Fan auto** on to hand it back. Once the 22 writes are sent, `auto` at the
+remote is read as on any other start. A head held at its remote gets no fan writes, so this
+lasts until MXZ drives its fan again.
 
 A head [left on at target](#leave-the-head-on-at-target-beta) gets its fan handed back to
 `auto` when its run ends, unless you hold a speed; a speed you pick while it is left on is held

@@ -244,10 +244,13 @@ DIFFERENCES: dict[str, Difference] = {
         lambda expected, name: expected,
     ),
     "same_instant_order": Difference(
-        ("2024.12.5",),
+        RELEASES,
         "Two coil-dry wakeups armed in one compute and due at the same instant (321 s in "
-        "coil_dry_dwell) run in the other order: head 1's first. Which one starts the compute "
-        "and which one's request is followed up changes; the computes and their times do not.",
+        "coil_dry_dwell) run in the other order: head 1's first. Home Assistant does not define "
+        "the order of two timers due together, and the model runs them in the order they were "
+        "armed. Only 2024.12.5 recorded head 1's first before a fan record kept the writes its "
+        "head has yet to show; every release records it since. Which one starts the compute and "
+        "which one's request is followed up changes; the computes and their times do not.",
         _swap_dry_at_321,
     ),
     "dwell_before_hold_end": Difference(

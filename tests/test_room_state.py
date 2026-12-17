@@ -29,11 +29,13 @@ from custom_components.mxz_coordinator.room_state import (
     READINGS_SAVE_DELAY,
     SAVED_AT_KEY,
     RoomStateStore,
+    _room_state_store,
+    async_load_room_state,
 )
 from tests.ha_test import async_fire_time_changed
 from tests.property_rig import Rig, open_rig
 from tests.restart import stopped
-from tests.room_state_store import saved_section
+from tests.room_state_store import forget_room_state, saved_section
 
 # Time for a head to settle, far shorter than restore data's 15-minute dump.
 LATER = 2
@@ -215,6 +217,37 @@ async def test_a_crash_right_after_a_fan_auto_gesture_keeps_it(
         await _due_now(rig)
         await rig.restart(crash=True)
         assert kept(rig)
+    finally:
+        await rig.close()
+
+
+async def test_the_store_says_that_its_fan_records_keep_what_a_head_has_yet_to_show(
+    hass: HomeAssistant, freezer: Any
+) -> None:
+    """A fan record with no list of unshown writes means "none" only when the release that
+    wrote it keeps such a list. The store says so at its top, and a start reads that with the
+    records. A store without it is an earlier release's, and no store says nothing either."""
+    rig = await open_rig(hass, freezer)
+    try:
+        entry_id = rig.entry.entry_id
+        await _next_moment(rig)
+        store = _room_state_store(hass, entry_id)
+        data = await store.async_load()
+        assert data["fan_queues"] is True
+        assert (await async_load_room_state(hass, entry_id)).fan_queues is True
+        async with stopped(hass, rig.entry):
+            store = _room_state_store(hass, entry_id)
+            data = await store.async_load()
+            del data["fan_queues"]
+            await store.async_save(data)
+            earlier = await async_load_room_state(hass, entry_id)
+            assert earlier.fan_queues is False
+            assert earlier.readable and "fan" in earlier.sections
+            await forget_room_state(hass, rig.entry)
+            assert (await async_load_room_state(hass, entry_id)).fan_queues is False
+        # The start is done: this release has written its own store again, and says so.
+        await _next_moment(rig)
+        assert (await _room_state_store(hass, entry_id).async_load())["fan_queues"] is True
     finally:
         await rig.close()
 

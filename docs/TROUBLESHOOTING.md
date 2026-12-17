@@ -73,6 +73,8 @@ section with the detail.
 - [The setpoint on the head is not the room's target](#faq-setpoint)
 - [The wall controller went dark again with Leave the head on at target on](#faq-left-on-dark)
 - [The fan is stuck on one speed](#faq-fan-stuck)
+- [The thermostat shows no Heating or Cooling while the room is being run](#faq-no-action)
+- [A room stopped and I want to know why](#faq-why-stopped)
 - [I changed a head with its remote or app and it changed back](#faq-changed-back)
 - [I want to run one room from its own remote](#faq-own-remote)
 - [One room needs to win every time, not just by priority order](#faq-win-every-time)
@@ -391,10 +393,42 @@ has a check you can run on the pair first.
 <summary><b>The fan is stuck on one speed</b></summary>
 
 Picking a speed makes it a hold, and a hold has no timeout. Changing targets or drift does
-not release it. Turn **Fan auto** on, or set the head's fan to `auto`. The room's
+not release it. Turn **Fan auto** on, pick Auto on the room's thermostat, or set the head's
+fan to `auto`. Setting `auto` at the head is not read in one case: a speed was asked for on
+the thermostat, and MXZ has not yet seen the head move past an `auto` from before that request
+(one MXZ set itself, or one the head was showing). Use Fan auto or the thermostat there. The
+room's
 `fan_hold` on the plan sensor shows whether a hold is set. If Fan auto is unavailable, the
 head may not advertise an exact `auto` fan mode. See
 [Who drives the fan](FEATURES.md#who-drives-the-fan).
+
+</details>
+
+<a id="faq-no-action"></a>
+
+<details>
+<summary><b>The thermostat shows no Heating or Cooling while the room is being run</b></summary>
+
+The action on a room's thermostat is the head's own report. It is blank when the head is
+off, is unavailable, or doesn't report what it is doing. Look at the room's row on the plan
+sensor: `engage` is what the room calls for, and `command_status` is what became of MXZ's
+command. `rejected` means the head refused it, and `command_error` has its message. A head
+that never reports `hvac_action` never shows Heating or Cooling. See
+[What the thermostat's action shows](FEATURES.md#what-the-thermostats-action-shows).
+
+</details>
+
+<a id="faq-why-stopped"></a>
+
+<details>
+<summary><b>A room stopped and I want to know why</b></summary>
+
+Open the room's thermostat and look at `last_run_change` in its attributes: `change` is
+`stopped`, and `reason` says why (`at_target`, `disabled`, `paused`, `other_mode` and so on).
+`last_request` beside it is the last thing asked of the room and who asked, when Home
+Assistant knows. Both are in the thermostat's history, so yesterday's stop is there too.
+Neither is saved across a restart. See
+[The last change in a room](FEATURES.md#the-last-change-in-a-room).
 
 </details>
 

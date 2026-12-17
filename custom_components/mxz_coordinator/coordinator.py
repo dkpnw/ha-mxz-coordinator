@@ -39,7 +39,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
@@ -232,6 +232,7 @@ from .heads import (
     HeadDrivers,
 )
 from .host import Effect
+from .last_change import BY_HEAD, REQUEST_OFF, REQUEST_ON, REQUEST_TARGET, ChangeLog
 from .leave_alone import Ineligible, StopReason, past
 from .logic import (
     HeadSight,
@@ -257,7 +258,7 @@ from .logic import (
 from .never_off import PARKS, NeverOff, ParkFacts
 from .openings import OpeningPause, openings_store
 from .parked_setpoint import STOPPED_BECAUSE
-from .plan import Plan, RoomPlan
+from .plan import Plan, RoomPlan, RoomReports
 from .planner import (
     AdoptGates,
     Adoption,
@@ -331,6 +332,7 @@ from .planner import (
     restored_wait,
     setpoint_field,
     stamp_mode_change,
+    stopped_because,
     target_written,
     track_wait,
     turn_on_declined,
@@ -362,6 +364,8 @@ from .resume import (
     resumed_write_state,
     wait_keys,
 )
+from .room_request import Refused, RoomChange, RoomRequest
+from .room_request import checked as checked_room_request
 from .room_state import RoomStateStore
 from .settings import entry_config, one_home
 from .timing import (
@@ -1082,6 +1086,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.fan_boost_max: str = conf.get(CONF_FAN_BOOST_MAX, DEFAULT_FAN_BOOST_MAX)
         # Fan boost and the manual fan hold, per head (fan_hold.py).
         self.fan = FanHold(self)
+        # Each room's last request and last run change, shown on its thermostat. Not stored.
+        self.changes = ChangeLog()
 
         # Engage latch (decision state, like the fan's rung): "" = coasting, cool|heat
         # = mid-run toward target (the head may still be parked in fan_only by a
@@ -1714,6 +1720,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         clock = self.clock()
         inputs: list[RoomInput] = []
         statuses: list[str] = []
+        cloud_outs: list[bool] = []
         healths: list[str] = []
         ages: list[int | None] = []
         shown: list[float | None] = []
@@ -1822,6 +1829,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 )
             )
             statuses.append(status)
+            cloud_outs.append(cloud_out)
             healths.append(health)
             ages.append(None if age is None else int(age))
             # Display only: a rejected reading publishes NO temperature. The
@@ -1835,25 +1843,26 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # Monotonic delta, not derived from `now` above (wall-clock, used for
         # display/freshness elsewhere) — an NTP step must not perturb dwell.
         elapsed = self._mode_change_elapsed()
+        shared = Shared(
+            limits=limits,
+            demand_threshold=self.demand_threshold,
+            mode=self.current_shared_mode,
+            planned=self._planned_mode,
+            elapsed=elapsed,
+            hold=self.hysteresis,
+            resting=self._resting_bias(),
+            by_votes=self._mode_by_votes,
+            resume=self.coordinator_enable and self.restored_coordinator_on,
+            accept_head_changes=self.accept_head_changes,
+            drives=self.coordinator_enable and not self.parked_by_standby(),
+            waited=self._waited(),
+            waited_for=self._waited_for(),
+            finish_wait=self.finish_wait,
+            finish_distance=self.finish_distance,
+        )
         decision = decide(
             inputs,
-            Shared(
-                limits=limits,
-                demand_threshold=self.demand_threshold,
-                mode=self.current_shared_mode,
-                planned=self._planned_mode,
-                elapsed=elapsed,
-                hold=self.hysteresis,
-                resting=self._resting_bias(),
-                by_votes=self._mode_by_votes,
-                resume=self.coordinator_enable and self.restored_coordinator_on,
-                accept_head_changes=self.accept_head_changes,
-                drives=self.coordinator_enable and not self.parked_by_standby(),
-                waited=self._waited(),
-                waited_for=self._waited_for(),
-                finish_wait=self.finish_wait,
-                finish_distance=self.finish_distance,
-            ),
+            shared,
             self._engage_latch,
             self._startup_resume,
             self._left_alone,
@@ -1877,6 +1886,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._coasted = decision.coasted
         state = decision.state
         decided = decision.rooms
+        # For the person who looks back: each room's head is run in the decided mode or it
+        # is not, and a change from the compute before goes on record with why.
+        for zone, given, room in zip(self.zones, inputs, decided, strict=True):
+            runs = shared.drives and state in (MODE_COOL, MODE_HEAT) and room.engage == state
+            self.changes.ran(
+                zone.slug, state if runs else None, now, floor=given.floor is not None,
+                stopped=partial(stopped_because, given, shared, room),
+            )
         self.floor.settle([room.floor for room in inputs], state)
         self.dry.settle(
             [room.dry for room in inputs],
@@ -1905,15 +1922,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 drift_heat=sides[i][0],
                 drift_cool=sides[i][1],
                 start_points=starts[i],
-                fan_hold=not self.fan.auto_is_on(zone.climate_id),
                 sensor_health=healths[i],
                 sensor_age=ages[i],
-                control_reasons=self._control_reasons(zone),
                 hands_off=self.hands_off_phase(zone),
                 hands_off_vote=inputs[i].vote,
                 # How far this room's head vote can be trusted now, and since
                 # when MXZ has not seen the head (None while it is in sight).
                 vote_status=statuses[i],
+                cloud_out=cloud_outs[i],
                 lost_since=self._lost_since(zone.climate_id),
                 # A room that votes by action: what its vote follows now, and
                 # when a stopped head's held vote drops.
@@ -1927,10 +1943,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 comfort_priority_status=comforts[i][1],
                 floor_low=zone.floor_low,
                 floor_high=zone.floor_high,
-                floor=self.floor.attributes(zone),
                 floor_want=inputs[i].floor,
-                delivery=self.deliveries.attributes(zone.climate_id),
-                head=self.heads.attributes(zone),
                 dry=self.dry.attributes(zone, decided[i].dry_vote),
                 opening=self.openings.attributes(zone),
                 **self._leave_alone_row(
@@ -2718,9 +2731,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.never_off.planned({
             zone.climate_id: self._planned_act_for(zone.climate_id, plan_only=True) for zone in self.zones
         })
-        # Before the plan's commands, as the plan being applied: a head command
-        # an effect sends is published on its rooms, as theirs are, while the
-        # entities still show the last plan until this one is published below.
+        # Before the plan's commands, with this plan as the one being applied
+        # (``_plan_room``), while the entities still show the last plan until
+        # this one is published below.
         for effect in effects:
             effect()
         # This is computed intent, not delivery confirmation. Per-head software
@@ -2733,13 +2746,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.clock.cancel("coast")
         try:
             await self._apply(plan)
-            # _apply is what settles the manual-fan latch (it reads each head's
-            # observed fan_mode), so re-stamp fan_hold from the post-apply state —
-            # otherwise the plan's diagnostic would lag the latch by a cycle. It
-            # is the same truth the Fan auto switch shows, pending restore first.
-            for room, zone in zip(plan.rooms, self.zones):
-                room.fan_hold = not self.fan.auto_is_on(zone.climate_id)
-                room.control_reasons = self._control_reasons(zone)
             return plan
         finally:
             self._applying_plan = None
@@ -3099,26 +3105,52 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if step.record:
             self._record_mode()
 
-    def room_details(self) -> list[dict[str, Any]]:
-        """Existing room diagnostics remain useful even without a current plan.
+    def room_reports(self, zone: Zone) -> RoomReports:
+        """What this room's other controllers report now (``plan.RoomReports``).
 
-        Only the plan carries the head's ``last_updated``, as of this publish.
+        Each fact is read from the controller that owns it, here and nowhere else, each
+        time a row is rendered: the fan hold is the truth the Fan auto switch shows, a
+        pending restore first, and a failed or refused send is in the delivery.
+        """
+        return RoomReports(
+            fan_hold=not self.fan.auto_is_on(zone.climate_id),
+            control_reasons=self._control_reasons(zone),
+            floor=self.floor.attributes(zone),
+            delivery=self.deliveries.attributes(zone.climate_id),
+            head=self.heads.attributes(zone),
+        )
+
+    def room_rows(self) -> list[dict[str, Any]]:
+        """The current plan's room rows, each around its room's current reports."""
+        rooms = self.data.rooms if self.data else []
+        return [room.to_attributes(self.room_reports(zone)) for room, zone in zip(rooms, self.zones)]
+
+    def plan_attributes(self) -> dict[str, Any]:
+        """The current plan with its room rows, as diagnostics shows it; nothing before one."""
+        return self.data.to_attributes(self.room_rows()) if self.data else {}
+
+    def room_details(self) -> list[dict[str, Any]]:
+        """Each room's row as the plan sensor shows it, useful even without a current plan.
+
+        Only the plan sensor carries the head's ``last_updated``, as of this publish.
         The room thermostat re-renders on every head event, so a live copy
         there would turn each head attribute-only update into a state event and
         recorder row; the head entity already shows its own time.
         """
         rooms = self.data.rooms if self.data else []
-        heads = [self.hass.states.get(zone.climate_id) for zone in self.zones]
-        return [
-            {
-                **(rooms[i].to_attributes() if i < len(rooms) else {"name": zone.name}),
-                **self.deliveries.attributes(zone.climate_id),
+        details = []
+        for i, zone in enumerate(self.zones):
+            reports = self.room_reports(zone)
+            head = self.hass.states.get(zone.climate_id)
+            details.append({
+                **(rooms[i].to_attributes(reports) if i < len(rooms) else {"name": zone.name}),
+                # Already in a plan's row, at its place there. A room with no plan yet shows them too.
+                **reports.delivery,
                 **self.heads.parked_attributes(zone.climate_id),
                 "head_state_updated_at": head.last_updated.isoformat() if head else "not yet recorded",
-                "control_reasons": self._control_reasons(zone),
-            }
-            for i, (zone, head) in enumerate(zip(self.zones, heads))
-        ]
+                "control_reasons": reports.control_reasons,
+            })
+        return details
 
     def start_points(self, zone: Zone) -> dict[str, Any]:
         """This room's start points as of the latest computed plan.
@@ -3165,7 +3197,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """Publish changed diagnostics, without another decision.
 
         ``climate_id`` names the head whose delivery changed; None, every head
-        (a retirement, a fault). The plan's rows are refreshed now. The room
+        (a retirement, a fault). Nothing is copied onto the plan: each surface
+        reads the room's reports as it is written (``room_reports``). The room
         surfaces are written at the end of this event-loop turn, once however
         many steps publish in it, and only the plan sensor and the named rooms'
         surfaces. A step that lasts past the turn (a call its head has not
@@ -3173,13 +3206,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         same turn is shown as the turn leaves it. The flush is a task Home
         Assistant tracks, so whatever waits for HA's pending work waits for it.
         """
-        for plan in (self.data, self._applying_plan):
-            if plan:
-                for room, zone in zip(plan.rooms, self.zones):
-                    room.delivery = self.deliveries.attributes(zone.climate_id)
-                    room.floor = self.floor.attributes(zone)
-                    room.head = self.heads.attributes(zone)
-                    room.control_reasons = self._control_reasons(zone)
         self._unpublished.add(climate_id)
         if self._publish_task is None:
             self._publish_task = self.hass.async_create_task(
@@ -4440,8 +4466,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         votes by its mode. A head that has reported one stays on action even
         if a later report lacks it, so a dropped attribute can't hand it a
         vote it isn't running for. Only the head's own attribute counts: MXZ's
-        thermostat derives an action from the head's mode for display, and
-        that is never an observation.
+        thermostat shows nothing as heating or cooling without it.
         """
         if zone.vote_basis != VOTE_BASIS_ACTION:
             return VOTE_BASIS_MODE
@@ -4574,6 +4599,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.data, effects = self._compute()
         for effect in effects:
             effect()
+        # That compute read rooms not yet restored, so it is no basis for the rooms' record:
+        # the first plan made after the restore below is (``ChangeLog.ran``).
+        self.changes = ChangeLog()
         for key, on in stored.switches.items():
             self.restore_switch(key, on)
         for zone, room in zip(self.zones, stored.rooms, strict=True):
@@ -4904,16 +4932,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         """Store a dual-setpoint room's validated range; nothing is checked here.
 
         The target becomes the midpoint, the engage latch resets exactly as a
-        target write resets it, any restore note is spent, the write is
-        recorded (``_stamp_target``), and the room's entities redraw. The
-        caller requests the recompute.
+        target write resets it, any restore note is spent and the write is
+        recorded (``_stamp_target``). The caller redraws and requests the
+        recompute, as for ``set_zone_target``: a redraw here would show the new
+        range before the rest of its request is applied.
         """
         zone.target_low, zone.target_high = low, high
         zone.target = range_target(low, high)
         zone.range_note = None
         self.reset_engage_latch(zone.slug)
         self._stamp_target(zone)
-        self.async_update_listeners()
 
     def _stamp_target(self, zone: Zone) -> None:
         """Record where a room's new target or range came from, and when.
@@ -5125,6 +5153,93 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     self._engage_latch.pop(zone.slug, None)
                 case Latch(entry) if entry is not None:
                     self._engage_latch[zone.slug] = entry
+
+    async def async_request_room(
+        self, zone: Zone, request: RoomRequest, *, by: str | None = None,
+    ) -> None:
+        """One request to change a room: checked whole, applied in one step, planned once.
+
+        Every entrance comes through here: the room's thermostat, its target, heat-to and
+        cool-to numbers and its enable switch, whoever called them (a person, an automation,
+        a script, or MXZ adopting a change made at the head through the number and the switch).
+
+        The whole request is checked first (``room_request.checked``), so a refused one raises
+        a translated error with the room exactly as it was. Then everything it asks for is
+        written before control is given up: a Dry pick or release, the target or the range,
+        then the enable, which is the order of setting a room's target and then turning it on.
+        No plan can read a room turned on at its old target, and nothing is redrawn until all
+        of it is written, so no entity shows half of it. Then one save, one redraw of the
+        room's entities and one request for a plan (``async_user_changed``; a new range's
+        numbers, which that does not redraw, just before it), and last the one head write a
+        Dry pick makes.
+
+        ``by`` is who asked, when the entity called can tell (``entity.requested_by``). A
+        request that turns the room on or off, or moves its target, goes on the room's record
+        with it (``last_change.ChangeLog``); a change adopted from the head is the head's.
+        """
+        change = self._checked_room_request(zone, request)
+        if change == RoomChange():
+            return  # nothing asked for that this room takes: nothing to save or plan
+        asked = self._asked(zone, change)
+        if zone.slug in self._adopting_target or zone.slug in self._adopting_enable:
+            by = BY_HEAD
+        send_dry = False
+        if change.dry:
+            send_dry = self.dry.start_pick(zone)
+        elif change.dry is not None:
+            self.dry.release(zone)
+        if change.span is not None:
+            self.set_zone_range(zone, *change.span)
+        if change.target is not None:
+            self.set_zone_target(zone, change.target)
+        if change.enable is not None:
+            self.set_room_enable(zone, change.enable)
+        if asked is not None:
+            self.changes.requested(zone.slug, asked, by, dt_util.utcnow().timestamp())
+        if change.span is not None:
+            # Heat to, Cool to and the midpoint target show the range it moved under them.
+            self.async_update_listeners()
+        await self.async_user_changed()
+        if send_dry:
+            await self.dry.async_send(zone)
+
+    @staticmethod
+    def _asked(zone: Zone, change: RoomChange) -> str | None:
+        """What ``change`` asks of the room as it is, for its record; None if nothing differs.
+
+        Turning it on or off comes first: a mode and a temperature asked together are one
+        request, to turn the room on.
+        """
+        if change.enable is not None and change.enable != zone.enable:
+            return REQUEST_ON if change.enable else REQUEST_OFF
+        moved = (change.target is not None and change.target != zone.target) or (
+            change.span is not None and change.span != (zone.target_low, zone.target_high)
+        )
+        return REQUEST_TARGET if moved else None
+
+    def _checked_room_request(self, zone: Zone, request: RoomRequest) -> RoomChange:
+        """What ``request`` changes in the room, or the translated refusal to raise."""
+        grid = self.heads.grid.read(zone.climate_id)
+        try:
+            return checked_room_request(
+                request, grid=grid, dual=zone.dual, low=zone.target_low, high=zone.target_high,
+                gap=self.dual_min_gap,
+                dry_refusal=self.dry.pick_refusal(zone) if request.dry else None,
+            )
+        except Refused as err:
+            placeholders = {"zone": zone.name}
+            if err.of_range:
+                lo, hi = grid.target_bounds()
+                unit = self.temp_unit
+                placeholders |= {
+                    "min": f"{lo:g}{unit}", "max": f"{hi:g}{unit}",
+                    "gap": f"{self.dual_min_gap:g}{unit}",
+                }
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key=err.reason,
+                translation_placeholders=placeholders,
+            ) from err
 
     async def async_user_changed(self, *, at_once: bool = False) -> None:
         """A helper entity changed by the user -> recompute + act.

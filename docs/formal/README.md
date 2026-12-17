@@ -66,9 +66,9 @@ pinned by a passing test that fails if the behavior changes. They aren't xfails 
 
 | Exception | Spec | Pinned by |
 | --- | --- | --- |
-| **A pick of a remembered speed reads as MXZ's echo**, and boost writes over it. It's found on cloud heads and shared with local ones. The memory is the last two distinct speeds in `FanEcho.last` and `FanEcho.prior`, which also takes in a speed that was held or handed back: hold low, hand it back from the remote, pick low again with nothing written between, and it isn't held. The same goes for the older writes in `FanEcho.older` that a head's reports haven't passed yet (F1's cost): a pick of one of those reads as an echo too. That can outlast the lag by one such pick, when a head jumps to the last of two writes of a speed. The first write after a start can also read the speed before the last write that way. | `pickKind = "echo"`; reachable by `NeverKnownExceptionLosesAPick` | `test_the_exception_is_exactly_the_last_two`, `test_the_exception_can_lose_the_pick`, `test_the_exception_on_a_cloud_head`, `test_a_head_caught_up_reads_an_older_write_as_a_pick`, `test_a_prompt_heads_passed_speed_holds_during_the_next_writes_window`, `test_a_head_that_only_reports_the_repeat_costs_one_pick_at_most` and `test_known_cost_the_first_write_after_a_start_can_read_one_speed_more` in `tests/test_fan_lag_memory.py` |
-| **On a cloud head, a re-pick of the speed MXZ just wrote can't be told from its own write**, and boost's next step writes over it. Accepted: see [PARKED-FINDINGS.md](PARKED-FINDINGS.md). | Not a step of the machine | `test_a_cloud_re_pick_of_the_speed_just_written_is_overwritten` in `tests/test_cloud_heads.py` |
-| **Picking the speed already showing can't be read.** Nothing changes for MXZ to see. | Not a step of the machine | `test_picking_the_speed_already_showing_is_invisible` in `tests/test_drive.py` |
+| **A pick at the head's remote of a remembered speed reads as MXZ's echo**, and boost writes over it. This is a change with no known sender: the head's report is all MXZ has, and a wall remote can produce the same report as a late write of MXZ's. A speed asked for on the room's thermostat (`climate.set_fan_mode`) is not covered by this exception: the request says who chose it, so it is held whatever MXZ remembers writing (`fan_latch.fan_pick`, `tests/test_explicit_fan_pick.py`). It's found on cloud heads and shared with local ones. The memory is the last two distinct speeds in `FanEcho.last` and `FanEcho.prior`, which also takes in a speed that was held or handed back: hold low, hand it back from the remote, pick low again with nothing written between, and it isn't held. The same goes for the older writes in `FanEcho.older` that a head's reports haven't passed yet (F1's cost): a pick of one of those reads as an echo too. That can outlast the lag by one such pick, when a head jumps to the last of two writes of a speed. The first write after a start can also read the speed before the last write that way. | `pickKind = "echo"`; reachable by `NeverKnownExceptionLosesAPick` | `test_the_exception_is_exactly_the_last_two`, `test_the_exception_can_lose_the_pick`, `test_the_exception_on_a_cloud_head`, `test_a_head_caught_up_reads_an_older_write_as_a_pick`, `test_a_prompt_heads_passed_speed_holds_during_the_next_writes_window`, `test_a_head_that_only_reports_the_repeat_costs_one_pick_at_most` and `test_known_cost_the_first_write_after_a_start_can_read_one_speed_more` in `tests/test_fan_lag_memory.py` |
+| **On a cloud head, a re-pick at the head of the speed MXZ just wrote can't be told from its own write**, and boost's next step writes over it. A speed asked for on the room's thermostat is held (the row above). Accepted: see [PARKED-FINDINGS.md](PARKED-FINDINGS.md). | Not a step of the machine | `test_a_cloud_re_pick_of_the_speed_just_written_is_overwritten` in `tests/test_cloud_heads.py` |
+| **Picking the speed already showing, at the head's remote, can't be read.** Nothing changes for MXZ to see. Asked for on the room's thermostat, it is held (`test_a_speed_asked_for_on_the_thermostat_holds_from_any_automatic_speed` in `tests/test_explicit_fan_pick.py`). | Not a step of the machine | `test_picking_the_speed_already_showing_is_invisible` in `tests/test_drive.py` |
 | **A pick MXZ hasn't read before a stop, or made while it is down**, can read as its own speed where the token could be ours. `fan_latch.reconcile_restored_hold` documents it. | `pickKind = "outage"` | `test_s6_gesture_during_outage_not_held_before` in `tests/test_fan_hold_restore.py` |
 | **A crash can lose a hold** only while its write is on its way to disk. The hold and its echo memory are in the room state store, written at once on every change (`room_state.py`; before it they rode restore data, written at a stop and every 15 minutes). The spec keeps the step that lets the saved record lag (`Dump`), so it checks the wider case. After such a crash, the switch's docstring's remembered-token edge applies. Most other speeds still hold, conservatively. | `pickKind = "crash"` | The spec's `ci-fan-crash`; a crash right after a pick or a Fan auto gesture keeps it: `test_a_crash_right_after_a_change_keeps_it[fan_hold]` and `test_a_crash_right_after_a_fan_auto_gesture_keeps_it` in `tests/test_room_state.py` |
 | **A hold seeded with no memory can be adopted** if it is a rung the ladder would stay on. `fan_latch.seed_matches_boost` accepts this. | `pickKind = "seed"` | `test_restart_adopts_a_rung_held_by_hysteresis` in `tests/test_drive.py` |
@@ -211,6 +211,122 @@ unless the decision's `cut` lets the call in.
 - Cloud heads' batching, write interval and confirm wait. Their latch is the same
   `fan_latch.observe_fan`, so the rule is in the model, and the properties run on a cloud head.
 - Idle actions other than fan_only, the coil-dry wait, vanes, setpoints, notices, `fan_on_pending`.
+- A fan speed asked for on the room's thermostat. The model's person picks at the head's remote,
+  where MXZ has only the head's report to go on. The thermostat's request names the speed, so the
+  code holds it with nothing inferred (`fan_latch.fan_pick`) and saves it across a start. Until
+  the head shows the speed, a report that can be from before the request changes nothing: a
+  write of MXZ's still on its way, its own auto among them, or what the head showed when asked
+  (`fan_latch._read_pick`). An auto that is none of those was set at the head and hands the fan
+  back, as it does for any hold, also on a head that refused the speed, dropped it, or jumped
+  past a write so that its report of the speed reads as an earlier one.
+  Which writes are still on their way is kept apart from the echo memory, which a hold, an
+  adopted speed, a Fan auto gesture, a stamp of auto and a standby release each start again:
+  `FanEcho.shown` is the speed the head was last seen at and `FanEcho.unshown` every write MXZ
+  sent it since that its reports have not passed, and both go through each of those unchanged
+  (`FanEcho.rebased`, read by `fan_latch._still_to_show`). Every record a start reads keeps
+  them while a write is unshown, with a request on the thermostat or with none, for a hold
+  and for a fan boost drives (`FanRecord.queue`, `fan_queue` on the Fan auto switch): the
+  request can come after the start. A report that passes one of those writes changes the
+  record, so `FanHold.head_reported` publishes it also where the echo memory did not change.
+  Once the head has shown everything the record is the one it was before these were kept
+  (`test_with_no_request_on_the_thermostat_the_record_keeps_what_the_head_has_yet_to_show`).
+  The recordings in `tests/fixtures/fanhold_parity/` gained the key and the publishes of it,
+  and nothing else in them changed.
+  `tests/test_explicit_fan_pick.py` covers it: five automatic speeds by five asked-for speeds, a
+  slow head, a head that skips a write, a refused call, a dropped call, a restart and a crash,
+  and on a head that is behind on an auto MXZ sent: Fan auto turned on, a restart, a speed set
+  at the remote, a hold set at the remote across a restart, a restart with boost's auto unshown
+  behind a speed set at the remote and no request yet (from the room state store and from the
+  Fan auto switch), and a standby hold before or after the request.
+  Two properties run on the latch over drawn histories of boost writes, requests for speeds
+  and Auto, late and skipped reports, speeds set at the remote, both Fan auto gestures and
+  starts (a third, for the first start after an upgrade, is below). The first: nothing the head was sent ends a hold asked for on the thermostat. Its
+  starts come wherever the head has got to, with a request among what it has yet to show or
+  with none. After every step it also checks what MXZ keeps as unshown against the head's own
+  list: MXZ's ends with everything the head has yet to show. Its speeds at the remote
+  leave out a speed MXZ sent that the head has yet to show: at the remote that cannot be told
+  from the head showing the write. The second: where the head was sent no auto, auto at its
+  remote always hands the fan back.
+  Two costs are documented. While the memory still holds an auto from before the request (one
+  the head has not passed, or has passed in a report MXZ's memory could not place: a report
+  that reads as an earlier write of the same speed, `FanEcho.caught_up`), auto at that head's
+  remote cannot be told from it and does not hand the fan back; Auto on the thermostat and
+  the Fan auto switch do
+  (`test_known_cost_auto_at_the_remote_is_not_read_while_an_earlier_auto_can_be_the_report`).
+  And an Auto asked for while the head already shows auto is a write no report can show
+  arriving, so it stays one of those autos until the head shows a later write of MXZ's
+  (`test_known_cost_an_auto_asked_for_at_auto_stays_still_to_come_until_a_later_write_shows`).
+  A start reads what the head has yet to show from the record, never from the echo memory,
+  which keeps no write of MXZ's for a hold set at the remote, keeps a write sent twice once,
+  and does not say which of two autos the head had got to
+  (`test_a_start_keeps_every_unshown_write_that_no_request_is_behind`, those three cases, each
+  beside the same history with no start). A stop that saved nothing (a crash, a power cut) is
+  read from the last record saved, as for everything else MXZ keeps.
+  The first start after an upgrade reads records written before `fan_queue` existed. A
+  record with no list means "nothing unshown" only where the room state store says its
+  release kept lists (`fan_queues` at the store's top, `SavedState.fan_queues`); a store
+  without that word, or no store, is an earlier release's, and so is the Fan auto switch's
+  restore data beside it. Such a record's hold and echo memory are read as the earlier
+  release read them. For a speed asked for after that start the head is taken to be one
+  write behind at the most, a write that is not known: the list starts with a place for it
+  (`null`, `fan_latch.QUEUE_NOT_KEPT`), which is read as an auto that may still come, so
+  the head's late report of an auto MXZ sent before the upgrade does not end the hold. The
+  earlier release kept the speed in that history by holding it again when the head showed
+  it. The place rides every record until the head shows a write sent since the start; that
+  report may be of the write not known, so it passes that place and no other write
+  (`FanEcho.unshown_at`).
+  `test_a_speed_asked_for_after_the_upgrade_start_is_held_as_the_earlier_release_held_it`
+  runs the review's history with no start, a start, and an upgrade start read from the store
+  and the switch, the switch alone, and no store, with a speed set at the remote and without;
+  `test_what_an_upgrade_start_does_not_know_is_kept_across_the_next_start` and
+  `test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_the_remote_is_read`
+  bound it on both sides. A third property,
+  `test_nothing_a_head_was_sent_ends_a_hold_after_an_upgrade_start`, draws what the earlier
+  release did before the upgrade (boost, the remote, the Fan auto switch), a head none or one
+  write behind at the stop, and anything after.
+  A head can be further behind than that at the upgrade stop, and the earlier release's
+  record does not say how far: its echo memory forgets writes at a hold or a Fan auto on,
+  and any report can be an earlier write of the same speed, so no report proves that
+  nothing from before the upgrade is still to come. What bounds it is the lag every other
+  echo rule already assumes: a head is never more writes behind than MXZ remembers
+  (`FAN_OLDER_WRITES + 2`, 22 writes, F1's bound), so once MXZ has sent the head those 22
+  writes since the upgrade start, every write from before it is behind the head. Until then
+  (`FanEcho.legacy`, a count of `UPGRADE_WRITES`, 22, less each write sent), an `auto` that
+  releases a speed waiting on the thermostat starts the echo memory again at `auto`
+  (`_read_pick`), so the head's later report of the asked speed is held as the earlier
+  release held it. A person's `auto` there cannot be told from the earlier release's, and is
+  read the same way: the earlier release ends that history held too
+  (`test_auto_at_the_remote_and_the_late_report_of_the_asked_speed_after_a_start`,
+  `test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_the_remote_is_read`).
+  The count rides every record (`FanRecord.upgrade`, `fan_upgrade_writes_left` on the Fan
+  auto switch), so a later start reads the head as the run before it did
+  (`test_a_second_start_before_the_earlier_auto_shows_keeps_the_thermostat_speed`,
+  `test_a_start_after_the_head_passes_the_unknown_write_still_reads_as_the_earlier_release`),
+  and it ends at the bound
+  (`test_the_earlier_release_reading_lasts_until_mxz_has_sent_more_writes_than_a_head_lags`).
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_a_thermostat_speed`,
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_the_asked_speed_when_satisfied` and
+  `test_a_head_two_writes_behind_at_the_upgrade_stop_still_holds_when_calling` cover a head two
+  writes behind.
+  Two costs are measured, not closed; both can happen only inside that upgrade window, which
+  ends for good after 22 fan writes sent to that head since the upgrade start. Both were
+  measured in random upgrade histories run through the earlier release's latch (`main` at
+  `f0984f5`) and this one side by side. First, the reading starts the whole echo memory again,
+  where the earlier release kept its own: a person's `auto` at the remote is followed by a
+  hold on a speed the earlier release still read as its own in 148 of 200,000 histories with
+  restarts after the upgrade and the head at most 4 writes behind at the upgrade stop (165 of
+  200,000 at most 8 behind, 82 of 100,000 at most 22 behind, and 73 of 100,000 with no restart
+  after the upgrade at most 4 behind). Second, a head three or more writes behind at the
+  upgrade stop whose earlier writes include the asked speed and then an `auto` can settle the
+  waiting speed on the earlier write; the `auto` then ends that hold and the asked speed
+  arriving later is read as MXZ's own, where the earlier release held it. With restarts after
+  the upgrade, that happened in 2 of 200,000 histories at most 4 writes behind (1 at the exact
+  asked speed; without the earlier-release reading, 40 of 200,000, 14 exact), 4 of 200,000 at
+  most 8 writes behind (1 exact), and 2 of 100,000 at most 22 writes behind (0 exact); with no
+  restart after the upgrade, 0 of 100,000 (at most 4 writes behind). Once 22 fan writes have
+  been sent since the upgrade start, that window is over for good and neither cost applies.
+  Reading every such release the same way closes the second cost and multiplies the first
+  about fivefold.
 - A head working through a queue of older fan writes. The model's head reports only the latest,
   and its older writes are a set, so where the code keeps them after a report of a speed written
   twice, the model has forgotten them. And where the code's memory stays as the last write once

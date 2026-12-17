@@ -4720,8 +4720,8 @@
     "store_resumes",
     "fan",
     "climate.property_head_a",
-    "2026-11-18T12:13:23+00:00",
-    true
+    "2026-11-18T12:23:23+00:00",
+    false
    ],
    [
     "store_resumes",
@@ -5450,8 +5450,8 @@
     "store_resumes",
     "fan",
     "climate.property_head_a",
-    "2026-11-18T12:13:23+00:00",
-    true
+    "2026-11-18T12:23:23+00:00",
+    false
    ],
    [
     "store_resumes",

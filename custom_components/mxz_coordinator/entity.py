@@ -8,12 +8,29 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN
-from .coordinator import MXZCoordinator
+from .coordinator import MXZCoordinator, Zone
+from .last_change import BY_AUTOMATION, BY_PERSON
+from .room_request import RoomRequest
 
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from homeassistant.core import State
+    from homeassistant.core import Context, State
+
+
+def requested_by(context: Context | None) -> str | None:
+    """Who a service call's context says asked, where it says.
+
+    A user: a signed-in person's own action, a script they ran included. A parent and no
+    user: what Home Assistant gives an automation or script that another change set off. A
+    context with neither (a time-triggered automation, Apple Home, a bare service call) could
+    be anyone's, so it is None and never a guess.
+    """
+    if context is None:
+        return None
+    if context.user_id is not None:
+        return BY_PERSON
+    return BY_AUTOMATION if context.parent_id is not None else None
 
 
 class MXZEntity(Entity):
@@ -32,6 +49,11 @@ class MXZEntity(Entity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self._adds += 1
+
+    async def _async_request_room(self, zone: Zone, request: RoomRequest) -> None:
+        """Hand the coordinator one request for a room, with who asked as this call's
+        context says it (Home Assistant sets the context before it calls the entity)."""
+        await self.coordinator.async_request_room(zone, request, by=requested_by(self._context))
 
     @property
     def _readded(self) -> bool:

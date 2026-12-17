@@ -872,7 +872,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -894,7 +899,12 @@
       "held": false,
       "last_fan_command": "auto",
       "prior_fan_command": "auto",
-      "own_fan_speeds": []
+      "own_fan_speeds": [],
+      "fan_queue": [
+       "auto",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -1250,7 +1260,12 @@
        "prior_fan_command": "auto",
        "own_fan_speeds": [
         "middle"
-       ]
+       ],
+       "fan_queue": [
+        "middle",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -1271,7 +1286,12 @@
       "record": {
        "held": true,
        "last_fan_command": null,
-       "prior_fan_command": null
+       "prior_fan_command": null,
+       "fan_queue": [
+        "quiet",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -1524,7 +1544,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -1545,7 +1570,12 @@
      "record": {
       "held": true,
       "last_fan_command": "quiet",
-      "prior_fan_command": "quiet"
+      "prior_fan_command": "quiet",
+      "fan_queue": [
+       "quiet",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -2128,7 +2158,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -2149,7 +2184,12 @@
      "record": {
       "held": true,
       "last_fan_command": "low",
-      "prior_fan_command": "low"
+      "prior_fan_command": "low",
+      "fan_queue": [
+       "low",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -2521,7 +2561,12 @@
        "prior_fan_command": "auto",
        "own_fan_speeds": [
         "middle"
-       ]
+       ],
+       "fan_queue": [
+        "middle",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -2542,7 +2587,12 @@
       "record": {
        "held": true,
        "last_fan_command": null,
-       "prior_fan_command": null
+       "prior_fan_command": null,
+       "fan_queue": [
+        "quiet",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -2806,7 +2856,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -2827,7 +2882,12 @@
      "record": {
       "held": true,
       "last_fan_command": "quiet",
-      "prior_fan_command": "quiet"
+      "prior_fan_command": "quiet",
+      "fan_queue": [
+       "quiet",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -3199,7 +3259,12 @@
        "prior_fan_command": "auto",
        "own_fan_speeds": [
         "middle"
-       ]
+       ],
+       "fan_queue": [
+        "middle",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -3220,7 +3285,12 @@
       "record": {
        "held": true,
        "last_fan_command": null,
-       "prior_fan_command": null
+       "prior_fan_command": null,
+       "fan_queue": [
+        "low",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -3489,7 +3559,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -3510,7 +3585,12 @@
      "record": {
       "held": true,
       "last_fan_command": "low",
-      "prior_fan_command": "low"
+      "prior_fan_command": "low",
+      "fan_queue": [
+       "low",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -3885,7 +3965,12 @@
        "prior_fan_command": "auto",
        "own_fan_speeds": [
         "middle"
-       ]
+       ],
+       "fan_queue": [
+        "middle",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -3906,7 +3991,12 @@
       "record": {
        "held": true,
        "last_fan_command": null,
-       "prior_fan_command": null
+       "prior_fan_command": null,
+       "fan_queue": [
+        "quiet",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -4173,7 +4263,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -4194,7 +4289,12 @@
      "record": {
       "held": true,
       "last_fan_command": "quiet",
-      "prior_fan_command": "quiet"
+      "prior_fan_command": "quiet",
+      "fan_queue": [
+       "quiet",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -4569,7 +4669,12 @@
        "prior_fan_command": "auto",
        "own_fan_speeds": [
         "middle"
-       ]
+       ],
+       "fan_queue": [
+        "middle",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -4590,7 +4695,12 @@
       "record": {
        "held": true,
        "last_fan_command": null,
-       "prior_fan_command": null
+       "prior_fan_command": null,
+       "fan_queue": [
+        "low",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -4857,7 +4967,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -4878,7 +4993,12 @@
      "record": {
       "held": true,
       "last_fan_command": "low",
-      "prior_fan_command": "low"
+      "prior_fan_command": "low",
+      "fan_queue": [
+       "low",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -5267,7 +5387,12 @@
        "prior_fan_command": "auto",
        "own_fan_speeds": [
         "middle"
-       ]
+       ],
+       "fan_queue": [
+        "middle",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      },
@@ -5288,7 +5413,12 @@
       "record": {
        "held": true,
        "last_fan_command": null,
-       "prior_fan_command": null
+       "prior_fan_command": null,
+       "fan_queue": [
+        "quiet",
+        null
+       ],
+       "fan_upgrade_writes_left": 22
       },
       "problem": null
      }
@@ -5562,7 +5692,12 @@
       "prior_fan_command": "auto",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -5583,7 +5718,12 @@
      "record": {
       "held": true,
       "last_fan_command": "quiet",
-      "prior_fan_command": "quiet"
+      "prior_fan_command": "quiet",
+      "fan_queue": [
+       "quiet",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -6262,7 +6402,12 @@
      "record": {
       "held": true,
       "last_fan_command": "low",
-      "prior_fan_command": "low"
+      "prior_fan_command": "low",
+      "fan_queue": [
+       "low",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }
@@ -6807,7 +6952,12 @@
       "prior_fan_command": "middle",
       "own_fan_speeds": [
        "middle"
-      ]
+      ],
+      "fan_queue": [
+       "middle",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     },
@@ -6828,7 +6978,12 @@
      "record": {
       "held": true,
       "last_fan_command": "quiet",
-      "prior_fan_command": "quiet"
+      "prior_fan_command": "quiet",
+      "fan_queue": [
+       "quiet",
+       null
+      ],
+      "fan_upgrade_writes_left": 22
      },
      "problem": null
     }

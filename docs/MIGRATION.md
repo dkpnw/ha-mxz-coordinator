@@ -1,5 +1,20 @@
 # Upgrading and migrating MXZ Coordinator
 
+## The thermostat's action is the head's own report (unreleased)
+
+A room thermostat's `hvac_action` used to read `heating` or `cooling` whenever MXZ had asked
+the room's head to run. It now reads what the head reports. While MXZ runs a room whose
+head is off (it refused the command, or the command has not landed), whose head reports no
+action, or whose head is unavailable, the thermostat has no `hvac_action` attribute. A head
+that never reports `hvac_action` never shows Heating or Cooling. `idle` for a room at its
+target and `off` for a room that is off are unchanged, and so are the mode and the target.
+
+Nothing is stored and there is no step to take, unless an automation, template or card
+reads the thermostat's `hvac_action` to learn that MXZ is running a room. Change it to read
+the plan sensor: the room is being run while its `engage` equals the sensor's state (`heat`
+or `cool`). [What the thermostat's action shows](FEATURES.md#what-the-thermostats-action-shows)
+has a condition to copy and the table of what shows when.
+
 ## Short sensor dropouts are held, and a re-enabled room reads its head (unreleased)
 
 **Nothing to do.** Your settings and config-entry version stay the same. MXZ changes how
@@ -1011,10 +1026,10 @@ one `climate.*_<zone>_thermostat` per zone.
 
 Each is a clean one-number "Auto" tile (`off` / `heat_cool`, a single setpoint — never a
 dual heat/cool threshold) that binds directly to HomeKit/Google. (A room you switch to
-the opt-in [dual setpoint](#dual-setpoint-3100) shows a range instead.) It's a thin facade over
-the room's `number.*_target` and `switch.*_enable` entities: setting the temperature drives
-the target, turning it off disables the room, and the coordinator stays the sole writer to
-your real heads. **Expose only these `climate.*` thermostats** to HomeKit/Google — not
+the opt-in [dual setpoint](#dual-setpoint-3100) shows a range instead.) It shows and changes the
+same room as the room's `number.*_target` and `switch.*_enable` entities: setting the temperature
+sets the target, turning it off disables the room, and the coordinator stays the sole writer to
+your real heads. A call that carries a mode and a temperature together is applied as one change. **Expose only these `climate.*` thermostats** to HomeKit/Google — not
 the raw head `climate` entities (two tiles per room would fight over the same heads).
 
 Optional **vane control**: if your heads expose vertical/horizontal vane `select` entities,

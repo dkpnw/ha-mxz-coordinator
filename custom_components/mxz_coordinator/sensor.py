@@ -91,9 +91,10 @@ class MXZPlanSensor(MXZEntity, CoordinatorEntity[MXZCoordinator], SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         plan = self.coordinator.data
-        data = plan.to_attributes() if plan else {}
+        zones = self.coordinator.room_details()
+        data = plan.to_attributes(zones) if plan else {}
         return {
             **{key: data.get(key) for key in _ATTRS},
             **{key: data[key] for key in _OPENING_ATTRS if key in data},
-            "zones": self.coordinator.room_details(),
+            "zones": zones,
         }

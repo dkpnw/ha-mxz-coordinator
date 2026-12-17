@@ -96,12 +96,19 @@ class SavedState:
     ``readable`` is False for a store that can't be loaded, such as one a later
     release wrote: it is neither read nor written over. Without ``saved_at`` the store is older than any restore
     record.
+
+    ``fan_queues`` is whether the store says its release keeps, in every fan record, the
+    writes the head had yet to show (``fan_latch.FanRecord.queue``). Only then does a fan
+    record with no such list mean there were none. It is False for a store an earlier release
+    wrote, for no store and for one that can't be read, and it is said of the Fan auto
+    switches' restore data too, which the same release wrote (``fan_latch.restored``).
     """
 
     saved_at: float | None = None
     unit: str | None = None
     sections: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     readable: bool = True
+    fan_queues: bool = False
 
     def section(self, name: str) -> dict[str, Any] | None:
         """One section as stored, or None."""

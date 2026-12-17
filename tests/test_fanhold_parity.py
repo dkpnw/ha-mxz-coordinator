@@ -3,7 +3,9 @@
 Each scenario in ``tests/fanhold_parity.py`` runs the real integration and is compared, byte
 for byte, with its recording in ``tests/fixtures/fanhold_parity/``, captured on 991ca10 with the
 decision still inside ``FanHold`` (the boost-step cases on 7ebcf84, with the step still inside
-``FanHold.async_apply``). ``MXZ_PARITY_CAPTURE=1`` rewrites the recordings.
+``FanHold.async_apply``), and once more when the fan record began to keep the writes a head has
+yet to show (``tests/fanhold_parity.py`` says what changed). ``MXZ_PARITY_CAPTURE=1`` rewrites
+the recordings.
 """
 
 from __future__ import annotations

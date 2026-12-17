@@ -33,6 +33,9 @@ from .entity import MXZEntity
 from .fan_hold import FanHoldRestoreData
 from .fan_latch import (
     ATTR_FAN_ON_PENDING,
+    ATTR_FAN_PICKED,
+    ATTR_FAN_QUEUE,
+    ATTR_FAN_UPGRADE,
     ATTR_LAST_FAN_COMMAND,
     ATTR_OLDER_FAN_COMMANDS,
     ATTR_OWN_FAN_SPEEDS,
@@ -40,8 +43,11 @@ from .fan_latch import (
     older_tokens,
     own_tokens,
     pending_handback,
+    queue_tokens,
     stored_token,
+    upgrade_writes,
 )
+from .room_request import RoomRequest
 
 _GLOBAL_ICONS = {
     KEY_COORDINATOR_ENABLE: "mdi:hvac",
@@ -116,21 +122,15 @@ class MXZBaseSwitch(MXZEntity, SwitchEntity, RestoreEntity):
         """Hand ``_attr_is_on``, restored from ``last`` or the default, to the coordinator."""
         raise NotImplementedError
 
-    def _set_value(self, on: bool) -> None:
-        """A person turned it on or off."""
+    async def _async_set(self, on: bool) -> None:
+        """It was turned on or off: by a person, an automation or a script."""
         raise NotImplementedError
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._set(True)
+        await self._async_set(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._set(False)
-
-    async def _set(self, value: bool) -> None:
-        self._attr_is_on = value
-        self._set_value(value)
-        self.async_write_ha_state()
-        await self.coordinator.async_user_changed()
+        await self._async_set(False)
 
 
 class MXZSwitch(MXZBaseSwitch):
@@ -151,8 +151,11 @@ class MXZSwitch(MXZBaseSwitch):
     async def _async_restore(self, last: State | None) -> None:
         self.coordinator.restore_switch(self._key, cast("bool", self._attr_is_on))
 
-    def _set_value(self, on: bool) -> None:
+    async def _async_set(self, on: bool) -> None:
+        self._attr_is_on = on
         self.coordinator.set_switch(self._key, on)
+        self.async_write_ha_state()
+        await self.coordinator.async_user_changed()
 
 
 @dataclass(frozen=True)
@@ -188,7 +191,13 @@ class ZoneEnableRestoreData(ExtraStoredData):
 
 
 class MXZZoneEnableSwitch(MXZBaseSwitch):
-    """One zone's enable flag (seeds Zone.enable)."""
+    """One zone's enable flag.
+
+    It shows whether the coordinator holds the room enabled (``Zone.enable``) and owns no
+    copy of it, so a room turned on or off on its thermostat shows here as it lands. Turning
+    it on or off is one request to the room (``MXZCoordinator.async_request_room``), the same
+    entry the thermostat and the target number use.
+    """
 
     def __init__(self, coordinator: MXZCoordinator, zone: Zone) -> None:
         super().__init__(coordinator, f"{zone.slug}_enable")
@@ -200,6 +209,24 @@ class MXZZoneEnableSwitch(MXZBaseSwitch):
         )
         self._attr_translation_key = "zone_enable"
         self._attr_translation_placeholders = {"zone": zone.name}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # With the room's other entities, so a request to the room shows here at once.
+        self.async_on_remove(
+            self.coordinator.async_add_delivery_listener(self._sync, self._zone.climate_id)
+        )
+
+    @callback
+    def _sync(self) -> None:
+        """Redraw when the room's enable changed under this switch."""
+        current = self.hass.states.get(self.entity_id)
+        if current is None or current.state != self.state:
+            self.async_write_ha_state()
+
+    @property
+    def is_on(self) -> bool:
+        return self._zone.enable
 
     @property
     def _stored_as(self) -> tuple[str, str]:
@@ -240,8 +267,8 @@ class MXZZoneEnableSwitch(MXZBaseSwitch):
             self.coordinator.disabled_at_head(self._zone.slug),
         )
 
-    def _set_value(self, on: bool) -> None:
-        self.coordinator.set_room_enable(self._zone, on)
+    async def _async_set(self, on: bool) -> None:
+        await self._async_request_room(self._zone, RoomRequest(enable=on))
 
 
 class MXZZoneFanAutoSwitch(
@@ -321,6 +348,9 @@ class MXZZoneFanAutoSwitch(
                     pending_handback(last.attributes, last.state == "off"),
                     older_tokens(last.attributes.get(ATTR_OLDER_FAN_COMMANDS)),
                     own_tokens(last.attributes.get(ATTR_OWN_FAN_SPEEDS)),
+                    stored_token(last.attributes.get(ATTR_FAN_PICKED)) if last.state == "off" else None,
+                    queue_tokens(last.attributes.get(ATTR_FAN_QUEUE)),
+                    upgrade_writes(last.attributes.get(ATTR_FAN_UPGRADE)),
                 )
             elif (extra := await self.async_get_last_extra_data()) is not None:
                 stored = FanHoldRestoreData.from_dict(extra.as_dict())
@@ -372,6 +402,16 @@ class MXZZoneFanAutoSwitch(
             attributes[ATTR_OLDER_FAN_COMMANDS] = older
         if (own := self.coordinator.fan.record(self._zone.climate_id).own_speeds) is not None:
             attributes[ATTR_OWN_FAN_SPEEDS] = list(own)
+        if (picked := self.coordinator.fan.picked(self._zone.climate_id)) is not None:
+            # A speed asked for on the room's thermostat that the head hasn't shown yet.
+            attributes[ATTR_FAN_PICKED] = picked
+        record = self.coordinator.fan.record(self._zone.climate_id)
+        if record.queue:
+            # The speed the head was last seen at, then MXZ's writes it has yet to show.
+            attributes[ATTR_FAN_QUEUE] = list(record.queue)
+        if record.upgrade:
+            # Writes still to send before an earlier release's are behind the head.
+            attributes[ATTR_FAN_UPGRADE] = record.upgrade
         return attributes
 
     @property

@@ -33,6 +33,10 @@
      "prior_fan_command": "auto",
      "own_fan_speeds": [
       "high"
+     ],
+     "fan_queue": [
+      "auto",
+      "high"
      ]
     },
     {
@@ -171,6 +175,10 @@
      "prior_fan_command": "high",
      "own_fan_speeds": [
       "high"
+     ],
+     "fan_queue": [
+      "high",
+      "auto"
      ]
     },
     {
