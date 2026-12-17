@@ -2306,7 +2306,7 @@ async def test_reconfigure_review_discloses_effective_freshness_profiles(
 
     assert result["type"] is FlowResultType.MENU
     summary = result["description_placeholders"]["summary"]
-    assert summary.count("Cadence: unknown") == 1
+    assert summary.count("Never counts as stale.") == 1
     assert "expected every 1 min" in summary
     assert "maximum age 3 min (explicit; overrides three-report default)" in summary
     assert "startup grace 2 min (explicit)" in summary
@@ -2619,7 +2619,7 @@ async def test_reconfigure_stored_ha_write_profile_matches_consumer(
     assert "maximum age 6 min (three expected reports)" in primary
     assert "startup grace 6 min (defaults to maximum age)" in primary
     assert "evidence: each HA state write (source contract required)" in primary
-    assert "Cadence: unknown — MXZ does not time out this sensor." in secondary
+    assert "Never counts as stale." in secondary
     assert _entry_snapshot(entry) == before
 
 
@@ -2670,7 +2670,7 @@ async def test_options_ha_write_unused_marker_rejection_preserves_entry(
 @pytest.mark.parametrize(
     ("profile", "disclosure"),
     [
-        ({}, "Cadence: unknown"),
+        ({}, "Never counts as stale."),
         ({ZONE_REPORT_INTERVAL: 2.0, ZONE_MAX_AGE: 1.0,
           ZONE_EVIDENCE_BASIS: "ha_state_write"}, "Cadence: invalid stored profile"),
         ({ZONE_REPORT_INTERVAL: 2.0, ZONE_EVIDENCE_BASIS: "sample_timestamp",
@@ -2701,7 +2701,10 @@ async def test_reconfigure_unenforced_profile_matches_consumer(
     summary = await _stored_freshness_review(hass, entry)
     primary = summary.split("Priority 1", 1)[1].split("Priority 2", 1)[0]
     assert disclosure in primary
-    assert "does not time out this sensor" in primary
+    if profile:
+        assert "does not time out this sensor" in primary
+    else:
+        assert "Counts as stale after" not in primary
     assert _entry_snapshot(entry) == before
 
 
@@ -3308,6 +3311,50 @@ async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hid
     refused = await submit(hass.config_entries.options, page, prefilled(page))
     assert refused["type"] is FlowResultType.FORM
     assert refused["errors"] == {"base": "single_head_needs_generic"}
+
+
+def test_approved_copy_l3_c7_c11_and_setup_configure_parity() -> None:
+    """L3, C7, C11 wording matches the approved copy in strings.json and en.json,
+    and setup/Configure shared pages stay identical."""
+    root = Path("custom_components/mxz_coordinator")
+    raw_strings = (root / "strings.json").read_bytes()
+    raw_en = (root / "translations/en.json").read_bytes()
+    assert raw_strings == raw_en
+    data = json.loads(raw_strings)
+
+    # L3: Fan and idle pointer (both setup and Configure copies).
+    expected_idle = (
+        "Fan only keeps air moving. Off stops the fan and closes the vanes. "
+        "Dry the coil (fan only), then off runs the fan for a while after cooling, "
+        "or after the head's own Dry mode, then turns off, which helps prevent a musty smell. "
+        "One room can leave its head on instead (beta, for an ESPHome head with one setpoint): "
+        "Configure → Rooms → the room → When this room reaches target."
+    )
+    assert data["config"]["step"]["fan_idle"]["data_description"]["idle_action"] == expected_idle
+    assert data["options"]["step"]["fan_idle"]["data_description"]["idle_action"] == expected_idle
+
+    # C7: Away/eco subtitle and help (both setup and Configure copies).
+    expected_subtitle = "Limits while Eco idle is on, and the heads' setpoint range"
+    expected_heat = (
+        "With Eco idle on, or during an Eco standby hold, heat only if a room gets colder than this."
+    )
+    expected_cool = (
+        "With Eco idle on, or during an Eco standby hold, cool only if a room gets warmer than this."
+    )
+    assert data["config"]["step"]["tuning"]["menu_option_descriptions"]["limits"] == expected_subtitle
+    assert data["options"]["step"]["init"]["menu_option_descriptions"]["limits"] == expected_subtitle
+    for section_key in ("config", "options"):
+        desc = data[section_key]["step"]["limits"]["data_description"]
+        assert desc["eco_heat_min"] == expected_heat
+        assert desc["eco_cool_max"] == expected_cool
+
+    # C11: notify_service description (both setup and Reconfigure copies).
+    expected_notify = (
+        "A notify service, such as notify.mobile_app_phone, for MXZ's notices. "
+        "With none set, freeze floor and overheat ceiling notices go to Home Assistant's notifications."
+    )
+    assert data["config"]["step"]["user"]["data_description"]["notify_service"] == expected_notify
+    assert data["config"]["step"]["reconfigure"]["data_description"]["notify_service"] == expected_notify
 
 
 async def test_leave_alone_stays_offered_when_loaded_head_goes_unavailable(

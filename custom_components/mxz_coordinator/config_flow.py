@@ -1180,7 +1180,7 @@ def _freshness_summary(zone: dict[str, Any]) -> str:
     """Describe the profile without claiming an unenforced cutoff."""
     profile = _zone_freshness_profile(zone)
     if not profile:
-        return "Cadence: unknown — MXZ does not time out this sensor."
+        return "Never counts as stale."
     interval = profile.get("report_interval")
     explicit_max = profile.get("max_age")
     explicit_grace = profile.get("startup_grace")
@@ -1198,6 +1198,16 @@ def _freshness_summary(zone: dict[str, Any]) -> str:
     # Only the consumer's window and contract decide whether a cutoff applies.
     if (window is None or contract is None) and _freshness_error(profile):
         return "Cadence: invalid stored profile — MXZ does not time out this sensor."
+    if (
+        interval is None
+        and explicit_grace is None
+        and window is not None
+        and window[0] == NEW_ROOM_MAX_AGE
+        and contract == (EVIDENCE_HA_WRITE, None, False)
+        and not profile.get("sample_timestamp_attribute")
+        and not profile.get("sample_sequence_attribute")
+    ):
+        return "Counts as stale after 6 h without a report."
 
     parts: list[str] = []
     if interval is not None:

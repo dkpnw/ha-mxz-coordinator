@@ -12,7 +12,7 @@
         },
         "data_description": {
           "entry_title": "Shown on the integration card.",
-          "notify_service": "Optional. A notify service, such as notify.mobile_app_phone. MXZ tells it when it puts a head back on its mode, and when a room's freeze floor or overheat ceiling trips, cannot protect the room, or has a command rejected. With none set, or one Home Assistant does not have, floor notices appear in Home Assistant's notifications.",
+          "notify_service": "A notify service, such as notify.mobile_app_phone, for MXZ's notices. With none set, freeze floor and overheat ceiling notices go to Home Assistant's notifications.",
           "generic_heads": "Off (the default): the heads are Mitsubishi heads. On: every head picked here is a generic head (beta), any Home Assistant climate entity that offers heat and cool, such as a window AC or another brand's mini-split. It has its own compressor, so add it alone, as its own entry. Pick several only if they really share one outdoor unit: they then share one mode. A head on ESPHome can't be generic."
         }
       },
@@ -102,7 +102,7 @@
           "comfort": "Drift, mode switching, and resting mode",
           "fan_idle": "Fan boost, and what a head does at target",
           "seasons": "Weather-based heat and cool lockouts",
-          "limits": "Eco protection and the heads' setpoint range",
+          "limits": "Limits while Eco idle is on, and the heads' setpoint range",
           "standby": "Pause the heads on a grid or load-shed signal"
         }
       },
@@ -155,7 +155,7 @@
         "data_description": {
           "fan_boost_enable": "Runs the fan faster the further a room is from target, then eases off. Recommended.",
           "fan_boost_max": "The fastest speed fan boost runs a head. A room can set its own slowest and fastest on its page (Configure → Rooms). On a head with numbered speeds it is the speed at the same place: on 1 to 5, Medium is 3.",
-          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. To keep one room's head on at its target instead, turn on Leave the head on at target on that room's page (Configure → Rooms).",
+          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. One room can leave its head on instead (beta, for an ESPHome head with one setpoint): Configure → Rooms → the room → When this room reaches target.",
           "coil_dry_minutes": "Used only by Dry the coil (fan only), then off. Heating skips it."
         }
       },
@@ -192,8 +192,8 @@
           "eco_cool_max": "Away high limit"
         },
         "data_description": {
-          "eco_heat_min": "In eco or away, heat only if a room gets colder than this.",
-          "eco_cool_max": "In eco or away, cool only if a room gets warmer than this."
+          "eco_heat_min": "With Eco idle on, or during an Eco standby hold, heat only if a room gets colder than this.",
+          "eco_cool_max": "With Eco idle on, or during an Eco standby hold, cool only if a room gets warmer than this."
         },
         "sections": {
           "setpoint_range": {
@@ -229,7 +229,7 @@
         "data_description": {
           "heads": "Order is priority.",
           "entry_title": "Shown on the integration card.",
-          "notify_service": "Optional. A notify service, such as notify.mobile_app_phone. MXZ tells it when it puts a head back on its mode, and when a room's freeze floor or overheat ceiling trips, cannot protect the room, or has a command rejected. With none set, or one Home Assistant does not have, floor notices appear in Home Assistant's notifications."
+          "notify_service": "A notify service, such as notify.mobile_app_phone, for MXZ's notices. With none set, freeze floor and overheat ceiling notices go to Home Assistant's notifications."
         }
       },
       "reconfigure_rooms": {
@@ -352,7 +352,7 @@
           "comfort": "Drift, mode switching, and resting mode",
           "fan_idle": "Fan boost, and what a head does at target",
           "seasons": "Weather-based heat and cool lockouts",
-          "limits": "Eco protection and the heads' setpoint range",
+          "limits": "Limits while Eco idle is on, and the heads' setpoint range",
           "standby": "Pause the heads on a grid or load-shed signal",
           "rooms": "Per-room settings, such as the freeze floor, door/window pause, and dual setpoint"
         }
@@ -406,7 +406,7 @@
         "data_description": {
           "fan_boost_enable": "Runs the fan faster the further a room is from target, then eases off. Recommended.",
           "fan_boost_max": "The fastest speed fan boost runs a head. A room can set its own slowest and fastest on its page (Configure → Rooms). On a head with numbered speeds it is the speed at the same place: on 1 to 5, Medium is 3.",
-          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. To keep one room's head on at its target instead, turn on Leave the head on at target on that room's page (Configure → Rooms).",
+          "idle_action": "Fan only keeps air moving. Off stops the fan and closes the vanes. Dry the coil (fan only), then off runs the fan for a while after cooling, or after the head's own Dry mode, then turns off, which helps prevent a musty smell. One room can leave its head on instead (beta, for an ESPHome head with one setpoint): Configure → Rooms → the room → When this room reaches target.",
           "coil_dry_minutes": "Used only by Dry the coil (fan only), then off. Heating skips it."
         }
       },
@@ -443,8 +443,8 @@
           "eco_cool_max": "Away high limit"
         },
         "data_description": {
-          "eco_heat_min": "In eco or away, heat only if a room gets colder than this.",
-          "eco_cool_max": "In eco or away, cool only if a room gets warmer than this."
+          "eco_heat_min": "With Eco idle on, or during an Eco standby hold, heat only if a room gets colder than this.",
+          "eco_cool_max": "With Eco idle on, or during an Eco standby hold, cool only if a room gets warmer than this."
         },
         "sections": {
           "setpoint_range": {

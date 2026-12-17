@@ -88,8 +88,6 @@ ROOM_SECTION_FIELDS: dict[str, tuple[str, ...]] = {
     ),
 }
 ROOM_FIELDS: tuple[str, ...] = (
-    "allow_dry",
-    *ROOM_SECTION_FIELDS["at_target"],
     *ROOM_SECTION_FIELDS["wiring"],
     *ROOM_SECTION_FIELDS["priority"],
     *ROOM_SECTION_FIELDS["own_remote"],
@@ -105,7 +103,8 @@ GLOBAL_PAGES = tuple(PAGE_FIELDS)
 # Every key that exists only as flow input and must never be stored flat.
 FLOW_ONLY_KEYS = frozenset(
     {
-        *SECTION_FIELDS, *ROOM_SECTION_FIELDS, *ROOM_FIELDS, "next_step_id",
+        *SECTION_FIELDS, *ROOM_SECTION_FIELDS, *ROOM_FIELDS,
+        "allow_dry", "leave_alone", "next_step_id",
         # The setup flow's head type confirmation, one per priority slot.
         *(f"head_type_{slot}" for slot in range(1, 9)),
     }

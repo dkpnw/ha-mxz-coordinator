@@ -216,8 +216,8 @@ async def test_setup_review_shows_the_new_room_defaults(
     assert summary.count(
         f"Freeze floor: {FLOOR[metric]:g} {unit} — heats this room while it is turned off."
     ) == 2
-    assert summary.count("maximum age 360 min (explicit)") == 2
-    assert "Cadence: unknown" not in summary
+    assert summary.count("Counts as stale after 6 h without a report.") == 2
+    assert "Never counts as stale." not in summary
 
 
 # ---------------------------------------------------------------------------
@@ -300,8 +300,8 @@ async def test_a_room_added_by_reconfigure_gets_the_defaults_and_old_rooms_stay_
     rooms = summary.split("Priority ")[1:]
     unit = "°C" if metric else "°F"
     for room in rooms[:2]:
-        assert "Cadence: unknown" in room and "Freeze floor" not in room
-    assert "maximum age 360 min (explicit)" in rooms[2]
+        assert "Never counts as stale." in room and "Freeze floor" not in room
+    assert "Counts as stale after 6 h without a report." in rooms[2]
     assert f"Freeze floor: {FLOOR[metric]:g} {unit}" in rooms[2]
 
 

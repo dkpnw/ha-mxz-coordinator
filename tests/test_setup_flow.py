@@ -881,12 +881,8 @@ async def test_s21_setup_asks_no_cadence_and_each_new_room_gets_the_6h_freshness
         hass, result, {"sensor_1": LIVING_SENSOR, "sensor_2": BEDROOM_SENSOR}
     )
     summary = result["description_placeholders"]["summary"]
-    assert "Cadence: unknown" not in summary
-    assert summary.count(
-        "Cadence: maximum age 360 min (explicit); startup grace 360 min (defaults"
-        " to maximum age); evidence: each HA state write (source contract"
-        " required)."
-    ) == 2
+    assert "Never counts as stale." not in summary
+    assert summary.count("Counts as stale after 6 h without a report.") == 2
     assert "70.7 °F" in summary
     assert "ago" in summary
 
@@ -1163,7 +1159,13 @@ async def test_m3_configure_is_a_menu_of_pages_for_an_existing_entry(
     assert result["description_placeholders"]["head_2"] == BEDROOM
     result = await _press_options(hass, result, "room_2")
     assert result["step_id"] == "room"
-    assert result["description_placeholders"] == {"room": "Bedroom"}
+    assert result["description_placeholders"] == {
+        "room": "Bedroom",
+        "leave_on_url": (
+            "https://github.com/dkpnw/ha-mxz-coordinator/blob/main/"
+            "docs/FEATURES.md#leave-the-head-on-at-target-beta"
+        ),
+    }
     assert set(_fields(result)) == set(ROOM_FIELDS)
     assert sections(result)["freshness"].options["collapsed"] is True
     manager.async_abort(result["flow_id"])
