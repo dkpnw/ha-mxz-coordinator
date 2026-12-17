@@ -682,13 +682,17 @@ async def test_a_second_start_before_the_earlier_auto_shows_keeps_the_thermostat
     kept. The earlier release's auto is still on its way to the head. The second start reads
     this release's own records, and they must still say that a write from before the upgrade
     can come: medium asked for after it is held when the head shows it, as with no second
-    start and as the earlier release held it."""
+    start and as the earlier release held it. A crash leaves the Fan auto switch's restore data
+    as the upgrade stop left it, so the store's newer record is read."""
     rig = await open_rig(hass, freezer, temps=(AUTOMATIC["high"], TARGET), lags=True)
     head = rig.heads[0]
     assert await rig.report_next_fan()  # high
     await rig.temp(0, AUTOMATIC["low"])  # MXZ sends low, not shown
     await rig.temp(0, TARGET)  # satisfied: MXZ sends auto, not shown
     await rig.person_fan("quiet")
+    # A minute on before the upgrade, so the store written after the upgrade start is newer
+    # than the Fan auto switch's state at the stop, which is all a crash leaves of it.
+    await rig.later(60)
     await _stops_and_starts_as_an_upgrade(rig)
     head.lags = True
     await rig.temp(0, AUTOMATIC["low"])
