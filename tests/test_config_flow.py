@@ -3343,10 +3343,10 @@ def test_approved_copy_l3_c7_c11_and_setup_configure_parity() -> None:
     # C7: Away/eco subtitle and help (both setup and Configure copies).
     expected_subtitle = "Limits while Eco idle is on, and the heads' setpoint range"
     expected_heat = (
-        "With Eco idle on, or during an Eco standby hold, heat only if a room gets colder than this."
+        "With Eco idle on, or during an Eco standby hold, heating starts below this temperature."
     )
     expected_cool = (
-        "With Eco idle on, or during an Eco standby hold, cool only if a room gets warmer than this."
+        "With Eco idle on, or during an Eco standby hold, cooling starts above this temperature."
     )
     assert data["config"]["step"]["tuning"]["menu_option_descriptions"]["limits"] == expected_subtitle
     assert data["options"]["step"]["init"]["menu_option_descriptions"]["limits"] == expected_subtitle
@@ -3354,6 +3354,11 @@ def test_approved_copy_l3_c7_c11_and_setup_configure_parity() -> None:
         desc = data[section_key]["step"]["limits"]["data_description"]
         assert desc["eco_heat_min"] == expected_heat
         assert desc["eco_cool_max"] == expected_cool
+        assert desc["eco_drift"] == (
+            "How far back inside the Away limits a room gets before its head turns off. "
+            "Leave blank to use each room's usual drift for heating and cooling. "
+            "Set a value to use it for both in every room. Each run stops by the midpoint between the limits."
+        )
 
     # C11: notify_service description (both setup and Reconfigure copies).
     expected_notify = (

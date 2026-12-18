@@ -90,7 +90,6 @@ class FanHost(ControllerHost, Protocol):
     fan_boost_max: str
     fan_up_at: tuple[float, ...]
     fan_down_at: tuple[float, ...]
-    eco_idle: bool
     idle_action: str
     restored_coordinator_on: bool
     config_entry: ConfigEntry
@@ -101,6 +100,7 @@ class FanHost(ControllerHost, Protocol):
     def deliveries(self) -> HeadCommands: ...
     @property
     def heads(self) -> CloudRecords: ...
+    def eco_active(self) -> bool: ...
     def fan_boost_range(self, climate_id: str) -> tuple[str | None, str | None]:
         """The head's room's own lowest and highest boost speeds; None where unset."""
         ...
@@ -365,7 +365,7 @@ class FanHold:
         return FanLimits(
             boost=host.fan_boost_enable,
             ladder=ladder,
-            eco_idle=host.eco_idle,
+            eco_idle=host.eco_active(),
             idle_action=host.idle_action,
             resumed=host.restored_coordinator_on,
             age=None if created is None else dt_util.utcnow() - created,

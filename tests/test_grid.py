@@ -557,3 +557,11 @@ def test_a_whole_degree_rooms_bounds_stay_inside_the_band_the_head_accepts(
 ) -> None:
     grid = _room_grid(native_step, native_unit, precision=precision, native=native)
     assert grid.target_bounds() == bounds
+
+
+def test_away_rounds_outward_only_between_native_steps() -> None:
+    grid = _grid(native_unit=C, native_step=0.5)
+    # 26 °C is 78.8 °F. Converting back gives just under 26 in binary floating point.
+    assert grid.eco_target(78.8, "cool") == 78.8
+    assert grid.eco_target(78.79, "cool") == pytest.approx(77.9)
+    assert grid.eco_target(78.81, "heat") == pytest.approx(79.7)

@@ -183,3 +183,21 @@ async def test_standby_eco_disables_fan_boost_until_release(hass: HomeAssistant)
     assert fan._limits(ladder).eco_idle
     await _away(home, "standby", False)
     assert not fan._limits(ladder).eco_idle
+
+
+@pytest.mark.parametrize("source", ["switch", "standby"])
+async def test_finish_first_keeps_a_run_that_qualifies_again_on_exit(
+    hass: HomeAssistant, source: str,
+) -> None:
+    home = await _house(hass, enable=("_primary_enable", "_secondary_enable", "_coordinator_enable"))
+    await _away(home, source, True)
+    await home.temp(SENSOR_A, 19)
+    await home.temp(SENSOR_B, 27)
+    assert hass.states.get(home.b).state == "cool"
+    # At 19 and 27 both rooms make fresh comfort calls. The second room is
+    # already cooling and the first is under the 3 °C cut-in distance.
+    await _away(home, source, False)
+    assert hass.states.get(home.b).state == "cool"
+    assert hass.states.get(home.a).state != "heat"
+    await home.temp(SENSOR_B, 21)
+    assert hass.states.get(home.a).state == "heat"

@@ -74,6 +74,7 @@ from .const import (
     CONF_DRIFT_COOLER_BY,
     CONF_DRIFT_WARMER_BY,
     CONF_ECO_COOL_MAX,
+    CONF_ECO_DRIFT,
     CONF_ECO_HEAT_MIN,
     CONF_ENGAGE_DEADBAND,
     CONF_FAN_BOOST_ENABLE,
@@ -822,7 +823,7 @@ _SAVED_TEMPERATURES = (
     CONF_CHANGEOVER_HEAT_ABOVE,
     CONF_CHANGEOVER_COOL_BELOW,
 )
-_SAVED_DRIFTS = (CONF_ENGAGE_DEADBAND, CONF_DRIFT_COOLER_BY, CONF_DRIFT_WARMER_BY)
+_SAVED_DRIFTS = (CONF_ENGAGE_DEADBAND, CONF_ECO_DRIFT, CONF_DRIFT_COOLER_BY, CONF_DRIFT_WARMER_BY)
 _SAVED_ROOM_DRIFTS = (ZONE_DRIFT_COOLER_BY, ZONE_DRIFT_WARMER_BY)
 
 
@@ -1090,6 +1091,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # shared-mode mismatch; the run resumes when the mode returns). Seeded
         # from the head only with restored zone AND coordinator ON intent.
         # Construction and first live enable have no prior run to adopt.
+        self._away_changed = False
         self._engage_latch: dict[str, str] = {zone.slug: "" for zone in self.zones}
         self.restored_coordinator_on = False
         # None = head evidence unknown; "" = known idle; cool/heat = observed
@@ -1588,6 +1590,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # is twice the Mode switch threshold.
         _distance = _stored_number(conf.get(CONF_FINISH_DISTANCE), '"Cut in this far from target"')
         self.finish_distance: float | None = None if _distance is None else max(0.0, _distance)
+        self.eco_drift = _drift_side(conf.get(CONF_ECO_DRIFT), _emin, _emax, '"Away drift"')
         self.eco_cool_max: float = conf.get(
             CONF_ECO_COOL_MAX, _defaults[CONF_ECO_COOL_MAX]
         )
@@ -1859,6 +1862,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             waited_for=self._waited_for(),
             finish_wait=self.finish_wait,
             finish_distance=self.finish_distance,
+            away_changed=self._away_changed,
         )
         decision = decide(
             inputs,
@@ -1869,6 +1873,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._kept_fan_only,
         )
         self._engage_latch = decision.latch
+        self._away_changed = False
         self._startup_resume = decision.startup
         # The decision read every head that shows a mode. A head still away keeps its mark
         # for the compute that finds it back.
@@ -2102,7 +2107,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if demand in (MODE_HEAT, MODE_COOL):
             return demand
         run = engage_with_latch(
-            prior=self._engage_latch.get(zone.slug) or None, heat_band=heat_drift, cool_band=cool_drift,
+            prior=None if self._away_changed else self._engage_latch.get(zone.slug) or None,
+            heat_band=heat_drift, cool_band=cool_drift,
             neutral=ENGAGE_SATISFIED, **inputs,
         )
         return run if run in (MODE_HEAT, MODE_COOL) else None
@@ -4717,8 +4723,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def _reset_on_eco_change(self, was_eco: bool) -> None:
         """A live change of limits starts fresh, even if the old head still runs."""
         if was_eco != self.eco_active():
-            # Missing latch entries would seed from the old mode on the next compute.
-            self._engage_latch = dict.fromkeys((z.slug for z in self.zones), "")
+            # The next plan must still know which runs were in progress for finish-first.
+            self._away_changed = True
             self._startup_resume.clear()
 
     def set_switch(self, key: str, on: bool) -> None:
@@ -4915,7 +4921,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         ``room_cooler_by`` / ``room_warmer_by`` (the room's own side),
         ``room`` (the room's drift number), ``cooler_by`` / ``warmer_by``
         (the global side), or ``allowed_drift`` (nothing else set).
+        In Away an explicit Away drift replaces both sides for every room.
         """
+        if self.eco_drift is not None and self.eco_active():
+            away = self.eco_drift, CONF_ECO_DRIFT
+            return away, away
 
         def side(
             own: float | None, own_from: str, glob: float | None, glob_from: str

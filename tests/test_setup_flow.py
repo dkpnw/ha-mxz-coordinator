@@ -1145,6 +1145,7 @@ async def test_m3_configure_is_a_menu_of_pages_for_an_existing_entry(
             "inhibit_entity",
             "drift_cooler_by",
             "drift_warmer_by",
+            "eco_drift",
             "finish_wait",
             "finish_distance",
             "lost_vote_ttl",

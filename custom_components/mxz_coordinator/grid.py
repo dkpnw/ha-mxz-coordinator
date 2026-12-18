@@ -231,7 +231,10 @@ class Grid:
         if unit is None or not self.readable():
             return outward(value, mode, self.target_step)
         native = convert(value, self.system_unit, unit)
-        return convert(outward(native, mode, self.native_step), unit, self.system_unit)
+        snapped = outward(native, mode, self.native_step)
+        if math.isclose(snapped, native, rel_tol=0, abs_tol=1e-9):
+            return value
+        return convert(snapped, unit, self.system_unit)
 
     def holdable(self, value: float) -> float:
         """The room target nearest ``value`` that this head holds: what it shows once sent it.

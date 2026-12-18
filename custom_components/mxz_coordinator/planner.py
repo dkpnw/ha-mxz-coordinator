@@ -194,6 +194,9 @@ class Shared:
     # plan holds the heads (none applied since the start, the Coordinator switch off or a fixed
     # standby park), so it is ``mode``.
     planned: str | None = None
+    # Recheck the start edges once when entering or leaving Away. A run that
+    # qualifies again in the same mode is still under way for finish-first.
+    away_changed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,9 +419,12 @@ def vouched_run(
     )
 
 
-def off_target(room: RoomInput, direction: str) -> float:
-    """How far a room calling ``direction`` is from its own target for that side: under Heat
-    to for heat, over Cool to for cool (a single-target room's target either way)."""
+def off_target(room: RoomInput, direction: str, limits: CallLimits) -> float:
+    """Distance past the Away limit or, in comfort, the target for this side."""
+    if limits.eco:
+        if direction == MODE_HEAT:
+            return limits.eco_heat_min - room.temp
+        return room.temp - limits.eco_cool_max
     if direction == MODE_HEAT:
         return room.heat_target - room.temp
     return room.temp - room.cool_target
@@ -447,7 +453,7 @@ def cut_in(
             continue
         if not shared.limits.eco and locked_out(demand, shared.limits):
             return True
-        if off_target(room, demand) >= distance:
+        if off_target(room, demand, shared.limits) >= distance:
             return True
     return False
 
@@ -875,7 +881,7 @@ def decide(
         # left it to be read (may_be_on), with the room as it is now and the latch as it stood.
         # A run of its own that ends in this compute needs no re-read: its end with the head
         # showing the mode leaves it on (left_alone), and it still counts as a coast.
-        held = latch.get(room.slug, "")
+        held = "" if shared.away_changed else latch.get(room.slug, "")
         reread = (
             room.back and held != planned
             and may_be_on(shared, was=left.get(room.slug))
@@ -896,7 +902,8 @@ def decide(
         if room.leave_alone and demand in (MODE_HEAT, MODE_COOL) and room.head == demand:
             engage = demand
         else:
-            engage = room_engage(room, prior_engage or None, limits)
+            prior = None if shared.away_changed else prior_engage or None
+            engage = room_engage(room, prior, limits)
         if room.slug in latch:
             latch[room.slug] = engage if engage in (MODE_COOL, MODE_HEAT) else ""
         if room.leave_alone and not (room.enabled and room.sensor_ok):

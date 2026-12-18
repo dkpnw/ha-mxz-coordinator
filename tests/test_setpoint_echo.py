@@ -626,7 +626,7 @@ async def test_eco_edges_are_written_and_released(hass: HomeAssistant) -> None:
     await _cycle(hass, entry, 80)  # above the 78 °F eco ceiling -> eco cooling
     a = hass.states.get(eid)
     assert a.state == "cool"
-    assert (a.attributes["target_temp_low"], a.attributes["target_temp_high"]) == (76, 78)
+    assert (a.attributes["target_temp_low"], a.attributes["target_temp_high"]) == (75, 77)
     assert len(heads[0].writes) == 1
     await _quiet_cycles(hass, entry, 80)
     assert len(heads[0].writes) == 1

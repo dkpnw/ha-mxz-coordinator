@@ -355,7 +355,13 @@
     }
    }
   ],
-  "waits": [],
+  "waits": [
+   [
+    "coast",
+    null,
+    11
+   ]
+  ],
   "mode": {
    "shared_mode": "cool",
    "by_votes": false,

@@ -1610,8 +1610,9 @@ def floor_progress(
 
 def outward(value: float, mode: str, step: float) -> float:
     """The first setpoint at or beyond an Away stop in the direction of travel."""
-    snap = math.floor if mode == MODE_COOL else math.ceil
-    return snap(value / step) * step
+    # As in Grid.safe_band, allow for conversion noise on an exact step.
+    steps = value / step
+    return (math.floor(steps + 1e-9) if mode == MODE_COOL else math.ceil(steps - 1e-9)) * step
 
 
 def setpoints(
