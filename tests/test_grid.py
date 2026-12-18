@@ -560,8 +560,8 @@ def test_a_whole_degree_rooms_bounds_stay_inside_the_band_the_head_accepts(
 
 
 @pytest.mark.parametrize(("value", "mode", "expected"), [
-    # 78 °F holds 25.5 °C (77.9 °F); 79 °F holds 26.0 °C (78.8 °F).
-    (78.8, "cool", 78.0), (78.79, "cool", 78.0), (79.0, "cool", 79.0),
+    # 78 °F holds 25.5 °C (77.9 °F); 79 °F holds 26.0 °C (78.8 °F), a stop of 78.8 exactly.
+    (78.8, "cool", 79.0), (78.79, "cool", 78.0), (79.0, "cool", 79.0),
     # 26 °C is 78.8 °F. Converting back gives just under it in binary floating point.
     (78.8, "heat", 79.0), (78.81, "heat", 80.0),
     # A stop of 63 °F: 63 holds 17.0 °C (62.6 °F) and 64 holds 18.0 °C (64.4 °F).
@@ -580,6 +580,15 @@ def test_a_native_step_sent_to_a_whole_degree_room_never_settles() -> None:
     assert grid.already_at(64.0, 64.0)
 
 
+@pytest.mark.parametrize(("value", "mode", "expected"), [
+    (17.25, "heat", 18.0), (17.0, "heat", 17.0), (25.75, "cool", 25.0), (26.0, "cool", 26.0),
+])
+def test_away_sends_a_whole_degree_head_its_own_step_in_a_celsius_home(value, mode, expected) -> None:
+    """17.5 would also be held as 18 by a head that rounds half up; 18 leaves nothing to that."""
+    grid = _grid(system_unit=C, target_step=0.5, native_unit=C, native_step=1.0)
+    assert grid.eco_target(value, mode) == expected
+
+
 def test_away_rounds_outward_on_the_room_step_when_the_head_grid_is_unknown() -> None:
     grid = _grid(native_unit=None, native_step=0.0, target_step=0.5)
     assert grid.eco_target(63.2, "heat") == 63.5
@@ -596,6 +605,7 @@ def _held_by_hand(sent: float, system: str, native: str, native_step: float) -> 
 
 @pytest.mark.parametrize(("system", "native", "native_step", "step"), [
     (F, C, 0.5, 1.0), (F, C, 0.5, 0.5), (F, F, 1.0, 1.0), (C, C, 0.5, 0.5), (C, F, 1.0, 0.5),
+    (C, C, 1.0, 0.5),
 ])
 @pytest.mark.parametrize("mode", ["heat", "cool"])
 def test_every_away_setpoint_is_the_nearest_room_step_held_past_the_stop_and_reads_back(
@@ -608,11 +618,15 @@ def test_every_away_setpoint_is_the_nearest_room_step_held_past_the_stop_and_rea
         sent = grid.eco_target(stop, mode)
         assert sent / step == pytest.approx(round(sent / step))
         assert sign * (_held_by_hand(sent, system, native, native_step) - stop) >= -1e-9
-        # One room step back toward the room would leave the head short of the stop.
-        inward = sent - sign * step
-        assert sign * (_held_by_hand(inward, system, native, native_step) - stop) < 1e-9 or (
-            sign * (inward - stop) < -1e-9
-        )
+        # By brute force over the room steps nearby: the head holds the innermost setpoint
+        # any of them reaches at or past the stop, and no room step nearer that setpoint holds it.
+        held = {sent + k * step: _held_by_hand(sent + k * step, system, native, native_step)
+                for k in range(-6, 7)}
+        past = [h for h in held.values() if sign * (h - stop) >= -1e-9]
+        innermost = min(past) if sign > 0 else max(past)
+        assert held[sent] == pytest.approx(innermost)
+        nearest = min(abs(c - innermost) for c, h in held.items() if h == pytest.approx(innermost))
+        assert abs(sent - innermost) <= nearest + 1e-9
         # Shown on the room's step, the held setpoint settles: nothing is sent again.
         shown = round(_held_by_hand(sent, system, native, native_step) / step) * step
         assert grid.already_at(shown, sent)
