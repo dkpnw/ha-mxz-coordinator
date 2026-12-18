@@ -158,6 +158,8 @@ async def test_away_drift_applies_to_both_sides_of_every_room(
         assert (row["drift_heat"], row["drift_cool"]) == (heat, cool)
         if override:
             assert row["drift_heat_from"] == row["drift_cool_from"] == "eco_drift"
+        # The first room's own drift gives way to Away drift (docs/FEATURES.md).
+        assert row["drift_source"] == ("global" if override or i else "room")
         cid = (home.a, home.b)[i]
         for mode, start, stop, key, expected in (
             ("heat", 14.9, 15 + heat, "target_temp_low", 15.5 if override else 15 + heat),

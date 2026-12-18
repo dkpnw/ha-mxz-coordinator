@@ -329,6 +329,9 @@ threshold.
   (`room_cooler_by`, `room_warmer_by`, `room`, `cooler_by`, `warmer_by`, or
   `allowed_drift`; see [Per-room uneven drift](#per-room-uneven-drift)), and
   `drift_source` is `room` when either side comes from the room, else `global`.
+  While Away is on and **Away drift** is set, both sides read `eco_drift` in every room:
+  Away drift replaces the room's own drift and the comfort drift settings until Away
+  ends. `drift_source` is then `global`.
 - A disabled room shows no start points.
 
 The room's thermostat carries the same values as extra attributes. They are read-only
