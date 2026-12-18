@@ -193,8 +193,9 @@ switches the system to cool for that room and leaves the others alone.
   thermostat shows no action; the mode and target still show what you asked for. An
   automation that needs "MXZ is running this room" reads the room's `engage` on the plan
   sensor ([details](docs/FEATURES.md#what-the-thermostats-action-shows)).
-- **Going away?** Turn on **Eco idle**. Rooms ignore their targets, and MXZ heats only
-  below 50 °F (10 °C) and cools only above 78 °F (26 °C).
+- **Going away?** Turn on **Eco idle**. By default, heating starts below 50 °F (10 °C)
+  and cooling starts above 78 °F (26 °C). The head turns off once the room is back
+  inside the limits by its usual drift. Set **Away drift** to use one distance for all rooms.
 - **Want the heads back?** Turn off **Coordinator enable**. Each head keeps its last state
   and answers to its own controls.
 
@@ -310,7 +311,7 @@ Coordinator → Configure** for a menu of six pages. Each saves only what it sho
 | **Comfort** | Allowed drift, Mode switch threshold, Resting mode, Accept changes made at the head, and (under Advanced) the mode-switch wait, uneven drift, how long a lost head's vote counts, and the Comfort priority stale limit. |
 | **Fan and idle** | Fan boost and its top speed, and what a room does when it reaches target (a room can keep its head on instead with Leave the head on at target, beta, on its Rooms page). |
 | **Seasons** | A weather source and the heat and cool lockout temperatures, with safety overrides. |
-| **Away and setpoint limits** | The away band, and the lowest and highest setpoint a head may get. |
+| **Away and setpoint limits** | Away limits, optional Away drift, and the lowest and highest setpoints a head may get. |
 | **Standby hold** | An optional hold signal, its active state, and what heads do during a hold. |
 | **Rooms** | One page per room: Allow Dry mode (where the head offers it), and sections for what the room does at target (Leave the head on at target, beta), head and wiring, priority sensors, own remote, uneven drift, sensor freshness, freeze floor and overheat ceiling, dual setpoint, fan boost limits, cloud or generic head timing, and door/window pause. |
 

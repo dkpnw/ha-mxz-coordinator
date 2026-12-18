@@ -36,8 +36,9 @@ nothing and leave today's behavior unchanged.
 | | Lock out cool when the high is at most | 50 / 10 | |
 | | *Safety overrides:* Heat anyway below | 58 / 14 | A locked-out heat still runs for a room below this. |
 | | *Safety overrides:* Cool anyway above | 80 / 27 | A locked-out cool still runs for a room above this. |
-| **Away and setpoint limits** | Away low limit | 50 / 10 | With eco on, or under an `eco` standby hold, rooms heat only below this. Keep the equipment's own safeguards. |
-| | Away high limit | 78 / 26 | With eco on, or under an `eco` standby hold, rooms cool only above this. |
+| **Away and setpoint limits** | Away low limit | 50 / 10 | With eco on, or under an `eco` standby hold, heating starts below this temperature. Keep the equipment's own safeguards. |
+| | Away high limit | 78 / 26 | With eco on, or under an `eco` standby hold, cooling starts above this temperature. |
+| | Away drift | blank (range 0.5–5 / 0.25–2.5) | How far back inside the limits the room gets before MXZ turns the head off, up to the midpoint. Leave blank for each room's usual drift, including separate values for each side. Set one value for all rooms and both directions. |
 | | *Head setpoint range:* Lowest setpoint / Highest setpoint | 59 / 15 and 88 / 31 | The head's allowed range. Commands are also bounded by usable head limits. A value off a room's step limits its targets to the step just inside it: 59.5 / 78.5 give 60 / 78 on a whole-°F room, and 16.3 / 30.7 give 16.5 / 30.5 in °C. |
 | **Standby hold** | Hold signal | none | An external signal that holds enabled coordination. Missing, `unknown`, or `unavailable` input releases the hold. |
 | | Active state | `on` | The signal state that means "hold". Many grid sensors read `off` when the grid is down. |
@@ -91,10 +92,10 @@ The outdoor-unit name and **Notify on drift** service are set in setup and Recon
     whole °F, such as 22.5 °C (72.5 °F), comes back one step off, at 23 °C, and then stays
     there. Two lockout temperatures half a degree °C apart can land on the same whole °F
     (12.5 and 13 °C are both 55 °F); **Needs attention** on the menu then names them.
-  - **Differences only scale:** Allowed drift, Mode switch threshold, Cut in this far from
+  - **Differences only scale:** Allowed drift, Away drift, Mode switch threshold, Cut in this far from
     target, Let it get cooler by and Let it get warmer by on Comfort and in each room's
     Uneven drift section, a room's own drift (2 °F becomes 1.125 °C) and a set Setpoint
-    drive offset. The Comfort and Uneven drift values are rounded to 0.25 °F or 0.125 °C (a
+    drive offset. MXZ rounds Away drift, Comfort and Uneven drift values to 0.25 °F or 0.125 °C (a
     threshold of 3 °F becomes 1.625 °C). All but the threshold and Cut in this far from
     target are held to their range: an Allowed drift of 5 °F becomes 2.5 °C, and switching
     back gives 4.5 °F.
@@ -171,9 +172,8 @@ numbers: `nan` and `±inf` are rejected.
 - Zero is allowed for the threshold, the three durations and Cut in this far from target.
   Longest wait for a running room and Cut in this far from target may be left blank;
   emptying one removes its saved value.
-- Allowed drift also has its selector's 0.5–5 °F / 0.25–2.5 °C bounds, and so do Let it
-  get cooler by and Let it get warmer by. Those two may be left blank; emptying one
-  removes its saved value.
+- Allowed drift, Away drift, Let it get cooler by and Let it get warmer by accept
+  0.5–5 °F / 0.25–2.5 °C. Emptying any of the last three clears its saved value.
 - Negative Celsius temperatures are legitimate in temperature fields.
 
 **Pairs.** Each pair sits on one page:
