@@ -1631,21 +1631,25 @@ def setpoints(
     """Build the head's range around the active side, in the system unit.
 
     In Away, target is the room's stop line. Round toward continued heating
-    or cooling so the head cannot satisfy itself short of that line.
+    or cooling so the head cannot satisfy itself short of that line, and keep
+    both edges on ``step`` inside the clamp: an off-step clamp edge would be
+    rounded back outside it by the head.
     """
     if eco:
-        target = eco_snap(target, mode) if eco_snap else outward(target, mode, step)
-    else:
-        side = cool_target if mode == MODE_COOL else heat_target
-        if side is not None:
-            target = side
+        lo, hi = outward(clamp_min, MODE_HEAT, step), outward(clamp_max, MODE_COOL, step)
+        stop = eco_snap(target, mode) if eco_snap else outward(target, mode, step)
+        tc = min(max(stop, lo), hi)
+        if mode == MODE_COOL:
+            return max(outward(tc - band, MODE_COOL, step), lo), tc
+        return tc, min(outward(tc + band, MODE_HEAT, step), hi)
+    side = cool_target if mode == MODE_COOL else heat_target
+    if side is not None:
+        target = side
     tc = max(min(target, clamp_max), clamp_min)
     if mode == MODE_COOL:
         low, high = max(tc - band, clamp_min), tc
     else:
         low, high = tc, min(tc + band, clamp_max)
-    if eco:
-        return low, high
     return (_round_to(low, step), _round_to(high, step))
 
 

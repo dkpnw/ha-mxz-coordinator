@@ -226,15 +226,32 @@ class Grid:
         return (held_low, held_high)
 
     def eco_target(self, value: float, mode: str) -> float:
-        """Snap the stop in the head's unit. Its step can differ from the room's."""
+        """The Away setpoint for a stop at ``value``: on the room's step, and held by the head
+        at or beyond ``value`` in the direction of travel.
+
+        The room's step is what the head's setpoint is shown to, so :meth:`already_at` sees the
+        setpoint settle, as it does a comfort target. A native step between two room steps
+        would not: on a 0.5 °C head shown in whole °F, 63.5 °F holds 17.5 °C, shown as 64,
+        which reads as 18.0 °C. So a stop of 63 is not 63, held as 17.0 °C (62.6 °F), nor
+        63.5, but 64, held as 18.0 °C (64.4 °F).
+        """
+        sign = -1 if mode == MODE_COOL else 1
+        step = self.target_step or 1.0
+        setpoint = outward(value, mode, step)
         unit = self.native_unit
         if unit is None or not self.readable():
-            return outward(value, mode, self.target_step)
-        native = convert(value, self.system_unit, unit)
-        snapped = outward(native, mode, self.native_step)
-        if math.isclose(snapped, native, rel_tol=0, abs_tol=1e-9):
-            return value
-        return convert(snapped, unit, self.system_unit)
+            return setpoint
+        # Each step outward moves the held setpoint outward too, so this ends within a native
+        # step. The 1e-9 allows for conversion noise on an exact step, as in outward().
+        while sign * (convert(self._held(setpoint, unit), unit, self.system_unit) - value) < -1e-9:
+            setpoint += sign * step
+        return setpoint
+
+    def _held(self, desired: float, unit: str) -> float:
+        """The setpoint in its native ``unit`` that the head holds when sent ``desired``: onto
+        its own grid half up, as the CN105 firmware rounds (round() is half to even)."""
+        step = self.native_step
+        return math.floor(convert(desired, self.system_unit, unit) / step + 0.5) * step
 
     def holdable(self, value: float) -> float:
         """The room target nearest ``value`` that this head holds: what it shows once sent it.
@@ -309,10 +326,8 @@ class Grid:
         step, unit = self.native_step, self.native_unit
         if step <= 0 or unit not in (UNIT_C, UNIT_F):
             return abs(reported - desired) < self.target_step / 2
-        # Half up, as the CN105 firmware rounds (round() is half to even).
-        latched = math.floor(convert(desired, self.system_unit, unit) / step + 0.5) * step
         held = convert(reported, self.system_unit, unit)
-        return abs(held - latched) < step / 2
+        return abs(held - self._held(desired, unit)) < step / 2
 
     def target_for_setpoint(self, shown: float) -> float:
         """The target on our step that leaves this head where a person put it.
