@@ -232,18 +232,22 @@ class Grid:
         The room's step is what the head's setpoint is shown to, so :meth:`already_at` sees the
         setpoint settle, as it does a comfort target. A native step between two room steps
         would not: on a 0.5 °C head shown in whole °F, 63.5 °F holds 17.5 °C, shown as 64,
-        which reads as 18.0 °C. So a stop of 63 is not 63, held as 17.0 °C (62.6 °F), nor
-        63.5, but 64, held as 18.0 °C (64.4 °F).
+        which reads as 18.0 °C. So the head is sent the room step nearest the first native step
+        at or past the stop, and the next one out while the head would hold that short of the
+        stop. A stop of 63 °F there is 64, held as 18.0 °C (64.4 °F); 63 would be held as
+        17.0 °C (62.6 °F). On a whole-degree head in a °C home a stop of 17.25 is 18, the
+        native step itself, rather than 17.5 left to the head's rounding.
         """
-        sign = -1 if mode == MODE_COOL else 1
-        step = self.target_step or 1.0
-        setpoint = outward(value, mode, step)
         unit = self.native_unit
         if unit is None or not self.readable():
-            return setpoint
+            return outward(value, mode, self.target_step or 1.0)
+        sign = -1 if mode == MODE_COOL else 1
+        step = self.target_step or 1.0
+        native = outward(convert(value, self.system_unit, unit), mode, self.native_step)
+        setpoint = snap_to_step(convert(native, unit, self.system_unit), step)
         # Each step outward moves the held setpoint outward too, so this ends within a native
         # step. The 1e-9 allows for conversion noise on an exact step, as in outward().
-        while sign * (convert(self._held(setpoint, unit), unit, self.system_unit) - value) < -1e-9:
+        while sign * (self._held(setpoint, unit) - native) < -1e-9:
             setpoint += sign * step
         return setpoint
 
