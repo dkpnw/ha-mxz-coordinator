@@ -772,3 +772,96 @@ async def test_a_cloud_head_on_a_half_degree_c_grid_shown_to_halves_makes_a_half
     sets = [data for service, data in writes(calls, heads[0].entity_id)[before:] if service == "set_temperature"]
     assert sets == [{"temperature": sent}]
     assert heads[0].device["temperature"] == native
+
+
+@pytest.mark.parametrize("head_cls", [WholeShownHead, HalvesHead])
+@pytest.mark.parametrize(("mode", "reading", "command", "native", "whole", "neighbor"), [
+    ("heat", 61.9, 63.5, 17.5, 64, 18.0),
+    ("cool", 74.1, 72.5, 22.5, 72, 22.0),
+])
+async def test_away_writes_once_and_detects_a_native_step_hidden_by_the_display(
+    hass: HomeAssistant, freezer: Any, head_cls: type[ParkedHead], mode: str, reading: float,
+    command: float, native: float, whole: float, neighbor: float,
+) -> None:
+    house = await _house(
+        hass, freezer, head=head_cls("s"),
+        options={"eco_heat_min": 62, "eco_cool_max": 74, "eco_drift": 1},
+    )
+    await house.switch("_eco_idle", True)
+    before = len(house.sent())
+    await set_room(hass, SENSORS[0], reading)
+    await house.recompute()
+    for _ in range(3):
+        await house.recompute()
+    assert house.shows() == (mode, whole if head_cls is WholeShownHead else command)
+    assert house.head._attr_native_target_temperature == native
+    write = {"hvac_mode": mode, "temperature": command}
+    assert _setpoint_writes(house, before) == [write]
+
+    # 17.5 and 18 °C both show 64 °F. 22.5 and 22 °C both show 72 °F.
+    house.head.person(setpoint=neighbor)
+    if head_cls is WholeShownHead:
+        assert house.shows() == (mode, whole)
+    await hass.async_block_till_done()
+    await house.recompute()
+    await house.recompute()
+    assert _setpoint_writes(house, before) == [write, write]
+    assert house.head._attr_native_target_temperature == native
+
+
+@pytest.mark.parametrize(("mode", "reading", "expected"), [("heat", 49.9, 60), ("cool", 80.1, 78)])
+async def test_away_uses_the_whole_step_inside_an_off_step_clamp(
+    hass: HomeAssistant, freezer: Any, mode: str, reading: float, expected: float,
+) -> None:
+    house = await _house(
+        hass, freezer, head=WideWholeFahrenheitHead("w"),
+        options={"clamp_min": 59.25, "clamp_max": 78.5, "eco_heat_min": 50, "eco_cool_max": 80, "eco_drift": 1},
+    )
+    await house.switch("_eco_idle", True)
+    before = len(house.sent())
+    await set_room(hass, SENSORS[0], reading)
+    await house.recompute()
+    await house.recompute()
+    assert house.shows() == (mode, expected)
+    assert _setpoint_writes(house, before) == [{"hvac_mode": mode, "temperature": expected}]
+
+
+@pytest.mark.parametrize(("reading", "low", "high", "expected", "native"), [
+    (61.9, 59, 88, 63.5, 17.5),
+    (74.1, 59, 88, 72.5, 22.5),
+    (61.9, 59, 64.25, 63.5, 17.5),
+    (74.1, 71.75, 88, 72.5, 22.5),
+])
+async def test_away_cloud_offset_and_echo_stay_on_a_native_step_inside_the_clamp(
+    hass: HomeAssistant, reading: float, low: float, high: float, expected: float, native: float,
+) -> None:
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    from custom_components.mxz_coordinator.const import HEAD_TYPE_CLOUD, ZONE_HEAD_TYPE
+    from tests.cloud_heads import MELCLOUD, past_startup, past_window
+
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    heads = [HalvesCloudHead(suffix, precision=PRECISION_WHOLE) for suffix in ("a", "b")]
+    await register(hass, {MELCLOUD: heads})
+    # A zero offset tests the echo alone. The default 2 °F offset crosses the narrow clamps.
+    cloud = {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD}
+    if (low, high) == (59, 88):
+        cloud["drive_offset"] = 0
+    entry = await setup_rooms(
+        hass, [(head, cloud) for head in heads],
+        options={"eco_heat_min": 62, "eco_cool_max": 74, "eco_drift": 1, "clamp_min": low, "clamp_max": high},
+    )
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": _eid(hass, entry, "_eco_idle")}, blocking=True,
+    )
+    await set_room(hass, SENSORS[0], reading)
+    calls = record(hass)
+    await past_startup(hass, entry)
+    for _ in range(3):
+        past_window(entry, heads[0].entity_id)
+        await recompute(hass, entry)
+        heads[0].poll()
+        await hass.async_block_till_done()
+    sets = [data for service, data in writes(calls, heads[0].entity_id) if service == "set_temperature"]
+    assert sets == [{"temperature": expected}]
+    assert heads[0].device["temperature"] == native

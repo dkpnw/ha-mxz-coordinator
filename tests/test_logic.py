@@ -554,3 +554,13 @@ def test_satisfied_exactly_at_target():
 def test_reengage_uses_full_drift_band():
     assert latched(63.9, 63, None) == SAT   # inside the drift band -> keep coasting
     assert latched(64.1, 63, None) == COOL  # drifted past it -> resume
+
+
+@pytest.mark.parametrize(("mode", "stop", "expected"), [
+    ("heat", 51, (60, 62)), ("cool", 79, (76, 78)),
+    ("heat", 77, (77, 78)), ("cool", 61, (60, 61)),
+])
+def test_away_keeps_both_range_edges_inside_off_step_limits(mode, stop, expected):
+    assert logic.setpoints(
+        mode=mode, target=stop, eco=True, clamp_min=59.25, clamp_max=78.5, step=1,
+    ) == expected

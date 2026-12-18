@@ -1478,3 +1478,12 @@ def test_dropout_guidance_names_both_limits(page: str, heading: str) -> None:
     guidance = " ".join(section.lower().split())
     assert "maximum age" in guidance
     assert "startup grace" in guidance
+
+
+@pytest.mark.parametrize("guide", ["FEATURES.md", "ENTITY-MAP.md"])
+def test_public_drift_sources_include_the_away_override(guide: str) -> None:
+    text = (Path("docs") / guide).read_text()
+    sources = text.split("`drift_heat_from`", 1)[1].split("\n\n", 1)[0]
+    assert "`drift_cool_from`" in sources
+    assert "`eco_drift`" in sources
+    assert "Away drift" in sources
