@@ -321,8 +321,9 @@ def test_setpoints_clamped_high():
 
 
 def test_eco_setpoints():
-    assert sp(COOL, 70, eco=True) == (76, 78)
-    assert sp(HEAT, 70, eco=True) == (59, 61)
+    assert sp(COOL, 77.5, eco=True) == (75, 77)
+    assert sp(HEAT, 51, eco=True) == (59, 61)
+    assert sp(HEAT, 60.5, eco=True) == (61, 63)
 
 
 # --- head action ----------------------------------------------------------------
@@ -511,9 +512,7 @@ def test_latch_sensor_dropout_disengages_mid_run():
     ) == SAT
 
 
-def test_latch_eco_bypasses_mid_run():
-    # eco flips on mid-run: the protection extremes are stateless — inside them
-    # the room coasts even though it was latched, at them it calls regardless.
+def test_latch_eco_runs_inside_the_limit_and_coasts_before_reversing():
     def eco_latched(temp):
         return logic.engage_with_latch(
             prior=COOL, band=D, neutral=SAT,
@@ -523,7 +522,10 @@ def test_latch_eco_bypasses_mid_run():
 
     assert eco_latched(63.5) == SAT   # latched, but eco band says coast
     assert eco_latched(79.0) == COOL  # above the protection extreme -> cool
-    assert eco_latched(49.0) == HEAT  # below -> heat, latch direction irrelevant
+    assert eco_latched(78.0) == COOL
+    assert eco_latched(77.1) == COOL
+    assert eco_latched(77.0) == SAT
+    assert eco_latched(49.0) == SAT  # first coast, even past the heat limit
 
 
 def test_latch_metric_band_symmetry():
@@ -552,3 +554,13 @@ def test_satisfied_exactly_at_target():
 def test_reengage_uses_full_drift_band():
     assert latched(63.9, 63, None) == SAT   # inside the drift band -> keep coasting
     assert latched(64.1, 63, None) == COOL  # drifted past it -> resume
+
+
+@pytest.mark.parametrize(("mode", "stop", "expected"), [
+    ("heat", 51, (60, 62)), ("cool", 79, (76, 78)),
+    ("heat", 77, (77, 78)), ("cool", 61, (60, 61)),
+])
+def test_away_keeps_both_range_edges_inside_off_step_limits(mode, stop, expected):
+    assert logic.setpoints(
+        mode=mode, target=stop, eco=True, clamp_min=59.25, clamp_max=78.5, step=1,
+    ) == expected

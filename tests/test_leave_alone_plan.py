@@ -76,7 +76,7 @@ SHARED = Shared(
     resting=None, by_votes=False, resume=True, accept_head_changes=True,
 )
 SETTINGS = SetpointSettings(
-    clamp_min=50.0, clamp_max=88.0, band=2.0, step=1.0, eco_cool=(76.0, 78.0), eco_heat=(59.0, 61.0)
+    clamp_min=50.0, clamp_max=88.0, band=2.0, step=1.0, eco_cool_max=78.0, eco_heat_min=50.0
 )
 CLOCK = 50_000.0
 COIL_DRY = 600.0
@@ -187,6 +187,7 @@ def run_command(source: RoomInput, mode: str) -> HeadCommand:
         engage=mode, floor_run=None, temp=source.temp, enabled=True, mode=mode, idle=MODE_OFF,
         eco=False, target=source.target, heat_target=source.heat_target,
         cool_target=source.cool_target, taken=None, settings=SETTINGS,
+        drift=(source.heat_drift, source.cool_drift),
     )
 
 

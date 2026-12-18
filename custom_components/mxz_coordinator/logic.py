@@ -25,10 +25,6 @@ from .const import (
     COMFORT_STALE,
     COMFORT_UNAVAILABLE,
     COMFORT_UNKNOWN,
-    ECO_COOL_HIGH,
-    ECO_COOL_LOW,
-    ECO_HEAT_HIGH,
-    ECO_HEAT_LOW,
     ENGAGE_SATISFIED,
     EVIDENCE_HA_WRITE,
     EVIDENCE_SAMPLE_TIMESTAMP,
@@ -189,6 +185,14 @@ def call_edges(
     return heat_below, cool_above
 
 
+def eco_clear_edges(
+    low: float, high: float, heat_drift: float, cool_drift: float,
+) -> tuple[float, float]:
+    """Away runs stop inside the limits, at most halfway to the other limit."""
+    middle = (low + high) / 2
+    return min(low + heat_drift, middle), max(high - cool_drift, middle)
+
+
 def engage_with_latch(
     *,
     prior: str | None,
@@ -198,38 +202,22 @@ def engage_with_latch(
     cool_band: float | None = None,
     **call_kwargs: Any,
 ) -> str:
-    """Per-room engage with run-to-target hysteresis.
+    """Start outside the drift band in comfort, outside the limits in Away.
 
-    The engage deadband exists so a satisfied room COASTS instead of flip-
-    flopping — it was never meant to truncate the approach. Without a latch,
-    a room cooling toward 63 would stop at 64 (target + band) and never reach
-    the number the user actually set.
-
-    * Not engaged (``prior`` is None): a room must drift PAST ``band`` to
-      engage — unchanged behavior.
-    * Engaged (``prior`` is cool|heat): the room runs all the way TO its
-      target — satisfied means exactly the number the user set. Crossing the target — or a lockout / eco / disable /
-      sensor dropout, all still evaluated via :func:`room_call` — disengages
-      it back to ``neutral`` to coast until it drifts past ``band`` again.
-    * A direction flip while engaged (overshoot, opened window) never
-      whiplashes: anything other than continuing in ``prior``'s direction
-      disengages to ``neutral`` first.
-
-    Eco mode bypasses the latch entirely (protection extremes are already a
-    wide band; run-to-extreme would defeat their purpose).
-
-    ``heat_band`` / ``cool_band`` split ``band`` by side exactly as in
-    :func:`room_call`. They only move where a run STARTS: every run still ends
-    at the target, whichever side's drift started it.
-
-    A dual-setpoint room passes ``heat_target`` / ``cool_target`` through
-    ``call_kwargs``: a heat run then ends at Heat to and a cool run at Cool
-    to (band 0 measured from each side's own target), then the room coasts.
+    A comfort run ends at the target (Heat to or Cool to for a dual room).
+    An Away run ends one drift inside its limit. Reuse room_call at those
+    stop lines so a missing sensor, disable or lockout still ends the run.
+    A reversal always coasts for one decision before starting the other way.
     """
-    if prior in (MODE_COOL, MODE_HEAT) and not call_kwargs.get("eco"):
-        # Engaged phase: band 0 on both sides — the room runs exactly TO its
-        # target, then coasts. The re-engage drift (``band``, or its per-side
-        # split) is the only tunable here.
+    if prior in (MODE_COOL, MODE_HEAT):
+        if call_kwargs["eco"]:
+            heat = band if heat_band is None else heat_band
+            cool = band if cool_band is None else cool_band
+            if heat is None or cool is None:
+                raise TypeError("Away needs band, or both heat_band and cool_band")
+            call_kwargs["eco_heat_min"], call_kwargs["eco_cool_max"] = eco_clear_edges(
+                call_kwargs["eco_heat_min"], call_kwargs["eco_cool_max"], heat, cool,
+            )
         raw = room_call(band=0.0, neutral=neutral, **call_kwargs)
         if raw == prior or raw == MODE_OFF:
             return raw
@@ -1620,6 +1608,13 @@ def floor_progress(
     )
 
 
+def outward(value: float, mode: str, step: float) -> float:
+    """The first setpoint at or beyond an Away stop in the direction of travel."""
+    # As in Grid.safe_band, allow for conversion noise on an exact step.
+    steps = value / step
+    return (math.floor(steps + 1e-9) if mode == MODE_COOL else math.ceil(steps - 1e-9)) * step
+
+
 def setpoints(
     *,
     mode: str,
@@ -1629,26 +1624,28 @@ def setpoints(
     clamp_max: float,
     band: float = 2.0,
     step: float = 1.0,
-    eco_cool: tuple[float, float] = (float(ECO_COOL_LOW), float(ECO_COOL_HIGH)),
-    eco_heat: tuple[float, float] = (float(ECO_HEAT_LOW), float(ECO_HEAT_HIGH)),
+    eco_snap: Callable[[float, str], float] | None = None,
     heat_target: float | None = None,
     cool_target: float | None = None,
 ) -> tuple[float, float]:
-    """Return (low, high) setpoint edges, clamped. Mirrors the actuator's edge math.
+    """Build the head's range around the active side, in the system unit.
 
-    Unit-agnostic: ``band``/``step``/``eco_*`` carry the temperature unit. The
-    defaults reproduce the original °F behavior (2° band, whole-degree steps,
-    76/78 & 59/61 eco edges); a °C caller passes a 1° band, 0.5° step, and metric
-    eco edges. Edges are rounded to ``step`` and clamped to [clamp_min, clamp_max].
-
-    A dual-setpoint room builds them from ``cool_target`` (Cool to) while the
-    mode is cool and from ``heat_target`` (Heat to) otherwise; either left
-    None uses ``target``.
+    In Away, target is the room's stop line. Round toward continued heating
+    or cooling so the head cannot satisfy itself short of that line, and keep
+    both edges on ``step`` inside the clamp: an off-step clamp edge would be
+    rounded back outside it by the head.
     """
     if eco:
-        return eco_cool if mode == MODE_COOL else eco_heat
+        lo, hi = outward(clamp_min, MODE_HEAT, step), outward(clamp_max, MODE_COOL, step)
+        stop = eco_snap(target, mode) if eco_snap else outward(target, mode, step)
+        tc = min(max(stop, lo), hi)
+        if mode == MODE_COOL:
+            return max(outward(tc - band, MODE_COOL, step), lo), tc
+        return tc, min(outward(tc + band, MODE_HEAT, step), hi)
     side = cool_target if mode == MODE_COOL else heat_target
-    tc = max(min(target if side is None else side, clamp_max), clamp_min)
+    if side is not None:
+        target = side
+    tc = max(min(target, clamp_max), clamp_min)
     if mode == MODE_COOL:
         low, high = max(tc - band, clamp_min), tc
     else:

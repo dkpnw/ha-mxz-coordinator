@@ -45,7 +45,7 @@ PAGE_FIELDS: dict[str, tuple[str, ...]] = {
         "heat_lockout_floor",
         "cool_lockout_ceiling",
     ),
-    "limits": ("eco_heat_min", "eco_cool_max", "clamp_min", "clamp_max"),
+    "limits": ("eco_heat_min", "eco_cool_max", "eco_drift", "clamp_min", "clamp_max"),
     "standby": ("inhibit_entity", "inhibit_active_state", "inhibit_action"),
 }
 SECTION_FIELDS: dict[str, tuple[str, ...]] = {

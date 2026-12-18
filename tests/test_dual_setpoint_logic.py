@@ -238,7 +238,7 @@ def test_cool_run_ends_at_cool_to_not_the_midpoint():
 def test_latch_never_whiplashes_and_eco_lockouts_disable_still_win():
     assert _engage(HEAT, 75.5) == "satisfied"  # overshoot past H: coast first
     assert _engage(COOL, 66.0) == "satisfied"
-    assert _engage(HEAT, 67.5, eco=True) == "satisfied"  # eco bypasses the latch
+    assert _engage(HEAT, 67.5, eco=True) == "satisfied"  # already above the Away stop
     assert _engage(HEAT, 59.0, eco=True) == HEAT
     assert _engage(HEAT, 67.5, heat_lockout=True) == "satisfied"
     assert logic.engage_with_latch(
@@ -289,8 +289,7 @@ def test_only_overlapping_regions_move_the_heat_edge():
     ("profile", "low", "high", "heat_want", "cool_want"),
     [
         ({"band": 2.0, "step": 1.0, "clamp_min": 59, "clamp_max": 88}, 68.0, 74.0, (68, 70), (72, 74)),
-        ({"band": 1.0, "step": 0.5, "clamp_min": 15, "clamp_max": 31,
-          "eco_cool": (24.0, 26.0), "eco_heat": (15.0, 16.0)}, 20.0, 23.5, (20.0, 21.0), (22.5, 23.5)),
+        ({"band": 1.0, "step": 0.5, "clamp_min": 15, "clamp_max": 31}, 20.0, 23.5, (20.0, 21.0), (22.5, 23.5)),
     ],
     ids=["F", "C"],
 )
@@ -301,11 +300,12 @@ def test_setpoints_heat_from_heat_to_and_cool_from_cool_to(profile, low, high, h
     # Any other shared mode reads Heat to (only the off attribute uses it).
     assert logic.setpoints(mode="fan_only", **kw) == heat_want
     assert logic.setpoints(mode=OFF, **kw) == heat_want
-    # Eco is the eco band whatever the range.
-    eco = {**kw, "eco": True}
-    assert logic.setpoints(mode=COOL, **eco) == logic.setpoints(
-        mode=COOL, target=0.0, eco=True, **profile
-    )
+    # Away ignores both comfort targets and drives to its own stop line.
+    heat, cool = (61, 77) if low == 68 else (16, 25)
+    eco = {**kw, "eco": True, "target": cool}
+    assert logic.setpoints(mode=COOL, **eco) == (cool - profile["band"], cool)
+    eco["target"] = heat
+    assert logic.setpoints(mode=HEAT, **eco) == (heat, heat + profile["band"])
 
 
 def test_setpoints_clamp_each_side():

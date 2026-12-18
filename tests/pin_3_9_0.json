@@ -6253,8 +6253,8 @@
      "service_data": {
       "entity_id": "climate.mock_head_b",
       "hvac_mode": "cool",
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 25.5,
+      "target_temp_low": 24.5
      }
     }
    ],
@@ -6714,8 +6714,8 @@
       "max_temp": 35,
       "min_temp": 7,
       "supported_features": 394,
-      "target_temp_high": 26.0,
-      "target_temp_low": 24.0
+      "target_temp_high": 25.5,
+      "target_temp_low": 24.5
      },
      "state": "cool"
     }
@@ -20248,8 +20248,8 @@
      "service_data": {
       "entity_id": "climate.mock_head_b",
       "hvac_mode": "cool",
-      "target_temp_high": 78.0,
-      "target_temp_low": 76.0
+      "target_temp_high": 77.0,
+      "target_temp_low": 75.0
      }
     }
    ],
@@ -20709,8 +20709,8 @@
       "max_temp": 95,
       "min_temp": 45,
       "supported_features": 394,
-      "target_temp_high": 78,
-      "target_temp_low": 76
+      "target_temp_high": 77,
+      "target_temp_low": 75
      },
      "state": "cool"
     }

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from .const import MODE_COOL, MODE_HEAT, MODE_OFF
-from .logic import as_float
+from .logic import as_float, outward
 from .units import UNIT_C, UNIT_F, snap_to_step
 
 # ClimateEntityFeature.TARGET_TEMPERATURE and TARGET_TEMPERATURE_RANGE.
@@ -225,6 +225,38 @@ class Grid:
             return (lo, hi)
         return (held_low, held_high)
 
+    def eco_target(self, value: float, mode: str) -> float:
+        """The Away setpoint for a stop at ``value``: on the room's step, and held by the head
+        at or beyond ``value`` in the direction of travel.
+
+        The room's step is what the head's setpoint is shown to, so :meth:`already_at` sees the
+        setpoint settle, as it does a comfort target. A native step between two room steps
+        would not: on a 0.5 °C head shown in whole °F, 63.5 °F holds 17.5 °C, shown as 64,
+        which reads as 18.0 °C. So the head is sent the room step nearest the first native step
+        at or past the stop, and the next one out while the head would hold that short of the
+        stop. A stop of 63 °F there is 64, held as 18.0 °C (64.4 °F); 63 would be held as
+        17.0 °C (62.6 °F). On a whole-degree head in a °C home a stop of 17.25 is 18, the
+        native step itself, rather than 17.5 left to the head's rounding.
+        """
+        unit = self.native_unit
+        if unit is None or not self.readable():
+            return outward(value, mode, self.target_step or 1.0)
+        sign = -1 if mode == MODE_COOL else 1
+        step = self.target_step or 1.0
+        native = outward(convert(value, self.system_unit, unit), mode, self.native_step)
+        setpoint = snap_to_step(convert(native, unit, self.system_unit), step)
+        # Each step outward moves the held setpoint outward too, so this ends within a native
+        # step. The 1e-9 allows for conversion noise on an exact step, as in outward().
+        while sign * (self._held(setpoint, unit) - native) < -1e-9:
+            setpoint += sign * step
+        return setpoint
+
+    def _held(self, desired: float, unit: str) -> float:
+        """The setpoint in its native ``unit`` that the head holds when sent ``desired``: onto
+        its own grid half up, as the CN105 firmware rounds (round() is half to even)."""
+        step = self.native_step
+        return math.floor(convert(desired, self.system_unit, unit) / step + 0.5) * step
+
     def holdable(self, value: float) -> float:
         """The room target nearest ``value`` that this head holds: what it shows once sent it.
 
@@ -298,10 +330,8 @@ class Grid:
         step, unit = self.native_step, self.native_unit
         if step <= 0 or unit not in (UNIT_C, UNIT_F):
             return abs(reported - desired) < self.target_step / 2
-        # Half up, as the CN105 firmware rounds (round() is half to even).
-        latched = math.floor(convert(desired, self.system_unit, unit) / step + 0.5) * step
         held = convert(reported, self.system_unit, unit)
-        return abs(held - latched) < step / 2
+        return abs(held - self._held(desired, unit)) < step / 2
 
     def target_for_setpoint(self, shown: float) -> float:
         """The target on our step that leaves this head where a person put it.

@@ -60,7 +60,7 @@ ENGAGES = (MODE_COOL, MODE_HEAT, ENGAGE_SATISFIED, MODE_OFF)
 MODES = (MODE_COOL, MODE_HEAT)
 IDLES = (MODE_FAN_ONLY, MODE_OFF)
 SETTINGS = SetpointSettings(
-    clamp_min=50.0, clamp_max=88.0, band=2.0, step=1.0, eco_cool=(76.0, 78.0), eco_heat=(59.0, 61.0)
+    clamp_min=50.0, clamp_max=88.0, band=2.0, step=1.0, eco_cool_max=78.0, eco_heat_min=50.0
 )
 # A tripped floor's want and its clear line, or none.
 FLOORS = (None, (MODE_HEAT, 52.0), (MODE_COOL, 84.0))
@@ -102,7 +102,7 @@ def test_every_head_command_reads_as_it_did(
     command = head_command(
         engage=engage, floor_run=floor, temp=70.0, enabled=enabled, mode=mode, idle=idle,
         eco=eco, target=70.0, heat_target=70.0, cool_target=70.0, taken=None,
-        settings=SETTINGS, inhibited=inhibited,
+        settings=SETTINGS, drift=(1.0, 1.0), inhibited=inhibited,
     )
     assert conditioning(command.mode, command.fan) is _old_test(command.mode)
     assert fan_act(command.mode, command.fan) == command.mode

@@ -398,16 +398,16 @@ def test_a_stored_time_in_the_future_counts_as_now() -> None:
 
 # --- each head's command ------------------------------------------------------------
 
-# °F: a 2° band on whole degrees, clamped to 50..88, with eco at 76/78 and 59/61.
+# °F: a 2° band on whole degrees, clamped to 50..88, with Away limits of 50 and 78.
 SETTINGS = SetpointSettings(
-    clamp_min=50.0, clamp_max=88.0, band=2.0, step=1.0, eco_cool=(76.0, 78.0), eco_heat=(59.0, 61.0)
+    clamp_min=50.0, clamp_max=88.0, band=2.0, step=1.0, eco_cool_max=78.0, eco_heat_min=50.0
 )
 
 
 def command(**changes):
     kw = {
         "engage": MODE_COOL, "floor_run": None, "temp": 70.0, "enabled": True,
-        "mode": MODE_COOL, "idle": MODE_FAN_ONLY, "eco": False, "target": 70.0,
+        "mode": MODE_COOL, "idle": MODE_FAN_ONLY, "eco": False, "target": 70.0, "drift": (1.0, 1.0),
         "heat_target": 70.0, "cool_target": 70.0, "taken": None, "settings": SETTINGS,
     }
     kw.update(changes)
@@ -436,8 +436,8 @@ def test_a_disabled_room_is_off_and_never_idles_in_fan_only() -> None:
 
 def test_eco_parks_a_satisfied_head_off_and_runs_the_eco_band() -> None:
     assert command(engage=ENGAGE_SATISFIED, eco=True)[:1] == (MODE_OFF,)
-    assert command(eco=True)[:3] == (MODE_COOL, 76.0, 78.0)
-    assert command(eco=True, engage=MODE_HEAT, mode=MODE_HEAT)[:3] == (MODE_HEAT, 59.0, 61.0)
+    assert command(eco=True)[:3] == (MODE_COOL, 75.0, 77.0)
+    assert command(eco=True, engage=MODE_HEAT, mode=MODE_HEAT)[:3] == (MODE_HEAT, 51.0, 53.0)
 
 
 def test_a_dual_setpoint_head_runs_from_the_side_the_mode_is_on() -> None:

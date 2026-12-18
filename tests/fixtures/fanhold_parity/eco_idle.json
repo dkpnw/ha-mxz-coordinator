@@ -306,8 +306,8 @@
     "data": {
      "entity_id": "climate.property_head_a",
      "hvac_mode": "cool",
-     "target_temp_low": 76.0,
-     "target_temp_high": 78.0
+     "target_temp_low": 75.0,
+     "target_temp_high": 77.0
     }
    }
   ],

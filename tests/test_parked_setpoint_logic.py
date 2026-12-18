@@ -55,7 +55,7 @@ from tests.clocks import time_approx
 
 SETTINGS = SetpointSettings(
     clamp_min=50.0, clamp_max=90.0, band=2.0, step=1.0,
-    eco_cool=(76.0, 78.0), eco_heat=(59.0, 61.0),
+    eco_cool_max=78.0, eco_heat_min=50.0,
 )
 
 # ClimateEntityFeature: TARGET_TEMPERATURE 1, TARGET_TEMPERATURE_RANGE 2, FAN_MODE 8,
@@ -73,7 +73,7 @@ def _command(**changes: Any) -> Any:
     """A satisfied, enabled single-target room at 70 in a heat house, parked off."""
     args: dict[str, Any] = {
         "engage": ENGAGE_SATISFIED, "floor_run": None, "temp": 70.0, "enabled": True,
-        "mode": MODE_HEAT, "idle": MODE_OFF, "eco": False, "target": 70.0,
+        "mode": MODE_HEAT, "idle": MODE_OFF, "eco": False, "target": 70.0, "drift": (1.0, 1.0),
         "heat_target": 70.0, "cool_target": 70.0, "taken": None, "settings": SETTINGS,
     }
     args.update(changes)

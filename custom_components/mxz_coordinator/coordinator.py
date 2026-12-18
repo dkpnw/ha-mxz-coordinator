@@ -74,6 +74,7 @@ from .const import (
     CONF_DRIFT_COOLER_BY,
     CONF_DRIFT_WARMER_BY,
     CONF_ECO_COOL_MAX,
+    CONF_ECO_DRIFT,
     CONF_ECO_HEAT_MIN,
     CONF_ENGAGE_DEADBAND,
     CONF_FAN_BOOST_ENABLE,
@@ -822,7 +823,7 @@ _SAVED_TEMPERATURES = (
     CONF_CHANGEOVER_HEAT_ABOVE,
     CONF_CHANGEOVER_COOL_BELOW,
 )
-_SAVED_DRIFTS = (CONF_ENGAGE_DEADBAND, CONF_DRIFT_COOLER_BY, CONF_DRIFT_WARMER_BY)
+_SAVED_DRIFTS = (CONF_ENGAGE_DEADBAND, CONF_ECO_DRIFT, CONF_DRIFT_COOLER_BY, CONF_DRIFT_WARMER_BY)
 _SAVED_ROOM_DRIFTS = (ZONE_DRIFT_COOLER_BY, ZONE_DRIFT_WARMER_BY)
 
 
@@ -977,8 +978,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.target_default: float = self._profile["target_default"]
         self.target_step: float = self._profile["target_step"]
         self.setpoint_band: float = self._profile["setpoint_band"]
-        self.eco_cool: tuple[float, float] = self._profile["eco_cool"]
-        self.eco_heat: tuple[float, float] = self._profile["eco_heat"]
         self.fan_up_at: tuple[float, ...] = self._profile["fan_up_at"]
         self.fan_down_at: tuple[float, ...] = self._profile["fan_down_at"]
 
@@ -1092,6 +1091,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # shared-mode mismatch; the run resumes when the mode returns). Seeded
         # from the head only with restored zone AND coordinator ON intent.
         # Construction and first live enable have no prior run to adopt.
+        self._away_changed = False
         self._engage_latch: dict[str, str] = {zone.slug: "" for zone in self.zones}
         self.restored_coordinator_on = False
         # None = head evidence unknown; "" = known idle; cool/heat = observed
@@ -1526,7 +1526,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     self.hass, [self.inhibit_entity], self._on_inhibit_change
                 )
             )
-            self.hass.async_create_task(self._evaluate_inhibit())
+            if self.inhibit_action == INHIBIT_ACTION_ECO:
+                # Seed the first plan in the band already in force at startup.
+                self.inhibited = self._read_inhibit()
+            else:
+                self.hass.async_create_task(self._evaluate_inhibit())
         # React to a safety-priority sensor immediately rather than waiting
         # for the next unrelated temp report/heartbeat.
         safety_entities = _distinct(zone.safety_priority_entity for zone in self.zones)
@@ -1586,6 +1590,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # is twice the Mode switch threshold.
         _distance = _stored_number(conf.get(CONF_FINISH_DISTANCE), '"Cut in this far from target"')
         self.finish_distance: float | None = None if _distance is None else max(0.0, _distance)
+        self.eco_drift = _drift_side(conf.get(CONF_ECO_DRIFT), _emin, _emax, '"Away drift"')
         self.eco_cool_max: float = conf.get(
             CONF_ECO_COOL_MAX, _defaults[CONF_ECO_COOL_MAX]
         )
@@ -1857,6 +1862,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             waited_for=self._waited_for(),
             finish_wait=self.finish_wait,
             finish_distance=self.finish_distance,
+            away_changed=self._away_changed,
         )
         decision = decide(
             inputs,
@@ -1867,6 +1873,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self._kept_fan_only,
         )
         self._engage_latch = decision.latch
+        self._away_changed = False
         self._startup_resume = decision.startup
         # The decision read every head that shows a mode. A head still away keeps its mark
         # for the compute that finds it back.
@@ -2100,7 +2107,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if demand in (MODE_HEAT, MODE_COOL):
             return demand
         run = engage_with_latch(
-            prior=self._engage_latch.get(zone.slug) or None, heat_band=heat_drift, cool_band=cool_drift,
+            prior=None if self._away_changed else self._engage_latch.get(zone.slug) or None,
+            heat_band=heat_drift, cool_band=cool_drift,
             neutral=ENGAGE_SATISFIED, **inputs,
         )
         return run if run in (MODE_HEAT, MODE_COOL) else None
@@ -3004,7 +3012,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             floor_clear=self.floor.clear(zone, floor) if floor else None,
             taken_over=self.floor.taken_over(zone.slug),
             coil_dry=partial(self._coil_dry_memory, cid),
-            step=self.heads.grid.step(cid),
+            grid=self.heads.grid.read(cid),
         )
 
     def _coil_dry_memory(self, climate_id: str) -> CoilDryMemory:
@@ -3033,8 +3041,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 clamp_max=self.clamp_max,
                 band=self.setpoint_band,
                 step=self.target_step,
-                eco_cool=self.eco_cool,
-                eco_heat=self.eco_heat,
+                eco_cool_max=self.eco_cool_max,
+                eco_heat_min=self.eco_heat_min,
             ),
             mode=self.current_shared_mode,
             by_votes=self._mode_by_votes,
@@ -4712,13 +4720,22 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if key == KEY_COORDINATOR_ENABLE:
             self.restored_coordinator_on = on
 
+    def _reset_on_eco_change(self, was_eco: bool) -> None:
+        """A live change of limits starts fresh, even if the old head still runs."""
+        if was_eco != self.eco_active():
+            # The next plan must still know which runs were in progress for finish-first.
+            self._away_changed = True
+            self._startup_resume.clear()
+
     def set_switch(self, key: str, on: bool) -> None:
         """A person (or the seasonal changeover) set the Coordinator, eco or a lockout switch.
 
         Turning the Coordinator on, or off, ends any resume from the start.
         """
         was_on = getattr(self, key)
+        was_eco = self.eco_active()
         setattr(self, key, on)
+        self._reset_on_eco_change(was_eco)
         if key == KEY_COORDINATOR_ENABLE and (not was_on or not on):
             self.restored_coordinator_on = False
             self._startup_resume.clear()
@@ -4904,7 +4921,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         ``room_cooler_by`` / ``room_warmer_by`` (the room's own side),
         ``room`` (the room's drift number), ``cooler_by`` / ``warmer_by``
         (the global side), or ``allowed_drift`` (nothing else set).
+        In Away an explicit Away drift replaces both sides for every room.
         """
+        if self.eco_drift is not None and self.eco_active():
+            away = self.eco_drift, CONF_ECO_DRIFT
+            return away, away
 
         def side(
             own: float | None, own_from: str, glob: float | None, glob_from: str
@@ -5469,7 +5490,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if new == self.inhibited:
             return
         released = self.inhibited and not new
+        was_eco = self.eco_active()
         self.inhibited = new
+        self._reset_on_eco_change(was_eco)
         if self.parked_by_standby():
             # A fixed park sends every head its park mode; its release must not relight one.
             self._forget_left_alone()

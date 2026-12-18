@@ -772,3 +772,105 @@ async def test_a_cloud_head_on_a_half_degree_c_grid_shown_to_halves_makes_a_half
     sets = [data for service, data in writes(calls, heads[0].entity_id)[before:] if service == "set_temperature"]
     assert sets == [{"temperature": sent}]
     assert heads[0].device["temperature"] == native
+
+
+@pytest.mark.parametrize(
+    ("head_cls", "mode", "reading", "command", "native", "moved", "shown_moved"),
+    [
+        # Stop 63 °F. A whole-°F room sends 64, held as 18.0 °C and shown 64; 63 would be held
+        # as 17.0 °C (62.6 °F), short of the stop. A half-°F room sends 63.5, held as 17.5 °C.
+        (WholeShownHead, "heat", 61.9, 64, 18.0, 18.5, 65),
+        (HalvesHead, "heat", 61.9, 63.5, 17.5, 18.0, 64.5),
+        # Stop 73 °F. 72 is held as 22.0 °C (71.6 °F); 73 would be held as 23.0 °C (73.4 °F).
+        (WholeShownHead, "cool", 74.1, 72, 22.0, 21.5, 71),
+        (HalvesHead, "cool", 74.1, 72.5, 22.5, 22.0, 71.5),
+    ],
+)
+async def test_away_writes_once_and_puts_back_a_setpoint_moved_at_the_head(
+    hass: HomeAssistant, freezer: Any, head_cls: type[ParkedHead], mode: str, reading: float,
+    command: float, native: float, moved: float, shown_moved: float,
+) -> None:
+    house = await _house(
+        hass, freezer, head=head_cls("s"),
+        options={"eco_heat_min": 62, "eco_cool_max": 74, "eco_drift": 1},
+    )
+    await house.switch("_eco_idle", True)
+    before = len(house.sent())
+    await set_room(hass, SENSORS[0], reading)
+    await house.recompute()
+    for _ in range(3):
+        await house.recompute()
+    assert house.shows() == (mode, command)
+    assert house.head._attr_native_target_temperature == native
+    write = {"hvac_mode": mode, "temperature": command}
+    assert _setpoint_writes(house, before) == [write]
+
+    # A person moves the head a native step; MXZ puts it back once.
+    house.head.person(setpoint=moved)
+    await hass.async_block_till_done()
+    assert house.shows() == (mode, shown_moved)
+    await house.recompute()
+    await house.recompute()
+    assert _setpoint_writes(house, before) == [write, write]
+    assert house.head._attr_native_target_temperature == native
+
+
+@pytest.mark.parametrize(("mode", "reading", "expected"), [("heat", 49.9, 60), ("cool", 80.1, 78)])
+async def test_away_uses_the_whole_step_inside_an_off_step_clamp(
+    hass: HomeAssistant, freezer: Any, mode: str, reading: float, expected: float,
+) -> None:
+    house = await _house(
+        hass, freezer, head=WideWholeFahrenheitHead("w"),
+        options={"clamp_min": 59.25, "clamp_max": 78.5, "eco_heat_min": 50, "eco_cool_max": 80, "eco_drift": 1},
+    )
+    await house.switch("_eco_idle", True)
+    before = len(house.sent())
+    await set_room(hass, SENSORS[0], reading)
+    await house.recompute()
+    await house.recompute()
+    assert house.shows() == (mode, expected)
+    assert _setpoint_writes(house, before) == [{"hvac_mode": mode, "temperature": expected}]
+
+
+@pytest.mark.parametrize(("reading", "offset", "expected", "native"), [
+    # Stop 63 °F: the Away setpoint is 64 (see the test above). With no offset the head gets
+    # 64 on its 0.5 °C grid, 18.0 °C (64.4 °F); with the default 2 °F offset 66, 19.0 °C.
+    (61.9, 0, 64.4, 18.0),
+    (61.9, None, 66.2, 19.0),
+    # Stop 73 °F: the Away setpoint is 72, 22.0 °C (71.6 °F); less 2 °F, 70, 21.0 °C.
+    (74.1, 0, 71.6, 22.0),
+    (74.1, None, 69.8, 21.0),
+])
+async def test_away_cloud_setpoint_takes_the_drive_offset_and_settles(
+    hass: HomeAssistant, reading: float, offset: float | None, expected: float, native: float,
+) -> None:
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    from custom_components.mxz_coordinator.const import HEAD_TYPE_CLOUD, ZONE_HEAD_TYPE
+    from tests.cloud_heads import MELCLOUD, past_startup, past_window
+
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    heads = [HalvesCloudHead(suffix, precision=PRECISION_WHOLE) for suffix in ("a", "b")]
+    await register(hass, {MELCLOUD: heads})
+    # The head shows whole °F, so each echo reads back rounded to the room's step.
+    cloud: dict[str, Any] = {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD}
+    if offset is not None:
+        cloud["drive_offset"] = offset
+    entry = await setup_rooms(
+        hass, [(head, cloud) for head in heads],
+        options={"eco_heat_min": 62, "eco_cool_max": 74, "eco_drift": 1},
+    )
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": _eid(hass, entry, "_eco_idle")}, blocking=True,
+    )
+    await set_room(hass, SENSORS[0], reading)
+    calls = record(hass)
+    await past_startup(hass, entry)
+    for _ in range(3):
+        past_window(entry, heads[0].entity_id)
+        await recompute(hass, entry)
+        heads[0].poll()
+        await hass.async_block_till_done()
+    sets = [data for service, data in writes(calls, heads[0].entity_id) if service == "set_temperature"]
+    assert sets == [{"temperature": expected}]
+    assert heads[0].device["temperature"] == native

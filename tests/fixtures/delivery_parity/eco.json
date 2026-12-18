@@ -546,8 +546,8 @@
     "data": {
      "entity_id": "climate.mock_head_parity_0",
      "hvac_mode": "cool",
-     "target_temp_low": 76.0,
-     "target_temp_high": 78.0
+     "target_temp_low": 75.0,
+     "target_temp_high": 77.0
     }
    }
   ],
@@ -573,8 +573,8 @@
   "heads": [
    {
     "state": "cool",
-    "target_temp_low": 76,
-    "target_temp_high": 78,
+    "target_temp_low": 75,
+    "target_temp_high": 77,
     "temperature": null,
     "fan_mode": "auto"
    },
@@ -767,8 +767,8 @@
   "heads": [
    {
     "state": "off",
-    "target_temp_low": 76,
-    "target_temp_high": 78,
+    "target_temp_low": 75,
+    "target_temp_high": 77,
     "temperature": null,
     "fan_mode": "auto"
    },
@@ -947,8 +947,8 @@
   "heads": [
    {
     "state": "off",
-    "target_temp_low": 76,
-    "target_temp_high": 78,
+    "target_temp_low": 75,
+    "target_temp_high": 77,
     "temperature": null,
     "fan_mode": "auto"
    },

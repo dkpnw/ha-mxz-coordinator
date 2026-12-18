@@ -143,7 +143,8 @@ stop a cooling room 3 °F short of its target.
 - A room at least **Cut in this far from target** from its own target doesn't wait (blank:
   twice the Mode switch threshold, 6 °F / 3 °C by default). A
   [dual-setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room
-  measures from Heat to for a heat call and from Cool to for a cool call.
+  measures from Heat to for a heat call and from Cool to for a cool call. In Away, MXZ
+  measures from the low limit for heating and the high limit for cooling.
 - A heat-anyway or cool-anyway call (a season lockout on, and the room past its safety
   limit) doesn't wait.
 - A call that stops waiting is then decided as before, the mode-change wait included.
@@ -176,9 +177,20 @@ mode still runs for a room below **Heat anyway below** (default 58 °F / 14 °C)
 automation; with a weather source set, it re-drives them when the source updates and at
 least hourly.
 
-**Away.** With the **Eco idle** switch on, rooms ignore their targets: MXZ heats a room
-only below **Away low limit** (default 50 °F / 10 °C) and cools it only above **Away high
-limit** (default 78 °F / 26 °C), with fixed eco setpoints.
+**Away.** Turn on **Eco idle** or use a standby hold set to **Eco**. Heating starts below
+**Away low limit** (default 50 °F / 10 °C). Cooling starts above **Away high limit**
+(default 78 °F / 26 °C). MXZ ignores the room's usual targets, including Heat to and Cool to.
+
+With a low limit of 15 °C and a drift of 0.5 °C, a room that drops to 14.9 °C keeps
+heating through 15 °C. MXZ turns the head off at 15.5 °C. With the same drift and a
+high limit of 26 °C, cooling stops at 25.5 °C. MXZ caps both stopping temperatures
+at the midpoint between the limits. If the limits are equal, both runs stop at that temperature.
+
+Leave **Away drift** blank in **Configure → Away and setpoint limits** to keep each room's
+usual drift, including separate heating and cooling values. Set it to use the same drift
+for every room in both directions. MXZ rounds the head's setpoint up for heating or down
+for cooling so the head can reach the stopping temperature, within its setpoint limits.
+Cloud and generic heads still use their drive offset.
 
 **Stepping back: Coordinator enable and standby hold**
 
@@ -317,6 +329,9 @@ threshold.
   (`room_cooler_by`, `room_warmer_by`, `room`, `cooler_by`, `warmer_by`, or
   `allowed_drift`; see [Per-room uneven drift](#per-room-uneven-drift)), and
   `drift_source` is `room` when either side comes from the room, else `global`.
+  While Away is on and **Away drift** is set, both sides read `eco_drift` in every room:
+  Away drift replaces the room's own drift and the comfort drift settings until Away
+  ends. `drift_source` is then `global`.
 - A disabled room shows no start points.
 
 The room's thermostat carries the same values as extra attributes. They are read-only

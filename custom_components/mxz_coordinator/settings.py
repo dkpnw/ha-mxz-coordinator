@@ -31,6 +31,7 @@ from .const import (
     CONF_DRIFT_COOLER_BY,
     CONF_DRIFT_WARMER_BY,
     CONF_ECO_COOL_MAX,
+    CONF_ECO_DRIFT,
     CONF_ECO_HEAT_MIN,
     CONF_ENGAGE_DEADBAND,
     CONF_FAN_BOOST_ENABLE,
@@ -295,6 +296,10 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         CONF_ECO_COOL_MAX, "limits", default=DEFAULT_ECO_COOL_MAX,
         unit=TEMPERATURE, label="Away high limit",
+    ),
+    Setting(
+        CONF_ECO_DRIFT, "limits", unit=TEMPERATURE, bounds=ENGAGE,
+        nonnegative=True, blank_clears=True, label="Away drift",
     ),
     Setting(
         CONF_CLAMP_MIN, "limits", "setpoint_range", default=DEFAULT_CLAMP_MIN,

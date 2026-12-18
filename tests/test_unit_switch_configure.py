@@ -508,6 +508,9 @@ async def test_the_pages_show_them_converted_and_a_new_value_reads_in_the_new_un
     ("key", "saved_in", "unit", "value", "expected"),
     [
         # Allowed drift and the sides are held to the new unit's range.
+        ("eco_drift", F, C, 5.0, 2.5),
+        ("eco_drift", C, F, 2.5, 4.5),
+        ("eco_drift", F, C, 0.1, 0.25),
         (CONF_ENGAGE_DEADBAND, F, C, 5.0, 2.5),  # 2.78
         (CONF_ENGAGE_DEADBAND, C, F, 2.5, 4.5),
         (CONF_ENGAGE_DEADBAND, F, C, 4.5, 2.5),
