@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from .const import MODE_COOL, MODE_HEAT, MODE_OFF
-from .logic import as_float
+from .logic import as_float, outward
 from .units import UNIT_C, UNIT_F, snap_to_step
 
 # ClimateEntityFeature.TARGET_TEMPERATURE and TARGET_TEMPERATURE_RANGE.
@@ -224,6 +224,14 @@ class Grid:
         if held_low is None or held_high is None:
             return (lo, hi)
         return (held_low, held_high)
+
+    def eco_target(self, value: float, mode: str) -> float:
+        """Snap the stop in the head's unit. Its step can differ from the room's."""
+        unit = self.native_unit
+        if unit is None or not self.readable():
+            return outward(value, mode, self.target_step)
+        native = convert(value, self.system_unit, unit)
+        return convert(outward(native, mode, self.native_step), unit, self.system_unit)
 
     def holdable(self, value: float) -> float:
         """The room target nearest ``value`` that this head holds: what it shows once sent it.

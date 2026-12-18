@@ -150,8 +150,8 @@ class Settings:
             clamp_max=self.clamp_max,  # type: ignore[attr-defined]
             band=profile["setpoint_band"],
             step=profile["target_step"],
-            eco_cool=profile["eco_cool"],
-            eco_heat=profile["eco_heat"],
+            eco_cool_max=profile["defaults"]["eco_cool_max"],
+            eco_heat_min=profile["defaults"]["eco_heat_min"],
         )
 
 

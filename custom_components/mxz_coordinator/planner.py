@@ -62,6 +62,7 @@ from .logic import (
     arbitrate,
     as_float,
     comfort_boost,
+    eco_clear_edges,
     engage_with_latch,
     finish_holds,
     head_action,
@@ -1188,15 +1189,15 @@ class SetpointSettings:
     """How a head's setpoints are built, in the system unit (see logic.setpoints).
 
     ``step`` is the system's target step; a head whose room has its own
-    (``ApplyHead.step``) builds them on that.
+    (``ApplyHead.grid``) builds them on that.
     """
 
     clamp_min: float
     clamp_max: float
     band: float
     step: float
-    eco_cool: tuple[float, float]
-    eco_heat: tuple[float, float]
+    eco_cool_max: float
+    eco_heat_min: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -1385,6 +1386,8 @@ def head_command(
     cool_target: float,
     taken: tuple[float, float] | None,
     settings: SetpointSettings,
+    drift: tuple[float, float],
+    grid: Grid | None = None,
     inhibited: bool = False,
     dry: bool = False,
 ) -> HeadCommand:
@@ -1408,22 +1411,23 @@ def head_command(
         # is held off. (Without a floor, engage is off and decides first.)
         idle = MODE_OFF
     act = head_action(engage=engage, mode=mode, eco=eco, idle=idle)
+    if floor_run is not None:
+        target = floor_run[1]
+    elif eco:
+        heat, cool = eco_clear_edges(settings.eco_heat_min, settings.eco_cool_max, *drift)
+        target = cool if mode == MODE_COOL else heat
+    comfort = floor_run is None and not eco
     low, high = setpoints(
         mode=mode,
-        # A floor runs the head to its clear line, never the eco band.
-        target=target if floor_run is None else floor_run[1],
-        # Heat to while the shared mode is heat, Cool to while it's cool (the
-        # one target, twice, in a single-target room). A floor's clear line is
-        # its own target.
-        heat_target=heat_target if floor_run is None else None,
-        cool_target=cool_target if floor_run is None else None,
+        target=target,
+        heat_target=heat_target if comfort else None,
+        cool_target=cool_target if comfort else None,
         eco=eco and floor_run is None,
         clamp_min=settings.clamp_min,
         clamp_max=settings.clamp_max,
         band=settings.band,
-        step=settings.step,
-        eco_cool=settings.eco_cool,
-        eco_heat=settings.eco_heat,
+        step=grid.target_step if grid else settings.step,
+        eco_snap=grid.eco_target if grid else None,
     )
     if floor_run is not None and taken is not None:
         # A run taken over from a person's own heat keeps their setpoints where
@@ -1470,8 +1474,7 @@ class ApplyHead:
     ``startup`` whether its mode at the start is still awaited (its startup seed waits, or it
     has shown no mode since the start and its room is on or a turn-on waits). ``floor_clear`` is a tripped floor's clear line
     (None without a floor want) and ``taken_over`` the person's run a floor run took over.
-    ``step`` is the room's target step (``grid.room_step``), which its setpoints and its parked
-    setpoint are built on; None for the system's (``ApplyShared.settings``).
+    ``grid`` supplies the room and native steps, or None for the system step.
     """
 
     climate_id: str
@@ -1490,7 +1493,7 @@ class ApplyHead:
     floor_clear: float | None
     taken_over: tuple[str, float, float] | None
     coil_dry: Callable[[], CoilDryMemory]
-    step: float | None = None
+    grid: Grid | None = None
     turn_on_waits: bool = False
 
 
@@ -1649,7 +1652,9 @@ def _head_apply(
         heat_target=head.heat_target,
         cool_target=head.cool_target,
         taken=None if taken is None else (taken[1], taken[2]),
-        settings=shared.settings if head.step is None else replace(shared.settings, step=head.step),
+        drift=(room.drift_heat, room.drift_cool),
+        settings=shared.settings,
+        grid=head.grid,
         inhibited=shared.inhibited,
         dry=dry is not None,
     )

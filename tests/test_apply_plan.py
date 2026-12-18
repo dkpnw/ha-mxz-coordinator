@@ -54,7 +54,7 @@ from tests.clocks import time_approx
 NOW = 5000.0
 COIL = 600.0
 SETTINGS = SetpointSettings(
-    clamp_min=59, clamp_max=88, band=1.0, step=1.0, eco_cool=(78, 80), eco_heat=(60, 62),
+    clamp_min=59, clamp_max=88, band=1.0, step=1.0, eco_cool_max=80, eco_heat_min=60,
 )
 PAUSE_OFF = HeadCommand(mode=MODE_OFF, low=0.0, high=0.0, delta=0.0, fan=None)
 

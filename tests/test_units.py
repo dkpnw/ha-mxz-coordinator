@@ -1,5 +1,5 @@
 """Unit-system tests: the °F profile is unchanged; the °C profile gives clean
-metric defaults, a 1° setpoint band, metric eco edges, and 0.5° resolution."""
+metric defaults, a 1° setpoint band, metric Away limits, and 0.5° resolution."""
 
 from __future__ import annotations
 
@@ -23,8 +23,8 @@ def test_fahrenheit_profile_matches_legacy():
     assert p["target_default"] == 70.0
     assert p["target_step"] == 1.0
     assert p["setpoint_band"] == 2.0
-    assert p["eco_cool"] == (76.0, 78.0)
-    assert p["eco_heat"] == (59.0, 61.0)
+    assert p["defaults"]["eco_cool_max"] == 78.0
+    assert p["defaults"]["eco_heat_min"] == 50.0
     d = p["defaults"]
     assert d[CONF_DEMAND_THRESHOLD] == 3.0
     assert d[CONF_ENGAGE_DEADBAND] == 1.0
@@ -37,8 +37,8 @@ def test_celsius_profile_is_clean_metric():
     assert p["target_default"] == 21.0
     assert p["target_step"] == 0.5
     assert p["setpoint_band"] == 1.0
-    assert p["eco_cool"] == (24.0, 26.0)
-    assert p["eco_heat"] == (15.0, 16.0)
+    assert p["defaults"]["eco_cool_max"] == 26.0
+    assert p["defaults"]["eco_heat_min"] == 10.0
     d = p["defaults"]
     assert d[CONF_DEMAND_THRESHOLD] == 1.5
     assert d[CONF_ENGAGE_DEADBAND] == 0.5
@@ -46,11 +46,11 @@ def test_celsius_profile_is_clean_metric():
     assert d[CONF_CLAMP_MAX] == 31
 
 
-# --- setpoints in °C (band=1, step=0.5, metric eco edges) ----------------------
+# --- setpoints in °C (band=1, step=0.5, metric Away limits) ----------------------
 def spc(mode, target, *, eco=False):
     return logic.setpoints(
         mode=mode, target=target, eco=eco, clamp_min=15, clamp_max=31,
-        band=1.0, step=0.5, eco_cool=(24.0, 26.0), eco_heat=(15.0, 16.0),
+        band=1.0, step=0.5,
     )
 
 
@@ -73,8 +73,9 @@ def test_celsius_half_degree_resolution():
 
 
 def test_celsius_eco_edges():
-    assert spc(COOL, 21.0, eco=True) == (24.0, 26.0)
-    assert spc(HEAT, 21.0, eco=True) == (15.0, 16.0)
+    assert spc(COOL, 25.75, eco=True) == (24.5, 25.5)
+    assert spc(HEAT, 10.5, eco=True) == (15.0, 16.0)
+    assert spc(HEAT, 15.25, eco=True) == (15.5, 16.5)
 
 
 def test_setpoints_default_args_stay_fahrenheit():

@@ -1388,13 +1388,7 @@
     }
    }
   ],
-  "waits": [
-   [
-    "coast",
-    null,
-    11
-   ]
-  ],
+  "waits": [],
   "mode": {
    "shared_mode": "heat",
    "by_votes": false,
