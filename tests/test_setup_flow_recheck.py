@@ -22,7 +22,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import DOMAIN
-from tests.flow_pages import default, setup_tuning, submit
+from tests.flow_pages import current_entry, default, setup_tuning, submit
 from tests.ha_test import MockConfigEntry
 
 ALPHA = "climate.sandbox_alpha"
@@ -107,10 +107,8 @@ async def _review(
 
 
 def _entry(hass: HomeAssistant, notify: str | None = NOTIFY) -> MockConfigEntry:
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         title="Before",
-        version=2,
         unique_id="|".join(HEADS),
         data={
             "zones": [

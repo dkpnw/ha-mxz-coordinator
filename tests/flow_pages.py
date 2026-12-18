@@ -18,6 +18,10 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, section
 
+from custom_components.mxz_coordinator.config_flow import MXZConfigFlow
+from custom_components.mxz_coordinator.const import DOMAIN
+from tests.ha_test import MockConfigEntry
+
 PAGE_FIELDS: dict[str, tuple[str, ...]] = {
     "comfort": (
         "engage_deadband",
@@ -109,6 +113,16 @@ FLOW_ONLY_KEYS = frozenset(
         *(f"head_type_{slot}" for slot in range(1, 9)),
     }
 )
+
+
+def current_entry(**kwargs: Any) -> MockConfigEntry:
+    """Build an MXZ entry for flows that open without setup or migration."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        version=MXZConfigFlow.VERSION,
+        minor_version=MXZConfigFlow.MINOR_VERSION,
+        **kwargs,
+    )
 
 
 def page_of(field: str) -> str:

@@ -245,6 +245,7 @@ def _blank_entry(hass: HomeAssistant, head_a: str, head_b: str) -> MockConfigEnt
 
 
 async def _reconfigure(hass: HomeAssistant, entry, heads: list[str], sensors: list[str]):
+    assert await entry.async_migrate(hass)
     flow = hass.config_entries.flow
     result = await flow.async_init(
         DOMAIN,
