@@ -690,3 +690,18 @@ def test_the_cap_wakeup_is_armed_only_while_a_call_waits_on_the_run() -> None:
     assert finish_left(wait, MODE_COOL, 100.0 + WAIT + 60, WAIT, waiting=False) is None
     assert finish_left(wait, MODE_HEAT, 400.0, WAIT, waiting=True) is None
     assert finish_left(None, MODE_COOL, 400.0, WAIT, waiting=True) is None
+
+
+@pytest.mark.parametrize(("mode", "start", "inside", "near", "far", "other"), [
+    (MODE_COOL, 86, 84.5, 54, 49, MODE_HEAT),
+    (MODE_HEAT, 54, 55.5, 86, 91, MODE_COOL),
+])
+def test_away_cut_in_measures_six_degrees_from_the_limit(
+    mode: str, start: float, inside: float, near: float, far: float, other: str,
+) -> None:
+    house = House(replace(SHARED, limits=replace(LIMITS, eco=True), mode=mode))
+    house.decide([room("studio", start), room("den")])
+    waits = house.decide([room("studio", inside), room("den", near)])
+    assert waits.state == mode and waits.waiting and not waits.cut_in
+    cuts = house.decide([room("studio", inside), room("den", far)])
+    assert cuts.state == other and cuts.cut_in

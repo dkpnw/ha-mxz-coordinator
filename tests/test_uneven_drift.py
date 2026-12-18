@@ -611,3 +611,27 @@ def test_the_help_text_says_what_blank_means_in_both_flows() -> None:
         )
         for key in (COOLER, WARMER):
             assert advanced["data_description"][key].endswith(help_text)
+
+
+@pytest.mark.parametrize(("metric", "lo", "hi"), [(True, 0.25, 2.5), (False, 0.5, 5)])
+async def test_away_drift_bounds_save_and_clear(
+    hass: HomeAssistant, house, metric: bool, lo: float, hi: float,
+) -> None:
+    house(metric)
+    entry = _entry(hass)
+    flow = hass.config_entries.options
+    result = await open_options_page(hass, entry, "limits")
+    key = "eco_drift"
+    assert key not in prefilled(result)
+    _, box = marker_of(result, key)
+    assert (box.config["min"], box.config["max"], box.config["step"]) == (lo, hi, lo / 2)
+    for value in (lo / 2, hi + lo):
+        with pytest.raises(vol.Invalid):
+            await submit(flow, result, {**prefilled(result), key: value})
+    await submit(flow, result, {**prefilled(result), key: hi})
+    assert entry.options[key] == hi
+    result = await open_options_page(hass, entry, "limits")
+    values = prefilled(result)
+    assert values.pop(key) == hi
+    await submit(flow, result, values)
+    assert key not in entry.data and key not in entry.options

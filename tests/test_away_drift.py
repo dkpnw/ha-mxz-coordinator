@@ -5,6 +5,7 @@ from homeassistant.core import HomeAssistant
 
 from tests.test_drive import INHIBIT, SENSOR_A, SENSOR_B, MockHeadC, _set_hold
 from tests.test_floor import Floor, _setup
+from tests.test_issue18_drift import _set_drift
 from tests.test_startup_continuity import _shutdown, _startup
 
 
@@ -137,3 +138,48 @@ async def test_head_step_and_native_limits(
     assert head.state == mode
     key = "target_temp_low" if mode == "heat" else "target_temp_high"
     assert head.attributes[key] == expected
+
+
+@pytest.mark.parametrize("override", [False, True])
+async def test_away_drift_applies_to_both_sides_of_every_room(
+    hass: HomeAssistant, override: bool,
+) -> None:
+    home = await _house(
+        hass, enable=("_primary_enable", "_secondary_enable", "_coordinator_enable"),
+        zone_extra=({"drift_cooler_by": 1.5, "dual_setpoint": True}, {}),
+        drift_warmer_by=2, **({"eco_drift": 0.25} if override else {}),
+    )
+    await _set_drift(hass, home.entry, 1)
+    await _away(home, "standby", True)
+    usual = [(1.5, 1), (0.5, 2)]
+    for i, sensor in enumerate((SENSOR_A, SENSOR_B)):
+        row = home.zone(i)
+        heat, cool = (0.25, 0.25) if override else usual[i]
+        assert (row["drift_heat"], row["drift_cool"]) == (heat, cool)
+        if override:
+            assert row["drift_heat_from"] == row["drift_cool_from"] == "eco_drift"
+        cid = (home.a, home.b)[i]
+        for mode, start, stop, key, expected in (
+            ("heat", 14.9, 15 + heat, "target_temp_low", 15.5 if override else 15 + heat),
+            ("cool", 26.1, 26 - cool, "target_temp_high", 25.5 if override else 26 - cool),
+        ):
+            await home.temp(sensor, start)
+            assert hass.states.get(cid).attributes[key] == expected
+            await home.temp(sensor, stop + (-0.1 if mode == "heat" else 0.1))
+            assert hass.states.get(cid).state == mode
+            await home.temp(sensor, stop)
+            assert hass.states.get(cid).state == "off"
+    await _away(home, "standby", False)
+    assert [(home.zone(i)["drift_heat"], home.zone(i)["drift_cool"]) for i in range(2)] == usual
+
+
+async def test_standby_eco_disables_fan_boost_until_release(hass: HomeAssistant) -> None:
+    home = await _house(hass, fan_boost_enable=True)
+    fan = home.coord.fan
+    ladder = fan.ladder(home.a)
+    assert not fan._limits(ladder).eco_idle
+    await _away(home, "standby", True)
+    assert not home.coord.eco_idle
+    assert fan._limits(ladder).eco_idle
+    await _away(home, "standby", False)
+    assert not fan._limits(ladder).eco_idle
