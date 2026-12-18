@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.mxz_coordinator.const import DOMAIN
+from tests.flow_pages import current_entry
 from tests.ha_test import (
     MockConfigEntry,
     async_mock_service,
@@ -35,12 +36,9 @@ ERROR = {"notify_service": "notify_service_invalid"}
 
 
 def _entry(hass: HomeAssistant, **options: Any) -> MockConfigEntry:
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         title="MXZ Coordinator",
         unique_id=f"{LIVING}|{BEDROOM}",
-        version=2,
-        minor_version=2,
         data={"zones": ROOMS},
         options={"idle_action": "fan_only", **options},
     )

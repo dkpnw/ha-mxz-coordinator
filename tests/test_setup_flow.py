@@ -1249,11 +1249,17 @@ async def test_s28_no_safety_default_moves(
 # ---------- reconfigure: R1-R8 ----------------------------------------------
 
 
+async def _migrated_v2_entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = _v2_entry(hass)
+    assert await entry.async_migrate(hass)
+    return entry
+
+
 async def test_r1_r4_reconfigure_walks_rooms_sensors_and_a_review_with_no_advanced(
     hass: HomeAssistant,
 ) -> None:
     """R1-R4: the same four screens, prefilled, and no second tuning path."""
-    entry = _v2_entry(hass)
+    entry = await _migrated_v2_entry(hass)
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={
@@ -1286,7 +1292,7 @@ async def test_r1_r4_reconfigure_walks_rooms_sensors_and_a_review_with_no_advanc
 
 async def test_reconfigure_can_rename_the_outdoor_unit(hass: HomeAssistant) -> None:
     """The title is editable at the step where it was first set."""
-    entry = _v2_entry(hass)
+    entry = await _migrated_v2_entry(hass)
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={
@@ -1317,7 +1323,7 @@ async def test_reconfigure_blank_name_returns_to_the_head_name(
     Setup refuses a blank name because the room does not exist yet; reconfigure
     reads it as a reset, which is what its help text has always promised.
     """
-    entry = _v2_entry(hass)
+    entry = await _migrated_v2_entry(hass)
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={
@@ -1361,7 +1367,7 @@ async def test_reconfigure_lets_two_rooms_share_a_sensor_and_keeps_each_room(
     hass: HomeAssistant,
 ) -> None:
     """#145: Reconfigure accepts a shared sensor; only the sensor changes."""
-    entry = _v2_entry(hass)
+    entry = await _migrated_v2_entry(hass)
     before = deepcopy(entry.data[CONF_ZONES])
     options = dict(entry.options)
 
@@ -1391,7 +1397,7 @@ async def test_reconfigure_still_refuses_a_shared_sensor_lost_on_review(
     hass: HomeAssistant,
 ) -> None:
     """#145: the Reconfigure final recheck names a missing shared sensor once."""
-    entry = _v2_entry(hass)
+    entry = await _migrated_v2_entry(hass)
     before = deepcopy(entry.data[CONF_ZONES])
     result = await _reconfigure_to_review(hass, entry, [HALL_SENSOR, HALL_SENSOR])
     hass.states.async_remove(HALL_SENSOR)
@@ -1408,7 +1414,7 @@ async def test_r8_reconfigure_rejects_another_entrys_head_and_changes_nothing(
     hass: HomeAssistant,
 ) -> None:
     """R8: the grandfathered heads survive the rejection untouched."""
-    entry = _v2_entry(hass)
+    entry = await _migrated_v2_entry(hass)
     MockConfigEntry(
         domain=DOMAIN,
         data={CONF_ZONES: [{ZONE_CLIMATE: SPARE, ZONE_SENSOR: HALL_SENSOR}]},

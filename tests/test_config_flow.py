@@ -70,6 +70,7 @@ from custom_components.mxz_coordinator.settings import tunable_errors
 from tests.clocks import time_approx
 from tests.flow_pages import (
     SECTION_FIELDS,
+    current_entry,
     fields,
     marker_of,
     nest,
@@ -366,7 +367,7 @@ async def test_reconfigure_sensor_labels_follow_reordered_stored_rooms(
     zones = _zones("climate.a", "climate.b")
     zones[0][ZONE_NAME] = "Cobalt"
     zones[1][ZONE_NAME] = "Juniper"
-    entry = MockConfigEntry(domain=DOMAIN, data={CONF_ZONES: zones}, version=2)
+    entry = current_entry(data={CONF_ZONES: zones})
     entry.add_to_hass(hass)
     result = await _start_reconfigure_flow(hass, entry)
     result = await hass.config_entries.flow.async_configure(
@@ -389,11 +390,9 @@ async def test_reconfigure_final_sensor_recheck_keeps_room_identity_and_answers(
     zones = _zones("climate.a", "climate.b")
     zones[0][ZONE_NAME] = "Cobalt"
     zones[1][ZONE_NAME] = "Juniper"
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: zones},
         unique_id="climate.a|climate.b",
-        version=2,
     )
     entry.add_to_hass(hass)
     entry_id = entry.entry_id
@@ -718,13 +717,11 @@ async def test_reconfigure_validation_errors_preserve_submitted_values(
     hass: HomeAssistant, heads: list[str], error: str
 ) -> None:
     """Reconfigure keeps invalid submissions editable without changing the entry."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         options={CONF_DEMAND_THRESHOLD: 4.0},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     current.add_to_hass(hass)
     before = _entry_snapshot(current)
@@ -745,13 +742,11 @@ async def test_reconfigure_rejects_head_that_cannot_honor_stored_idle_action(
     hass: HomeAssistant,
 ) -> None:
     """Reconfigure preserves the stored policy and entry instead of switching it."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         options={CONF_IDLE_ACTION: IDLE_ACTION_OFF_AFTER_DRY},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     current.add_to_hass(hass)
     before = _entry_snapshot(current)
@@ -777,13 +772,11 @@ async def test_reconfigure_rechecks_capabilities_before_update(
     hass: HomeAssistant,
 ) -> None:
     """A capability loss at final save releases M11's reservation and changes nothing."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         options={CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     current.add_to_hass(hass)
     before = _entry_snapshot(current)
@@ -992,12 +985,10 @@ async def test_parallel_reconfigure_flows_for_same_entry_do_not_self_conflict(
     hass: HomeAssistant,
 ) -> None:
     """Two flows editing one entry ignore each other's early reservation."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     current.add_to_hass(hass)
     first = await _start_reconfigure_flow(hass, current)
@@ -1018,19 +1009,15 @@ async def test_parallel_reconfigure_flows_for_different_entries_conflict(
     hass: HomeAssistant,
 ) -> None:
     """Separate entries may not reserve the same newly selected head."""
-    first_entry = MockConfigEntry(
-        domain=DOMAIN,
+    first_entry = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         title="First coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
-    second_entry = MockConfigEntry(
-        domain=DOMAIN,
+    second_entry = current_entry(
         data={CONF_ZONES: _zones("climate.c", "climate.d")},
         title="Second coordinator",
         unique_id="climate.c|climate.d",
-        version=2,
     )
     first_entry.add_to_hass(hass)
     second_entry.add_to_hass(hass)
@@ -1054,13 +1041,11 @@ async def test_reconfigure_rejects_other_entry_overlap_without_changes(
     hass: HomeAssistant,
 ) -> None:
     """A rejected reconfigure leaves both coordinators byte-for-byte equivalent."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         options={CONF_DEMAND_THRESHOLD: 4.0},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     other = MockConfigEntry(
         domain=DOMAIN,
@@ -1093,13 +1078,11 @@ async def test_reconfigure_grandfathers_current_preexisting_overlap(
     current_zones = _zones("climate.a", "climate.b")
     current_zones[0][ZONE_NAME] = "Living room"
     current_zones[0][ZONE_VANE_VERTICAL] = "select.a_vertical"
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: current_zones, "sentinel": "data"},
         options={CONF_DEMAND_THRESHOLD: 4.0, "sentinel": "options"},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     other = MockConfigEntry(
         domain=DOMAIN,
@@ -1147,13 +1130,11 @@ async def test_reconfigure_repairs_preexisting_overlap_without_deleting_entry(
     current_zones = _zones("climate.a", "climate.b")
     current_zones[0][ZONE_NAME] = "Living room"
     current_zones[0][ZONE_VANE_HORIZONTAL] = "select.a_horizontal"
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: current_zones},
         options={CONF_DEMAND_THRESHOLD: 4.0, "sentinel": "kept"},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     other = MockConfigEntry(
         domain=DOMAIN,
@@ -1202,13 +1183,11 @@ async def test_reconfigure_cannot_expand_preexisting_overlap(
     hass: HomeAssistant,
 ) -> None:
     """Grandfathering does not permit adding another head from the other entry."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         options={CONF_DEMAND_THRESHOLD: 4.0},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     other = MockConfigEntry(
         domain=DOMAIN,
@@ -1238,12 +1217,10 @@ async def test_reconfigure_allows_reordered_heads_owned_by_current_entry(
     hass: HomeAssistant,
 ) -> None:
     """The current entry may keep and reorder its own heads."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     current.add_to_hass(hass)
     entry_id = current.entry_id
@@ -1321,13 +1298,11 @@ async def test_reconfigure_rechecks_ownership_before_update(
     hass: HomeAssistant,
 ) -> None:
     """A head claimed while reconfigure is open prevents its later update."""
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         options={CONF_DEMAND_THRESHOLD: 4.0},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     current.add_to_hass(hass)
     current_before = _entry_snapshot(current)
@@ -1381,7 +1356,7 @@ async def test_rejects_single_head(hass: HomeAssistant) -> None:
 
 
 async def test_options_flow_round_trips(hass: HomeAssistant) -> None:
-    entry = MockConfigEntry(domain=DOMAIN, data=_VALID, title="MXZ Coordinator")
+    entry = current_entry(data=_VALID, title="MXZ Coordinator")
     entry.add_to_hass(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
@@ -1394,7 +1369,7 @@ async def test_options_flow_round_trips(hass: HomeAssistant) -> None:
 
 async def test_options_flow_round_trips_idle_action(hass: HomeAssistant) -> None:
     """The idle_action select saves and reads back through the options flow."""
-    entry = MockConfigEntry(domain=DOMAIN, data=_VALID, title="MXZ Coordinator")
+    entry = current_entry(data=_VALID, title="MXZ Coordinator")
     entry.add_to_hass(hass)
 
     result = await save_options(hass, entry, {CONF_IDLE_ACTION: "off_after_dry"})
@@ -1406,8 +1381,7 @@ async def test_options_flow_rejects_unsupported_idle_without_mutation(
     hass: HomeAssistant,
 ) -> None:
     """An options save cannot install a parking command a configured head rejects."""
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data=_VALID,
         options={CONF_IDLE_ACTION: IDLE_ACTION_OFF},
         title="MXZ Coordinator",
@@ -1454,8 +1428,7 @@ async def test_options_flow_keeps_recovery_form_when_no_idle_choice_is_known(
     No page can be opened while the heads cannot be coordinated, so nothing
     can be saved; the form has no fields to fill in.
     """
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data=_VALID,
         options={
             CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY,
@@ -1497,8 +1470,7 @@ async def test_options_flow_preserves_incompatible_stored_idle_until_explicit_ch
     hass: HomeAssistant,
 ) -> None:
     """Existing bytes stay intact and the compatible alternative has no silent default."""
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data=_VALID,
         options={
             CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY,
@@ -1531,10 +1503,9 @@ async def test_options_flow_merges_and_mirrors_to_data(hass: HomeAssistant) -> N
 
     Resilience: a field left out of the submit (here changeover_entity) is
     PRESERVED. The settings are stored in options only; entry.data keeps the
-    rooms (here built from this v1 entry's flat keys) and nothing else.
+    rooms (here built from the stored v1-style flat keys) and nothing else.
     """
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data=_VALID,
         options={CONF_CHANGEOVER_ENTITY: "weather.home", CONF_DEMAND_THRESHOLD: 3.0},
         title="MXZ Coordinator",
@@ -1571,12 +1542,10 @@ async def test_options_flow_zone_override_folds_into_zones(hass: HomeAssistant) 
             ZONE_SENSOR: "sensor.secondary_temp",
         },
     ]
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: zones},
         options={CONF_DEMAND_THRESHOLD: 3.0},
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
 
@@ -1604,8 +1573,7 @@ async def test_options_flow_clears_inhibit_entity(hass: HomeAssistant) -> None:
     """
     from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data=_VALID,
         options={CONF_INHIBIT_ENTITY: "binary_sensor.grid", CONF_DEMAND_THRESHOLD: 3.0},
         title="MXZ Coordinator",
@@ -1630,7 +1598,7 @@ async def test_options_flow_clears_inhibit_entity(hass: HomeAssistant) -> None:
 
 async def test_options_flow_refuses_empty(hass: HomeAssistant) -> None:
     """An empty page submit on an empty-options entry aborts instead of persisting {}."""
-    entry = MockConfigEntry(domain=DOMAIN, data=_VALID, title="MXZ Coordinator")
+    entry = current_entry(data=_VALID, title="MXZ Coordinator")
     entry.add_to_hass(hass)
     flow = MXZOptionsFlow()
     flow.hass = hass
@@ -1679,12 +1647,10 @@ async def test_options_flow_clears_auto_detected_zone_override(
             ZONE_SENSOR: "sensor.secondary_temp",
         },
     ]
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: zones},
         options={CONF_DEMAND_THRESHOLD: 3.0},
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
 
@@ -1718,12 +1684,10 @@ async def test_options_flow_preserves_untouched_zone_override(
             ZONE_SENSOR: "sensor.secondary_temp",
         },
     ]
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: zones},
         options={CONF_DEMAND_THRESHOLD: 3.0},
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
 
@@ -1898,8 +1862,7 @@ async def test_options_flow_rejects_invalid_tuning_and_preserves_last_valid(
     must survive it.
     """
     hass.config.units = US_CUSTOMARY_SYSTEM
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data=_VALID,
         options={CONF_DEMAND_THRESHOLD: 3.0, CONF_CLAMP_MAX: 88.0},
         title="MXZ Coordinator",
@@ -1967,7 +1930,7 @@ async def test_options_flow_accepts_boundary_tuning_values(
 ) -> None:
     """A value at or just inside a bound saves exactly as submitted."""
     hass.config.units = US_CUSTOMARY_SYSTEM
-    entry = MockConfigEntry(domain=DOMAIN, data=_VALID, title="MXZ Coordinator")
+    entry = current_entry(data=_VALID, title="MXZ Coordinator")
     entry.add_to_hass(hass)
 
     result = await save_options(hass, entry, submission)
@@ -1993,8 +1956,8 @@ async def test_options_flow_keeps_every_untouched_tunable_on_rejection(
         CONF_CLAMP_MIN: 60.0,
         CONF_CLAMP_MAX: 86.0,
     }
-    entry = MockConfigEntry(
-        domain=DOMAIN, data=_VALID, options=dict(stored), title="MXZ Coordinator"
+    entry = current_entry(
+        data=_VALID, options=dict(stored), title="MXZ Coordinator"
     )
     entry.add_to_hass(hass)
 
@@ -2032,7 +1995,7 @@ async def test_options_flow_round_trips_freshness_profile_into_zone_config(
         {ZONE_NAME: "Primary", ZONE_CLIMATE: "climate.primary", ZONE_SENSOR: "sensor.primary_temp"},
         {ZONE_NAME: "Secondary", ZONE_CLIMATE: "climate.secondary", ZONE_SENSOR: "sensor.secondary_temp"},
     ]
-    entry = MockConfigEntry(domain=DOMAIN, data={CONF_ZONES: zones}, title="MXZ Coordinator")
+    entry = current_entry(data={CONF_ZONES: zones}, title="MXZ Coordinator")
     entry.add_to_hass(hass)
 
     result = await save_options_page(hass, entry, "room_1", _freshness_submission())
@@ -2059,11 +2022,9 @@ async def test_options_flow_displayed_minutes_reach_coordinator_deadline(
     from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 
     hass.config.units = units
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: _zones("climate.primary", "climate.secondary")},
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
     sample = dt_util.utcnow()
@@ -2110,8 +2071,7 @@ async def test_options_profile_in_options_saves_and_reaches_consumer(
     )
     option_zones[1]["peer_state"] = "untouched"
     peer = deepcopy(option_zones[1])
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: data_zones},
         options={
             CONF_ZONES: option_zones,
@@ -2119,7 +2079,6 @@ async def test_options_profile_in_options_saves_and_reaches_consumer(
             "unrelated_option": "kept",
         },
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
     assert MXZCoordinator(hass, entry)._freshness["primary"] == (360.0, 360.0)
@@ -2176,12 +2135,10 @@ async def test_options_profile_in_options_clears_and_reaches_consumer(
     )
     option_zones[1]["peer_state"] = "untouched"
     peer = deepcopy(option_zones[1])
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: _zones("climate.primary", "climate.secondary")},
         options={CONF_ZONES: option_zones, "unrelated_option": "kept"},
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
 
@@ -2225,12 +2182,10 @@ async def test_options_profile_in_options_rejection_is_atomic(
         }
     )
     option_zones[1]["peer_state"] = "untouched"
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: _zones("climate.primary", "climate.secondary")},
         options={CONF_ZONES: option_zones, CONF_DEMAND_THRESHOLD: 3.0},
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
     before = _entry_snapshot(entry)
@@ -2275,12 +2230,10 @@ async def test_reconfigure_review_discloses_effective_freshness_profiles(
             ZONE_EVIDENCE_BASIS: "ha_state_write",
         }
     )
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: data_zones},
         options={CONF_ZONES: option_zones},
         title="MXZ Coordinator",
-        version=2,
     )
     entry.add_to_hass(hass)
 
@@ -2374,8 +2327,7 @@ async def test_options_flow_rejects_invalid_freshness_profile_without_mutation(
         ZONE_MAX_AGE: 360.0,
         ZONE_EVIDENCE_BASIS: "ha_state_write",
     }
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = current_entry(
         data={CONF_ZONES: [stored_zone, {ZONE_NAME: "Secondary", ZONE_CLIMATE: "climate.secondary", ZONE_SENSOR: "sensor.secondary_temp"}]},
         options={CONF_DEMAND_THRESHOLD: 3.0},
         title="MXZ Coordinator",
@@ -2398,7 +2350,7 @@ async def test_options_flow_clears_freshness_profile_to_unknown_cadence(
         {ZONE_NAME: "Primary", ZONE_CLIMATE: "climate.primary", ZONE_SENSOR: "sensor.primary_temp", ZONE_REPORT_INTERVAL: 60.0, ZONE_MAX_AGE: 180.0, ZONE_EVIDENCE_BASIS: "ha_state_write"},
         {ZONE_NAME: "Secondary", ZONE_CLIMATE: "climate.secondary", ZONE_SENSOR: "sensor.secondary_temp"},
     ]
-    entry = MockConfigEntry(domain=DOMAIN, data={CONF_ZONES: zones}, title="MXZ Coordinator")
+    entry = current_entry(data={CONF_ZONES: zones}, title="MXZ Coordinator")
     entry.add_to_hass(hass)
     clear = {"evidence_basis": "unknown"}
     result = await save_options_page(hass, entry, "room_1", clear)
@@ -2462,7 +2414,7 @@ async def test_options_flow_validates_symmetrically_in_celsius(
     """
     hass.config.units = METRIC_SYSTEM
     defaults = _tuning_defaults(celsius=True)
-    entry = MockConfigEntry(domain=DOMAIN, data=_VALID, title="MXZ Coordinator")
+    entry = current_entry(data=_VALID, title="MXZ Coordinator")
     entry.add_to_hass(hass)
     before = _entry_snapshot(entry)
 
@@ -2553,9 +2505,7 @@ def _stored_freshness_entry(
         data_zones = _zones("climate.primary", "climate.secondary")
         data_zones[0].update(report_interval=20.0, evidence_basis="ha_state_write")
         options[CONF_ZONES] = deepcopy(zones)
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        version=2,
+    entry = current_entry(
         data={CONF_ZONES: data_zones},
         options=options,
         title="Stored profile",
@@ -3009,12 +2959,10 @@ async def test_reconfigure_success_shows_a_sentence_not_the_reason_key(
     """The finished reconfigure dialog resolves to the shipped English text."""
     from homeassistant.helpers.translation import async_get_translations
 
-    current = MockConfigEntry(
-        domain=DOMAIN,
+    current = current_entry(
         data={CONF_ZONES: _zones("climate.a", "climate.b")},
         title="Current coordinator",
         unique_id="climate.a|climate.b",
-        version=2,
     )
     current.add_to_hass(hass)
 
@@ -3275,8 +3223,7 @@ async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hid
     hass.states.async_set("sensor.single_c2_temp", "70", {"unit_of_measurement": "°F"})
 
     # Stored generic: save succeeds and keeps head_type=generic.
-    generic_entry = MockConfigEntry(
-        domain=DOMAIN,
+    generic_entry = current_entry(
         data={
             CONF_ZONES: [
                 {
@@ -3288,7 +3235,6 @@ async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hid
             ]
         },
         title="Single generic on ESPHome",
-        version=2,
     )
     generic_entry.add_to_hass(hass)
     page = await open_options_page(hass, generic_entry, "room_1")
@@ -3298,8 +3244,7 @@ async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hid
     assert generic_entry.data[CONF_ZONES][0][ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
 
     # Stored local/absent on 1-head entry: save must NOT bypass single_head_needs_generic.
-    local_entry = MockConfigEntry(
-        domain=DOMAIN,
+    local_entry = current_entry(
         data={
             CONF_ZONES: [
                 {
@@ -3310,7 +3255,6 @@ async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hid
             ]
         },
         title="Single local on ESPHome",
-        version=2,
     )
     local_entry.add_to_hass(hass)
     page = await open_options_page(hass, local_entry, "room_1")
@@ -3475,11 +3419,9 @@ async def test_leave_alone_unloaded_entry_falls_back_to_live_state(
             "hvac_action": "idle",
         },
     )
-    unloaded = MockConfigEntry(
-        domain=DOMAIN,
+    unloaded = current_entry(
         data={CONF_ZONES: _zones(esphome_head, other_head)},
         title="Unloaded MXZ",
-        version=2,
     )
     unloaded.add_to_hass(hass)
     assert getattr(unloaded, "runtime_data", None) is None

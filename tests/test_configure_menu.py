@@ -29,6 +29,7 @@ from tests.flow_pages import (
     GLOBAL_PAGES,
     PAGE_FIELDS,
     SECTION_FIELDS,
+    current_entry,
     fields,
     marker_of,
     open_options_page,
@@ -149,9 +150,7 @@ def _entry(
             zone["report_interval"] = 99.0  # shadowed by the options copy
     else:
         data_zones = zones
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        version=2,
+    entry = current_entry(
         title="MXZ Coordinator",
         unique_id="|".join(HEADS),
         data={"zones": data_zones, **stored_options},
