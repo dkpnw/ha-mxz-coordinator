@@ -270,6 +270,7 @@ MUTANTS: dict[str, Mutant] = {
         'token if fan.last is None else fan.last',
         'token',
         'tests/test_properties_fan.py::test_no_person_no_hold_however_far_a_head_lags',
+        also=(Edit('own', 'return observed in self.older_commands()', 'return False'),),
     ),
     'C32': Mutant(
         'a speed passed by a prompt head is still owned', '_latch',
@@ -300,6 +301,7 @@ MUTANTS: dict[str, Mutant] = {
         'token if fan.last is None else fan.last',
         'token',
         'tests/test_properties_fan.py::test_no_person_no_hold_when_a_head_jumps_to_its_latest_write',
+        also=(Edit('own', 'return observed in self.older_commands()', 'return False'),),
     ),
     # The mode's record and each head's command (RecordLeadsHeads, ci-apply).
     'C42': Mutant(
@@ -781,11 +783,10 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone.py::test_a_turn_on_while_the_room_waits_for_the_other_mode_is_parked_when_the_wait_ends',
     ),
     'C109': Mutant(
-        "the mode of a head the plan has on already is read as a person's turn-on, so MXZ's own "
-        "run start is held and adopted", 'turned_on',
+        "the mode of a head the plan has on already is read as a person's turn-on", 'turned_on',
         'if shows not in (MODE_COOL, MODE_HEAT) or on:',
         'if shows not in (MODE_COOL, MODE_HEAT):',
-        'tests/test_leave_alone.py::test_a_run_that_ends_at_target_leaves_the_head_on_in_the_mode[heat]',
+        'tests/test_never_off.py::test_a_turn_on_the_room_runs_for_opens_the_guard_no_longer',
     ),
     'C110': Mutant(
         "a turn-on is read against the select, which can show a pick no compute decided on, not "
