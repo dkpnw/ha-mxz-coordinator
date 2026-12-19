@@ -464,8 +464,8 @@ class HeadWriteState:
     each field's other writes of MXZ's that can still land (displaced by a later one while still
     in flight, or a further copy of the write in flight once its first copy showed), as (value,
     deadline, copy group, call number), oldest first, each sent copy its own entry.
-    ``refused``: values of calls the head refused that may still have gone out, as (value,
-    deadline), each once. A report of either before its deadline is MXZ's.
+    ``refused``: values of calls the head refused that may still have gone out, and values sent
+    while the head already showed its own step for them, as (value, deadline), each once. A report of either before its deadline is MXZ's.
     ``desired_deferred``: a delivery waited for an earlier run still in flight, so the gate
     opening owes it a refresh. ``fan_deferred``: the same for a fan step that waited for an
     earlier speed, which holds back no mode or setpoint.
@@ -936,20 +936,22 @@ def issue_or_extend_pending(
         refresh = state.release_fan()
     pending = state.pending
     owed = pending.unconfirmed if pending is not None else frozenset()
+    deadline = _call_deadline(state, now)
     changed: dict[str, Any] = {}
     for name, value in call.items():
         seen = shown.get(name)
         if seen is not None and name != HEAD_WRITE_FAN:
             state.confirmed = state.confirmed.with_value(name, seen)
-        if (
-            seen is not None and _same(name, grid)(seen, value)
-            and name not in owed and name not in state.preempted
-        ):
+        same = _same(name, grid)
+        if seen is not None and same(seen, value) and name not in owed and name not in state.preempted:
+            if not same(value, seen):
+                # A value between the head's steps. It moves nothing, but the head can show it
+                # as sent before it shows its step again.
+                _keep_refused(state, name, value, deadline, same)
             continue
         changed[name] = value
     if not changed:
         return Issued({}, refresh)
-    deadline = _call_deadline(state, now)
     state.last_group += 1
     sent = Copy(deadline, state.last_group)
     if pending is not None and delivery_id is not None and pending.delivery_id == delivery_id:

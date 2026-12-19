@@ -764,7 +764,10 @@ class MxzRow:
                 self._perform(room, fl.KeepLatch(fl.fan_read(
                     room.latch, observed, pl.fan_act(c.mode, c.fan), c.delta, limits=self._fan_limits(room),
                 )))
-            room.writes.desired_deferred = True
+            room.writes.desired_deferred = room.writes.pending is not None or bool(gr.local_calls(
+                c.mode, c.low, c.high, mode=self._mode(room),
+                attributes=self._attributes(room), grid=self.grid(), combined=False,
+            ))
             return
         room.writes.desired_deferred = room.writes.fan_deferred = False
         room.delivery += 1

@@ -507,6 +507,28 @@ def test_a_head_showing_exactly_what_was_sent_has_shown_it() -> None:
     assert not state.blocks_delivery()
 
 
+def test_a_value_sent_between_the_heads_steps_is_mxzs_even_if_the_head_showed_its_step() -> None:
+    """A head with 1 °C steps shows 20 for the 19.5 it was sent. Sent again with another field,
+    19.5 moves nothing, so nothing waits for it. The head can still show 19.5 for a moment
+    before it shows 20 again, and neither report is a person's."""
+    grid = replace(PLAIN, system_unit="°C", target_step=0.5, native_step=1.0, native_unit="°C")
+    state = HeadWriteState()
+    old = shows("cool", low=20, high=22)
+    issue_or_extend_pending(
+        state, {"target_temp_low": 19.5, "target_temp_high": 20.5}, shown=old, grid=grid,
+        kind="delivery", now=0, now_wall=WALL,
+    )
+    assert state.pending is not None and state.pending.unconfirmed == {"target_temp_high"}
+
+    for low, high in [(19.5, 20.5), (20, 21)]:
+        new = shows("cool", low=low, high=high)
+        reply = classify_report(state, new, previous=old, grid=grid, now=1, now_wall=WALL)
+        assert EXTERNAL not in {reply.field_actors[name] for name in ("target_temp_low", "target_temp_high")}
+        old = new
+
+    assert not state.blocks_delivery()
+
+
 async def test_a_delivery_at_the_deadline_saves_the_write_it_lets_go(hass: HomeAssistant) -> None:
     """A delivery can reach the deadline before the wakeup does, and send nothing. A crash right
     after must not bring the lost write back for another minute."""

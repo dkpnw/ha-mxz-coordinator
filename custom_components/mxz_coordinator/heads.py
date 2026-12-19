@@ -450,17 +450,18 @@ class LocalDriver:
             and act not in (MODE_OFF, MODE_FAN_ONLY) and record.blocks_delivery()
         ):
             pending = record.pending
+            calls = self._calls(act, low, high)
             if steps.fan(inhibited=host.inhibited) is not None:
                 if (
                     pending is not None and pending.from_restart and pending.unconfirmed == {HEAD_WRITE_FAN}
-                    and not record.preempted and not self._calls(act, low, high)
+                    and not record.preempted and not calls
                 ):
                     await host.fan.async_apply(climate_id, fan_act(act, engage), delta)
                 else:
                     host.fan.read(climate_id, fan_act(act, engage), delta=delta)
-            # Owed even when the head shows this target now: the write in flight can still
-            # replace it.
-            record.desired_deferred = record.blocks_delivery()
+            # Owed even when the head shows this target now: the write in flight will replace it.
+            # With only displaced copies left and nothing to send, nothing waited.
+            record.desired_deferred = record.blocks_delivery() and (record.pending is not None or bool(calls))
             return
         record.desired_deferred = record.fan_deferred = False
         for step in steps.order:

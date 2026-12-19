@@ -935,8 +935,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C131': Mutant(
         'a target put back while a write is in flight is forgotten', 'async_deliver',
-        'record.desired_deferred = record.blocks_delivery()',
-        'record.desired_deferred = record.blocks_delivery() and bool(self._calls(act, low, high))',
+        'record.blocks_delivery() and (record.pending is not None or bool(calls))',
+        'record.blocks_delivery() and bool(calls)',
         'tests/test_one_write_integration.py::test_a_target_put_back_before_the_first_reply_still_wins',
     ),
     'C132': Mutant(
