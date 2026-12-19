@@ -52,8 +52,11 @@ def field_shown(mode: str | None, attributes: Mapping[str, Any] | None, name: st
 
 
 def same_as(name: str, grid: Grid) -> Callable[[Any, Any], bool]:
-    """How a report of this field compares with a write of it."""
-    return operator.eq if name == HEAD_WRITE_MODE else grid.already_at
+    """How a report of this field compares with a write of it: a setpoint as the head's own steps
+    read it, or exactly the one sent. A head can hold a value between the steps it names."""
+    if name == HEAD_WRITE_MODE:
+        return operator.eq
+    return lambda shown, sent: shown == sent or grid.already_at(shown, sent)
 
 
 def field_shows(
@@ -463,8 +466,9 @@ class HeadWriteState:
     deadline, copy group, call number), oldest first, each sent copy its own entry.
     ``refused``: values of calls the head refused that may still have gone out, as (value,
     deadline), each once. A report of either before its deadline is MXZ's.
-    ``desired_deferred``: the plan wanted a write while ``pending`` held the gate, so the gate
-    opening owes it a refresh.
+    ``desired_deferred``: a delivery waited for an earlier run still in flight, so the gate
+    opening owes it a refresh. ``fan_deferred``: the same for a fan step that waited for an
+    earlier speed, which holds back no mode or setpoint.
 
     A copy group is the copies of one value of one field that went out one after another and
     that no report can tell apart. Every call that sends anything takes the next number
@@ -500,6 +504,7 @@ class HeadWriteState:
     preempted: dict[str, list[tuple[Any, float, int, int]]] = field(default_factory=dict)
     refused: dict[str, list[tuple[Any, float]]] = field(default_factory=dict)
     desired_deferred: bool = False
+    fan_deferred: bool = False
     last_confirmed_wall: float | None = None
     last_group: int = 0
     taken: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
@@ -507,6 +512,9 @@ class HeadWriteState:
 
     # Parked copies share the displaced FIFO but never hold back conditioning.
     parked_calls: set[int] = field(default_factory=set)
+    # A thermostat request can follow several manual commands or pre-upgrade
+    # writes. Those speeds may show before the requested speed.
+    before_pick: tuple[str, ...] = ()
     # The fan record at a start can disown a speed still on the wire.
     dropped_fan: tuple[str, float] | None = None
     # Unshown cloud writes outlive their confirm window. A later echo passes them.
@@ -534,6 +542,12 @@ class HeadWriteState:
         return (self.dropped_fan is not None and self.dropped_fan[0] != token) or (
             pending is not None and HEAD_WRITE_FAN in pending.unconfirmed
             and not (pending.from_restart and token == pending.written[HEAD_WRITE_FAN])
+        )
+
+    def fan_in_flight(self) -> bool:
+        """Whether a speed of MXZ's that the next one must wait for can still show."""
+        return self.dropped_fan is not None or (
+            self.pending is not None and HEAD_WRITE_FAN in self.pending.unconfirmed
         )
 
     def release_fan(self) -> bool:
@@ -746,11 +760,14 @@ def _forget_taken(state: HeadWriteState) -> bool:
 
 
 def _settle(state: HeadWriteState) -> bool:
-    """With nothing in flight, a plan the gate held back is owed a refresh: whether it is."""
-    if state.desired_deferred and not state.blocks_delivery() and state.dropped_fan is None:
-        state.desired_deferred = False
-        return True
-    return False
+    """A delivery or a fan step that waited is owed one refresh, once what it waited for can no
+    longer land: whether it is owed now."""
+    owed = False
+    if state.desired_deferred and not state.blocks_delivery():
+        state.desired_deferred, owed = False, True
+    if state.fan_deferred and not state.fan_in_flight():
+        state.fan_deferred, owed = False, True
+    return owed
 
 
 def expire_write(state: HeadWriteState, *, now: float) -> Expiry:
@@ -1066,7 +1083,7 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
         return MXZ_ECHO
     if value == state.fan.last:
         return MXZ_ECHO
-    if value == state.fan.prior:
+    if value == state.fan.prior or value in state.before_pick:
         return STALE_BASELINE
     return FAN_SEED if state.fan.last is None else EXTERNAL
 

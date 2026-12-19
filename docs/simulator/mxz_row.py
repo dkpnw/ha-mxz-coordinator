@@ -766,6 +766,7 @@ class MxzRow:
                 )))
             room.writes.desired_deferred = True
             return
+        room.writes.desired_deferred = room.writes.fan_deferred = False
         room.delivery += 1
         room.active, room.disowned = c.mode, False
         s = self.settings
@@ -781,7 +782,7 @@ class MxzRow:
                 c.delta, boost=s.fan_boost, auto=ladder.auto, limits=lambda: self._fan_limits(room),
             ):
                 if isinstance(step, fl.WroteFan) and room.writes.blocks_fan(step.token):
-                    room.writes.desired_deferred = True
+                    room.writes.fan_deferred = True
                     break
                 self._perform(room, step)
 

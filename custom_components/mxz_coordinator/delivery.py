@@ -442,6 +442,7 @@ class DeliveryQueue:
         """Release ownership after the call's queued state callbacks run."""
         if self._active.get(climate_id) is active:
             self._active.pop(climate_id)
+            self._host.arm_write_expiry(climate_id)
             self._host.publish_delivery(climate_id)
         successor = active.next
         if successor is not None and not successor.retired:
@@ -616,7 +617,10 @@ class DeliveryQueue:
             observed.update(command_status="returned", command_returned_at=dt_util.utcnow().isoformat())
             observed.pop("command_error", None)
         finally:
-            self._host.arm_write_expiry(climate_id)
+            # For a call outside a delivery (a person's, a cleanup, a vane kick): a delivery's
+            # own calls are armed for when it ends (_finish). HA may dispatch the head's report
+            # just after the service returns, so let it run first.
+            self._host.hass.loop.call_soon(self._host.arm_write_expiry, climate_id)
             self._host.publish_delivery(climate_id)
 
     def attributes(self, climate_id: str) -> dict[str, Any]:

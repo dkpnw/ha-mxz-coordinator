@@ -3093,13 +3093,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     # mirrored an off at the head is an ordinary disable again and the park
                     # that ends the run goes out (never_off.py).
                     self._disabled_at_head.discard(zone.slug)
-                task = self.deliveries.queue(
-                    cid, command.mode, command.low, command.high, command.delta, command.fan,
-                    command.parked_target,
-                    kind="floor_safety" if (
-                        command.mode in (MODE_HEAT, MODE_COOL) and command.fan is None and self.floor.tripped(zone.slug)
-                    ) else "delivery",
-                )
+                args = (cid, command.mode, command.low, command.high, command.delta, command.fan, command.parked_target)
+                if command.mode in (MODE_HEAT, MODE_COOL) and command.fan is None and self.floor.tripped(zone.slug):
+                    task = self.deliveries.queue(*args, kind="floor_safety")
+                else:
+                    task = self.deliveries.queue(*args)
                 if task is not None and taken:
                     self.floor.expect_command(zone, state, command.low, command.high)
                 return task
@@ -3895,15 +3893,28 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             kind="cloud_batch" if kind == "delivery" and self.heads.cloud(climate_id) is not None else kind,
             delivery_id=delivery, unsent_fields=frozenset(apart), manual=manual,
         )
-        self.room_state.changed()
+        if "fan_mode" in payload and not manual and self.heads.cloud(climate_id) is None:
+            # The fan step rolled its memory for this speed. Both records go out in one save.
+            self.fan.publish(climate_id)
+        else:
+            self.room_state.changed()
         if issued.refresh:
             self.ask(Refresh.NOW)
         return CallWrites(counted, issued)
 
     def arm_write_expiry(self, climate_id: str) -> None:
-        """Prompt calls return after their echo. Only a remaining local copy needs a timer."""
+        """Wake when a local head's next unshown copy can no longer land.
+
+        While this coordinator's delivery to the head runs, its replies are still coming in and
+        nothing else can go out behind it. ``DeliveryQueue._finish`` arms once, after them, so a
+        head that answers at once never has a wakeup. An older incarnation's delivery still
+        running arms nothing here, so it holds nothing back.
+        """
         record = write_states_of(self)[climate_id]
         if record.cloud is not None or self.retired:
+            return
+        current = self.deliveries.current(climate_id)
+        if current is not None and current.owner is self.deliveries:
             return
         deadline = next_deadline(record)
         if deadline is None:
@@ -3911,14 +3922,16 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 self.clock.cancel("head_write_expiry", climate_id)
             return
         self.clock.call_later(
-            max(0.0, deadline - self.clock()), partial(self._on_write_expired, climate_id),
+            max(0.0, deadline - self.clock()), partial(self._on_write_expired, climate_id, deadline),
             name="head_write_expiry", key=climate_id,
         )
 
     @callback
-    def _on_write_expired(self, climate_id: str) -> None:
+    def _on_write_expired(self, climate_id: str, deadline: float) -> None:
         self.heads.expire_setpoints(climate_id)
-        expired = expire_write(write_states_of(self)[climate_id], now=self.clock())
+        # The clock has fired this deadline. The callback can also be late
+        # enough that several copies have expired together.
+        expired = expire_write(write_states_of(self)[climate_id], now=max(deadline, self.clock()))
         if expired.changed:
             self.room_state.changed()
         self.arm_write_expiry(climate_id)

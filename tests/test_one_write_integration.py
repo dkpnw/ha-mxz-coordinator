@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from custom_components.mxz_coordinator.delivery import DeliveryQueue
+from custom_components.mxz_coordinator.delivery import Delivery, DeliveryQueue
 from custom_components.mxz_coordinator.head_writes import (
     EXTERNAL,
     MXZ_ECHO,
@@ -28,10 +31,16 @@ from custom_components.mxz_coordinator.head_writes import (
     write_state_restored,
     write_states_of,
 )
+from custom_components.mxz_coordinator.heads import LocalDriver
+from custom_components.mxz_coordinator.parked_setpoint import ParkedSetpointGuard
+from tests.clocks import time_approx
+from tests.ha_test import async_fire_time_changed
 from tests.peek import armed
 from tests.property_rig import TARGET, Rig, open_rig
 from tests.test_drive import _set_target
+from tests.test_local_driver_steps import HEAD, Heads, Host
 from tests.test_one_write_shadow import PLAIN, WALL, issue, shows
+from tests.test_parked_setpoint import ParkedHead, _house
 
 
 def watch(monkeypatch: pytest.MonkeyPatch, rig: Rig) -> list[tuple[str, dict[str, Any]]]:
@@ -300,7 +309,7 @@ async def test_the_thermostat_pick_clears_a_fan_only_gate_and_holds_through_anot
 async def test_expiry_saves_a_restored_park_without_a_compute(
     hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
-    from tests.test_parked_setpoint import ParkedHead, _house, _wall
+    from tests.test_parked_setpoint import _wall
 
     head = ParkedHead("a")
     head.parked = "ignore"
@@ -352,9 +361,9 @@ def test_preemption_preserves_the_old_deadline_and_the_original_fan(kind: str, p
     issue(state, {"hvac_mode": mode, "temperature": 74}, old, at=2, kind=kind)
     assert state.pending is not None and state.pending.kind == kind
     assert state.pending.written["fan"] == "high"
-    assert state.pending.field_copies("fan")[0].until == 60
+    assert state.pending.field_copies("fan")[0].until == time_approx(60)
     for field, value in first.items():
-        assert state.preempted[field][0][:2] == (value, 61)
+        assert state.preempted[field][0][:2] == (value, time_approx(61))
     assert state.blocks_delivery()
     assert state.blocks_fan("auto")
 
@@ -409,6 +418,305 @@ def test_park_retries_cannot_push_a_lost_mode_out_of_the_gate() -> None:
         issue(state, {"hvac_mode": mode}, old, at=at)
     issue(state, {"temperature": 72}, old, at=10, kind="parked_setpoint")
     assert state.blocks_delivery()
-    assert state.preempted["hvac_mode"][0][:2] == ("cool", 60)
+    assert state.preempted["hvac_mode"][0][:2] == ("cool", time_approx(60))
     expire_write(state, now=60)
     assert not state.blocks_delivery()
+
+
+def test_a_dropped_fan_speed_does_not_hold_up_a_waiting_setpoint() -> None:
+    """Each kind of waiting ends with what it waits on: the plan's next setpoint with the active
+    write in flight, its next fan speed with the speed a start dropped."""
+    old = shows("cool", 70, fan="low")
+    state = HeadWriteState()
+    for payload in ({"temperature": 72}, {"fan_mode": "high"}):
+        issue_or_extend_pending(
+            state, payload, shown=old, grid=PLAIN, kind="delivery", now=0, now_wall=WALL, delivery_id=1,
+        )
+    record = write_state_restored(write_state_record(state), now=10, deadline=70)
+    assert record is not None
+    record.fan = FanEchoState("medium", "medium")
+    assert reconcile_startup(record, old, PLAIN, held=False)
+    record.desired_deferred = True
+
+    landed = classify_report(record, shows("cool", 72, fan="low"), previous=old, grid=PLAIN, now=12, now_wall=WALL)
+
+    assert landed.refresh
+    assert record.blocks_fan("auto")
+    record.fan_deferred = True
+    waiting = classify_report(
+        record, shows("cool", 72, fan="low"), previous=shows("cool", 72, fan="low"), grid=PLAIN, now=13, now_wall=WALL,
+    )
+    assert not waiting.refresh
+    assert expire_write(record, now=70).refresh
+    assert not expire_write(record, now=71).refresh
+
+
+async def test_a_target_put_back_before_the_first_reply_still_wins(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The head still shows 70 when a person puts the target back to 70, so there is nothing to
+    send yet. The 71 already on its way lands after that, and the head must not stay there."""
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    calls = watch(monkeypatch, rig)
+    head.lags_commands = True
+    try:
+        await target(rig, 71)
+        await target(rig, TARGET)
+        assert [payload["target_temp_high"] for _, payload in calls] == [71]
+        await reply(rig)
+        await replan(rig)
+        assert [payload["target_temp_high"] for _, payload in calls] == [71, TARGET]
+        assert await rig.report_next_command()
+        assert head.target_temperature_high == TARGET
+        assert float(hass.states.get(rig.eid("_primary_target")).state) == TARGET
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+async def test_a_restored_speed_is_not_sent_again_during_a_standby_hold(hass: HomeAssistant) -> None:
+    """A standby hold leaves the fan alone, and the one retry a start allows is no exception."""
+    for inhibited, expected in [(True, []), (False, [("fan", "cool")])]:
+        host = Host(hass, idle_action="off", inhibited=inhibited, hold_after_write=None)
+        hass.states.async_set(HEAD, "cool", {"supported_features": 0, "temperature": 72.0, "fan_mode": "low"})
+        state = write_states_of(host)[HEAD]
+        issue(state, {"fan_mode": "high"}, shows("cool", 72, fan="low"), at=990)
+        state.pending = replace(state.pending, from_restart=True)
+        driver = LocalDriver(HEAD, host, Heads(), ParkedSetpointGuard())
+
+        await driver.async_deliver(object(), "cool", 68.0, 72.0, 3.0, "cool")
+
+        assert host.log == expected
+
+
+def test_a_head_showing_exactly_what_was_sent_has_shown_it() -> None:
+    """A head with 1 °F steps can still hold the 72.5 °F it was sent for 22.5 °C. Rounding what
+    was sent to its steps gives 73 °F, half a step off, and must not keep the next run waiting."""
+    grid = replace(PLAIN, system_unit="°C", target_step=0.5, native_step=1.0, native_unit="°F")
+    assert not grid.already_at(22.5, 22.5)
+    state = HeadWriteState()
+    old = shows("cool", 20)
+    issue_or_extend_pending(
+        state, {"temperature": 22.5}, shown=old, grid=grid, kind="delivery", now=0, now_wall=WALL,
+    )
+
+    reply = classify_report(state, shows("cool", 22.5), previous=old, grid=grid, now=1, now_wall=WALL)
+
+    assert reply.field_actors["temperature"] == MXZ_ECHO
+    assert not state.blocks_delivery()
+
+
+async def test_a_delivery_at_the_deadline_saves_the_write_it_lets_go(hass: HomeAssistant) -> None:
+    """A delivery can reach the deadline before the wakeup does, and send nothing. A crash right
+    after must not bring the lost write back for another minute."""
+    host = Host(hass, idle_action="off", inhibited=True, hold_after_write=None)
+    hass.states.async_set(HEAD, "cool", {"supported_features": 0, "temperature": 72.0, "fan_mode": "low"})
+    state = write_states_of(host)[HEAD]
+    issue(state, {"temperature": 71.0}, shows("cool", 72, fan="low"), at=host.clock() - 60)
+    saved = []
+    host.room_state = SimpleNamespace(changed=lambda: saved.append(write_state_record(state)))
+
+    await LocalDriver(HEAD, host, Heads(), ParkedSetpointGuard()).async_deliver(
+        object(), "cool", 68.0, 72.0, 3.0, "cool",
+    )
+
+    assert host.log == []
+    assert len(saved) == 1 and "pending" not in saved[0]
+
+
+async def replan(rig: Any) -> None:
+    """The refresh MXZ asked for itself, once its request cooldown ends, and no other compute."""
+    rig.freezer.tick(11)
+    async_fire_time_changed(rig.hass, dt_util.utcnow())
+    await rig.hass.async_block_till_done()
+
+
+async def reply(rig: Any) -> None:
+    """The head shows its oldest unshown call. The test asks for no compute."""
+    assert rig.heads[0].report_next_command()
+    await rig.hass.async_block_till_done()
+
+
+async def deliver(rig: Any, cid: str, act: str, low: float, high: float, **kwargs: Any) -> None:
+    """One delivery of the real queue, as the coordinator hands it over."""
+    task = rig.coord.deliveries.queue(cid, act, low, high, **kwargs)
+    assert task is not None
+    await task
+    await rig.hass.async_block_till_done()
+
+
+class SilentHead(ParkedHead):
+    """Takes every call and shows none of it."""
+
+    silent = False
+
+    def async_write_ha_state(self) -> None:
+        if not self.silent:
+            super().async_write_ha_state()
+
+
+async def test_a_parked_setpoint_over_a_run_does_not_let_a_second_run_out(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decision D1 at the wire: a run, a parked setpoint over it, then another run. The second
+    run waits for the first one's own minute, not for the parked setpoint's."""
+    head = SilentHead("a")
+    house = await _house(hass, freezer, head=head)
+    await house.switch("_coordinator_enable", False)
+    await house.switch("_coordinator_enable", True)
+    await house.later(61)
+    cid = head.entity_id
+    record = write_states_of(house.coord)[cid]
+    assert record.pending is None and not record.preempted
+    head.silent = True
+    monkeypatch.setattr(head, "async_set_temperature", _swallow(head))
+    head.received.clear()
+    await deliver(house, cid, "cool", 60, 64, engage="cool")
+    assert [call[1]["temperature"] for call in head.received if "temperature" in call[1]] != []
+    runs = len(head.received)
+    freezer.tick(10)
+    await deliver(house, cid, "off", 60, 64, parked_target=72)
+    assert len(head.received) == runs + 1
+    assert "hvac_mode" not in head.received[-1][1]
+    assert record.pending is not None and record.pending.kind == "parked_setpoint"
+    freezer.tick(10)
+    await deliver(house, cid, "cool", 62, 66, engage="cool")
+    assert len(head.received) == runs + 1
+    freezer.tick(39)
+    await deliver(house, cid, "cool", 62, 66, engage="cool")
+    assert len(head.received) == runs + 1
+    freezer.tick(1)
+    await deliver(house, cid, "cool", 62, 66, engage="cool")
+    assert len(head.received) > runs + 1
+    assert head.received[runs + 1][1]["hvac_mode"] == "cool"
+
+
+def _swallow(head: Any) -> Any:
+    async def take(**kwargs: Any) -> None:
+        head.received.append(("set_temperature", dict(kwargs)))
+
+    return take
+
+
+@pytest.mark.parametrize("lands", [True, False])
+async def test_a_refused_stop_does_not_let_a_second_run_out(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, lands: bool,
+) -> None:
+    """Decision D2 at the wire: the stop counts no copy, and the run it displaced still holds."""
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    calls = watch(monkeypatch, rig)
+    head.lags_commands = True
+
+    async def refuse(hvac_mode: str) -> None:
+        raise HomeAssistantError("invented refusal")
+
+    try:
+        await target(rig, 71)
+        monkeypatch.setattr(head, "async_set_hvac_mode", refuse)
+        await deliver(rig, cid, "off", 69, 71)
+        record = write_states_of(rig.coord)[cid]
+        assert record.pending is None
+        assert [service for service, _ in calls] == ["set_temperature", "set_hvac_mode"]
+        await target(rig, 74)
+        assert len(calls) == 2
+        if lands:
+            await reply(rig)
+            await replan(rig)
+        else:
+            head.unreported_commands.clear()
+            await rig.later(59)
+            assert len(calls) == 2
+            await rig.later(1)
+        assert [payload.get("target_temp_high") for _, payload in calls] == [71, None, 74]
+        assert await rig.report_next_command()
+        assert head.target_temperature_high == 74
+    finally:
+        await rig.close()
+
+
+async def test_a_speed_dropped_at_a_start_holds_the_next_speed_until_its_deadline(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decision D3 at the wire: the fan record a start reads no longer vouches for the speed in
+    flight, which can still land. No other speed goes out behind it until it cannot."""
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 71)
+        before = write_states_of(rig.coord)[cid]
+        assert before.pending is not None and before.pending.unconfirmed == {"fan"}
+        sent = before.pending.written["fan"]
+        rig.coord.fan.restore(cid, False, last=head.fan, prior="auto")
+        rig.coord.room_state.changed()
+        reconcile_startup(
+            before, {"hvac_mode": "cool", "fan": head.fan}, rig.coord.heads.grid.read(cid), held=False,
+        )
+        rig.coord.arm_write_expiry(cid)
+        assert before.dropped_fan is not None and before.dropped_fan[0] == sent
+        calls = watch(monkeypatch, rig)
+        await rig.temp(0, 73)  # wants a speed that is neither the one shown nor the one in flight
+        await rig.later(30)
+        assert calls == []
+        head.unreported_fan = None  # lost
+        await rig.later(31)
+        assert before.dropped_fan is None
+        await replan(rig)
+        assert [(service, payload["fan_mode"]) for service, payload in calls] == [("set_fan_mode", "middle")]
+    finally:
+        await rig.close()
+
+
+async def test_a_wakeup_waits_for_this_coordinators_delivery_not_an_older_ones(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Replies to a delivery are still coming in while it runs, and its end arms the wakeup. A
+    call an older coordinator still has running ends in that one's queue, so it holds back none."""
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    cid = rig.heads[0].entity_id
+    queue = rig.coord.deliveries
+    record = write_states_of(rig.coord)[cid]
+    try:
+        issue(record, {"temperature": 71.0}, shows("cool", 72), at=rig.coord.clock())
+        for owner, waits in [(queue, False), (SimpleNamespace(retired=True), True)]:
+            queue._active[cid] = Delivery(owner=owner, act="cool", intent=())
+            rig.coord.arm_write_expiry(cid)
+            assert rig.coord.clock.waiting("head_write_expiry", cid) is waits
+            del queue._active[cid]
+    finally:
+        queue._active.pop(cid, None)
+        await rig.close()
+
+
+async def test_a_cleanup_stop_across_a_reload_is_counted_and_holds_no_stop_back(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run in flight, the cleanup off of a retiring coordinator, then the reload: two calls
+    reach the head. The reloaded coordinator's next run waits for both replies."""
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    calls = watch(monkeypatch, rig)
+    head.lags_commands = True
+    try:
+        await target(rig, 71)
+        await rig.coord.deliveries.async_send_cleanup(cid, "set_hvac_mode", {"hvac_mode": "off"}, kind="vane_kick")
+        assert [service for service, _ in calls] == ["set_temperature", "set_hvac_mode"]
+        await rig.reload()
+        await rig.later(41)
+        record = write_states_of(rig.coord)[cid]
+        assert record.pending is not None and record.preempted["target_temp_high"][0][0] == 71
+        await target(rig, 74)
+        assert len(calls) == 2
+        await reply(rig)
+        await reply(rig)
+        assert not armed(rig.coord, "heal", (cid, "adopt"))
+        await replan(rig)
+        assert [payload.get("target_temp_high") for _, payload in calls] == [71, None, 74]
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()

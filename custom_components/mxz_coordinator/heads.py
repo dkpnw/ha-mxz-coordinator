@@ -1,8 +1,7 @@
 """Each room's head driver: how one delivery's steps reach its head.
 
-A local head (ESPHome/CN105, or any head not set as cloud or generic) is sent
-each command at once, skipped where it already shows it; a single-setpoint
-ESPHome head parked off is also sent its room's target, through a guard that
+A local head waits for an active write to land before starting another.
+An ESPHome head parked off also gets its single target through a guard that
 stops at a head that refuses, wakes or ignores it, and that says when each
 setpoint MXZ sent such a head can no longer land (``parked_setpoint``): MXZ
 looks at the head then, on a wakeup of its own (``_look``). A cloud head (beta) is
@@ -67,15 +66,9 @@ from .const import (
     WRITE_INTERVAL_BOUNDS,
     unit_profile,
 )
-from .grid import (
-    Call,
-    Grid,
-    convert,
-    local_calls,
-    parked_setpoint,
-    parked_setpoint_call,
-)
+from .grid import Grid, convert, local_calls, parked_setpoint, parked_setpoint_call
 from .head_writes import (
+    HEAD_WRITE_FAN,
     HEAD_WRITE_MODE,
     CloudWindowState,
     cloud_batch_sent,
@@ -97,6 +90,8 @@ if TYPE_CHECKING:
     from .coordinator import Zone
     from .delivery import Delivery, DeliveryQueue, FloorReports
     from .fan_hold import FanHold
+    from .grid import Call
+    from .room_state import RoomStateStore
 
 _LOGGER = logging.getLogger(__package__)
 # Why an apply gave a head no delivery, when that also means its room wants no setpoint of it
@@ -140,6 +135,7 @@ class HeadsHost(ControllerHost, Protocol):
     idle_action: str
     deliveries: DeliveryQueue
     fan: FanHold
+    room_state: RoomStateStore
 
     @property
     def floor(self) -> FloorReports: ...
@@ -446,27 +442,27 @@ class LocalDriver:
         self._parked.wants(climate_id, _wants_setpoint(act, parked_target))
         record = write_states_of(host)[climate_id]
         if expire_write(record, now=at).changed:
-            # A delivery can run at the deadline before the timer gets a turn.
-            host.arm_write_expiry(climate_id)
-            host.publish_delivery(climate_id)
+            # A delivery can run at the deadline before the timer gets a turn. Its end arms
+            # the next one (DeliveryQueue._finish).
+            host.room_state.changed()
         if (
             getattr(delivery, "kind", "delivery") == "delivery"
             and act not in (MODE_OFF, MODE_FAN_ONLY) and record.blocks_delivery()
         ):
             pending = record.pending
-            calls = self._calls(act, low, high)
-            if (
-                pending is not None and pending.from_restart and pending.unconfirmed == {"fan"}
-                and not record.preempted and not calls
-            ):
-                await host.fan.async_apply(climate_id, fan_act(act, engage), delta)
-            elif steps.fan(inhibited=host.inhibited) is not None:
-                host.fan.read(climate_id, fan_act(act, engage), delta=delta)
-            record.desired_deferred = record.blocks_delivery() and (
-                bool(calls) or (pending is not None and "fan" in pending.unconfirmed)
-            )
+            if steps.fan(inhibited=host.inhibited) is not None:
+                if (
+                    pending is not None and pending.from_restart and pending.unconfirmed == {HEAD_WRITE_FAN}
+                    and not record.preempted and not self._calls(act, low, high)
+                ):
+                    await host.fan.async_apply(climate_id, fan_act(act, engage), delta)
+                else:
+                    host.fan.read(climate_id, fan_act(act, engage), delta=delta)
+            # Owed even when the head shows this target now: the write in flight can still
+            # replace it.
+            record.desired_deferred = record.blocks_delivery()
             return
-        record.desired_deferred = False
+        record.desired_deferred = record.fan_deferred = False
         for step in steps.order:
             if step == "note":
                 host.note_head_act(climate_id, steps, act, at)

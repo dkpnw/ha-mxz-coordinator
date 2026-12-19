@@ -189,13 +189,17 @@ class FanHold:
                 case WroteFan(token):
                     record = write_states_of(host)[climate_id]
                     if record.blocks_fan(ladder.command(token)):
-                        record.desired_deferred = True
+                        record.fan_deferred = True
                         return
                     self._wrote(climate_id, token)
                 case SendFan(token):
+                    # Registering the call publishes the fan record with the write record
+                    # before the call goes out (``remember_head_write``), in one save. The
+                    # save below is for a call that was not sent.
                     await host.deliveries.async_send(
                         climate_id, "set_fan_mode", {"fan_mode": ladder.command(token)},
                     )
+                    host.room_state.changed()
 
     def cloud_token(
         self, climate_id: str, cloud: CloudHead, state: Any, fan_act: str,
@@ -254,6 +258,7 @@ class FanHold:
         if sent in ladder.rungs:
             self._idx[climate_id] = ladder.rungs.index(sent)
         self._wrote(climate_id, sent)
+        self.publish(climate_id)
 
     def drop_rung(self, climate_id: str) -> None:
         """A local hand-back to auto went out: the ladder starts from the bottom next run."""
@@ -305,7 +310,9 @@ class FanHold:
         )
 
     def _wrote(self, climate_id: str, token: str) -> None:
-        """Remember a fan_mode write going out (last + prior, for the echo race), and publish.
+        """Remember a fan_mode write going out (last + prior, for the echo race).
+
+        The caller publishes it.
 
         A REWRITE of the token already commanded (the idempotency path retrying
         a write a slow head hasn't applied yet) must NOT roll the memory: prior
@@ -329,7 +336,6 @@ class FanHold:
         if not echo.older and not echo.unshown and echo.last is not None:
             echo.older.append(echo.last)
         echo.wrote(token)
-        self.publish(climate_id)
 
     # -- the manual-fan latch -------------------------------------------------
     def head_reported(self, climate_id: str, shown: Any) -> None:
@@ -343,7 +349,11 @@ class FanHold:
         """
         echo = self._echo[climate_id]
         unshown = echo.queue()
-        if echo.caught_up(self.ladder(climate_id).reading(shown)) or echo.queue() != unshown:
+        ladder = self.ladder(climate_id)
+        if echo.caught_up(ladder.reading(shown)) or echo.queue() != unshown:
+            if climate_id in self._picked:
+                record = write_states_of(self._host)[climate_id]
+                record.before_pick = tuple(ladder.command(speed) for speed in echo.older_commands())
             self.publish(climate_id)
 
     def observe_report(self, climate_id: str, shown: Any) -> None:
@@ -399,7 +409,9 @@ class FanHold:
         self._echo[climate_id] = latch.echo
         echo = latch.echo
         ladder = self.ladder(climate_id)
-        write_states_of(self._host)[climate_id].fan = FanEchoState(
+        record = write_states_of(self._host)[climate_id]
+        record.before_pick = tuple(ladder.command(speed) for speed in echo.older_commands()) if latch.picked else ()
+        record.fan = FanEchoState(
             None if echo.last is None else ladder.command(echo.last),
             None if echo.prior is None else ladder.command(echo.prior),
             echo.own_speeds,
