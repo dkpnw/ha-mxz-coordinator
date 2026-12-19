@@ -876,7 +876,7 @@ MUTANTS: dict[str, Mutant] = {
         'a refused local ESPHome setpoint is still expected', 'unsent',
         'return name == "temperature" and self._esphome(climate_id)',
         'return False',
-        'tests/test_parked_setpoint.py::test_an_esphome_head_that_shows_no_setpoint_while_off_forgets_a_setpoint_it_refused',
+        'tests/test_parked_setpoint.py::test_a_press_at_a_refused_value_inside_its_echo_wait_is_a_persons',
     ),
     'C122': Mutant(
         'a displaced repeat is counted only once', '_keep',
@@ -919,6 +919,36 @@ MUTANTS: dict[str, Mutant] = {
         'if reading.get(HEAD_WRITE_FAN) != fan:',
         'if False:',
         'tests/test_one_write_integration.py::test_a_start_dropping_a_speed_keeps_the_fan_gate',
+    ),
+    'C129': Mutant(
+        'a waiting setpoint also waits for a dropped fan speed', '_settle',
+        'if state.desired_deferred and not state.blocks_delivery():',
+        'if state.desired_deferred and not state.blocks_delivery() and state.dropped_fan is None:',
+        'tests/test_one_write_integration.py::test_a_dropped_fan_speed_does_not_hold_up_a_waiting_setpoint',
+    ),
+    'C130': Mutant(
+        'a delivery arms an expiry wakeup while its replies come in', 'arm_write_expiry',
+        'if current is not None and current.owner is self.deliveries:',
+        'if False:',
+        'tests/test_one_write_integration.py::test_a_wakeup_waits_for_this_coordinators_delivery_not_an_older_ones',
+    ),
+    'C131': Mutant(
+        'a target put back while a write is in flight is forgotten', 'async_deliver',
+        'record.desired_deferred = record.blocks_delivery()',
+        'record.desired_deferred = record.blocks_delivery() and bool(self._calls(act, low, high))',
+        'tests/test_one_write_integration.py::test_a_target_put_back_before_the_first_reply_still_wins',
+    ),
+    'C132': Mutant(
+        'a setpoint shown exactly as sent is not its echo', 'same_as',
+        'shown == sent or grid.already_at(shown, sent)',
+        'grid.already_at(shown, sent)',
+        'tests/test_one_write_integration.py::test_a_head_showing_exactly_what_was_sent_has_shown_it',
+    ),
+    'C133': Mutant(
+        'a speed dropped at a start holds back no other speed', 'blocks_fan',
+        'self.dropped_fan is not None and self.dropped_fan[0] != token',
+        'False',
+        'tests/test_one_write_integration.py::test_a_speed_dropped_at_a_start_holds_the_next_speed_until_its_deadline',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',

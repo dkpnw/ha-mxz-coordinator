@@ -46,7 +46,7 @@ AREAS: dict[str, Area] = {
         ("tests/test_properties_fan.py", "tests/test_properties_restart.py", "tests/test_fan_lag_memory.py",
          "tests/test_fan_hold_restore.py", "tests/test_one_write_integration.py"),
         ("C8", "C9", "C10", "C11", "C12", "C13", "C22", "C23", "C31", "C32", "C33", "C34",
-         "C40", "C41", "C124", "C126", "C128"),
+         "C40", "C41", "C124", "C126", "C128", "C133"),
     ),
     "window": Area(
         "verify-mxz-door-window",
@@ -61,7 +61,8 @@ AREAS: dict[str, Area] = {
         ("tests/test_accept_head_changes.py", "tests/test_head_writes.py", "tests/test_parked_setpoint_logic.py",
          "tests/test_parked_setpoint.py", "tests/test_head_write_state.py", "tests/test_one_write_integration.py"),
         ("C44", "C45", "C46", "C47", "C48", "C51", "C52", "C53", "C54", "C55", "C56", "C57",
-         "C119", "C120", "C121", "C122", "C123", "C125", "C127"),
+         "C119", "C120", "C121", "C122", "C123", "C125", "C127", "C129",
+         "C130", "C131", "C132"),
     ),
     "apply": Area(
         "verify-mxz-mode-record",
