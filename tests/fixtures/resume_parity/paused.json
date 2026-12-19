@@ -845,6 +845,7 @@
      "sections": [
       "fan",
       "floor",
+      "head_write_state",
       "head_writes",
       "openings",
       "rooms",
@@ -1163,6 +1164,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",
@@ -1608,6 +1610,7 @@
      "sections": [
       "fan",
       "floor",
+      "head_write_state",
       "head_writes",
       "openings",
       "rooms",
@@ -1926,6 +1929,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",
@@ -2390,6 +2394,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",

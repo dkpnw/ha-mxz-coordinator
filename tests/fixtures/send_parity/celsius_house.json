@@ -480,15 +480,6 @@
     }
    },
    {
-    "call": "climate.set_temperature",
-    "data": {
-     "entity_id": "climate.mock_head_parity_1",
-     "hvac_mode": "cool",
-     "target_temp_low": 21.5,
-     "target_temp_high": 22.5
-    }
-   },
-   {
     "call": "climate.set_hvac_mode",
     "data": {
      "entity_id": "climate.mock_head_parity_2",
@@ -530,6 +521,26 @@
     "dry",
     "climate.mock_head_parity_0",
     601.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
    ],
    [
     "dry",
@@ -629,11 +640,7 @@
     "target_temp_high": [
      [
       22.5,
-      0
-     ],
-     [
-      22.5,
-      2
+      1
      ]
     ]
    },
@@ -850,26 +857,11 @@
    "inhibited": false,
    "idle_action": "off_after_dry"
   },
-  "calls": [
-   {
-    "call": "climate.set_temperature",
-    "data": {
-     "entity_id": "climate.mock_head_parity_1",
-     "hvac_mode": "cool",
-     "target_temp_low": 21.5,
-     "target_temp_high": 22.5
-    }
-   }
-  ],
+  "calls": [],
   "waits": [
    [
     "dry",
     "climate.mock_head_parity_0",
-    601.0
-   ],
-   [
-    "dry",
-    "climate.mock_head_parity_1",
     601.0
    ],
    [
@@ -965,11 +957,7 @@
     "target_temp_high": [
      [
       22.5,
-      0
-     ],
-     [
-      22.5,
-      3
+      1
      ]
     ]
    },
@@ -1248,28 +1236,6 @@
    {
     "call": "climate.set_hvac_mode",
     "data": {
-     "entity_id": "climate.mock_head_parity_1",
-     "hvac_mode": "heat"
-    }
-   },
-   {
-    "call": "climate.set_temperature",
-    "data": {
-     "entity_id": "climate.mock_head_parity_1",
-     "target_temp_low": 28.5,
-     "target_temp_high": 28.5
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.mock_head_parity_1",
-     "fan_mode": "high"
-    }
-   },
-   {
-    "call": "climate.set_hvac_mode",
-    "data": {
      "entity_id": "climate.mock_head_parity_2",
      "hvac_mode": "heat"
     }
@@ -1297,13 +1263,28 @@
    ],
    [
     "dry",
-    "climate.mock_head_parity_1",
+    "climate.mock_head_parity_2",
     601.0
    ],
    [
-    "dry",
-    "climate.mock_head_parity_2",
-    601.0
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
    ],
    [
     "coast",
@@ -1334,7 +1315,7 @@
      0.0
     ],
     "climate.mock_head_parity_1": [
-     "heat",
+     "cool",
      0.0
     ],
     "climate.mock_head_parity_2": [
@@ -1352,11 +1333,11 @@
     "fan_mode": "high"
    },
    {
-    "state": "heat",
-    "target_temp_low": 28.5,
-    "target_temp_high": 28.5,
+    "state": "fan_only",
+    "target_temp_low": 21.5,
+    "target_temp_high": 22.5,
     "temperature": null,
-    "fan_mode": "high"
+    "fan_mode": "auto"
    },
    {
     "state": "heat",
@@ -1390,20 +1371,20 @@
    "climate.mock_head_parity_1": {
     "hvac_mode": [
      [
-      "heat",
+      "fan_only",
       0
      ]
     ],
     "target_temp_low": [
      [
-      28.5,
+      21.5,
       0
      ]
     ],
     "target_temp_high": [
      [
-      28.5,
-      0
+      22.5,
+      1
      ]
     ]
    },
@@ -1640,22 +1621,6 @@
    {
     "call": "climate.set_temperature",
     "data": {
-     "entity_id": "climate.mock_head_parity_1",
-     "hvac_mode": "heat",
-     "target_temp_low": 17.0,
-     "target_temp_high": 18.0
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.mock_head_parity_1",
-     "fan_mode": "middle"
-    }
-   },
-   {
-    "call": "climate.set_temperature",
-    "data": {
      "entity_id": "climate.mock_head_parity_2",
      "hvac_mode": "heat",
      "temperature": 16.5
@@ -1693,7 +1658,7 @@
      0.0
     ],
     "climate.mock_head_parity_1": [
-     "heat",
+     "cool",
      0.0
     ],
     "climate.mock_head_parity_2": [
@@ -1711,11 +1676,11 @@
     "fan_mode": "low"
    },
    {
-    "state": "heat",
-    "target_temp_low": 17.0,
-    "target_temp_high": 18.0,
+    "state": "fan_only",
+    "target_temp_low": 21.5,
+    "target_temp_high": 22.5,
     "temperature": null,
-    "fan_mode": "middle"
+    "fan_mode": "auto"
    },
    {
     "state": "heat",
@@ -1749,20 +1714,20 @@
    "climate.mock_head_parity_1": {
     "hvac_mode": [
      [
-      "heat",
+      "fan_only",
       0
      ]
     ],
     "target_temp_low": [
      [
-      17.0,
+      21.5,
       0
      ]
     ],
     "target_temp_high": [
      [
-      18.0,
-      0
+      22.5,
+      1
      ]
     ]
    },
@@ -2004,7 +1969,7 @@
      0.0
     ],
     "climate.mock_head_parity_1": [
-     "heat",
+     "cool",
      0.0
     ],
     "climate.mock_head_parity_2": [
@@ -2022,11 +1987,11 @@
     "fan_mode": "low"
    },
    {
-    "state": "heat",
-    "target_temp_low": 17.0,
-    "target_temp_high": 18.0,
+    "state": "fan_only",
+    "target_temp_low": 21.5,
+    "target_temp_high": 22.5,
     "temperature": null,
-    "fan_mode": "middle"
+    "fan_mode": "auto"
    },
    {
     "state": "heat",
@@ -2060,20 +2025,20 @@
    "climate.mock_head_parity_1": {
     "hvac_mode": [
      [
-      "heat",
+      "fan_only",
       0
      ]
     ],
     "target_temp_low": [
      [
-      17.0,
+      21.5,
       0
      ]
     ],
     "target_temp_high": [
      [
-      18.0,
-      0
+      22.5,
+      1
      ]
     ]
    },
@@ -2313,7 +2278,18 @@
     }
    }
   ],
-  "waits": [],
+  "waits": [
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ],
+   [
+    "head_write_expiry",
+    "climate.mock_head_parity_1",
+    60.0
+   ]
+  ],
   "mode": {
    "shared_mode": "heat",
    "by_votes": false,
@@ -2337,7 +2313,7 @@
      0.0
     ],
     "climate.mock_head_parity_1": [
-     "heat",
+     "cool",
      0.0
     ],
     "climate.mock_head_parity_2": [
@@ -2356,10 +2332,10 @@
    },
    {
     "state": "off",
-    "target_temp_low": 17.0,
-    "target_temp_high": 18.0,
+    "target_temp_low": 21.5,
+    "target_temp_high": 22.5,
     "temperature": null,
-    "fan_mode": "middle"
+    "fan_mode": "auto"
    },
    {
     "state": "off",
@@ -2399,14 +2375,14 @@
     ],
     "target_temp_low": [
      [
-      17.0,
+      21.5,
       0
      ]
     ],
     "target_temp_high": [
      [
-      18.0,
-      0
+      22.5,
+      1
      ]
     ]
    },

@@ -287,13 +287,6 @@
      "entity_id": "climate.property_head_a",
      "fan_mode": "medium"
     }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "medium"
-    }
    }
   ],
   "published": {
@@ -331,20 +324,6 @@
       "high",
       "medium"
      ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "high",
-     "own_fan_speeds": [
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "high",
-      "medium",
-      "medium"
-     ]
     }
    ],
    "climate.property_head_b": [
@@ -367,7 +346,6 @@
     "mode": "cool",
     "fan": "high",
     "fan_writes": [
-     "medium",
      "medium"
     ],
     "fan_hold": false,
@@ -383,7 +361,6 @@
       ],
       "fan_queue": [
        "high",
-       "medium",
        "medium"
       ],
       "icon": "mdi:fan-auto",
@@ -418,7 +395,6 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
       "medium"
      ]
     }
@@ -477,7 +453,6 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
       "medium"
      ]
     },
@@ -491,7 +466,6 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
       "medium"
      ]
     }
@@ -529,7 +503,6 @@
       ],
       "fan_queue": [
        "high",
-       "medium",
        "medium"
       ],
       "icon": "mdi:fan-auto",
@@ -541,7 +514,7 @@
      "commanded": "medium",
      "previous": "high",
      "older": [],
-     "ladder_index": 4,
+     "ladder_index": 2,
      "turn_on_pending": false,
      "restored_latch": null,
      "restore_problem": null
@@ -564,7 +537,6 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
       "medium"
      ]
     }
@@ -610,36 +582,7 @@
  },
  {
   "step": "two_behind",
-  "calls": [
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "medium"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "medium"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "low"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "low"
-    }
-   }
-  ],
+  "calls": [],
   "published": {
    "climate.property_head_a": [
     {
@@ -652,7 +595,6 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
       "medium"
      ]
     },
@@ -666,8 +608,6 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
-      "medium",
       "medium"
      ]
     },
@@ -681,8 +621,6 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
-      "medium",
       "medium"
      ]
     },
@@ -696,90 +634,7 @@
      ],
      "fan_queue": [
       "high",
-      "medium",
-      "medium",
-      "medium",
       "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "high",
-     "own_fan_speeds": [
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low"
      ]
     }
    ],
@@ -814,35 +669,21 @@
    {
     "mode": "cool",
     "fan": "high",
-    "fan_writes": [
-     "medium",
-     "medium",
-     "low",
-     "low"
-    ],
+    "fan_writes": [],
     "fan_hold": false,
     "switch": [
      "on",
      {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
+      "last_fan_command": "medium",
+      "prior_fan_command": "high",
       "fan_control_reason": null,
-      "older_fan_commands": [
-       "high"
-      ],
       "own_fan_speeds": [
        "high",
-       "medium",
-       "low"
+       "medium"
       ],
       "fan_queue": [
        "high",
-       "medium",
-       "medium",
-       "medium",
-       "medium",
-       "low",
-       "low"
+       "medium"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -850,20 +691,17 @@
     ],
     "hold": {
      "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [
-      "high"
-     ],
-     "ladder_index": 1,
+     "commanded": "medium",
+     "previous": "high",
+     "older": [],
+     "ladder_index": 2,
      "turn_on_pending": false,
      "restored_latch": null,
      "restore_problem": null
     },
     "older": [
      "high",
-     "medium",
-     "low"
+     "medium"
     ],
     "keys": [
      "latched",
@@ -871,24 +709,15 @@
     ],
     "record": {
      "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
+     "last_fan_command": "medium",
+     "prior_fan_command": "high",
      "own_fan_speeds": [
       "high",
-      "medium",
-      "low"
+      "medium"
      ],
      "fan_queue": [
       "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low"
+      "medium"
      ]
     }
    },
@@ -933,60 +762,20 @@
  },
  {
   "step": "in_order_high",
-  "calls": [
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "low"
-    }
-   }
-  ],
+  "calls": [],
   "published": {
    "climate.property_head_a": [
     {
      "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
+     "last_fan_command": "medium",
+     "prior_fan_command": "high",
      "own_fan_speeds": [
       "high",
-      "medium",
-      "low"
+      "medium"
      ],
      "fan_queue": [
       "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low"
+      "medium"
      ]
     }
    ],
@@ -1003,305 +792,21 @@
    {
     "mode": "cool",
     "fan": "high",
-    "fan_writes": [
-     "low"
-    ],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "older_fan_commands": [
-       "high"
-      ],
-      "own_fan_speeds": [
-       "high",
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "high",
-       "medium",
-       "medium",
-       "medium",
-       "medium",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [
-      "high"
-     ],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "high",
-     "medium",
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "high",
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
     "fan_writes": [],
     "fan_hold": false,
     "switch": [
      "on",
      {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
+      "last_fan_command": "medium",
+      "prior_fan_command": "high",
       "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_medium",
-  "calls": [
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "low"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "low"
-    }
-   }
-  ],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    },
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "medium",
-    "fan_writes": [
-     "low",
-     "low"
-    ],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "older_fan_commands": [
-       "high"
-      ],
       "own_fan_speeds": [
        "high",
-       "medium",
-       "low"
+       "medium"
       ],
       "fan_queue": [
-       "medium",
-       "medium",
-       "medium",
-       "medium",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
+       "high",
+       "medium"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -1309,20 +814,17 @@
     ],
     "hold": {
      "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [
-      "high"
-     ],
-     "ladder_index": 1,
+     "commanded": "medium",
+     "previous": "high",
+     "older": [],
+     "ladder_index": 2,
      "turn_on_pending": false,
      "restored_latch": null,
      "restore_problem": null
     },
     "older": [
      "high",
-     "medium",
-     "low"
+     "medium"
     ],
     "keys": [
      "latched",
@@ -1330,26 +832,15 @@
     ],
     "record": {
      "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
+     "last_fan_command": "medium",
+     "prior_fan_command": "high",
      "own_fan_speeds": [
       "high",
-      "medium",
-      "low"
+      "medium"
      ],
      "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
+      "high",
+      "medium"
      ]
     }
    },
@@ -1407,25 +898,32 @@
    "climate.property_head_a": [
     {
      "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
+     "last_fan_command": "medium",
+     "prior_fan_command": "high",
      "own_fan_speeds": [
       "high",
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "medium",
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high",
+      "medium"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "low",
+     "prior_fan_command": "medium",
+     "own_fan_speeds": [
       "medium",
       "low"
      ],
      "fan_queue": [
       "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
       "low"
      ]
     },
@@ -1433,29 +931,23 @@
      "held": false,
      "last_fan_command": "low",
      "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
      "own_fan_speeds": [
-      "high",
       "medium",
       "low"
      ],
      "fan_queue": [
       "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
       "low"
      ]
     }
    ],
    "climate.property_head_b": [
+    {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "auto",
+     "own_fan_speeds": []
+    },
     {
      "held": false,
      "last_fan_command": "auto",
@@ -1478,24 +970,12 @@
       "last_fan_command": "low",
       "prior_fan_command": "medium",
       "fan_control_reason": null,
-      "older_fan_commands": [
-       "high"
-      ],
       "own_fan_speeds": [
-       "high",
        "medium",
        "low"
       ],
       "fan_queue": [
        "medium",
-       "medium",
-       "medium",
-       "medium",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
        "low"
       ],
       "icon": "mdi:fan-auto",
@@ -1506,16 +986,13 @@
      "latched": false,
      "commanded": "low",
      "previous": "medium",
-     "older": [
-      "high"
-     ],
+     "older": [],
      "ladder_index": 1,
      "turn_on_pending": false,
      "restored_latch": null,
      "restore_problem": null
     },
     "older": [
-     "high",
      "medium",
      "low"
     ],
@@ -1527,428 +1004,12 @@
      "held": false,
      "last_fan_command": "low",
      "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
      "own_fan_speeds": [
-      "high",
       "medium",
       "low"
      ],
      "fan_queue": [
       "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_medium",
-  "calls": [
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "low"
-    }
-   }
-  ],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "medium",
-    "fan_writes": [
-     "low"
-    ],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "older_fan_commands": [
-       "high"
-      ],
-      "own_fan_speeds": [
-       "high",
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "medium",
-       "medium",
-       "medium",
-       "medium",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [
-      "high"
-     ],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "high",
-     "medium",
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_medium",
-  "calls": [
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "low"
-    }
-   }
-  ],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "medium",
-    "fan_writes": [
-     "low"
-    ],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "older_fan_commands": [
-       "high"
-      ],
-      "own_fan_speeds": [
-       "high",
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "medium",
-       "medium",
-       "medium",
-       "medium",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [
-      "high"
-     ],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "high",
-     "medium",
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "high"
-     ],
-     "own_fan_speeds": [
-      "high",
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "medium",
-      "medium",
-      "medium",
-      "medium",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
       "low"
      ]
     }
@@ -2004,16 +1065,6 @@
      "own_fan_speeds": [
       "medium",
       "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
      ]
     },
     {
@@ -2023,16 +1074,6 @@
      "own_fan_speeds": [
       "medium",
       "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
      ]
     },
     {
@@ -2041,16 +1082,6 @@
      "prior_fan_command": "medium",
      "own_fan_speeds": [
       "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
       "low"
      ]
     }
@@ -2086,16 +1117,6 @@
        "medium",
        "low"
       ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
      }
@@ -2123,996 +1144,6 @@
      "prior_fan_command": "medium",
      "own_fan_speeds": [
       "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_low",
-  "calls": [],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "low",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "own_fan_speeds": [
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_low",
-  "calls": [],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "low",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "own_fan_speeds": [
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_low",
-  "calls": [],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "low",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "own_fan_speeds": [
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_low",
-  "calls": [],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "low",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "own_fan_speeds": [
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_low",
-  "calls": [],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "low",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "own_fan_speeds": [
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_low",
-  "calls": [],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "low",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "own_fan_speeds": [
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   },
-   {
-    "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "auto",
-      "prior_fan_command": "auto",
-      "fan_control_reason": null,
-      "own_fan_speeds": [],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Den fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "auto",
-     "previous": "auto",
-     "older": [],
-     "ladder_index": null,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [],
-    "keys": [
-     "latched"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   }
-  ]
- },
- {
-  "step": "in_order_low",
-  "calls": [],
-  "published": {
-   "climate.property_head_a": [
-    {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
-     ]
-    }
-   ],
-   "climate.property_head_b": [
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "auto",
-     "own_fan_speeds": []
-    }
-   ]
-  },
-  "heads": [
-   {
-    "mode": "cool",
-    "fan": "low",
-    "fan_writes": [],
-    "fan_hold": false,
-    "switch": [
-     "on",
-     {
-      "last_fan_command": "low",
-      "prior_fan_command": "medium",
-      "fan_control_reason": null,
-      "own_fan_speeds": [
-       "medium",
-       "low"
-      ],
-      "fan_queue": [
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low"
-      ],
-      "icon": "mdi:fan-auto",
-      "friendly_name": "MXZ Coordinator Study fan auto"
-     }
-    ],
-    "hold": {
-     "latched": false,
-     "commanded": "low",
-     "previous": "medium",
-     "older": [],
-     "ladder_index": 1,
-     "turn_on_pending": false,
-     "restored_latch": null,
-     "restore_problem": null
-    },
-    "older": [
-     "low"
-    ],
-    "keys": [
-     "latched",
-     "rung"
-    ],
-    "record": {
-     "held": false,
-     "last_fan_command": "low",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium",
-      "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
       "low"
      ]
     }
@@ -3167,45 +1198,10 @@
     }
    },
    {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "high"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "medium"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "medium"
-    }
-   },
-   {
     "call": "climate.set_hvac_mode",
     "data": {
      "entity_id": "climate.property_head_a",
      "hvac_mode": "fan_only"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "auto"
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "auto"
     }
    }
   ],
@@ -3218,16 +1214,6 @@
      "own_fan_speeds": [
       "medium",
       "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
      ]
     },
     {
@@ -3237,16 +1223,6 @@
      "own_fan_speeds": [
       "medium",
       "low"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low"
      ]
     },
     {
@@ -3258,13 +1234,6 @@
       "high"
      ],
      "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
       "low",
       "high"
      ]
@@ -3279,12 +1248,18 @@
      ],
      "fan_queue": [
       "low",
+      "high"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "high",
+     "prior_fan_command": "low",
+     "own_fan_speeds": [
       "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
+      "high"
+     ],
+     "fan_queue": [
       "low",
       "high"
      ]
@@ -3299,14 +1274,6 @@
      ],
      "fan_queue": [
       "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
       "high"
      ]
     },
@@ -3320,209 +1287,20 @@
      ],
      "fan_queue": [
       "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
       "high"
      ]
     },
     {
      "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "high",
-     "older_fan_commands": [
-      "low"
-     ],
+     "last_fan_command": "high",
+     "prior_fan_command": "low",
      "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "high",
-     "older_fan_commands": [
-      "low"
-     ],
-     "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "high",
-     "older_fan_commands": [
-      "low"
-     ],
-     "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium",
-      "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "medium",
-     "prior_fan_command": "high",
-     "older_fan_commands": [
-      "low"
-     ],
-     "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium",
-      "medium"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
       "low",
       "high"
      ],
-     "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
      "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium",
-      "medium",
-      "auto"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
       "low",
       "high"
-     ],
-     "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium",
-      "medium",
-      "auto"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
-      "low",
-      "high"
-     ],
-     "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
-     "fan_queue": [
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium",
-      "medium",
-      "auto",
-      "auto"
      ]
     }
    ],
@@ -3576,44 +1354,22 @@
     "mode": "fan_only",
     "fan": "low",
     "fan_writes": [
-     "high",
-     "high",
-     "medium",
-     "medium",
-     "auto",
-     "auto"
+     "high"
     ],
     "fan_hold": false,
     "switch": [
      "on",
      {
-      "last_fan_command": "auto",
-      "prior_fan_command": "medium",
+      "last_fan_command": "high",
+      "prior_fan_command": "low",
       "fan_control_reason": null,
-      "older_fan_commands": [
+      "own_fan_speeds": [
        "low",
        "high"
       ],
-      "own_fan_speeds": [
-       "low",
-       "high",
-       "medium"
-      ],
       "fan_queue": [
        "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "low",
-       "high",
-       "high",
-       "medium",
-       "medium",
-       "auto",
-       "auto"
+       "high"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -3621,12 +1377,9 @@
     ],
     "hold": {
      "latched": false,
-     "commanded": "auto",
-     "previous": "medium",
-     "older": [
-      "low",
-      "high"
-     ],
+     "commanded": "high",
+     "previous": "low",
+     "older": [],
      "ladder_index": null,
      "turn_on_pending": false,
      "restored_latch": null,
@@ -3634,41 +1387,22 @@
     },
     "older": [
      "low",
-     "high",
-     "medium",
-     "auto"
+     "high"
     ],
     "keys": [
      "latched"
     ],
     "record": {
      "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "medium",
-     "older_fan_commands": [
+     "last_fan_command": "high",
+     "prior_fan_command": "low",
+     "own_fan_speeds": [
       "low",
       "high"
      ],
-     "own_fan_speeds": [
-      "low",
-      "high",
-      "medium"
-     ],
      "fan_queue": [
       "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "low",
-      "high",
-      "high",
-      "medium",
-      "medium",
-      "auto",
-      "auto"
+      "high"
      ]
     }
    },
@@ -3713,42 +1447,56 @@
  },
  {
   "step": "jumps_to_the_latest",
-  "calls": [],
+  "calls": [
+   {
+    "call": "climate.set_fan_mode",
+    "data": {
+     "entity_id": "climate.property_head_a",
+     "fan_mode": "auto"
+    }
+   }
+  ],
   "published": {
    "climate.property_head_a": [
     {
      "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "medium",
+     "last_fan_command": "high",
+     "prior_fan_command": "low",
      "own_fan_speeds": [
-      "medium"
+      "low",
+      "high"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "high",
+     "prior_fan_command": "low",
+     "own_fan_speeds": [
+      "low",
+      "high"
+     ]
+    },
+    {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "high",
+     "own_fan_speeds": [
+      "high"
      ],
      "fan_queue": [
-      "auto",
+      "high",
       "auto"
      ]
     },
     {
      "held": false,
      "last_fan_command": "auto",
-     "prior_fan_command": "medium",
+     "prior_fan_command": "high",
      "own_fan_speeds": [
-      "medium"
+      "high"
      ],
      "fan_queue": [
-      "auto",
-      "auto"
-     ]
-    },
-    {
-     "held": false,
-     "last_fan_command": "auto",
-     "prior_fan_command": "medium",
-     "own_fan_speeds": [
-      "medium"
-     ],
-     "fan_queue": [
-      "auto",
+      "high",
       "auto"
      ]
     }
@@ -3771,20 +1519,22 @@
   "heads": [
    {
     "mode": "fan_only",
-    "fan": "auto",
-    "fan_writes": [],
+    "fan": "high",
+    "fan_writes": [
+     "auto"
+    ],
     "fan_hold": false,
     "switch": [
      "on",
      {
       "last_fan_command": "auto",
-      "prior_fan_command": "medium",
+      "prior_fan_command": "high",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "medium"
+       "high"
       ],
       "fan_queue": [
-       "auto",
+       "high",
        "auto"
       ],
       "icon": "mdi:fan-auto",
@@ -3794,7 +1544,7 @@
     "hold": {
      "latched": false,
      "commanded": "auto",
-     "previous": "medium",
+     "previous": "high",
      "older": [],
      "ladder_index": null,
      "turn_on_pending": false,
@@ -3802,6 +1552,7 @@
      "restore_problem": null
     },
     "older": [
+     "high",
      "auto"
     ],
     "keys": [
@@ -3810,12 +1561,12 @@
     "record": {
      "held": false,
      "last_fan_command": "auto",
-     "prior_fan_command": "medium",
+     "prior_fan_command": "high",
      "own_fan_speeds": [
-      "medium"
+      "high"
      ],
      "fan_queue": [
-      "auto",
+      "high",
       "auto"
      ]
     }

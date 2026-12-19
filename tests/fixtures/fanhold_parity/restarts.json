@@ -67,6 +67,11 @@
      "held": true,
      "last_fan_command": "quiet",
      "prior_fan_command": "quiet"
+    },
+    {
+     "held": true,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "quiet"
     }
    ],
    "climate.property_head_b": [

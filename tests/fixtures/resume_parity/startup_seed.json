@@ -783,6 +783,7 @@
      "sections": [
       "fan",
       "floor",
+      "head_write_state",
       "head_writes",
       "openings",
       "rooms",
@@ -1087,6 +1088,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",
@@ -1501,6 +1503,7 @@
      "sections": [
       "fan",
       "floor",
+      "head_write_state",
       "head_writes",
       "openings",
       "rooms",
@@ -1815,6 +1818,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",
@@ -2230,6 +2234,7 @@
      "sections": [
       "fan",
       "floor",
+      "head_write_state",
       "head_writes",
       "openings",
       "rooms",
@@ -2547,6 +2552,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",
@@ -2974,6 +2980,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",
@@ -3345,8 +3352,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": null,
-       "prior_fan_command": null
+       "last_fan_command": "quiet",
+       "prior_fan_command": "quiet"
       },
       "problem": null
      }
@@ -3388,6 +3395,7 @@
      "sections": [
       "fan",
       "floor",
+      "head_write_state",
       "head_writes",
       "openings",
       "rooms",
@@ -3691,6 +3699,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",
@@ -4113,6 +4122,7 @@
     "sections": [
      "fan",
      "floor",
+     "head_write_state",
      "head_writes",
      "openings",
      "rooms",

@@ -67,6 +67,11 @@
      "held": true,
      "last_fan_command": "quiet",
      "prior_fan_command": "quiet"
+    },
+    {
+     "held": true,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "quiet"
     }
    ],
    "climate.property_head_b": [
@@ -1069,7 +1074,9 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "older": [
+     "medium"
+    ],
     "keys": [
      "latched",
      "rung"
@@ -1134,6 +1141,11 @@
   ],
   "published": {
    "climate.property_head_a": [
+    {
+     "held": true,
+     "last_fan_command": "high",
+     "prior_fan_command": "high"
+    },
     {
      "held": true,
      "last_fan_command": "high",
@@ -1386,7 +1398,9 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "older": [
+     "medium"
+    ],
     "keys": [
      "latched",
      "rung"
@@ -1442,6 +1456,11 @@
   "calls": [],
   "published": {
    "climate.property_head_a": [
+    {
+     "held": true,
+     "last_fan_command": "high",
+     "prior_fan_command": "high"
+    },
     {
      "held": true,
      "last_fan_command": "high",

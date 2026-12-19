@@ -899,12 +899,9 @@
      "held": false,
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
-     "older_fan_commands": [
-      "high"
-     ],
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ],
      "fan_queue": [
       "quiet",
@@ -916,8 +913,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ]
     },
     {
@@ -925,8 +922,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ]
     }
    ],
@@ -960,8 +957,8 @@
       "prior_fan_command": "quiet",
       "fan_control_reason": null,
       "own_fan_speeds": [
-       "high",
-       "quiet"
+       "quiet",
+       "high"
       ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
@@ -978,8 +975,6 @@
      "restore_problem": null
     },
     "older": [
-     "high",
-     "quiet",
      "high"
     ],
     "keys": [
@@ -991,8 +986,8 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ]
     }
    },
@@ -1045,21 +1040,15 @@
      "last_fan_command": "high",
      "prior_fan_command": "quiet",
      "fan_on_pending": true,
-     "older_fan_commands": [
-      "high"
-     ],
      "own_fan_speeds": [
-      "high",
-      "quiet"
+      "quiet",
+      "high"
      ]
     },
     {
      "held": true,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet",
-     "older_fan_commands": [
-      "high"
-     ]
+     "prior_fan_command": "quiet"
     }
    ],
    "climate.property_head_b": [
@@ -1113,9 +1102,6 @@
       "last_fan_command": "high",
       "prior_fan_command": "quiet",
       "fan_control_reason": "Current fan speed unavailable; waiting for a head report. Fan auto intent is retained; no fan command is sent until speed returns.",
-      "older_fan_commands": [
-       "high"
-      ],
       "icon": "mdi:fan-auto",
       "friendly_name": "MXZ Coordinator Study fan auto"
      }
@@ -1131,8 +1117,6 @@
      "restore_problem": null
     },
     "older": [
-     "high",
-     "quiet",
      "high"
     ],
     "keys": [
@@ -1143,10 +1127,7 @@
     "record": {
      "held": true,
      "last_fan_command": "high",
-     "prior_fan_command": "quiet",
-     "older_fan_commands": [
-      "high"
-     ]
+     "prior_fan_command": "quiet"
     }
    },
    {

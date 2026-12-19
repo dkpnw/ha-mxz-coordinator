@@ -157,6 +157,11 @@
      "held": true,
      "last_fan_command": "quiet",
      "prior_fan_command": "quiet"
+    },
+    {
+     "held": true,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "quiet"
     }
    ],
    "climate.property_head_b": [
@@ -356,6 +361,11 @@
   "calls": [],
   "published": {
    "climate.property_head_a": [
+    {
+     "held": true,
+     "last_fan_command": "high",
+     "prior_fan_command": "high"
+    },
     {
      "held": true,
      "last_fan_command": "high",
@@ -755,6 +765,11 @@
      "held": true,
      "last_fan_command": "middle",
      "prior_fan_command": "middle"
+    },
+    {
+     "held": true,
+     "last_fan_command": "middle",
+     "prior_fan_command": "middle"
     }
    ],
    "climate.property_head_b": [
@@ -861,6 +876,14 @@
   ],
   "published": {
    "climate.property_head_a": [
+    {
+     "held": false,
+     "last_fan_command": "middle",
+     "prior_fan_command": "middle",
+     "own_fan_speeds": [
+      "middle"
+     ]
+    },
     {
      "held": false,
      "last_fan_command": "middle",
