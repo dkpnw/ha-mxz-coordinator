@@ -394,11 +394,20 @@ async def test_late_vane_return_updates_reloaded_room_disclosure(hass, monkeypat
         assert harness.commands == [("head", "fan_only"), ("head", "off"), ("head", "fan_only")]
         # A later real ordinary call replaces the old wake observation. Neither
         # public surface may keep historical cleanup as a current obstacle.
+        cid = heads[0].entity_id
+        previous_return = current.deliveries.attributes(cid)["command_returned_at"]
         await hass.services.async_call("climate", "set_fan_mode", {
             "entity_id": room_id, "fan_mode": "low",
         }, blocking=True)
-        await until(lambda: hass.states.get(room_id).attributes["command_status"] == "returned")
-        plan = hass.states.get(_eid(hass, entry, "_plan"))
+        assert heads[0].fan_mode == "low"
+        fan_return = current.deliveries.attributes(cid)["command_returned_at"]
+        assert fan_return != previous_return
+        # Publication can lag the blocking call. The wake and the next fan_only
+        # command can both already read "returned" on the room and plan.
+        plan_id = _eid(hass, entry, "_plan")
+        await until(lambda: hass.states.get(room_id).attributes["command_returned_at"] == fan_return
+                    and hass.states.get(plan_id).attributes["zones"][0]["command_returned_at"] == fan_return)
+        plan = hass.states.get(plan_id)
         for view in (hass.states.get(room_id).attributes, plan.attributes["zones"][0]):
             assert view["command_status"] == "returned"
             assert view["command_ownership_retired"] is False
