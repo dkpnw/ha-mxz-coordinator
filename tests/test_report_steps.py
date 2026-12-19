@@ -25,8 +25,11 @@ from custom_components.mxz_coordinator.const import (
     OFF_WHILE_ENABLED_DELAY,
 )
 from custom_components.mxz_coordinator.grid import Grid
-from custom_components.mxz_coordinator.head_writes import HEAD_WRITE_MODE
-from custom_components.mxz_coordinator.logic import HeadWriteMemory
+from custom_components.mxz_coordinator.head_writes import (
+    HEAD_WRITE_MODE,
+    HeadSnapshot,
+    HeadWriteState,
+)
 from custom_components.mxz_coordinator.planner import (
     AdoptGates,
     Adoption,
@@ -403,7 +406,7 @@ GATES = AdoptGates(
 def _change(state: str | None, attributes: dict[str, Any], **change: Any):
     kwargs: dict[str, Any] = {
         "state": state, "attributes": attributes, "cloud": False, "gates": GATES, "enabled": True,
-        "heat_target": 68.0, "cool_target": 74.0, "driven": False, "step": 1.0, "memories": {},
+        "heat_target": 68.0, "cool_target": 74.0, "driven": False, "step": 1.0, "write_state": None,
         "grid": GRID, "mode_stale": lambda mode: False, "setpoint_stale": lambda shown: False,
         "planned": _never,
     } | change
@@ -435,14 +438,10 @@ def test_a_head_with_no_state_shows_no_mode_and_reads_nothing_stale(state) -> No
 
 
 def test_a_head_change_knows_mxzs_own_writes() -> None:
-    mode = HeadWriteMemory(4)
-    mode.wrote(MODE_COOL)
-    setpoint = HeadWriteMemory(4)
-    setpoint.wrote(65.0)
-    memories = {HEAD_WRITE_MODE: mode, "target_temp_high": setpoint}
-    own = _change(MODE_COOL, {"supported_features": RANGE, "target_temp_high": 65.0}, memories=memories)
+    writes = HeadWriteState(confirmed=HeadSnapshot(hvac_mode=MODE_COOL, target_temp_high=65.0))
+    own = _change(MODE_COOL, {"supported_features": RANGE, "target_temp_high": 65.0}, write_state=writes)
     assert own.mode_own and own.setpoint_own
-    other = _change(MODE_HEAT, {"supported_features": RANGE, "target_temp_low": 70.0}, memories=memories)
+    other = _change(MODE_HEAT, {"supported_features": RANGE, "target_temp_low": 70.0}, write_state=writes)
     assert not other.mode_own and not other.setpoint_own
 
 

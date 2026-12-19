@@ -25,6 +25,7 @@ from .const import (
     ZONE_ALLOW_DRY,
     ZONE_CLIMATE,
 )
+from .head_writes import write_states_of
 from .host import ControllerHost, HeadCommands
 
 if TYPE_CHECKING:
@@ -131,7 +132,8 @@ class DryMode:
             return False
         if head.state != MODE_DRY:
             return self._host.clock.waiting("dry_pick", zone.slug)
-        return cloud is None or not cloud.stale(self._host.clock(), mode=MODE_DRY)
+        window = write_states_of(self._host)[zone.climate_id].cloud
+        return window is None or not window.stale(self._host.clock(), mode=MODE_DRY)
 
     def left(self, zone: Zone) -> bool:
         """Whether this room's head, in the mode it shows now, came straight out of a Dry the
@@ -282,8 +284,9 @@ class DryMode:
         self._released.discard(zone.slug)
         head = self._hass.states.get(zone.climate_id)
         cloud = self._host.heads.cloud(zone.climate_id)
+        window = write_states_of(self._host)[zone.climate_id].cloud
         if head is not None and head.state == MODE_DRY and not (
-            cloud is not None and cloud.stale(self._host.clock(), mode=MODE_DRY)
+            window is not None and window.stale(self._host.clock(), mode=MODE_DRY)
         ):
             return False
         wait = max(DRY_PICK_WAIT, cloud.confirm_wait if cloud is not None else 0)

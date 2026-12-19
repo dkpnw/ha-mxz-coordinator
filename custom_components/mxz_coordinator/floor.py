@@ -491,7 +491,7 @@ class FloorGuard:
         if left is not None and seen != left:
             return None
         deliveries = self._host.deliveries
-        task = deliveries.queue(zone.climate_id, *theirs)
+        task = deliveries.queue(zone.climate_id, *theirs, kind="floor_handback")
         if task is not None:
             # A delivery superseded before it reaches the head ends with
             # neither accepted nor rejected, so this entry stays until the

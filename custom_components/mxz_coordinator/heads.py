@@ -32,7 +32,14 @@ from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.helpers.event import async_track_state_report_event
 from homeassistant.util import dt as dt_util
 
-from .cloud import CLOUD_PENDING, CloudHead, drive_setpoint
+from .cloud import (
+    CLOUD_CONFIRMED,
+    CLOUD_NOT_CONTROLLABLE,
+    CLOUD_PENDING,
+    CLOUD_UNCONFIRMED,
+    CloudHead,
+    drive_setpoint,
+)
 from .const import (
     CLOUD_SILENT_SECONDS,
     CLOUD_STALE_SECONDS,
@@ -61,6 +68,7 @@ from .const import (
     unit_profile,
 )
 from .grid import (
+    Call,
     Grid,
     convert,
     local_calls,
@@ -71,8 +79,8 @@ from .head_writes import (
     HEAD_WRITE_MODE,
     CloudWindowState,
     cloud_batch_sent,
+    expire_write,
     head_reading,
-    shadow_step,
     write_states_of,
 )
 from .host import ControllerHost, Effect
@@ -141,6 +149,7 @@ class HeadsHost(ControllerHost, Protocol):
     def note_head_act(self, climate_id: str, steps: DeliverySteps, act: str, at: float) -> None: ...
     def perform_arm(self, arm: Arm | CancelAll) -> None: ...
     def head_setpoints(self, climate_id: str) -> tuple[float, ...]: ...
+    def arm_write_expiry(self, climate_id: str) -> None: ...
     def expire_head_write(self, climate_id: str, value: float, state: State | None) -> None: ...
 
 
@@ -352,14 +361,10 @@ def _look(
         host.expire_head_write(climate_id, value, state)
 
 
-def _arm(
-    host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str, also: tuple[float, ...] = (),
-) -> None:
-    """Arm the guard's wakeup for this head at the next look it asks for
-    (``ParkedSetpointGuard.next_due``), counting ``also``, a setpoint going out now that MXZ's
-    write memory does not hold yet; none when nothing waits."""
+def _arm(host: HeadsHost, parked: ParkedSetpointGuard, climate_id: str) -> None:
+    """Only the first unshown park times the ignored warning. Each copy has its own expiry."""
     clock = host.clock()
-    at = parked.next_due(climate_id, (*host.head_setpoints(climate_id), *also), clock)
+    at = parked.next_due(climate_id, (), clock)
     if at is None:
         if host.clock.waiting(_PARKED_WAIT, climate_id):
             host.clock.cancel(_PARKED_WAIT, climate_id)
@@ -439,6 +444,29 @@ class LocalDriver:
         start = host.hass.states.get(climate_id)
         steps = _steps(host, act, engage, start)
         self._parked.wants(climate_id, _wants_setpoint(act, parked_target))
+        record = write_states_of(host)[climate_id]
+        if expire_write(record, now=at).changed:
+            # A delivery can run at the deadline before the timer gets a turn.
+            host.arm_write_expiry(climate_id)
+            host.publish_delivery(climate_id)
+        if (
+            getattr(delivery, "kind", "delivery") == "delivery"
+            and act not in (MODE_OFF, MODE_FAN_ONLY) and record.blocks_delivery()
+        ):
+            pending = record.pending
+            calls = self._calls(act, low, high)
+            if (
+                pending is not None and pending.from_restart and pending.unconfirmed == {"fan"}
+                and not record.preempted and not calls
+            ):
+                await host.fan.async_apply(climate_id, fan_act(act, engage), delta)
+            elif steps.fan(inhibited=host.inhibited) is not None:
+                host.fan.read(climate_id, fan_act(act, engage), delta=delta)
+            record.desired_deferred = record.blocks_delivery() and (
+                bool(calls) or (pending is not None and "fan" in pending.unconfirmed)
+            )
+            return
+        record.desired_deferred = False
         for step in steps.order:
             if step == "note":
                 host.note_head_act(climate_id, steps, act, at)
@@ -466,19 +494,21 @@ class LocalDriver:
                 return
 
     async def _async_apply(self, act: str, low: float, high: float) -> None:
-        """Send this head what ``grid.local_calls`` says for the command, in order; or nothing."""
+        for service, data in self._calls(act, low, high):
+            await self._host.deliveries.async_send(self.climate_id, service, data)
+
+    def _calls(self, act: str, low: float, high: float) -> tuple[Call, ...]:
         host = self._host
         climate_id = self.climate_id
         state = host.hass.states.get(climate_id)
         entry = er.async_get(host.hass).async_get(climate_id)
-        for service, data in local_calls(
+        return local_calls(
             act, low, high,
             mode=state.state if state else None,
             attributes=state.attributes if state else None,
             grid=self._grid.read(climate_id),
             combined=entry is None or entry.platform == "esphome",
-        ):
-            await host.deliveries.async_send(climate_id, service, data)
+        )
 
     async def _async_park_setpoint(self, target: float) -> None:
         """Have this head, parked off, show ``target``: one bare setpoint, if it needs one.
@@ -551,9 +581,8 @@ class CloudDriver:
     ``record`` is what MXZ last sent the head and what it is waiting to see
     (see cloud.CloudHead). ``wake`` re-arms the one wakeup the cloud heads share.
 
-    The head's one-write record (``head_writes.write_states_of``) keeps a confirm window of
-    its own, in read-only shadow mode: opened from ``record``'s, and moved at the same batch,
-    refusal and confirmation (:meth:`_window`), each a ``head_writes.shadow_step``.
+    The write record owns the confirm window. CloudHead keeps transport pacing,
+    health and a second window for comparing reports.
     """
 
     def __init__(
@@ -574,10 +603,9 @@ class CloudDriver:
         self._grid = grid
         self._started = started
         self._wake = wake
-        with shadow_step(host, self.climate_id, "cloud window"):
-            self._window()
+        self.window()
 
-    def _window(self) -> CloudWindowState:
+    def window(self) -> CloudWindowState:
         """The confirm window of the head's one-write record, opened from the cloud record's
         own the first time it is asked for."""
         state = write_states_of(self._host)[self.climate_id]
@@ -685,7 +713,7 @@ class CloudDriver:
 
         A setpoint compares on the head's grid, as its writes do.
         """
-        return self.record.stale(
+        return self.window().stale(
             self._host.clock(), mode=mode, fan=fan, setpoint=setpoint,
             same=partial(self._grid.already_at, self.climate_id),
         )
@@ -695,8 +723,14 @@ class CloudDriver:
         cloud = self.record
         zone = self.zone
         clock = self._host.clock()
-        left = cloud.window_until - clock
-        status = cloud.status(clock)
+        window = self.window()
+        left = window.window_until - clock
+        if cloud.unresponsive:
+            status = CLOUD_NOT_CONTROLLABLE
+        elif window.pending(clock) and (window.startup or window.intent is not None):
+            status = CLOUD_PENDING
+        else:
+            status = CLOUD_CONFIRMED if window.confirmed else CLOUD_UNCONFIRMED
         return {
             "head_type": zone.head_type,
             # pending / confirmed / unconfirmed / not_controllable
@@ -705,7 +739,7 @@ class CloudDriver:
                 dt_util.utc_from_timestamp(round(dt_util.utcnow().timestamp() + left)).isoformat()
                 if status == CLOUD_PENDING else None
             ),
-            "cloud_confirmed_at": cloud.confirmed_at,
+            "cloud_confirmed_at": window.confirmed_at,
             "drive_offset": zone.drive_offset,
             "write_interval": zone.write_interval,
             "confirm_wait": zone.confirm_wait,
@@ -744,12 +778,13 @@ class CloudDriver:
             self.setpoint(act, engage, low, high)
             if act in (MODE_COOL, MODE_HEAT) else None
         )
-        waiting = cloud.pending(clock) and (
-            cloud.startup
-            or cloud.intent is not None and cloud.intent[:2] == (act, setpoint)
+        window = self.window()
+        waiting = window.pending(clock) and (
+            window.startup
+            or window.intent is not None and window.intent[:2] == (act, setpoint)
         )
         if waiting and (
-            cloud.startup or cast("tuple[Any, ...]", cloud.intent)[2] is not None
+            window.startup or cast("tuple[Any, ...]", window.intent)[2] is not None
             or act not in (MODE_COOL, MODE_HEAT)
         ):
             # Sent, and waiting for the head to report it; or just started,
@@ -782,12 +817,10 @@ class CloudDriver:
             calls.insert(0 if act == MODE_OFF else len(calls), ("set_fan_mode", {"fan_mode": fan}))
         if not calls:
             host.floor.accepted(climate_id, delivery)
-            if not cloud.pending(clock) and not cloud.confirmed:
-                cloud.confirmed = True
-                cloud.confirmed_at = dt_util.utcnow().isoformat()
-                with shadow_step(host, climate_id, "cloud confirmation"):
-                    window = self._window()
-                    window.confirmed, window.confirmed_at = True, cloud.confirmed_at
+            if not window.pending(clock) and not window.confirmed:
+                window.confirmed = True
+                window.confirmed_at = dt_util.utcnow().isoformat()
+                cloud.confirmed, cloud.confirmed_at = True, window.confirmed_at
                 host.publish_delivery(climate_id)
             return
         if (wait := cloud.wait_for_slot(clock)) > 0:
@@ -802,8 +835,7 @@ class CloudDriver:
             shown_fan if isinstance(shown_fan, str) else None,
             as_float(state.attributes.get("temperature")),
         )
-        with shadow_step(host, climate_id, "cloud batch"):
-            cloud_batch_sent(self._window(), clock, (act, setpoint, fan), head_reading(cur_mode, state.attributes))
+        cloud_batch_sent(window, clock, (act, setpoint, fan), head_reading(cur_mode, state.attributes))
         if fan is not None:
             if conditioning(act, engage):
                 cloud.fan_at = clock
@@ -818,8 +850,7 @@ class CloudDriver:
         except HomeAssistantError:
             now = host.clock()
             cloud.refused(now)
-            with shadow_step(host, climate_id, "cloud refusal"):
-                self._window().intent = None
+            window.intent = None
             # Nothing waits on a refused batch, so nothing else may wake the
             # plan for the next: wake it when the write interval lets that one
             # out, or now if the refusal itself took longer than the interval.
@@ -1023,6 +1054,11 @@ class HeadDrivers:
         it raised, and a mode or a Heat to / Cool to pair is outside the parked setpoint."""
         return name == "temperature" and self._esphome(climate_id)
 
+    def expire_setpoints(self, climate_id: str) -> None:
+        """Advance the old setpoint memory at the write record's wakeup as well."""
+        if self._parked.watching(climate_id):
+            _on_parked_due(self._host, self._parked, climate_id)
+
     def landing(self, climate_id: str, value: float) -> bool:
         """Whether a setpoint MXZ sent this head can still land (``ParkedSetpointGuard.landing``):
         a report then does not pass it (``HeadWriteMemory.caught_up``)."""
@@ -1079,7 +1115,7 @@ class HeadDrivers:
             self._parked.wrote(climate_id, written, host.clock())
         if runs:
             self._parked.active(climate_id)
-        _arm(host, self._parked, climate_id, () if written is None else (written,))
+        _arm(host, self._parked, climate_id)
 
     def note_refused(self, climate_id: str) -> None:
         """The head refused MXZ's call, the last one :meth:`note_write` heard of (MXZ sends a
@@ -1249,8 +1285,8 @@ class HeadDrivers:
         """Each cloud head's deadlines on MXZ's clock read as ``clock`` (``timing.CloudWaits``)."""
         return [
             CloudWaits(
-                pending=driver.record.pending(clock),
-                window_until=driver.record.window_until,
+                pending=driver.window().pending(clock),
+                window_until=driver.window().window_until,
                 release_at=driver.record.release_at,
                 unresponsive=driver.record.unresponsive,
                 seen=None if driver.record.unresponsive else driver.seen(),

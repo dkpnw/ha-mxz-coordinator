@@ -9,12 +9,9 @@ tests still run on a bare ``pytest`` (and don't spin up Home Assistant needlessl
 ``pytest_configure`` defaults pytest-asyncio to auto-mode so the HA async fixtures
 (``hass`` et al.) resolve without contributors needing a separate pytest.ini.
 
-Every test is also a check of the one-write record, which runs beside the legacy write ledgers
-in read-only shadow mode (``head_writes.compare_shadow``, ``head_writes.shadow_step``): a test
-fails if the record reads a head report apart from the legacy ledgers with no structural
-reason, if it reads one apart because a legacy ledger was written directly and the test does
-not say it does that (``shadow_direct_mutation``), or if a shadow step raises, unless the test
-is marked ``shadow_fault``.
+The write record decides what the head showed. The legacy ledgers run alongside it.
+Only a local expiry can normally differ. Tests that deliberately change a ledger or
+raise an exception in the comparison mark those faults explicitly.
 
 Every test is also a check of the never-off rule (``never_off.py``): the guard is a backstop, so
 a test in which it refuses a park fails at teardown, unless the test is marked
@@ -31,7 +28,7 @@ from typing import Any
 
 import pytest
 
-# The one-write record's shadow (one-write PR 3) logs here each head report field it reads
+# The reverse comparison logs here each head report field it reads
 # apart from the legacy ledgers, with the mismatch and its structural reason attached
 # (``head_writes.shadow_mismatch``), and each shadow step that raised (``head_writes.shadow_step``).
 # Named as text so this file needs nothing of the integration.
@@ -89,11 +86,13 @@ class ShadowWatch(logging.Handler):
                         "actor": mismatch.actor, "tag": mismatch.tag,
                     }
                     log.write(json.dumps(row) + "\n")
-        unexpected = [(climate_id, mismatch) for climate_id, mismatch in found if mismatch.tag == SHADOW_UNEXPECTED]
+        unexpected = [(climate_id, mismatch) for climate_id, mismatch in found if mismatch.tag in {
+            SHADOW_UNEXPECTED, "expected_multi_write_shadow", "expected_cloud_expiry_shadow",
+        }]
         if unexpected:
             pytest.fail(
-                "the one-write record read a head report apart from the legacy ledgers with no "
-                f"structural reason: {unexpected}",
+                "the write record and the legacy ledgers disagreed on a report: "
+                f" {unexpected}",
                 pytrace=False,
             )
         fault = item.get_closest_marker("shadow_fault") is not None

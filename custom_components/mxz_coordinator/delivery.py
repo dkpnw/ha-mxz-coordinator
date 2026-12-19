@@ -82,6 +82,7 @@ class DeliveryHost(ControllerHost, Protocol):
         self, climate_id: str, payload: Mapping[str, Any], *,
         kind: str, manual: bool, delivery: int | None,
     ) -> CallWrites: ...
+    def arm_write_expiry(self, climate_id: str) -> None: ...
     def take_back_head_write(self, climate_id: str, counted: CallWrites) -> None: ...
 
 
@@ -104,6 +105,7 @@ class Delivery:
     owner: DeliveryQueue
     act: str
     intent: tuple[Any, ...]
+    kind: str = "delivery"
     next: DeliveryQueue | None = None
     superseded: bool = False
     retired: bool = False
@@ -335,6 +337,7 @@ class DeliveryQueue:
     def queue(
         self, climate_id: str, act: str, low: float, high: float,
         delta: float = 0.0, engage: str | None = None, parked_target: float | None = None,
+        *, kind: str = "delivery",
     ) -> asyncio.Task[Any] | None:
         """One real operation per head, with at most one current-input follow-up.
 
@@ -350,14 +353,14 @@ class DeliveryQueue:
         if active := self._active.get(climate_id):
             changed = (
                 active.owner is not self or active.retired or active.manual
-                or active.intent != intent
+                or active.intent != intent or active.kind != kind
             )
             active.next = self if changed else None
             active.superseded = changed
             if changed:
                 host.publish_delivery(climate_id)
             return None
-        active = Delivery(owner=self, act=act, intent=intent)
+        active = Delivery(owner=self, act=act, intent=intent, kind=kind)
         self._active[climate_id] = active
         task = host.hass.async_create_task(
             self._deliver(climate_id, active, act, low, high, delta, engage, parked_target),
@@ -506,7 +509,7 @@ class DeliveryQueue:
             await self._wait_cleanup(climate_id)
             if self.owned(active) and not await self._async_issue(
                 climate_id, service, payload, observation=observation,
-                kind=kind, manual=manual, delivery=active.number,
+                kind=active.kind if kind == "delivery" else kind, manual=manual, delivery=active.number,
             ):
                 # Refused by the never-off guard: the rest of this delivery is not sent.
                 active.refused = True
@@ -613,6 +616,7 @@ class DeliveryQueue:
             observed.update(command_status="returned", command_returned_at=dt_util.utcnow().isoformat())
             observed.pop("command_error", None)
         finally:
+            self._host.arm_write_expiry(climate_id)
             self._host.publish_delivery(climate_id)
 
     def attributes(self, climate_id: str) -> dict[str, Any]:

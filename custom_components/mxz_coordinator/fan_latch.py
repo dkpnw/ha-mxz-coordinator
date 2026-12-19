@@ -824,6 +824,7 @@ def fan_read(
     latch: FanLatch,
     observed: str | None,
     act: str,
+    delta: float = 0.0,
     *,
     limits: FanLimits,
 ) -> FanLatch:
@@ -837,7 +838,7 @@ def fan_read(
     """
     if not limits.boost or limits.ladder.auto is None or observed is None:
         return latch
-    return observe_fan(latch, observed, act, 0.0, limits)
+    return observe_fan(latch, observed, act, delta, limits)
 
 
 def fan_step(

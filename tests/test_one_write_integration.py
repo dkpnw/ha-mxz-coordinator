@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from hypothesis import given, strategies as st
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from custom_components.mxz_coordinator.delivery import DeliveryQueue
 from custom_components.mxz_coordinator.head_writes import (
@@ -19,6 +20,7 @@ from custom_components.mxz_coordinator.head_writes import (
     classify_report,
     expire_write,
     issue_or_extend_pending,
+    mark_pressed,
     reconcile_startup,
     refuse_write,
     shadow_tally_of,
@@ -155,6 +157,7 @@ def test_a_displaced_run_blocks_the_next_run_until_its_original_deadline(bypass:
     assert not state.blocks_delivery()
 
 
+@example(["run", *["park"] * 5, "run"])
 @given(st.lists(st.sampled_from(["run", "park", "refuse_stop", "wait"]), min_size=1, max_size=20))
 def test_active_calls_still_on_the_wire(actions: list[str]) -> None:
     state = HeadWriteState()
@@ -209,6 +212,9 @@ def test_cloud_ownership_survives_a_closed_window_until_the_report_passes_it(wai
     for at, value, actor in [(602, 72, MXZ_ECHO), (603, 74, EXTERNAL)]:
         reply = classify_report(state, shows("cool", value), grid=PLAIN, now=at, now_wall=WALL)
         assert reply.field_actors["temperature"] == actor
+    assert mark_pressed(state, ("temperature",), shows("cool", 74), PLAIN)
+    back = classify_report(state, shows("cool", 72), grid=PLAIN, now=604, now_wall=WALL)
+    assert back.field_actors["temperature"] == EXTERNAL
 
 
 async def test_a_remote_pick_during_boost_is_held_before_the_next_plan(hass: HomeAssistant, freezer: Any) -> None:
@@ -221,6 +227,7 @@ async def test_a_remote_pick_during_boost_is_held_before_the_next_plan(hass: Hom
         record = write_states_of(rig.coord)[cid]
         assert record.pending is not None and "fan" in record.pending.unconfirmed
         for token in ("quiet", "low"):
+            freezer.tick(0.3)
             head.person_fan(token)
             await hass.async_block_till_done()
             assert not rig.coord.fan.auto_is_on(cid)
@@ -229,3 +236,179 @@ async def test_a_remote_pick_during_boost_is_held_before_the_next_plan(hass: Hom
             assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
+
+
+@pytest.mark.parametrize("stop", ["off", "fan_only"])
+async def test_a_stop_passes_a_lagging_boost_but_handback_waits(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, stop: str,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    queue = rig.coord.deliveries
+    try:
+        head.lags = head.lags_commands = True
+        await rig.temp(0, 72.2)
+        pending = write_states_of(rig.coord)[cid].pending
+        assert pending and pending.unconfirmed == {"fan"}
+        calls = watch(monkeypatch, rig)
+        task = queue.queue(cid, stop, 68, 70, engage="cool")
+        assert task is not None
+        await task
+        await hass.async_block_till_done()
+        assert [payload["hvac_mode"] for _, payload in calls] == [stop]
+        record = write_states_of(rig.coord)[cid]
+        assert record.pending.unconfirmed == {"fan", "hvac_mode"}
+        assert record.pending.written["fan"] == pending.written["fan"]
+        await target(rig, 69)
+        assert len(calls) == 1
+        assert record.desired_deferred
+    finally:
+        await rig.close()
+
+
+async def test_the_thermostat_pick_clears_a_fan_only_gate_and_holds_through_another_report(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 72.2)
+        record = write_states_of(rig.coord)[cid]
+        assert record.pending.unconfirmed == {"fan"}
+        head.lags = False
+        calls = watch(monkeypatch, rig)
+        await hass.services.async_call("climate", "set_fan_mode", {
+            "entity_id": rig.eid("_primary_thermostat"), "fan_mode": "quiet",
+        }, blocking=True)
+        await hass.async_block_till_done()
+        assert record.pending is None
+        assert head.fan == "quiet"
+        head.person_fan("low")
+        await hass.async_block_till_done()
+        assert rig.fan_held()
+        assert head.fan == "low"
+        assert [payload["fan_mode"] for _, payload in calls] == ["quiet"]
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+@pytest.mark.parametrize("phase", ["running", "disabled", "unavailable", "coordinator_off"])
+async def test_expiry_saves_a_restored_park_without_a_compute(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, phase: str,
+) -> None:
+    from tests.test_parked_setpoint import ParkedHead, _house, _wall
+
+    head = ParkedHead("a")
+    head.parked = "ignore"
+    house = await _house(hass, freezer, head=head)
+    await house.later(20)
+    if phase == "running":
+        await _wall(house, 22.0)
+    elif phase == "unavailable":
+        head._attr_available = False
+        head.async_write_ha_state()
+    else:
+        await house.switch("_primary_enable" if phase == "disabled" else "_coordinator_enable", False)
+    await hass.async_block_till_done()
+    await house.reload()
+    cid = head.entity_id
+    record = write_states_of(house.coord)[cid]
+    assert house.coord.clock.waiting("head_write_expiry", cid)
+    saved = []
+    store = house.coord.room_state
+    changed = type(store).changed
+
+    def save(instance):
+        if instance is store:
+            saved.append(write_state_record(record))
+        changed(instance)
+
+    monkeypatch.setattr(type(store), "changed", save)
+    await house.later(59)
+    assert house.coord.clock.waiting("head_write_expiry", cid)
+    saved.clear()
+    await house.later(1)
+    assert not house.coord.clock.waiting("head_write_expiry", cid)
+    assert saved and "pending" not in saved[-1] and "preempted" not in saved[-1]
+
+
+@pytest.mark.parametrize("kind", ["manual_dry", "vane_kick", "floor_safety", "floor_handback"])
+@pytest.mark.parametrize("prior", ["parked_setpoint", "delivery", "manual_dry"])
+def test_preemption_preserves_the_old_deadline_and_the_original_fan(kind: str, prior: str) -> None:
+    state = HeadWriteState()
+    old = shows("heat", 70, fan="low")
+    issue(state, {"fan_mode": "high"}, old)
+    first = {
+        "parked_setpoint": {"temperature": 72},
+        "delivery": {"hvac_mode": "off"},
+        "manual_dry": {"hvac_mode": "dry"},
+    }[prior]
+    issue(state, first, old, at=1, kind=prior)
+    mode = {"manual_dry": "dry", "vane_kick": "fan_only"}.get(kind, "cool")
+    issue(state, {"hvac_mode": mode, "temperature": 74}, old, at=2, kind=kind)
+    assert state.pending is not None and state.pending.kind == kind
+    assert state.pending.written["fan"] == "high"
+    assert state.pending.field_copies("fan")[0].until == 60
+    for field, value in first.items():
+        assert state.preempted[field][0][:2] == (value, 61)
+    assert state.blocks_delivery()
+    assert state.blocks_fan("auto")
+
+
+@pytest.mark.parametrize("kind", ["floor_safety", "floor_handback"])
+async def test_floor_calls_pass_a_lost_run_and_a_changed_safety_target(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags_commands = True
+        calls = watch(monkeypatch, rig)
+        await target(rig, 71)
+        for value, role in [(76, "floor_safety"), (74, kind)]:
+            task = rig.coord.deliveries.queue(cid, "cool", value - 2, value, kind=role)
+            assert task is not None
+            await task
+            await hass.async_block_till_done()
+            assert write_states_of(rig.coord)[cid].pending.kind == role
+        assert [payload["target_temp_high"] for _, payload in calls] == [71, 76, 74]
+        assert [entry[0] for entry in write_states_of(rig.coord)[cid].preempted["target_temp_high"]] == [71, 76]
+    finally:
+        await rig.close()
+
+
+@pytest.mark.parametrize("shown", [None, "low"])
+def test_a_restored_fan_can_retry_its_own_speed_only_once_across_a_stop(shown: str | None) -> None:
+    old = shows("cool", fan="low")
+    state = HeadWriteState()
+    issue(state, {"fan_mode": "high"}, old)
+    record = write_state_restored(write_state_record(state), now=5, deadline=65)
+    assert record is not None
+    record.fan = FanEchoState("high", "low")
+    reading = shows("cool", fan=shown)
+    assert not reconcile_startup(record, reading, PLAIN, held=False)
+    issue(record, {"hvac_mode": "fan_only"}, reading, at=6)
+    assert record.pending and record.pending.from_restart
+    assert record.blocks_fan("medium")
+    assert not record.blocks_fan("high")
+    issue(record, {"fan_mode": "high"}, old, at=8)
+    assert record.blocks_fan("high")
+    assert record.fan == FanEchoState("high", "low")
+
+
+def test_park_retries_cannot_push_a_lost_mode_out_of_the_gate() -> None:
+    state = HeadWriteState()
+    old = shows("dry", 70)
+    issue(state, {"hvac_mode": "cool"}, old)
+    for at, mode in enumerate(["off", "fan_only"] * 3, start=1):
+        issue(state, {"hvac_mode": mode}, old, at=at)
+    issue(state, {"temperature": 72}, old, at=10, kind="parked_setpoint")
+    assert state.blocks_delivery()
+    assert state.preempted["hvac_mode"][0][:2] == ("cool", 60)
+    expire_write(state, now=60)
+    assert not state.blocks_delivery()

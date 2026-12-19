@@ -1,12 +1,7 @@
-"""The one-write record in read-only shadow mode (one-write PR 3).
+"""Compare reports with the old ledgers before advancing them.
 
-Unit tests call ``head_writes.compare_shadow`` directly: what the legacy ledgers say of a
-report's fields against what the record says, and the structural reason a known difference
-has. Integration tests drive a real Home Assistant rig and check that every write, refusal,
-report, press, start and cloud batch reaches the record, that the legacy ledgers stay in
-charge, and that a shadow step that raises stops nothing. The last test runs the suite's own
-watch (``tests/conftest.py``) on invented tests. Each expectation is worked by hand from
-invented values on invented heads.
+The write record drives the coordinator. A broken legacy step must leave wire calls,
+manual changes and adoption intact. Synthetic faults exercise the comparison separately.
 """
 
 from __future__ import annotations
@@ -360,7 +355,7 @@ def test_a_cloud_write_past_its_wait_the_legacy_ledger_no_longer_holds_is_unexpe
     state = HeadWriteState(cloud=CloudWindowState(window_until=0.0, confirm_wait=90.0, startup=False))
     issue(state, {"hvac_mode": "heat"}, shows("off"), kind="cloud_batch")
 
-    _, mismatches = compare(state, shows("heat"), {"hvac_mode": MXZ}, at=91.0, previous=shows("off"))
+    _, mismatches = compare(state, shows("heat"), {"hvac_mode": PERSON}, at=91.0, previous=shows("off"))
 
     assert [m.tag for m in mismatches] == [SHADOW_UNEXPECTED]
 
@@ -482,11 +477,8 @@ def test_a_write_still_in_its_echo_wait_is_no_local_expiry() -> None:
     assert [m.tag for m in mismatches] == [SHADOW_MULTI_WRITE]
 
 
-def test_a_cloud_heads_write_past_its_wait_is_a_cloud_expiry_difference() -> None:
-    """A cloud head's batch the head shows only after its confirm wait (90 s here, so its
-    deadline is 90 s): the record has dropped it (a person's), the legacy write memory keeps a
-    cloud head's write until a report passes it (MXZ's). Named apart from a local head's
-    expiry, which the approved plan expects; this one it does not name."""
+def test_a_cloud_heads_write_past_its_wait_is_still_its_own() -> None:
+    """The window closes before the poll arrives. The head still shows MXZ's batch."""
     state = HeadWriteState(cloud=CloudWindowState(window_until=0.0, confirm_wait=90.0, startup=False))
     issue(state, {"hvac_mode": "heat"}, shows("off"), kind="cloud_batch")
 
@@ -495,7 +487,9 @@ def test_a_cloud_heads_write_past_its_wait_is_a_cloud_expiry_difference() -> Non
     )
 
     assert classification.expired
-    assert mismatches == (ShadowMismatch("hvac_mode", "heat", False, EXTERNAL, SHADOW_CLOUD_EXPIRY),)
+    assert mismatches == ()
+    assert classification.field_actors["hvac_mode"] == MXZ_ECHO
+    assert state.pending is None
 
 
 def test_a_cloud_heads_write_in_its_wait_is_no_cloud_expiry() -> None:
@@ -708,7 +702,10 @@ class _Host:
     """Anything a record and its tally hang off, as the coordinator is."""
 
 
-def test_a_mismatch_is_counted_by_head_and_reason() -> None:
+def test_a_mismatch_is_counted_by_head_and_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Feed invented events to their own sink, separate from live report comparisons.
+    logged = []
+    monkeypatch.setattr(SHADOW_LOGGER, "debug", lambda *args, extra: logged.append(extra["mxz_shadow"]))
     host = _Host()
     mismatch = ShadowMismatch("hvac_mode", "cool", False, EXTERNAL, SHADOW_MULTI_WRITE)
 
@@ -716,6 +713,8 @@ def test_a_mismatch_is_counted_by_head_and_reason() -> None:
     shadow_mismatch(host, "climate.invented_a", mismatch)
     shadow_mismatch(host, "climate.invented_b", ShadowMismatch("fan", "low", True, MXZ_ECHO, SHADOW_LOCAL_EXPIRY))
 
+    assert logged[:2] == [mismatch, mismatch]
+    assert len(logged) == 3
     assert shadow_tally_of(host) == {
         "climate.invented_a": {SHADOW_MULTI_WRITE: 2},
         "climate.invented_b": {SHADOW_LOCAL_EXPIRY: 1},
@@ -931,13 +930,10 @@ async def test_a_cloud_batch_moves_the_records_confirm_window_with_the_legacy_on
     assert await hass.config_entries.async_remove(entry.entry_id)
 
 
-async def test_a_cloud_batch_shown_after_its_confirm_wait_is_read_apart_and_the_legacy_ledgers_decide(
+async def test_a_cloud_batch_shown_after_its_confirm_wait_is_still_mxzs(
     hass: HomeAssistant, shadow_log: list[ShadowMismatch],
 ) -> None:
-    """A head that reports only when polled shows MXZ's heat batch only once the batch's confirm
-    wait has passed (as a cloud head silent for a while does): the record has let the write go
-    and reads a person's change, the legacy write memory still holds it and reads MXZ's. The
-    difference is a cloud expiry, and the legacy ledgers decide: nothing is adopted."""
+    """Both records recognize the delayed batch after the wait."""
     hass.config.units = METRIC_SYSTEM
     head = MelcloudHead("a", mode="fan_only")
     await register(hass, {MELCLOUD: [head]})
@@ -952,11 +948,10 @@ async def test_a_cloud_batch_shown_after_its_confirm_wait_is_read_apart_and_the_
     head.poll()
     await hass.async_block_till_done()
 
-    assert shadow_log
-    assert {(m.actor, m.legacy_person, m.tag) for m in shadow_log} == {(EXTERNAL, False, SHADOW_CLOUD_EXPIRY)}
-    assert {m.field for m in shadow_log} >= {"hvac_mode"}
+    assert shadow_log == []
+    assert write_states_of(coord)[head.entity_id].confirmed.hvac_mode == "heat"
     assert not armed(coord, "heal", (head.entity_id, "adopt"))
-    assert shadow_tally_of(coord)[head.entity_id] == {SHADOW_CLOUD_EXPIRY: len(shadow_log)}
+    assert shadow_tally_of(coord) == {}
     assert await hass.config_entries.async_remove(entry.entry_id)
 
 
@@ -1350,7 +1345,7 @@ async def test_an_esphome_heads_setpoint_in_flight_at_a_start_is_one_a_refusal_p
 
     _held, before, _after = _look(started, house.coord, head.entity_id)
     assert before is not None
-    assert dict(before.written) == {"hvac_mode": "heat", "temperature": 70.0}
+    assert dict(before.written) == {"hvac_mode": "heat", "temperature": 70.0, "fan": "low"}
     assert set(before.unsent_fields) == {"temperature"}
 
 
@@ -1484,8 +1479,7 @@ async def test_the_diagnostics_show_each_heads_record_and_its_mismatches(hass: H
 
 
 async def _four_setpoints_shown_late(hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch]) -> Rig:
-    """Four setpoint changes on a lagging head, then the head shows the oldest: the record keeps
-    one in flight and the ones it displaced, the legacy ledgers keep every copy."""
+    """Four changes coalesce behind the first call."""
     rig = await _hot(hass, freezer)
     rig.heads[0].lags_commands = True
     for target in (71.0, 72.0, 73.0, 74.0):
@@ -1493,25 +1487,23 @@ async def _four_setpoints_shown_late(hass: HomeAssistant, freezer: Any, shadow_l
         await rig.settle()
         await rig.later(HELD)
     assert shadow_log == []
-    await rig.report_next_command()
+    assert len(rig.heads[0].unreported_commands) == 1
+    assert await rig.report_next_command()
     await rig.later(HELD)
     return rig
 
 
-async def test_the_legacy_ledgers_decide_a_report_the_record_reads_apart(
+async def test_both_records_recognize_the_first_write_after_four_changes(
     hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch],
 ) -> None:
-    """Four setpoint changes on a lagging head: the record keeps one in flight and the ones it
-    displaced, the legacy ledgers keep every copy. When the head shows the oldest, the record
-    takes it for a person's change and the legacy ledgers do not, and the room's target stays."""
     rig = await _four_setpoints_shown_late(hass, freezer, shadow_log)
     head = rig.heads[0]
     try:
-        assert shadow_log
-        assert {(m.actor, m.legacy_person, m.tag) for m in shadow_log} == {(EXTERNAL, False, SHADOW_MULTI_WRITE)}
+        assert shadow_log == []
+        assert [cmd["target_temp_high"] for cmd in head.unreported_commands] == [74]
         assert _target(rig) == 74.0
         assert not armed(rig.coord, "heal", (head.entity_id, "adopt"))
-        assert shadow_tally_of(rig.coord)[head.entity_id] == {SHADOW_MULTI_WRITE: len(shadow_log)}
+        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -1519,15 +1511,21 @@ async def test_the_legacy_ledgers_decide_a_report_the_record_reads_apart(
 async def test_the_diagnostics_count_each_mismatch_the_record_logged(
     hass: HomeAssistant, freezer: Any, shadow_log: list[ShadowMismatch],
 ) -> None:
-    """The report above, read apart from the legacy ledgers: the room's diagnostics count each
-    mismatch by its reason, as many as were logged, and the other room's count nothing."""
-    rig = await _four_setpoints_shown_late(hass, freezer, shadow_log)
+    """An expired local write is the remaining expected difference."""
+    rig = await _hot(hass, freezer)
     try:
+        head = rig.heads[0]
+        head.lags_commands = True
+        await _set_target(hass, rig.eid("_primary_target"), 71)
+        await rig.settle()
+        await _set_target(hass, rig.eid("_primary_target"), 74)
+        await rig.later(ECHO_TIMEOUT + 1)
+        assert await rig.report_next_command()
         view = await debug_view(hass, rig.entry)
-
         assert shadow_log
+        assert {m.tag for m in shadow_log} == {SHADOW_LOCAL_EXPIRY}
         assert view["rooms"]["primary"]["holds"]["head_write_state"]["shadow_mismatches"] == {
-            SHADOW_MULTI_WRITE: len(shadow_log),
+            SHADOW_LOCAL_EXPIRY: len(shadow_log),
         }
         assert view["rooms"]["secondary"]["holds"]["head_write_state"]["shadow_mismatches"] == {}
     finally:
@@ -1576,7 +1574,7 @@ async def _cool_then_press(hass: HomeAssistant, freezer: Any) -> tuple[list[str]
 
 
 @pytest.mark.shadow_fault
-@pytest.mark.parametrize("step", ["issue_or_extend_pending", "compare_shadow", "mark_pressed"])
+@pytest.mark.parametrize("step", ["remember_writes", "compare_shadow", "writes_pressed"])
 async def test_a_shadow_step_that_raises_changes_no_write_and_no_adoption(
     hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, step: str,
 ) -> None:
@@ -1592,10 +1590,17 @@ async def test_a_shadow_step_that_raises_changes_no_write_and_no_adoption(
 
     with monkeypatch.context() as patch:
         patch.setattr(coordinator, step, broken)
+        if step == "remember_writes":
+            # With every legacy issue deliberately broken the comparator has
+            # no legacy entries. Check each resulting diagnostic here.
+            mismatches = []
+            patch.setattr(coordinator, "shadow_mismatch", lambda _host, _head, m: mismatches.append(m))
         faulted = await _cool_then_press(hass, freezer)
 
     assert faulted[:3] == (writes, setpoints, target)
     assert faulted[3] >= 1
+    if step == "remember_writes":
+        assert {m.tag for m in mismatches} == {SHADOW_DIRECT_MUTATION}
 
 
 # The suite's watch (tests/conftest.py), run on invented tests in a child pytest.
@@ -1603,7 +1608,7 @@ _WATCHED = """
 import pytest
 
 from custom_components.mxz_coordinator.head_writes import (
-    EXTERNAL, SHADOW_DIRECT_MUTATION, SHADOW_MULTI_WRITE, SHADOW_UNEXPECTED, ShadowMismatch,
+    EXTERNAL, SHADOW_DIRECT_MUTATION, SHADOW_LOCAL_EXPIRY, SHADOW_MULTI_WRITE, SHADOW_UNEXPECTED, ShadowMismatch,
     shadow_mismatch, shadow_step,
 )
 
@@ -1626,6 +1631,10 @@ def test_unexpected_mismatch():
 
 
 def test_expected_mismatch():
+    report(SHADOW_LOCAL_EXPIRY)
+
+
+def test_multi_write():
     report(SHADOW_MULTI_WRITE)
 
 
@@ -1687,7 +1696,7 @@ def test_the_suite_fails_a_test_on_an_unexpected_mismatch_or_a_raising_step(tmp_
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert errored == [
-        "test_direct_mutation_unmarked", "test_step_raised", "test_unexpected_mismatch",
+        "test_direct_mutation_unmarked", "test_multi_write", "test_step_raised", "test_unexpected_mismatch",
         "test_unexpected_mismatch_marked_direct",
     ], result.stdout
     assert set(passed) >= {

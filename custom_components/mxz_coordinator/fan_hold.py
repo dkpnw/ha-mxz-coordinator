@@ -28,7 +28,7 @@ from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.util import dt as dt_util
 
 from .capabilities import head_fan_modes
-from .const import FAN_AUTO
+from .const import FAN_AUTO, MODE_OFF
 from .fan_ladder import FanLadder, fan_ladder
 from .fan_latch import (
     EchoCaughtUp,
@@ -45,8 +45,10 @@ from .fan_latch import (
     fan_pick,
     fan_read,
     fan_record,
+    observe_fan,
     restored,
 )
+from .head_writes import FanEchoState, write_states_of
 from .host import ControllerHost, HeadCommands
 
 if TYPE_CHECKING:
@@ -185,6 +187,10 @@ class FanHold:
                     self._keep(climate_id, latch)
                     self.publish(climate_id)
                 case WroteFan(token):
+                    record = write_states_of(host)[climate_id]
+                    if record.blocks_fan(ladder.command(token)):
+                        record.desired_deferred = True
+                        return
                     self._wrote(climate_id, token)
                 case SendFan(token):
                     await host.deliveries.async_send(
@@ -217,7 +223,8 @@ class FanHold:
         ladder = self.ladder(climate_id)
         shown = state.attributes.get("fan_mode")
         observed = ladder.reading(shown)
-        if ladder.auto is None or observed is None or cloud.stale(clock, fan=shown):
+        window = write_states_of(host)[climate_id].cloud
+        if ladder.auto is None or observed is None or (window is not None and window.stale(clock, fan=shown)):
             # Nothing to decide on: no auto to hand back to, no speed, or a late
             # report of an older one inside the confirm wait (not a person's pick).
             return None
@@ -246,14 +253,13 @@ class FanHold:
         sent = ladder.reading(token) or token  # a token always reads as one
         if sent in ladder.rungs:
             self._idx[climate_id] = ladder.rungs.index(sent)
-        self._echo[climate_id].wrote(sent)
-        self.publish(climate_id)
+        self._wrote(climate_id, sent)
 
     def drop_rung(self, climate_id: str) -> None:
         """A local hand-back to auto went out: the ladder starts from the bottom next run."""
         self._idx.pop(climate_id, None)
 
-    def read(self, climate_id: str, act: str) -> None:
+    def read(self, climate_id: str, act: str, delta: float = 0.0) -> None:
         """Read the fan of a head MXZ sends no fan, for the manual-fan hold; write nothing.
 
         A head paused for an open door or window (act off), or one a person
@@ -276,12 +282,12 @@ class FanHold:
         observed = ladder.reading(shown)
         if ladder.auto is None or observed is None:
             return
-        cloud = host.heads.cloud(climate_id)
-        if cloud is not None and cloud.stale(host.clock(), fan=shown):
+        window = write_states_of(host)[climate_id].cloud
+        if window is not None and window.stale(host.clock(), fan=shown):
             return
         self.head_reported(climate_id, shown)
         self._keep(climate_id, fan_read(
-            self._latch(climate_id), observed, act, limits=self._limits(ladder)
+            self._latch(climate_id), observed, act, delta, limits=self._limits(ladder)
         ))
         self.publish(climate_id)
 
@@ -315,7 +321,14 @@ class FanHold:
         Speeds older than prior stay echoes only until the head reports a later
         write (``FanEcho.older``), so the same is true of those for that long.
         """
-        self._echo[climate_id].wrote(token)
+        record = write_states_of(self._host)[climate_id]
+        record.fan_sent(self.ladder(climate_id).command(token))
+        echo = self._echo[climate_id]
+        # A prompt head's saved queue proves the previous command landed.
+        # Don't put the speed before it back on the wire after a restart.
+        if not echo.older and not echo.unshown and echo.last is not None:
+            echo.older.append(echo.last)
+        echo.wrote(token)
         self.publish(climate_id)
 
     # -- the manual-fan latch -------------------------------------------------
@@ -333,10 +346,46 @@ class FanHold:
         if echo.caught_up(self.ladder(climate_id).reading(shown)) or echo.queue() != unshown:
             self.publish(climate_id)
 
+    def observe_report(self, climate_id: str, shown: Any) -> None:
+        """Capture a departure even if the next report arrives before the next compute."""
+        host = self._host
+        if not host.fan_boost_enable:
+            return
+        record = write_states_of(host)[climate_id]
+        window = record.cloud
+        if window is not None and host.clock() < window.window_until and (
+            window.startup or (window.intent is not None and window.intent[2] is not None)
+        ):
+            return
+        ladder = self.ladder(climate_id)
+        observed = ladder.reading(shown)
+        latch = self._latch(climate_id)
+        if (
+            ladder.auto is None or observed is None or latch.echo.last is None
+            or latch.on_pending or latch.restored is not None or latch.unread
+        ):
+            return
+        updated = observe_fan(latch, observed, MODE_OFF, 0.0, self._limits(ladder))
+        if updated != latch:
+            self._keep(climate_id, updated)
+            if updated.held and record.release_fan():
+                host.hass.async_create_task(host.async_request_refresh())
+            self.publish(climate_id)
+
     def _latch(self, climate_id: str) -> FanLatch:
         """This head's hold as ``fan_latch`` reads it."""
+        # The command pair belongs to the write record. The latch also needs
+        # the queue for thermostat gestures and records from older releases.
+        memory = write_states_of(self._host)[climate_id].fan
+        ladder = self.ladder(climate_id)
+        history = self._echo[climate_id]
+        echo = FanEcho(
+            ladder.reading(memory.last), ladder.reading(memory.prior),
+            history.older, memory.own_speeds, shown=history.shown,
+            unshown=history.unshown, legacy=history.legacy,
+        )
         return FanLatch(
-            echo=self._echo[climate_id],
+            echo=echo,
             held=self._latched.get(climate_id),
             restored=self._restore.get(climate_id),
             on_pending=climate_id in self._on_pending,
@@ -348,6 +397,13 @@ class FanHold:
     def _keep(self, climate_id: str, latch: FanLatch) -> None:
         """Keep what ``fan_latch`` left of this head's hold; a None leaves nothing set."""
         self._echo[climate_id] = latch.echo
+        echo = latch.echo
+        ladder = self.ladder(climate_id)
+        write_states_of(self._host)[climate_id].fan = FanEchoState(
+            None if echo.last is None else ladder.command(echo.last),
+            None if echo.prior is None else ladder.command(echo.prior),
+            echo.own_speeds,
+        )
         _keep_or_drop(self._latched, climate_id, latch.held)
         _keep_or_drop(self._restore, climate_id, latch.restored)
         _keep_or_drop(self._idx, climate_id, latch.rung)
@@ -464,8 +520,13 @@ class FanHold:
         audit of sent or delivered commands. Published by the Fan-auto switch
         so the memory rides a restart (see ``restore``).
         """
-        echo = self._echo[climate_id]
+        echo = self._latch(climate_id).echo
         return (echo.last, echo.prior)
+
+    def legacy_commands(self, climate_id: str) -> tuple[str | None, str | None]:
+        """Independent verdict for the reverse comparison before the report."""
+        echo = self._echo[climate_id]
+        return echo.last, echo.prior
 
     def older_commands(self, climate_id: str) -> list[str]:
         """Older echo baselines of a head still behind, oldest first (``FanEcho.older_commands``)."""
@@ -503,6 +564,7 @@ class FanHold:
             if cid not in self._restore:
                 self._restore[cid] = self._latched.get(cid, False)
             self._echo[cid] = self._echo[cid].rebased()
+            write_states_of(self._host)[cid].fan = FanEchoState()
             self._unread.discard(cid)
             self._latched.pop(cid, None)
             self._idx.pop(cid, None)
@@ -576,6 +638,8 @@ class FanHold:
                 observed,
             )
             return
+        if latch.held:
+            write_states_of(self._host)[climate_id].release_fan()
         self.publish(climate_id)
         # The recompute asked for below can wait out its cooldown; the room's row shows
         # the hold as the switch does, now.

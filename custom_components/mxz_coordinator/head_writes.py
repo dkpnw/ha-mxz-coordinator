@@ -15,17 +15,8 @@ setpoint. Such a field's memory keeps what the head showed apart from MXZ's writ
 neither ever forgets a value the head showed. A report of a setpoint compares with a write on the head's own grid
 (``grid.Grid.already_at``); the mode compares as it is.
 
-Below those, the one-write record that is to replace them (:class:`HeadWriteState`, one per
-head): what the head last showed, at most one write of MXZ's still waiting on its echo, the
-writes that one displaced and the calls the head refused while either can still land, the last
-two fan speeds MXZ commanded, and a cloud head's confirm wait. It relies on the head's lock
-(:class:`HeadWriteState`). Each function is pure and takes the clock it needs.
-
-For now the record runs in read-only shadow mode: the coordinator, the delivery queue and the
-head drivers move it at every call, refusal, report, press, batch and start, and nothing reads
-it. Each report is also read by the legacy ledgers above, which decide; :func:`compare_shadow`
-names why the two read a field apart, :func:`shadow_mismatch` counts and logs it, and
-:func:`shadow_step` keeps a step that raises from stopping anything.
+HeadWriteState decides which calls can go out and which reports belong to MXZ.
+The legacy memories above still read every report for comparison during the cutover.
 """
 
 from __future__ import annotations
@@ -41,7 +32,7 @@ from functools import partial
 from itertools import pairwise
 from typing import Any, NamedTuple
 
-from .const import MODE_OFF, UNAVAILABLE_STATES
+from .const import MODE_FAN_ONLY, MODE_OFF, UNAVAILABLE_STATES
 from .grid import Grid
 from .logic import HeadWriteMemory, as_float, finite_number
 from .parked_setpoint import ECHO_TIMEOUT
@@ -441,6 +432,25 @@ class CloudWindowState:
     confirmed: bool = False
     confirmed_at: str | None = None
 
+    def pending(self, now: float) -> bool:
+        return now < self.window_until
+
+    def stale(
+        self, now: float, *, mode: str | None = None, fan: str | None = None,
+        setpoint: float | None = None, same: Callable[[float, float], bool] = operator.eq,
+    ) -> bool:
+        if not self.pending(now):
+            return False
+        intended = self.intent[1] if self.intent is not None else None
+        return (
+            self.startup or (mode is not None and mode in self.older_modes)
+            or (fan is not None and fan in self.older_fans)
+            or (
+                setpoint is not None and any(same(setpoint, old) for old in self.older_setpoints)
+                and not (intended is not None and same(setpoint, intended))
+            )
+        )
+
 
 @dataclass(slots=True)
 class HeadWriteState:
@@ -494,6 +504,47 @@ class HeadWriteState:
     last_group: int = 0
     taken: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     offline_park_until: float | None = None
+
+    # Parked copies share the displaced FIFO but never hold back conditioning.
+    parked_calls: set[int] = field(default_factory=set)
+    # The fan record at a start can disown a speed still on the wire.
+    dropped_fan: tuple[str, float] | None = None
+    # Unshown cloud writes outlive their confirm window. A later echo passes them.
+    late: dict[str, list[Any]] = field(default_factory=dict)
+    # Expiry timers can run before comparison. Keep evidence for the legacy
+    # comparator only, so it can identify the same expiry on either path.
+    expired_local: dict[str, list[tuple[Any, float]]] = field(default_factory=dict, compare=False)
+
+    def blocks_delivery(self) -> bool:
+        """After expiry, does a local delivery still have to wait?"""
+        if self.pending is not None and self.pending.kind != "parked_setpoint":
+            return True
+        return any(
+            _active_copy(name, entry, self.parked_calls)
+            for name, kept in self.preempted.items() for entry in kept
+        )
+
+    def fan_sent(self, token: str) -> None:
+        """Publish the outgoing speed before the service can echo it synchronously."""
+        self.fan = _fan_wrote(self.fan, token)
+
+    def blocks_fan(self, token: str) -> bool:
+        """Only a restored speed can be retried once while it is still on the wire."""
+        pending = self.pending
+        return (self.dropped_fan is not None and self.dropped_fan[0] != token) or (
+            pending is not None and HEAD_WRITE_FAN in pending.unconfirmed
+            and not (pending.from_restart and token == pending.written[HEAD_WRITE_FAN])
+        )
+
+    def release_fan(self) -> bool:
+        """A manual choice supersedes the fan step. Return whether to replan."""
+        if self.pending is not None and HEAD_WRITE_FAN in self.pending.written:
+            self.pending = _without(self.pending, frozenset({HEAD_WRITE_FAN}))
+        return _settle(self)
+
+    def owns(self, name: str, value: Any, grid: Grid) -> bool:
+        last = self.confirmed.get(name)
+        return (last is not None and _same(name, grid)(value, last)) or _mxz_value(self, name, value, grid)
 
     def attempted_park(self, now: float) -> None:
         """Only the first report back can show an off attempted while unavailable.
@@ -556,14 +607,25 @@ def write_states_of(host: Any) -> defaultdict[str, HeadWriteState]:
     return states
 
 
+def _active_copy(name: str, entry: tuple[Any, float, int, int], parked: Collection[int]) -> bool:
+    """A displaced stop or cosmetic setpoint can land without holding up the next run."""
+    if name == HEAD_WRITE_MODE:
+        return entry[0] not in (MODE_OFF, MODE_FAN_ONLY)
+    return name != "temperature" or entry[3] not in parked
+
+
 def _keep(
     entries: dict[str, list[tuple[Any, float, int, int]]], name: str, value: Any, copy: Copy, group: int,
+    parked: Collection[int] = (),
 ) -> None:
     """One more displaced write of this field: a copy, with its group; the oldest goes past
     ``DISPLACED_KEPT``."""
     kept = entries.setdefault(name, [])
     kept.append((value, copy.until, group, copy.call))
-    del kept[:-DISPLACED_KEPT]
+    if len(kept) > DISPLACED_KEPT:
+        # A burst of parks must never evict the active copy that holds the gate.
+        index = next((i for i, entry in enumerate(kept) if not _active_copy(name, entry, parked)), 0)
+        kept.pop(index)
 
 
 def _keep_refused(
@@ -629,10 +691,30 @@ def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | Non
             ended = frozenset(name for name, kept in live.items() if not kept) & pending.unconfirmed
             state.pending = _without(replace(pending, copies=_copies(pending.deadline, live)), ended)
             dropped = pending if state.pending is None else None
+    if state.cloud is None:
+        for name in HEAD_WRITE_FIELDS:
+            elapsed = [(value, end) for value, end in _kept_writes(state, name, pending) if end <= now]
+            if elapsed:
+                state.expired_local[name] = [*state.expired_local.get(name, ()), *elapsed][-DISPLACED_KEPT:]
+    else:
+        for name in HEAD_WRITE_FIELDS:
+            expired = [
+                entry[0] for entries in (state.preempted, state.refused)
+                for entry in entries.get(name, ()) if entry[1] <= now
+            ]
+            if pending is not None and name in pending.unconfirmed and (
+                state.pending is None or name not in state.pending.unconfirmed
+            ):
+                expired.append(pending.written[name])
+            if expired:
+                state.late[name] = list(dict.fromkeys([*state.late.get(name, ()), *expired]))[-DISPLACED_KEPT:]
+    fan_ended = state.dropped_fan is not None and now >= state.dropped_fan[1]
+    if fan_ended:
+        state.dropped_fan = None
     displaced = _prune(state.preempted, now)
     refused = _prune(state.refused, now)
     forgot = _forget_taken(state)
-    return state.pending != pending or displaced or refused or forgot, dropped
+    return state.pending != pending or displaced or refused or forgot or fan_ended, dropped
 
 
 def _forget_taken(state: HeadWriteState) -> bool:
@@ -648,6 +730,7 @@ def _forget_taken(state: HeadWriteState) -> bool:
     group has a copy left, so at most two takes newer than the call's own are kept."""
     changed = False
     pending = state.pending
+    state.parked_calls.intersection_update(entry[3] for entry in state.preempted.get("temperature", ()))
     for name in list(state.taken):
         live = {group for _value, _until, group, _call in state.preempted.get(name, [])}
         if pending is not None and name in pending.unconfirmed:
@@ -664,7 +747,7 @@ def _forget_taken(state: HeadWriteState) -> bool:
 
 def _settle(state: HeadWriteState) -> bool:
     """With nothing in flight, a plan the gate held back is owed a refresh: whether it is."""
-    if state.pending is None and state.desired_deferred:
+    if state.desired_deferred and not state.blocks_delivery() and state.dropped_fan is None:
         state.desired_deferred = False
         return True
     return False
@@ -681,6 +764,8 @@ def next_deadline(state: HeadWriteState) -> float | None:
     """When the write in flight or a displaced one next stops being able to land; None for
     neither. A refused value never holds the gate, so it waits for no wakeup."""
     deadlines = [entry[1] for kept in state.preempted.values() for entry in kept]
+    if state.dropped_fan is not None:
+        deadlines.append(state.dropped_fan[1])
     pending = state.pending
     if pending is not None:
         deadlines.append(pending.deadline)
@@ -723,7 +808,9 @@ def _displace(state: HeadWriteState, pending: PendingWrite, name: str) -> None:
     """Each copy of this field of the write in flight that went out is a displaced write, with
     its own deadline."""
     for copy in pending.field_copies(name):
-        _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name))
+        if pending.kind == "parked_setpoint":
+            state.parked_calls.add(copy.call)
+        _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name), state.parked_calls)
 
 
 def _copy_group(state: HeadWriteState, name: str, value: Any, grid: Grid, group: int) -> int:
@@ -829,9 +916,7 @@ def issue_or_extend_pending(
     }
     refresh = False
     if manual and call.pop(HEAD_WRITE_FAN, None) is not None:
-        if state.pending is not None and HEAD_WRITE_FAN in state.pending.written:
-            state.pending = _without(state.pending, frozenset({HEAD_WRITE_FAN}))
-        refresh = _settle(state)
+        refresh = state.release_fan()
     pending = state.pending
     owed = pending.unconfirmed if pending is not None else frozenset()
     changed: dict[str, Any] = {}
@@ -892,7 +977,9 @@ def issue_or_extend_pending(
             delivery_id=delivery_id,
         )
     if HEAD_WRITE_FAN in changed:
-        state.fan = _fan_wrote(state.fan, changed[HEAD_WRITE_FAN])
+        if state.dropped_fan is not None and changed[HEAD_WRITE_FAN] == state.dropped_fan[0]:
+            state.dropped_fan = None
+        state.fan_sent(changed[HEAD_WRITE_FAN])
     groups = {name: state.pending.group_of(name) for name in changed}
     return Issued(changed, refresh, groups, unsent_fields & changed.keys(), sent.call)
 
@@ -971,6 +1058,9 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
         owed.discard(HEAD_WRITE_FAN)
         state.refused.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO
+    if moved and state.dropped_fan is not None and value == state.dropped_fan[0]:
+        state.dropped_fan = None
+        return MXZ_ECHO
     if moved and _take(state.refused, HEAD_WRITE_FAN, value, operator.eq) is not None:
         state.refused.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO
@@ -979,25 +1069,6 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
     if value == state.fan.prior:
         return STALE_BASELINE
     return FAN_SEED if state.fan.last is None else EXTERNAL
-
-
-def _cloud_stale(window: CloudWindowState, name: str, value: Any, grid: Grid) -> bool:
-    """Whether a report of this field inside a cloud head's confirm wait can be an older state
-    (``cloud.CloudHead.stale``): any report in a start's window; in a batch's, a value the head
-    showed before that batch or MXZ sent before it, but never the batch's own setpoint."""
-    if window.startup:
-        return True
-    if name == HEAD_WRITE_MODE:
-        return value in window.older_modes
-    if name == HEAD_WRITE_FAN:
-        return value in window.older_fans
-    if name != "temperature":
-        return False
-    same = grid.already_at
-    intended = window.intent[1] if window.intent is not None else None
-    return any(same(value, older) for older in window.older_setpoints) and not (
-        intended is not None and same(value, intended)
-    )
 
 
 def classify_report(
@@ -1047,9 +1118,10 @@ def classify_report(
             continue
         moved = previous is None or previous.get(name) != value
         if name == HEAD_WRITE_FAN:
+            dropped_fan = state.dropped_fan
             refused = HEAD_WRITE_FAN in state.refused
             actors[name] = _fan_actor(state, value, owed, moved=moved)
-            changed = changed or refused != (HEAD_WRITE_FAN in state.refused)
+            changed = changed or dropped_fan != state.dropped_fan or refused != (HEAD_WRITE_FAN in state.refused)
             continue
         same = _same(name, grid)
         last = confirmed.get(name)
@@ -1066,9 +1138,10 @@ def classify_report(
             first, *rest = pending.field_copies(name)
             state.taken.setdefault(name, []).append((pending.group_of(name), first.call))
             for copy in rest:
-                _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name))
+                _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name), state.parked_calls)
         elif (
             (moved and _take(state.refused, name, value, same) is not None)
+            or (moved and any(same(value, old) for old in state.late.get(name, ())))
             or (offline_park and name == HEAD_WRITE_MODE and value == MODE_OFF)
         ):
             actor = MXZ_ECHO
@@ -1087,6 +1160,8 @@ def classify_report(
         if actor == MXZ_ECHO:
             changed = True
             state.refused.pop(name, None)
+            state.late.pop(name, None)
+            state.expired_local.pop(name, None)
             confirmed = confirmed.with_value(name, value)
         actors[name] = actor
     state.confirmed = confirmed
@@ -1103,7 +1178,11 @@ def classify_report(
     window = state.cloud
     if window is not None and now < window.window_until:
         for name, actor in actors.items():
-            if actor != MXZ_ECHO and _cloud_stale(window, name, reading[name], grid):
+            if actor != MXZ_ECHO and window.stale(
+                now, mode=reading[name] if name == HEAD_WRITE_MODE else None,
+                fan=reading[name] if name == HEAD_WRITE_FAN else None,
+                setpoint=reading[name] if name == "temperature" else None, same=grid.already_at,
+            ):
                 actors[name] = CLOUD_STALE
     return ReportClassification(actors, dropped is not None, confirmed_now, _settle(state), changed)
 
@@ -1157,14 +1236,13 @@ class ShadowMismatch:
     tag: str
 
 
-def _kept_writes(state: HeadWriteState, name: str) -> list[tuple[Any, float]]:
+def _kept_writes(state: HeadWriteState, name: str, pending: PendingWrite | None) -> list[tuple[Any, float]]:
     """Each value of this field of a write of MXZ's the record keeps, with when it can no longer
     land, whether or not that time has come: the write in flight (each copy), the displaced
     ones and the refused ones."""
     kept = [(entry[0], entry[1]) for entries in (state.preempted, state.refused) for entry in entries.get(name, ())]
     if name == HEAD_WRITE_MODE and state.offline_park_until is not None:
         kept.append((MODE_OFF, state.offline_park_until))
-    pending = state.pending
     if pending is not None and name in pending.unconfirmed:
         kept.extend((pending.written[name], copy.until) for copy in pending.field_copies(name))
     return kept
@@ -1190,7 +1268,7 @@ def _shadow_tag(
     or a cloud head's write of the value reported that the record let expire and the legacy
     ledger still holds, more than one write of the field that can still land, on either side,
     or none of these."""
-    kept = _kept_writes(state, name)
+    kept = _kept_writes(state, name, state.pending) + state.expired_local.get(name, [])
     known = bool(kept) or (
         state.fan.last is not None if name == HEAD_WRITE_FAN else state.confirmed.get(name) is not None
     )
@@ -1222,6 +1300,7 @@ def compare_shadow(
     now: float,
     now_wall: float,
     window: CloudWindowState | None = None,
+    classification: ReportClassification | None = None,
 ) -> tuple[ReportClassification, tuple[ShadowMismatch, ...]]:
     """A head's report read by the record (:func:`classify_report`, which moves the record as it
     always does) and compared, field by field, with what the legacy ledgers read (``legacy``,
@@ -1231,8 +1310,10 @@ def compare_shadow(
     show is not compared. ``window``: a cloud or generic head's legacy confirm window, as the
     record keeps one (None for a local head)."""
     compared = [name for name in legacy if reading.get(name) is not None]
-    before = deepcopy(state) if compared else state
-    classification = classify_report(state, reading, previous=previous, grid=grid, now=now, now_wall=now_wall)
+    before = state
+    if classification is None:
+        before = deepcopy(state) if compared else state
+        classification = classify_report(state, reading, previous=previous, grid=grid, now=now, now_wall=now_wall)
     mismatches = []
     for name in compared:
         actor = classification.field_actors.get(name)
@@ -1272,16 +1353,13 @@ def shadow_mismatch(host: Any, climate_id: str, mismatch: ShadowMismatch) -> Non
 
 @contextmanager
 def shadow_step(host: Any, climate_id: str, step: str) -> Iterator[None]:
-    """One step of the record in read-only shadow mode, beside the legacy ledgers that decide.
-    Nothing reads the record yet, so a step that raises must not stop the call, report or start
-    around it: the error is counted (``SHADOW_ERROR``) and logged at debug level with its
-    traceback and the step attached (``mxz_shadow_error``), and the caller goes on."""
+    """Count and log a failure of the legacy comparison without stopping the live call."""
     try:
         yield
     except Exception:
         shadow_tally_of(host)[climate_id][SHADOW_ERROR] += 1
         SHADOW_LOGGER.debug(
-            "MXZ: the write record's %s of %s raised; the legacy ledgers go on", step, climate_id,
+            "MXZ: legacy comparison step %s raised for %s", step, climate_id,
             exc_info=True, extra={"mxz_shadow_error": step, "mxz_climate_id": climate_id},
         )
 
@@ -1292,6 +1370,7 @@ def _mxz_value(state: HeadWriteState, name: str, value: Any, grid: Grid) -> bool
     pending = state.pending
     return (
         (pending is not None and name in pending.unconfirmed and same(value, pending.written[name]))
+        or any(same(value, old) for old in state.late.get(name, ()))
         or any(same(value, entry[0]) for kept in (state.preempted, state.refused) for entry in kept.get(name, ()))
     )
 
@@ -1320,6 +1399,9 @@ def mark_pressed(
             changed = True
         if state.refused.pop(name, None) is not None:
             changed = True
+        if state.late.pop(name, None) is not None:
+            changed = True
+        state.expired_local.pop(name, None)
         if pending is not None and name not in pending.baseline_cleared:
             state.pending = replace(pending, baseline_cleared=pending.baseline_cleared | {name})
             changed = True
@@ -1359,6 +1441,8 @@ def reconcile_startup(
         fan = pending.written[HEAD_WRITE_FAN]
         if held or state.fan.last != fan:
             dropped = frozenset({HEAD_WRITE_FAN})
+            if reading.get(HEAD_WRITE_FAN) != fan:
+                state.dropped_fan = (fan, max(copy.until for copy in pending.field_copies(HEAD_WRITE_FAN)))
         elif reading.get(HEAD_WRITE_FAN) == fan:
             shown.append(HEAD_WRITE_FAN)
     if not shown and not dropped:
@@ -1371,7 +1455,7 @@ def reconcile_startup(
             continue
         state.confirmed = state.confirmed.with_value(name, reading[name])
         for copy in pending.field_copies(name)[1:]:
-            _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name))
+            _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name), state.parked_calls)
     return True
 
 
@@ -1452,6 +1536,18 @@ def write_state_record(state: HeadWriteState) -> dict[str, Any]:
     for key, entries in (("preempted", state.preempted), ("refused", state.refused)):
         if entries:
             record[key] = {name: [entry[0] for entry in kept] for name, kept in entries.items()}
+    parked = [
+        i for i, entry in enumerate(state.preempted.get("temperature", ()))
+        if state.parked_calls and entry[3] in state.parked_calls
+    ]
+    if parked:
+        record["parked"] = parked
+    if state.dropped_fan is not None:
+        record["dropped_fan"] = state.dropped_fan[0]
+    if state.expired_local:
+        record["expired"] = {name: [value for value, _ in kept] for name, kept in state.expired_local.items()}
+    if state.late:
+        record["late"] = {name: list(values) for name, values in state.late.items()}
     return record
 
 
@@ -1544,6 +1640,12 @@ def write_state_restored(
         if not isinstance(record, dict) or record.get("v") != WRITE_STATE_VERSION:
             raise _NotARecord("version")
         confirmed = _snapshot(record.get("confirmed"))
+        late = _values(record.get("late", {}), HEAD_WRITE_FIELDS)
+        expired = _values(record.get("expired", {}), HEAD_WRITE_FIELDS)
+        speed = _value(HEAD_WRITE_FAN, record["dropped_fan"]) if "dropped_fan" in record else None
+        parked = record.get("parked", [])
+        if not isinstance(parked, list) or not all(type(index) is int for index in parked):
+            raise _NotARecord("parked")
         wall = record.get("confirmed_wall")
         if wall is not None and not finite_number(wall):
             raise _NotARecord("confirmed_wall")
@@ -1565,9 +1667,17 @@ def write_state_restored(
         if pending is not None:
             fan_only = _without(pending, frozenset(HEAD_WRITE_FIELDS))
             pending = None if fan_only is None else replace(fan_only, baseline=HeadSnapshot())
-    return _numbered(HeadWriteState(
+    state = _numbered(HeadWriteState(
         confirmed=confirmed, pending=pending, preempted=preempted, refused=refused, last_confirmed_wall=wall,
+        dropped_fan=None if speed is None else (speed, deadline), late=late if same_unit else {},
+        expired_local={name: [(value, now) for value in values] for name, values in expired.items()} if same_unit else {},
     ))
+    for i, (value, until, group, _) in enumerate(preempted.get("temperature", ())):
+        if i in parked:
+            state.last_group += 1
+            state.parked_calls.add(state.last_group)
+            preempted["temperature"][i] = value, until, group, state.last_group
+    return state
 
 
 def write_state_from_legacy(
