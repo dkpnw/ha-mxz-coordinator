@@ -1182,3 +1182,22 @@ def test_late_cloud_echo_passes_only_older_targets_across_restart(first: int) ->
         assert not restored.owns("temperature", value - 1, PLAIN)
     back = classify_report(restored, shows("cool", first), grid=PLAIN, now=410, now_wall=WALL)
     assert back.field_actors["temperature"] == EXTERNAL
+
+
+async def test_a_restart_evaluation_that_needs_no_fan_call_also_spends_the_retry(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    try:
+        head.lags = True
+        await rig.temp(0, 71)
+        async with stopped(hass, rig.entry):
+            await _set_temp(hass, SENSORS[0], 85)
+        await rig.later(41)
+        assert head.fan == "high"
+        assert head.fan_writes == ["high", "low"]
+        await rig.temp(0, 71)
+        assert head.fan_writes == ["high", "low"]
+    finally:
+        await rig.close()
