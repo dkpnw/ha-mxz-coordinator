@@ -1165,3 +1165,20 @@ async def test_standby_release_resumes_cooling_over_an_obsolete_fan_write(hass: 
         assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
+
+
+@pytest.mark.parametrize("first", [69, 72])
+def test_late_cloud_echo_passes_only_older_targets_across_restart(first: int) -> None:
+    state = HeadWriteState(cloud=CloudWindowState(window_until=0, confirm_wait=90, startup=False))
+    for index, target_value in enumerate(range(69, 75)):
+        issue(state, {"temperature": target_value}, shows("cool", 68), at=index * 61, kind="cloud_batch")
+    expire_write(state, now=400)
+    assert state.pending is None
+    restored = write_state_restored(write_state_record(state), now=401, deadline=491)
+    assert restored
+    for at, value in enumerate(range(first, 75), start=402):
+        result = classify_report(restored, shows("cool", value), grid=PLAIN, now=at, now_wall=WALL)
+        assert result.field_actors["temperature"] == MXZ_ECHO
+        assert not restored.owns("temperature", value - 1, PLAIN)
+    back = classify_report(restored, shows("cool", first), grid=PLAIN, now=410, now_wall=WALL)
+    assert back.field_actors["temperature"] == EXTERNAL
