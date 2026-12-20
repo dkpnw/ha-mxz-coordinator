@@ -1301,3 +1301,94 @@ async def test_expired_local_fan_commands_keep_shown_baseline_and_hold_expired_p
         assert shadow_tally_of(rig.coord) == {cid: {SHADOW_LOCAL_EXPIRY: 1}}
     finally:
         await rig.close()
+
+
+@pytest.mark.parametrize(("report", "expected_auto"), [("high", "on"), ("medium", "off")])
+async def test_expired_then_landed_local_fan_reports_match_local_expiry_shadow(
+    hass: HomeAssistant, freezer: Any, report: str, expected_auto: str,
+) -> None:
+    """After a lost local fan speed expires and a newer speed lands, bouncing to the shown
+    baseline stays owned and picking the expired speed holds, with only local-expiry shadow."""
+    rig = await open_rig(hass, freezer, temps=(76, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 72.2)  # sends medium over high
+        head.unreported_fan = None
+        await rig.temp(0, 70.7)  # deferred behind medium
+        await rig.later(61)  # medium expires; sends low while head still shows high
+        assert head.fan == "high"
+        assert head.fan_writes == ["high", "medium", "low"]
+        await rig.report_fan()  # low lands
+        assert head.fan == "low"
+        assert rig.fan_auto_switch() == "on"
+        assert not shadow_tally_of(rig.coord)
+
+        head.person_fan(report)
+        await hass.async_block_till_done()
+        assert rig.fan_auto_switch() == expected_auto
+        assert shadow_tally_of(rig.coord) == {cid: {SHADOW_LOCAL_EXPIRY: 1}}
+    finally:
+        await rig.close()
+
+
+async def test_bounced_confirmed_fan_speed_keeps_shadow_aligned(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A confirmed fan speed that bounces back to prior before the next send has no expiry
+    and must not diverge from the legacy fan memory."""
+    rig = await open_rig(hass, freezer, temps=(76, TARGET))
+    head = rig.heads[0]
+    try:
+        head.lags = True
+        await rig.temp(0, 72.2)  # sends medium over high
+        await rig.report_fan()  # medium lands
+        assert head.fan == "medium"
+        head.person_fan("high")  # bounce back to prior (not a hold)
+        await hass.async_block_till_done()
+        assert rig.fan_auto_switch() == "on"
+        await rig.temp(0, 70.7)  # sends low while head shows high
+        assert head.fan_writes == ["high", "medium", "low"]
+        await rig.report_fan()  # low lands
+        assert head.fan == "low"
+        head.person_fan("high")
+        await hass.async_block_till_done()
+        assert rig.fan_auto_switch() == "off"
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+@pytest.mark.parametrize("via_read", [False, True], ids=["async_apply", "read"])
+async def test_post_restart_manual_fan_pick_releases_pending_fan_and_unblocks_delivery(
+    hass: HomeAssistant, freezer: Any, via_read: bool,
+) -> None:
+    """A manual fan pick made while HA was down and reconciled via async_apply or read must
+    clear HEAD_WRITE_FAN from pending, cancel head_write_expiry, and never block setpoints."""
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 71)  # cooling at target=70, temp=71; sends fan="low"
+        assert head.fan_writes == ["high", "low"]
+        assert write_states_of(rig.coord)[cid].pending is not None
+        async with stopped(hass, rig.entry):
+            head._attr_fan_mode = "quiet"
+            head.async_write_ha_state()
+        if via_read:
+            # Lower target during startup quiet so calls is non-empty when quiet ends -> read() path.
+            await _set_target(hass, rig.eid("_primary_target"), 68.0)
+        await rig.later(41)  # startup quiet ends; reconciles quiet -> Fan auto OFF
+        record = write_states_of(rig.coord)[cid]
+        assert rig.fan_auto_switch() == "off"
+        assert record.pending is None
+        assert not rig.coord.clock.waiting("head_write_expiry", cid)
+        if not via_read:
+            await _set_target(hass, rig.eid("_primary_target"), 68.0)
+            await rig.settle()
+        assert head.target_temperature_high == 68.0
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
