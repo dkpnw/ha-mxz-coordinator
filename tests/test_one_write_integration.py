@@ -14,13 +14,17 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from custom_components.mxz_coordinator.delivery import Delivery, DeliveryQueue
+from custom_components.mxz_coordinator.fan_latch import FanEcho
 from custom_components.mxz_coordinator.head_writes import (
     EXTERNAL,
     MXZ_ECHO,
+    STALE_BASELINE,
     CloudWindowState,
     FanEchoState,
     HeadWriteState,
+    LegacyVerdict,
     classify_report,
+    compare_shadow,
     expire_write,
     issue_or_extend_pending,
     mark_pressed,
@@ -202,14 +206,49 @@ def test_a_start_dropping_a_speed_keeps_the_fan_gate(lands: bool) -> None:
     assert restored.pending is None
     assert restored.blocks_fan("auto")
     if lands:
-        reply = classify_report(restored, shows("cool", fan="high"), previous=old, grid=PLAIN, now=20, now_wall=WALL)
-        assert reply.field_actors["fan"] == MXZ_ECHO
+        reply, mismatches = compare_shadow(
+            restored, shows("cool", fan="high"),
+            {"fan": LegacyVerdict(person=True, waiting=1, known=True, holds=False)},
+            previous=old, grid=PLAIN, now=20, now_wall=WALL,
+        )
+        assert reply.field_actors["fan"] == EXTERNAL
+        assert mismatches == ()
+        assert restored.dropped_fan is None
     else:
         expire_write(restored, now=69)
         assert restored.blocks_fan("auto")
         expire_write(restored, now=70)
     assert not restored.blocks_fan("auto")
     assert restored.fan == FanEchoState("medium", "medium")
+
+
+@pytest.mark.parametrize(
+    ("fan_memory", "expected_actor", "legacy_person"),
+    [
+        (FanEchoState("low", "auto"), EXTERNAL, True),
+        (FanEchoState("low", "high"), STALE_BASELINE, False),
+    ],
+)
+def test_a_dropped_fan_speed_defers_ownership_to_fan_memory(
+    fan_memory: FanEchoState, expected_actor: str, legacy_person: bool,
+) -> None:
+    state = HeadWriteState()
+    old = shows("cool", fan="low")
+    issue(state, {"fan_mode": "high"}, old)
+    restored = write_state_restored(write_state_record(state), now=10, deadline=70)
+    assert restored is not None
+    restored.fan = fan_memory
+    assert reconcile_startup(restored, old, PLAIN, held=False)
+    assert restored.dropped_fan == ("high", 70)
+    reply, mismatches = compare_shadow(
+        restored, shows("cool", fan="high"),
+        {"fan": LegacyVerdict(person=legacy_person, waiting=1, known=True, holds=not legacy_person)},
+        previous=old, grid=PLAIN, now=20, now_wall=WALL,
+    )
+    assert reply.field_actors["fan"] == expected_actor
+    assert mismatches == ()
+    assert restored.dropped_fan is None
+    assert not restored.blocks_fan("auto")
 
 
 @pytest.mark.parametrize("wait", [30, 90, 600])
@@ -235,14 +274,58 @@ async def test_a_remote_pick_during_boost_is_held_before_the_next_plan(hass: Hom
         await rig.temp(0, 71)
         record = write_states_of(rig.coord)[cid]
         assert record.pending is not None and "fan" in record.pending.unconfirmed
+        assert rig.coord.clock.waiting("head_write_expiry", cid)
         for token in ("quiet", "low"):
             freezer.tick(0.3)
             head.person_fan(token)
-            await hass.async_block_till_done()
             assert not rig.coord.fan.auto_is_on(cid)
             assert record.fan.last == token
             assert record.pending is None
+            assert not rig.coord.clock.waiting("head_write_expiry", cid)
+            await hass.async_block_till_done()
             assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+async def test_fan_auto_off_cancels_expiry_for_fan_only_pending(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 71)
+        record = write_states_of(rig.coord)[cid]
+        assert record.pending is not None and record.pending.unconfirmed == {"fan"}
+        assert rig.coord.clock.waiting("head_write_expiry", cid)
+        # Keep the debounced refresh from running a follow-up delivery so the switch gesture
+        # itself must cancel the now-unused expiry timer.
+        async def deferred_refresh() -> None:
+            return None
+
+        monkeypatch.setattr(rig.coord, "async_request_refresh", deferred_refresh)
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": rig.eid("_primary_fan_auto")}, blocking=True,
+        )
+        assert not rig.coord.fan.auto_is_on(cid)
+        assert record.pending is None
+        assert not rig.coord.clock.waiting("head_write_expiry", cid)
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+async def test_fan_diagnostics_reads_head_write_state_fan(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    cid = rig.heads[0].entity_id
+    try:
+        rig.coord.fan._echo[cid] = FanEcho("quiet", "auto")
+        write_states_of(rig.coord)[cid].fan = FanEchoState("high", "low")
+        diag = rig.coord.fan.diagnostics(cid)
+        assert diag["commanded"] == "high"
+        assert diag["previous"] == "low"
     finally:
         await rig.close()
 
@@ -659,8 +742,9 @@ async def test_a_refused_stop_does_not_let_a_second_run_out(
         await rig.close()
 
 
+@pytest.mark.parametrize("lands", [False, True])
 async def test_a_speed_dropped_at_a_start_holds_the_next_speed_until_its_deadline(
-    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, lands: bool,
 ) -> None:
     """Decision D3 at the wire: the fan record a start reads no longer vouches for the speed in
     flight, which can still land. No other speed goes out behind it until it cannot."""
@@ -684,11 +768,21 @@ async def test_a_speed_dropped_at_a_start_holds_the_next_speed_until_its_deadlin
         await rig.temp(0, 73)  # wants a speed that is neither the one shown nor the one in flight
         await rig.later(30)
         assert calls == []
-        head.unreported_fan = None  # lost
-        await rig.later(31)
-        assert before.dropped_fan is None
-        await replan(rig)
-        assert [(service, payload["fan_mode"]) for service, payload in calls] == [("set_fan_mode", "middle")]
+        if lands:
+            await rig.report_fan()
+            assert before.dropped_fan is None
+            assert not before.blocks_fan("middle")
+            assert not rig.coord.clock.waiting("head_write_expiry", cid)
+            assert not rig.coord.fan.auto_is_on(cid)
+            assert calls == []
+            assert not shadow_tally_of(rig.coord)
+        else:
+            head.unreported_fan = None  # lost
+            await rig.later(31)
+            assert before.dropped_fan is None
+            await replan(rig)
+            assert [(service, payload["fan_mode"]) for service, payload in calls] == [("set_fan_mode", "middle")]
+            assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
