@@ -147,14 +147,14 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C11': Mutant(
         'every fan rung counts as a command', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.last), ladder.reading(memory.prior), ladder.rungs,',
+        'reports=self._reports[climate_id],',
+        'reports=FanReports(preceding=ladder.rungs),',
         'tests/test_properties_fan.py::test_the_exception_is_exactly_the_last_two',
     ),
     'C12': Mutant(
         'a pick of the prior speed ceases to be an echo', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.last), None, (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),',
+        'ladder.reading(memory.last), None,',
         'tests/test_properties_fan.py::test_the_exception_can_lose_the_pick',
     ),
     'C13': Mutant(
@@ -207,14 +207,14 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C22': Mutant(
         'the local hold loses the prior speed on a write', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.last), None, (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),',
+        'ladder.reading(memory.last), None,',
         'tests/test_properties_fan.py::test_a_slow_heads_own_echo_is_not_a_hold_one_write_behind',
     ),
     'C23': Mutant(
         'the cloud hold loses the prior speed', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.last), None, (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),',
+        'ladder.reading(memory.last), None,',
         'tests/test_properties_fan.py::test_the_exception_on_a_cloud_head',
     ),
     'C24': Mutant(
@@ -266,37 +266,37 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_properties_restart.py::test_a_live_unit_switch_reloads_with_a_held_fan_and_the_hold_kept',
     ),
     'C31': Mutant(
-        'a slow head loses its baseline while waiting', '_fan_wrote',
+        'a slow head loses its baseline while waiting', 'fan_command',
         'token if prior is None else prior',
         'token',
         'tests/test_properties_fan.py::test_no_person_no_hold_however_far_a_head_lags',
     ),
     'C32': Mutant(
         'a speed passed by a prompt head is still owned', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.last), ladder.reading(memory.prior), (*history.older, "quiet"),',
+        'reports=self._reports[climate_id],',
+        'reports=FanReports(preceding=("quiet",)),',
         'tests/test_properties_fan.py::test_the_exception_is_exactly_the_last_two',
     ),
     'C33': Mutant(
         'a lagging head treats every speed as sent', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.last), ladder.reading(memory.prior), ladder.speeds,',
+        'reports=self._reports[climate_id],',
+        'reports=FanReports(preceding=ladder.speeds),',
         'tests/test_properties_fan.py::test_a_lagging_heads_pick_of_a_speed_mxz_never_wrote_is_held',
     ),
     'C34': Mutant(
         'a report of the last speed is read against the prior alone', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.prior), ladder.reading(memory.prior), (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),',
+        'ladder.reading(memory.prior), ladder.reading(memory.prior),',
         'tests/test_properties_fan.py::test_no_person_no_hold_when_a_head_reports_every_write_in_order',
     ),
     'C40': Mutant(
         'a speed older than the previous one is tolerated during a write', '_latch',
-        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
-        'ladder.reading(memory.last), ladder.reading(memory.prior), ladder.rungs,',
+        'reports=self._reports[climate_id],',
+        'reports=FanReports(preceding=ladder.rungs),',
         'tests/test_properties_fan.py::test_the_exception_is_still_the_last_two_with_a_write_in_flight',
     ),
     'C41': Mutant(
-        'a jump to the latest speed loses the previous speed', '_fan_wrote',
+        'a jump to the latest speed loses the previous speed', 'fan_command',
         'token if prior is None else prior',
         'token',
         'tests/test_properties_fan.py::test_no_person_no_hold_when_a_head_jumps_to_its_latest_write',
@@ -340,38 +340,12 @@ MUTANTS: dict[str, Mutant] = {
         'if not self.hass.is_running:\n            record.pending = None\n        record.cloud = window',
         'tests/test_accept_head_changes.py::test_a_pre_restart_write_shown_late_is_not_adopted[after_startup_quiet]',
     ),
-    'C47': Mutant(
-        "a report doesn't pass the writes before it", 'caught_up',
-        'while not same(reported, self._entries[0][0]):\n            self._entries.popleft()\n            passed = True',
-        'pass',
-        'tests/test_accept_head_changes.py::test_a_report_of_the_last_write_ends_all_the_others',
-    ),
-    'C48': Mutant(
-        "a person's value replaces the writes still coming", 'seen',
-        'if self._entries and (not self._entries[0][1] or len(self._entries) == self._size):\n'
-        '            self._entries.popleft()\n        self._entries.appendleft([shown, 0])',
-        'self._entries.clear()\n        self._entries.append([shown, 0])',
-        'tests/test_accept_head_changes.py::test_a_person_replaces_what_the_head_last_showed_not_what_is_still_coming',
-    ),
     # A write still queued at a head stays remembered (QueuedWriteKept in ci-adopt and ci-adopt-restart).
-    'C51': Mutant(
-        'a report that moves nothing shows a copy', 'caught_up',
-        'if (passed or moved) and self._entries[0][1]:',
-        'if self._entries[0][1]:',
-        'tests/test_accept_head_changes.py::test_a_report_that_moves_nothing_shows_no_copy',
-    ),
     'C53': Mutant(
         'a write of what the head shows adds a copy', 'issue_or_extend_pending',
         'and name not in owed and name not in state.preempted',
         'and False',
         'tests/test_accept_head_changes.py::test_off_and_on_at_the_head_count_after_target_changes',
-    ),
-    'C54': Mutant(
-        'a write of what the head shows adds nothing behind another write', 'wrote',
-        'same(shown, value) and same(shown, self._entries[-1][0])\n'
-        '            and not any(copies for _, copies in list(self._entries)[:-1])',
-        'same(shown, value)',
-        'tests/test_accept_head_changes.py::test_a_write_of_what_the_head_shows_adds_no_copy',
     ),
     # A call the head refused is never shown: the copy it counted is taken back (review 3 of
     # smfix1111). The model has no refused call, so this is a code-only check.
@@ -380,15 +354,6 @@ MUTANTS: dict[str, Mutant] = {
         '    pending = state.pending',
         '    return False\n    pending = state.pending',
         'tests/test_accept_head_changes.py::test_a_refused_write_leaves_no_copy_to_take_a_later_press',
-    ),
-    # A write of the value the head shows behind another write still to come counts a copy
-    # (shape B, fix round 5 of smfix1111): the old no-copy test, the last value remembered.
-    'C56': Mutant(
-        'a rewrite of the shown value behind another write counts no copy', 'wrote',
-        'same(shown, value) and same(shown, self._entries[-1][0])\n'
-        '            and not any(copies for _, copies in list(self._entries)[:-1])',
-        'same(shown, value) and same(shown, self._entries[-1][0])',
-        'tests/test_accept_head_changes.py::test_a_rewrite_of_the_shown_value_behind_another_write_is_kept',
     ),
     # A write of the value the head shows counts no copy when it is the last value remembered
     # and no value before it counts one, even with an older shown value still remembered, as

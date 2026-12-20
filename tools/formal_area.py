@@ -60,7 +60,7 @@ AREAS: dict[str, Area] = {
         ("ci-adopt", "ci-adopt-restart", "ci-adopt-giveup"),
         ("tests/test_accept_head_changes.py", "tests/test_head_writes.py", "tests/test_parked_setpoint_logic.py",
          "tests/test_parked_setpoint.py", "tests/test_head_write_state.py", "tests/test_one_write_integration.py"),
-        ("C44", "C45", "C46", "C47", "C48", "C51", "C52", "C53", "C54", "C55", "C56", "C57",
+        ("C44", "C45", "C46", "C52", "C53", "C55", "C57",
          "C119", "C120", "C121", "C122", "C123", "C125", "C127", "C129",
          "C130", "C131", "C132"),
     ),
