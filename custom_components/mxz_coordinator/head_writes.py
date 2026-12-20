@@ -539,10 +539,21 @@ class HeadWriteState:
     def blocks_fan(self, token: str) -> bool:
         """Only a restored speed can be retried once while it is still on the wire."""
         pending = self.pending
-        return (self.dropped_fan is not None and self.dropped_fan[0] != token) or (
+        return self.dropped_fan is not None or (
             pending is not None and HEAD_WRITE_FAN in pending.unconfirmed
             and not (pending.from_restart and token == pending.written[HEAD_WRITE_FAN])
         )
+
+    def fan_evaluated(self) -> None:
+        """The first usable fan decision after restart spends the one retry.
+
+        Sending the restored speed already spent it in issue_or_extend_pending.
+        A different decision waits even if the head already shows the wanted speed.
+        """
+        pending = self.pending
+        if pending is not None and pending.from_restart and HEAD_WRITE_FAN in pending.unconfirmed:
+            self.pending = replace(pending, from_restart=False)
+            self.fan_deferred = True
 
     def fan_in_flight(self) -> bool:
         """Whether a speed of MXZ's that the next one must wait for can still show."""
@@ -551,7 +562,7 @@ class HeadWriteState:
         )
 
     def release_fan(self) -> bool:
-        """A manual choice supersedes the fan step. Return whether to replan."""
+        """Remove just the fan step when superseded by a gesture or standby release."""
         if self.pending is not None and HEAD_WRITE_FAN in self.pending.written:
             self.pending = _without(self.pending, frozenset({HEAD_WRITE_FAN}))
         return _settle(self)
@@ -1037,8 +1048,6 @@ def issue_or_extend_pending(
             delivery_id=delivery_id,
         )
     if HEAD_WRITE_FAN in changed:
-        if state.dropped_fan is not None and changed[HEAD_WRITE_FAN] == state.dropped_fan[0]:
-            state.dropped_fan = None
         state.fan_sent(changed[HEAD_WRITE_FAN])
     groups = {name: state.pending.group_of(name) for name in changed}
     return Issued(changed, refresh, groups, unsent_fields & changed.keys(), sent.call)

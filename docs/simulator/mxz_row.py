@@ -625,7 +625,7 @@ class MxzRow:
                 room.latch = latch
                 room.writes.fan = hw.FanEchoState(latch.echo.last, latch.echo.prior, latch.echo.own_speeds)
             case fl.WroteFan(token):
-                room.latch.echo.wrote(token)
+                room.latch.echo.wrote(token, single=not room.writes.fan_in_flight())
             case fl.SendFan(token):
                 self._send(room, "set_fan_mode", {"fan_mode": self._ladder(room).command(token)})
             case fl.EchoCaughtUp():
@@ -780,14 +780,17 @@ class MxzRow:
 
         def boost(act: str) -> None:
             ladder = self._ladder(room)
-            for step in fl.fan_boost(
+            fan_steps = fl.fan_boost(
                 lambda: room.latch, ladder.reading(self._attributes(room).get("fan_mode")), act,
                 c.delta, boost=s.fan_boost, auto=ladder.auto, limits=lambda: self._fan_limits(room),
-            ):
+            )
+            for step in fan_steps:
                 if isinstance(step, fl.WroteFan) and room.writes.blocks_fan(step.token):
                     room.writes.fan_deferred = True
                     break
                 self._perform(room, step)
+            if fan_steps:
+                room.writes.fan_evaluated()
 
         try:
             for name in steps.order:

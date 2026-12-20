@@ -947,7 +947,7 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C133': Mutant(
         'a speed dropped at a start holds back no other speed', 'blocks_fan',
-        'self.dropped_fan is not None and self.dropped_fan[0] != token',
+        'self.dropped_fan is not None',
         'False',
         'tests/test_one_write_integration.py::test_a_speed_dropped_at_a_start_holds_the_next_speed_until_its_deadline',
     ),

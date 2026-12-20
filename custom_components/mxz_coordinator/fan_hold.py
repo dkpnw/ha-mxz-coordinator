@@ -177,10 +177,14 @@ class FanHold:
         """
         host = self._host
         ladder = self.ladder(climate_id)
-        for step in fan_boost(
+        steps = fan_boost(
             partial(self._latch, climate_id), self._shown(climate_id, ladder), act, delta,
             boost=host.fan_boost_enable, auto=ladder.auto, limits=partial(self._limits, ladder),
-        ):
+        )
+        if not steps:
+            return
+        record = write_states_of(host)[climate_id]
+        for step in steps:
             match step:
                 case EchoCaughtUp():
                     self.publish(climate_id)
@@ -188,10 +192,9 @@ class FanHold:
                     self._keep(climate_id, latch)
                     self.publish(climate_id)
                 case WroteFan(token):
-                    record = write_states_of(host)[climate_id]
                     if record.blocks_fan(ladder.command(token)):
                         record.fan_deferred = True
-                        return
+                        break
                     self._wrote(climate_id, token)
                 case SendFan(token):
                     # Registering the call publishes the fan record with the write record
@@ -201,6 +204,7 @@ class FanHold:
                         climate_id, "set_fan_mode", {"fan_mode": ladder.command(token)},
                     )
                     host.room_state.changed()
+        record.fan_evaluated()
 
     def cloud_token(
         self, climate_id: str, cloud: CloudHead, state: Any, fan_act: str,
@@ -326,17 +330,17 @@ class FanHold:
         prior therefore survives until the next DISTINCT command — the original
         design's invariant. The cost is unchanged from what the README already
         documents: a user re-pick of the token prior remembers is invisible.
-        Speeds older than prior stay echoes only until the head reports a later
-        write (``FanEcho.older``), so the same is true of those for that long.
+        A local step starts from what the head actually shows. Cloud batches
+        can overlap and keep their older commands through the confirm window.
         """
         record = write_states_of(self._host)[climate_id]
         record.fan_sent(self.ladder(climate_id).command(token))
         echo = self._echo[climate_id]
-        # A prompt head's saved queue proves the previous command landed.
-        # Don't put the speed before it back on the wire after a restart.
-        if not echo.older and not echo.unshown and echo.last is not None:
+        single = record.cloud is None and not record.fan_in_flight()
+        if not single and not echo.older and not echo.unshown and echo.last is not None:
+            # A prompt head's saved queue proves the previous command landed.
             echo.older.append(echo.last)
-        echo.wrote(token)
+        echo.wrote(token, single=single)
 
     # -- the manual-fan latch -------------------------------------------------
     def head_reported(self, climate_id: str, shown: Any) -> None:
@@ -396,7 +400,7 @@ class FanHold:
         echo = FanEcho(
             ladder.reading(memory.last), ladder.reading(memory.prior),
             history.older, memory.own_speeds, shown=history.shown,
-            unshown=history.unshown, legacy=history.legacy,
+            unshown=history.unshown, legacy=history.legacy, single=history.single,
         )
         return FanLatch(
             echo=echo,
@@ -580,7 +584,12 @@ class FanHold:
             if cid not in self._restore:
                 self._restore[cid] = self._latched.get(cid, False)
             self._echo[cid] = self._echo[cid].rebased()
-            write_states_of(self._host)[cid].fan = FanEchoState()
+            record = write_states_of(self._host)[cid]
+            record.fan = FanEchoState()
+            # The standby release already asks for a plan. Keep any other fields on the wire.
+            if record.pending is not None and "fan" in record.pending.written:
+                record.release_fan()
+                self._host.arm_write_expiry(cid)
             self._unread.discard(cid)
             self._latched.pop(cid, None)
             self._idx.pop(cid, None)
