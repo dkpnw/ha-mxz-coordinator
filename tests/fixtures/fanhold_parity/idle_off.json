@@ -404,6 +404,11 @@
      "held": true,
      "last_fan_command": "middle",
      "prior_fan_command": "middle"
+    },
+    {
+     "held": true,
+     "last_fan_command": "middle",
+     "prior_fan_command": "middle"
     }
    ],
    "climate.property_head_b": [

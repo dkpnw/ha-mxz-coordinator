@@ -10,6 +10,9 @@ on your equipment.
 
 ## Unreleased
 
+- **Behavior change: MXZ sends a local head one change at a time.** While a mode or setpoint MXZ sent can still show at the head, the next heat, cool or target waits for it, for at most 60 seconds, and only the newest one is then sent. A head that answers at once sees no wait. Turning a head off or to fan only, a person's request and the freeze floor never wait. Fan boost waits the same way for the last speed it sent. A head that answers slowly used to get several commands in a row.
+- **Behavior change: a setpoint a local head refused or never showed is forgotten after 60 seconds on every local head**, not only on ESPHome heads, so a person setting that same value at the head later is adopted.
+- What MXZ last sent each head is kept across a restart in a new section of its saved state. An earlier release ignores that section, so going back keeps the rest.
 - Away now runs past the low or high limit to prevent short cycling. Set **Away drift** to use one drift for all rooms.
 - Ready for Home Assistant 2027.1: MXZ no longer uses climate constants that Home Assistant is deprecating.
 - **Leave the head on at target (beta)** now has its own section first on the room's page, **When this room reaches target**, with a shorter description, and stays visible when a qualifying head is temporarily offline; Fan and idle says where to find it and which heads qualify. A room's page now groups its head and wiring, priority, and own-remote fields into sections and hides Head type on ESPHome heads, and the setup and reconfigure summaries use shorter sensor-freshness wording. Nothing stored changes.

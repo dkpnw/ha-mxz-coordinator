@@ -3054,18 +3054,14 @@ async def test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too(
     )
 
 
-async def test_a_refused_setpoint_on_a_head_mxz_does_not_park_with_one_stays_remembered(
+async def test_a_local_heads_refused_setpoint_is_forgotten_after_a_minute(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """A head off ESPHome is never sent a parked setpoint, so it keeps the rule MXZ has always
-    had: a refused setpoint stays remembered until a later write of MXZ's shows, and the
-    person's turn-on at 71.5 reads as MXZ's own."""
+    """The wall press after two minutes belongs to the person on every local platform."""
     house = await _house(hass, freezer, head=RefusesRunsHead("a"), platform="invented_local")
     await _refused_run_then_parked(house)
     assert house.parked_writes() == []
-    assert (house.row()["target"], house.row()["target_source"]) == (TARGET, "home_assistant"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
-    )
+    assert _target_and_source(house) == (71.5, "head")
 
 
 async def test_a_value_given_up_before_a_reload_is_forgotten_at_a_park_that_sends_nothing(
@@ -4324,7 +4320,7 @@ async def _a_lost_71_5_then(house: House, head: LosesOneThenRefusesRunsHead) -> 
 async def test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of_its_value(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 10 finding 1a. MXZ's 71.5 is lost at t = 0. At t = 40 one retry of 71.5 is refused:
+    """Review 10 finding 1a. MXZ's 71.5 is lost at t = 0. At t = 40 the retry of 71.5 waits:
     it never went out. At t = 65, 65 s after the only 71.5 that went out, the 71.5 has left the
     memory and a person's press of 22.0 °C (71.5) is adopted. (At cb0caa6 the refusal restarted 72's
     echo wait, so 72 was still held at t = 65 and the press read as MXZ's.)"""
@@ -4334,7 +4330,7 @@ async def test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of
     await house.later(40)
     head.refuse_runs = True
     await house.target(71.5)
-    assert head.refused_count == 1
+    assert head.refused_count == 0
     assert _memory(house) == [[70.0, 0], [71.5, 1]]
     await house.later(5)
     head.refuse_runs = False
@@ -4879,8 +4875,8 @@ async def test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_he
 async def test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Review 11 check, added A. The heat call at the shown 70 is lost, the retry five seconds
-    later lands and the head shows 69.8 while it heats. The schedule lowers the target, the head
+    """Review 11 check, added A. The heat call at the shown 70 is lost, the retry at the deadline
+    lands and the head shows 69.8 while it heats. The schedule lowers the target, the head
     parks and shows no setpoint, and the lost write's echo wait ends: the 70 the head showed is
     kept, so a plain turn-on at 21.0 °C ten minutes later is no change."""
     head = FailsTheNextHeatHead("a")
@@ -4891,6 +4887,8 @@ async def test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept(
     await house.recompute()
     assert head.failed == 1
     await house.later(5)
+    assert house.shows() == ("off", None)
+    await house.later(ECHO_TIMEOUT - 5)
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
     await house.later(10)
@@ -5425,6 +5423,7 @@ async def test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_com
     main = HeadWriteMemory.restored(HEAD_WRITES_REMEMBERED, [[70.0, 1]])
     assert main is not None
     house.coord._head_writes[head.entity_id] = {"temperature": main}
+    house.coord.room_state.track("head_write_state", lambda: None)
     house.coord.room_state.changed()
     await hass.async_block_till_done()
     await set_room(hass, SENSORS[0], 65.0)

@@ -28,7 +28,7 @@ Nothing here is a measurement of real equipment.
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -62,6 +62,7 @@ from custom_components.mxz_coordinator.const import (
     KEY_COORDINATOR_ENABLE,
     KEY_ECO_IDLE,
     KEY_HEAT_LOCKOUT,
+    MODE_FAN_ONLY,
     MODE_OFF,
     TARGET_SOURCE_HEAD,
     TARGET_SOURCE_HOME_ASSISTANT,
@@ -262,6 +263,8 @@ class Room:
     comfort_at: float = 0.0
     latch: fl.FanLatch = field(default_factory=lambda: fl.FanLatch(echo=fl.FanEcho()))
     memories: dict[str, HeadWriteMemory] = field(default_factory=dict)
+    writes: hw.HeadWriteState = field(default_factory=hw.HeadWriteState)
+    delivery: int = 0
     last_run: tuple[str, float] | None = None
     pending: set[str] = field(default_factory=set)
     queued: pl.HeadCommand | None = None
@@ -424,6 +427,13 @@ class MxzRow:
                 )
             room.memories.update(saved_room.head_writes)
             room.shown = self.heads.shown(room.key)
+            room.writes = rs.resumed_write_state(
+                state, room.climate_id, unit=FAHRENHEIT, now=self.now, now_wall=self.wall, fan=saved_room.fan,
+            )
+            hw.reconcile_startup(
+                room.writes, hw.head_reading(self._mode(room), self._attributes(room)),
+                self.grid(), held=room.latch.holds, auto=self._ladder(room).auto,
+            )
             room.temp = self.heads.reading(room.key)
             room.comfort, room.comfort_at = (comfort or {}).get(room.key, (False, self.wall0))
         self.mode, self.by_votes = rs.resumed_mode(record, None, None)
@@ -464,6 +474,7 @@ class MxzRow:
                 for room in self.rooms
             },
             **({rs.SECTION_MODE: self.mode_data} if self.mode_data is not None else {}),
+            rs.SECTION_HEAD_WRITE_STATE: rs.write_state_section({r.climate_id: r.writes for r in self.rooms}),
             rs.SECTION_HEAD_WRITES: {
                 room.climate_id: {name: memory.record() for name, memory in room.memories.items()}
                 for room in self.rooms if room.memories
@@ -522,12 +533,12 @@ class MxzRow:
             paused=False,
         )
 
-    def _adoption(self, room: Room, moved: set[str]) -> pl.Adoption | None:
+    def _adoption(self, room: Room, moved: set[str], mode_echo: bool = False) -> pl.Adoption | None:
         return pl.adopt_head_change(pl.head_change(
             moved, state=self._mode(room), attributes=self._attributes(room), cloud=False,
             gates=self._gates(), enabled=room.enable, heat_target=room.target,
             cool_target=room.target, driven=False, step=self.settings.profile["target_step"],
-            memories=room.memories, grid=self.grid(), mode_stale=lambda _m: False,
+            write_state=room.writes, mode_echo=mode_echo, grid=self.grid(), mode_stale=lambda _m: False,
             setpoint_stale=lambda _s: False, planned=lambda: self._planned(room),
         ))
 
@@ -579,7 +590,18 @@ class MxzRow:
             case pl.Queue(command, _taken):
                 room.queued = command
             case pl.FanShown(fan):
-                room.latch.echo.caught_up(self._ladder(room).reading(fan))
+                ladder = self._ladder(room)
+                observed = ladder.reading(fan)
+                latch = room.latch
+                latch.echo.caught_up(observed)
+                if (
+                    self.coordinator and self.settings.fan_boost and self._mode(room) not in hw.UNAVAILABLE_STATES
+                    and ladder.auto is not None and observed is not None and room.writes.fan.last is not None
+                    and not latch.on_pending and latch.restored is None and not latch.unread
+                ):
+                    updated = fl.observe_fan(latch, observed, MODE_OFF, 0.0, self._fan_limits(room))
+                    if updated != latch:
+                        self._perform(room, fl.KeepLatch(updated))
             case pl.WritesShown():
                 assert old is not None
                 mode, attributes = self._mode(room), self._attributes(room)
@@ -599,6 +621,9 @@ class MxzRow:
                 self._ask(step)
             case fl.KeepLatch(latch):
                 room.latch = latch
+                room.writes.fan = hw.FanEchoState(latch.echo.last, latch.echo.prior, latch.echo.own_speeds)
+                if latch.held:
+                    room.writes.release_fan()
             case fl.WroteFan(token):
                 room.latch.echo.wrote(token)
             case fl.SendFan(token):
@@ -606,6 +631,7 @@ class MxzRow:
             case fl.EchoCaughtUp():
                 pass  # the product publishes the Fan auto switch here
             case pl.Pressed(fields):
+                hw.mark_pressed(room.writes, fields, hw.head_reading(self._mode(room), self._attributes(room)), self.grid())
                 hw.writes_pressed(
                     room.memories, fields, mode=self._mode(room), attributes=self._attributes(room),
                     grid=self.grid(),
@@ -643,6 +669,10 @@ class MxzRow:
         for step in hw.issue_steps(data):
             match step:
                 case hw.RememberWrites(payload):
+                    hw.issue_or_extend_pending(
+                        room.writes, payload, shown=hw.head_reading(self._mode(room), self._attributes(room)),
+                        grid=self.grid(), kind="delivery", now=self.now, now_wall=self.wall, delivery_id=room.delivery,
+                    )
                     counted = hw.remember_writes(
                         room.memories, payload, mode=self._mode(room),
                         attributes=self._attributes(room), grid=self.grid(),
@@ -694,6 +724,11 @@ class MxzRow:
     def _report(self, room: Room, old: tuple[str, dict[str, Any]] | None) -> None:
         """Event 6: a head reports a new state (``planner.report_steps``)."""
         old_mode, old_attributes = (None, {}) if old is None else old
+        classification = hw.classify_report(
+            room.writes, hw.head_reading(self._mode(room), self._attributes(room)),
+            previous=hw.head_reading(old_mode, old_attributes), grid=self.grid(), now=self.now, now_wall=self.wall,
+        )
+        mode_echo = classification.field_actors.get(hw.HEAD_WRITE_MODE) == hw.MXZ_ECHO
         report = pl.ReportedHead(
             key=room.climate_id, mode=self._mode(room), attributes=self._attributes(room),
             old_mode=old_mode, old_attributes=old_attributes,
@@ -706,15 +741,37 @@ class MxzRow:
             holding=self.waiting("heal", (room.climate_id, "adopt")),
             hands_off_head=lambda: False, dry_reported=lambda: False,
             planned=lambda: self._planned(room), clock=lambda: self.now,
-            adoption=lambda moved: self._adoption(room, moved),
+            adoption=lambda moved: self._adoption(room, moved, mode_echo),
         )
         for step in pl.report_steps(report):
+            if isinstance(step, pl.FanShown) and classification.field_actors.get("fan") == hw.CLOUD_STALE:
+                continue
+            if isinstance(step, pl.HeadReport) and mode_echo and step.pending and "mode" not in report.pending:
+                step = replace(step, pending=step.pending - {"mode"})
             self._perform(room, step, (old_mode, old_attributes))
+        if classification.refresh:
+            self._ask(tm.Refresh.NOW)
 
     # -- event 5: a delivery to a local head -----------------------------------------------
     def _deliver(self, room: Room) -> None:
         c, room.queued = room.queued, None
         assert c is not None
+        hw.expire_write(room.writes, now=self.now)
+        if c.mode not in (MODE_OFF, MODE_FAN_ONLY) and room.writes.blocks_delivery():
+            ladder = self._ladder(room)
+            observed = ladder.reading(self._attributes(room).get("fan_mode"))
+            if self.settings.fan_boost and ladder.auto is not None and observed is not None:
+                self._perform(room, fl.KeepLatch(fl.fan_read(
+                    room.latch, observed, pl.fan_act(c.mode, c.fan), c.delta, limits=self._fan_limits(room),
+                )))
+            if room.writes.blocks_delivery():
+                room.writes.desired_deferred = room.writes.pending is not None or bool(gr.local_calls(
+                    c.mode, c.low, c.high, mode=self._mode(room),
+                    attributes=self._attributes(room), grid=self.grid(), combined=False,
+                ))
+                return
+        room.writes.desired_deferred = room.writes.fan_deferred = False
+        room.delivery += 1
         room.active, room.disowned = c.mode, False
         s = self.settings
         steps = pl.delivery_steps(
@@ -724,11 +781,17 @@ class MxzRow:
 
         def boost(act: str) -> None:
             ladder = self._ladder(room)
-            for step in fl.fan_boost(
+            fan_steps = fl.fan_boost(
                 lambda: room.latch, ladder.reading(self._attributes(room).get("fan_mode")), act,
                 c.delta, boost=s.fan_boost, auto=ladder.auto, limits=lambda: self._fan_limits(room),
-            ):
+            )
+            for step in fan_steps:
+                if isinstance(step, fl.WroteFan) and room.writes.blocks_fan(step.token):
+                    room.writes.fan_deferred = True
+                    break
                 self._perform(room, step)
+            if fan_steps:
+                room.writes.fan_evaluated()
 
         try:
             for name in steps.order:

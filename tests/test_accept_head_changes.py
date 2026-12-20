@@ -356,6 +356,7 @@ async def test_a_flip_alone_doesnt_read_a_setpoint_mxz_has_forgotten(hass: HomeA
     await _set_target(hass, rig.eid("_primary_target"), 72)
     await rig.settle()
     rig.coord._head_writes.clear()
+    rig.coord._write_states.clear()
     rig.heads[0].lags_commands = False
     await _press(rig, mode="heat")
     assert rig.coord._head_adoption(rig.heads[0].entity_id, {"mode"}) == {}  # a person's, nothing in it
@@ -595,7 +596,6 @@ async def test_a_plan_parked_off_head_is_no_request(hass: HomeAssistant, freezer
     await rig.close()
 
 
-@pytest.mark.shadow_direct_mutation
 async def test_the_plans_off_is_no_request_even_with_the_memory_lost(hass: HomeAssistant, freezer: Any) -> None:
     """A restart loses the memory, but the plan wants that off, so it counts for nothing."""
     rig = await _cooling(hass, freezer, data={CONF_IDLE_ACTION: IDLE_ACTION_OFF})
@@ -604,6 +604,7 @@ async def test_the_plans_off_is_no_request_even_with_the_memory_lost(hass: HomeA
     await rig.temp(0, TARGET)
     assert head.mode == "cool"
     rig.coord._head_writes.clear()
+    rig.coord._write_states.clear()
     assert await rig.report_next_command()
     assert head.mode == "off"
     assert not _armed(rig)
@@ -922,24 +923,17 @@ async def test_the_lagging_write_after_an_adopted_press_is_still_mxz_s(hass: Hom
 
 
 async def _rewritten_while_lagging(rig: Rig) -> None:
-    """MXZ writes 72 on two applies while the head still shows 70: two copies queued.
-
-    Each settle is one apply. Before review 8's fix, on Home Assistant 2024.12 the first
-    settle ran a second refresh right after the plan, asked for by the head's report of
-    MXZ's fan write, and queued both copies. Settle until two are queued, never past it.
-    """
+    """Two applies at 72 send exactly one copy to a head still showing 70."""
     head = rig.heads[0]
     head.lags_commands = True
     await _set_target(rig.hass, rig.eid("_primary_target"), 72)
     for _ in range(2):
-        if len(head.unreported_commands) >= 2:
-            break
         await rig.settle()
-    assert [command["target_temp_high"] for command in head.unreported_commands] == [72, 72]
+    assert [command["target_temp_high"] for command in head.unreported_commands] == [72]
 
 
 async def test_a_rewrite_still_queued_is_not_adopted_over_a_later_press(hass: HomeAssistant, freezer: Any) -> None:
-    """docs/STATE-MACHINES.md SM-10, a rewrite kept once: the second 72 lands after the press."""
+    """The only 72 lands before the press, so no second copy can undo it."""
     rig = await _cooling(hass, freezer)
     await _rewritten_while_lagging(rig)
     assert await rig.report_next_command()
@@ -955,27 +949,18 @@ async def test_a_rewrite_still_queued_is_not_adopted_over_a_later_press(hass: Ho
     await rig.close()
 
 
-async def test_a_press_back_to_a_rewritten_value_reads_as_mxzs_once(hass: HomeAssistant, freezer: Any) -> None:
-    """The cost of keeping each copy (F1), and its end.
-
-    The head took both copies of 72, the second with nothing new to show, so MXZ still
-    counts one. A person's 66 is adopted; a press back to 72 then reads as MXZ's copy and
-    the head goes back to 66. Once the head shows that write, a press of 72 is a press.
-    """
+async def test_a_press_back_to_a_rewritten_value_is_adopted_at_once(hass: HomeAssistant, freezer: Any) -> None:
+    """The second apply sent nothing. The first press back to 72 belongs to the person."""
     rig = await _cooling(hass, freezer)
     await _rewritten_while_lagging(rig)
     rig.heads[0].lags_commands = False
-    await rig.report_next_command()
-    await rig.report_next_command()
+    assert await rig.report_next_command()
+    assert not await rig.report_next_command()
     await _press(rig, low=64, high=66)
     await rig.later(HELD)
     assert _target(rig) == 66
     await _press(rig, low=70, high=72)
-    assert not _armed(rig)
-    await rig.later(HELD)
-    assert _target(rig) == 66
-    assert _edges(rig) == (64, 66)
-    await _press(rig, low=70, high=72)
+    assert _edges(rig) == (70, 72)
     assert _armed(rig)
     await rig.later(HELD)
     assert _target(rig) == 72
@@ -997,13 +982,10 @@ def _shows_all_writes_late(rig: Rig) -> RigHead:
     return head
 
 
-async def test_a_press_of_a_value_written_twice_while_lagging_takes_one_copy(
+async def test_a_press_of_a_value_requested_twice_takes_the_only_copy(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """docs/STATE-MACHINES.md SM-10, the counterpart of the known cost below: MXZ wrote 72
-    twice to a head that still shows 70. A person presses 72, which takes one copy, then
-    66, which is adopted. Both 72s land late: each is a copy MXZ counted, so neither is
-    adopted and the 66 stays."""
+    """A press matching the sole packet consumes it. Its late arrival looks like a new press."""
     rig = await _cooling(hass, freezer)
     await _rewritten_while_lagging(rig)
     await _press(rig, low=70, high=72)
@@ -1014,12 +996,11 @@ async def test_a_press_of_a_value_written_twice_while_lagging_takes_one_copy(
     assert _armed(rig)
     await rig.later(HELD)
     assert _target(rig) == 66
-    for _ in range(2):
-        assert await rig.report_next_command()  # MXZ's 72, late
-        assert _edges(rig)[1] == 72
-        assert not _armed(rig)
-        await rig.later(HELD)
-        assert _target(rig) == 66
+    assert await rig.report_next_command()
+    assert _edges(rig)[1] == 72
+    assert _armed(rig)
+    await rig.later(HELD)
+    assert _target(rig) == 72
     await rig.close()
 
 
@@ -1159,7 +1140,9 @@ async def test_known_cost_a_press_of_an_older_queued_value_reads_as_mxzs(
     await rig.later(HELD)
     await _set_target(hass, rig.eid("_primary_target"), 74)
     await rig.settle()
-    assert [command["target_temp_high"] for command in head.unreported_commands][:2] == [72, 74]
+    assert [command["target_temp_high"] for command in head.unreported_commands] == [72]
+    await rig.report_fan()
+    assert [command["target_temp_high"] for command in head.unreported_commands] == [72, 74]
     await _press(rig, low=72, high=74)
     await rig.later(HELD)
     assert _target(rig) == 74
@@ -1547,14 +1530,16 @@ async def test_a_pre_restart_write_shown_late_is_not_adopted(
     await _two_writes_queued_then_restart(rig, wait)
     assert await rig.report_next_command()
     assert _edges(rig)[1] == 72
-    assert not _armed(rig)
+    expired = wait >= 60
+    assert _armed(rig) is expired
     await rig.later(HELD)
-    assert _target(rig) == 74
+    expected = 72 if expired else 74
+    assert _target(rig) == expected
     while await rig.report_next_command():
         assert not _armed(rig)
         await rig.later(HELD)
-        assert _target(rig) == 74
-    assert _edges(rig)[1] == 74
+        assert _target(rig) == expected
+    assert _edges(rig)[1] == expected
     assert rig.fan_held() is True
     assert rig.fan_auto_switch() == "off"
     assert rig.heads[0].fan == "quiet"
@@ -1575,16 +1560,8 @@ async def test_a_press_after_a_restart_is_adopted(hass: HomeAssistant, freezer: 
     await rig.close()
 
 
-async def _on_shown_while_mxz_was_down(rig: Rig, copies: int = 1) -> None:
-    """A person's off is adopted. MXZ then turns the room on and sends "cool" ``copies``
-    times to a head that shows writes late, and the head shows the first "cool" while MXZ
-    is down. After the start, a target of 73 is one setpoint write, which sends "cool" too,
-    before the head has reported anything. The queue drains, the head shows MXZ's writes
-    at once from then on, and startup quiet ends.
-
-    The switch's own compute sends one "cool". A second takes more applies, and how many
-    one settle runs depends on Home Assistant's refresh scheduling
-    (``_rewritten_while_lagging``): settle until two are queued, never past it."""
+async def _on_shown_while_mxz_was_down(rig: Rig, applies: int = 1) -> None:
+    """Each apply asks for cool. One call goes out and lands while MXZ is down."""
     head = rig.heads[0]
     await rig.person_mode("off")
     await rig.later(HELD)
@@ -1594,13 +1571,11 @@ async def _on_shown_while_mxz_was_down(rig: Rig, copies: int = 1) -> None:
         "switch", "turn_on", {"entity_id": rig.eid("_primary_enable")}, blocking=True,
     )
     await rig.hass.async_block_till_done()  # the switch's own compute, and no other
-    for _ in range(2):
-        if len(head.unreported_commands) >= copies:
-            break
+    for _ in range(applies - 1):
         await rig.settle()
-    assert [command.get("hvac_mode") for command in head.unreported_commands] == ["cool"] * copies
+    assert [command.get("hvac_mode") for command in head.unreported_commands] == ["cool"]
     saved = await saved_section(rig.hass, rig.entry, SECTION_HEAD_WRITES)
-    assert saved[head.entity_id]["hvac_mode"] == [["off", 0], ["cool", copies]]
+    assert saved[head.entity_id]["hvac_mode"] == [["off", 0], ["cool", 1]]
     async with stopped(rig.hass, rig.entry):
         assert head.report_next_command()  # the head shows MXZ's first "cool"
     assert head.mode == "cool"
@@ -1644,35 +1619,18 @@ async def test_after_a_restart_a_rewrite_of_the_shown_mode_takes_no_later_press(
     await rig.close()
 
 
-async def test_known_cost_two_copies_of_the_mode_across_a_restart_take_a_press_back_once(
+async def test_two_requests_before_a_restart_leave_no_spare_copy_of_the_mode(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Known cost (F1's, docs/formal/PARKED-FINDINGS.md), the one
-    test_a_press_back_to_a_rewritten_value_reads_as_mxzs_once pins for a setpoint. It
-    predates fix round 6 of smfix1111: this test passes unchanged on fix round 4's and
-    fix round 5's wrote(). Review 6 named it.
-
-    As in test_after_a_restart_a_rewrite_of_the_shown_mode_takes_no_later_press, but MXZ
-    sent "cool" twice before the restart. The head shows the first while MXZ is down and
-    the second after the start, with nothing new to show for it, so MXZ still counts that
-    copy. (The setpoint write after the start counts none: the shown "cool" is the last
-    value remembered, with nothing before it still to come.) A person's off at the head is
-    adopted. Their "on" reads as MXZ's copy, once: the room stays off and MXZ turns the
-    head back off. Their next "on" is adopted. It is not free: that one press of the
-    person's is not adopted."""
+    """The first turn-on after the adopted off belongs to the person."""
     rig = await _cooling(hass, freezer)
     head = rig.heads[0]
-    await _on_shown_while_mxz_was_down(rig, copies=2)
+    await _on_shown_while_mxz_was_down(rig, applies=2)
     await rig.person_mode("off")
     assert _armed(rig)
     await rig.later(HELD)
     assert _enabled(rig) is False
     assert head.mode == "off"
-    await rig.person_mode("cool")
-    assert not _armed(rig)  # read as MXZ's copy
-    await rig.later(HELD)
-    assert _enabled(rig) is False
-    assert head.mode == "off"  # MXZ turned it back off
     await rig.person_mode("cool")
     assert _armed(rig)
     await rig.later(HELD)
@@ -1681,6 +1639,12 @@ async def test_known_cost_two_copies_of_the_mode_across_a_restart_take_a_press_b
     await rig.close()
 
 
+@example([("target", 72.0)] + [("target", 68.0)] * 8)
+@example([("target", 72.0), *[("eco", True)] * 7, ("target", 68.0)])
+@example([
+    ("temp", COLD), ("target", 66.0), ("eco", True), ("temp", COLD),
+    ("target", 72.0), ("temp", HOT), ("target", 70.0), ("eco", True), ("eco", False),
+])
 @given(
     steps=st.lists(
         st.one_of(
@@ -1689,40 +1653,44 @@ async def test_known_cost_two_copies_of_the_mode_across_a_restart_take_a_press_b
             st.tuples(st.just("eco"), st.booleans()),
             st.tuples(st.just("report"), st.integers(1, 3)),
         ),
-        max_size=10,
+        max_size=9,
     ),
 )
 @SEQUENCES
 async def test_no_person_no_adoption_however_a_head_lags(
     hass: HomeAssistant, freezer: Any, steps: list[tuple[str, Any]],
 ) -> None:
-    """Whatever MXZ writes and however late the head shows it in order, the room never moves."""
+    """Whatever MXZ writes and however late the head shows it in order within ECHO_TIMEOUT,
+    the room never moves."""
     rig = await _cooling(hass, freezer)
     head = rig.heads[0]
     head.lags_commands = True
     target = TARGET
-    for kind, value in steps:
-        if kind == "target":
-            target = value
-            await _set_target(hass, rig.eid("_primary_target"), value)
-            await rig.settle()
-        elif kind == "temp":
-            await rig.temp(0, value)
-        elif kind == "eco":
-            await rig.switch("_eco_idle", value)
-        else:
-            for _ in range(value):
-                await rig.report_next_command()
-        assert not _armed(rig), steps
+    try:
+        for kind, value in steps:
+            if kind == "target":
+                target = value
+                await _set_target(hass, rig.eid("_primary_target"), value)
+                await rig.settle()
+            elif kind == "temp":
+                await rig.temp(0, value)
+            elif kind == "eco":
+                await rig.switch("_eco_idle", value)
+            else:
+                for _ in range(value):
+                    await rig.report_next_command()
+            assert not _armed(rig), steps
+            await rig.later(HELD)
+            assert _target(rig) == target, steps
+            assert _enabled(rig) is True, steps
+        await rig.switch("_eco_idle", False)
+        while await rig.report_next_command():
+            assert not _armed(rig), steps
         await rig.later(HELD)
         assert _target(rig) == target, steps
         assert _enabled(rig) is True, steps
-    await rig.switch("_eco_idle", False)
-    while await rig.report_next_command():
-        await rig.later(HELD)
-    assert _target(rig) == target, steps
-    assert _enabled(rig) is True, steps
-    await rig.close()
+    finally:
+        await rig.close()
 
 
 # The memory itself, directly: the rule, with no entry around it.

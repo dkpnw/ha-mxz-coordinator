@@ -1239,8 +1239,11 @@ def test_a_turn_on_into_the_mode_mxz_last_wrote_with_none_of_its_writes_to_come_
 
 def test_a_head_change_knows_whether_a_mode_write_of_mxz_is_still_on_its_way() -> None:
     from custom_components.mxz_coordinator.grid import Grid
-    from custom_components.mxz_coordinator.head_writes import HEAD_WRITE_MODE
-    from custom_components.mxz_coordinator.logic import HeadWriteMemory
+    from custom_components.mxz_coordinator.head_writes import (
+        HeadSnapshot,
+        HeadWriteState,
+        issue_or_extend_pending,
+    )
     from custom_components.mxz_coordinator.planner import AdoptGates, head_change
 
     grid = Grid(
@@ -1252,29 +1255,29 @@ def test_a_head_change_knows_whether_a_mode_write_of_mxz_is_still_on_its_way() -
         starting=False, hands_off=False, floor=False, paused=False,
     )
 
-    def change(memory: HeadWriteMemory | None) -> HeadChange:
+    def change(memory: HeadWriteState | None) -> HeadChange:
         return head_change(
             {"mode"}, state=MODE_HEAT, attributes={"temperature": 70.0}, cloud=False, gates=gates,
             enabled=True, heat_target=70.0, cool_target=74.0, driven=False, step=0.5,
-            memories={} if memory is None else {HEAD_WRITE_MODE: memory}, grid=grid,
+            write_state=memory, grid=grid,
             mode_stale=lambda mode: False, setpoint_stale=lambda shown: False,
             planned=lambda: MODE_OFF, alone_in=MODE_HEAT,
         )
 
     # MXZ wrote heat, the head showed it, and nothing of MXZ's is still to come.
-    shown = HeadWriteMemory(4)
-    shown.wrote(MODE_HEAT)
-    shown.caught_up(MODE_HEAT)
+    shown = HeadWriteState(confirmed=HeadSnapshot(hvac_mode=MODE_HEAT))
     assert (change(shown).mode_own, change(shown).mode_owed) == (True, False)
     # MXZ wrote heat and the head has not shown it yet.
-    waited = HeadWriteMemory(4)
-    waited.wrote(MODE_HEAT, MODE_OFF)
+    waited = HeadWriteState()
+    issue_or_extend_pending(
+        waited, {"hvac_mode": MODE_HEAT}, shown={"hvac_mode": MODE_OFF}, grid=grid, kind="delivery", now=0, now_wall=0,
+    )
     assert (change(waited).mode_own, change(waited).mode_owed) == (True, True)
     # MXZ wrote off after heat: that off is still on its way, so any mode report may be behind it.
-    parking = HeadWriteMemory(4)
-    parking.wrote(MODE_HEAT)
-    parking.caught_up(MODE_HEAT)
-    parking.wrote(MODE_OFF, MODE_HEAT)
+    parking = HeadWriteState()
+    issue_or_extend_pending(
+        parking, {"hvac_mode": MODE_OFF}, shown={"hvac_mode": MODE_HEAT}, grid=grid, kind="delivery", now=0, now_wall=0,
+    )
     assert (change(parking).mode_own, change(parking).mode_owed) == (True, True)
     # No memory: nothing of MXZ's.
     assert (change(None).mode_own, change(None).mode_owed) == (False, False)

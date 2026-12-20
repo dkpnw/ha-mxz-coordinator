@@ -157,6 +157,14 @@ async def test_the_fan_auto_switch_releases_the_hold(hass: HomeAssistant, freeze
 
 
 # -- before the head shows it ----------------------------------------------------------------
+async def _earlier_boost(rig: Rig, *tokens: str) -> None:
+    """Reproduce commands already queued by an earlier release before the gate existed."""
+    head = rig.heads[0]
+    for token in tokens:
+        rig.coord.fan._wrote(head.entity_id, token)
+        await rig.coord.deliveries.async_send(head.entity_id, "set_fan_mode", {"fan_mode": token})
+
+
 async def test_the_hold_stands_while_a_slow_head_still_shows_older_speeds(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
@@ -171,6 +179,8 @@ async def test_the_hold_stands_while_a_slow_head_still_shows_older_speeds(
     await rig.temp(0, AUTOMATIC["low"])
     await rig.temp(0, TARGET - 1)  # satisfied: the fan is handed back to auto
     assert head.fan == "high"
+    assert head.fan_writes == ["high", "medium"]
+    await _earlier_boost(rig, "low", "auto")
     assert list(dict.fromkeys(head.fan_writes)) == ["high", "medium", "low", "auto"]
     await _ask(rig, "low")
     written = len(head.fan_writes)
@@ -555,6 +565,10 @@ async def test_once_the_head_shows_a_write_sent_since_the_upgrade_start_auto_at_
     head = rig.heads[0]
     assert await rig.report_next_fan()
     await rig.temp(0, TARGET)
+    # The earlier release retried auto before the first reply. The head
+    # cannot show a second transition to auto, so one copy stays unshown.
+    assert head.fan_writes == ["high", "auto"]
+    await _earlier_boost(rig, "auto")
     while await rig.report_next_fan():  # the head shows the auto
         pass
     assert head.fan == "auto"
@@ -607,6 +621,10 @@ async def test_auto_at_the_remote_and_the_late_report_of_the_asked_speed_after_a
     head = rig.heads[0]
     assert await rig.report_next_fan()
     await rig.temp(0, TARGET)
+    # The earlier release retried auto before the first reply. The head
+    # cannot show a second transition to auto, so one copy stays unshown.
+    assert head.fan_writes == ["high", "auto"]
+    await _earlier_boost(rig, "auto")
     while await rig.report_next_fan():
         pass
     assert head.fan == "auto"
@@ -643,7 +661,9 @@ async def test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_a_thermostat_s
     head = rig.heads[0]
     assert await rig.report_next_fan()  # high
     await rig.temp(0, AUTOMATIC["low"])  # MXZ sends low, not shown
-    await rig.temp(0, TARGET)  # satisfied: MXZ sends auto, not shown
+    await rig.temp(0, TARGET)  # satisfied, still waiting for low
+    assert head.fan_writes == ["high", "low"]
+    await _earlier_boost(rig, "auto")
     await rig.person_fan("quiet")
     assert _held(rig)
     await _stops_and_starts_as_an_upgrade(rig)
@@ -688,7 +708,9 @@ async def test_a_second_start_before_the_earlier_auto_shows_keeps_the_thermostat
     head = rig.heads[0]
     assert await rig.report_next_fan()  # high
     await rig.temp(0, AUTOMATIC["low"])  # MXZ sends low, not shown
-    await rig.temp(0, TARGET)  # satisfied: MXZ sends auto, not shown
+    await rig.temp(0, TARGET)  # satisfied, still waiting for low
+    assert head.fan_writes == ["high", "low"]
+    await _earlier_boost(rig, "auto")
     await rig.person_fan("quiet")
     # A minute on before the upgrade, so the store written after the upgrade start is newer
     # than the Fan auto switch's state at the stop, which is all a crash leaves of it.
@@ -736,6 +758,8 @@ async def test_a_report_that_passes_a_write_is_saved_though_the_echo_memory_is_u
     await rig.temp(0, AUTOMATIC["medium"])
     await rig.temp(0, AUTOMATIC["low"])
     # The head's own log of what it received is what it has yet to show, rewrites too.
+    assert head.fan_writes == ["high", "medium"]
+    await _earlier_boost(rig, "low")
     unshown = head.fan_writes[1:]
     assert unshown[0] == "medium" and unshown[-1] == "low"
     assert fan.record(cid).queue == ("high", *unshown)

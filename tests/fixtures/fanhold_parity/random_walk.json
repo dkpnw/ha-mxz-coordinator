@@ -183,6 +183,15 @@
       "quiet",
       "medium"
      ]
+    },
+    {
+     "held": true,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "quiet",
+     "fan_queue": [
+      "quiet",
+      "medium"
+     ]
     }
    ],
    "climate.property_head_b": [
@@ -765,6 +774,11 @@
      "held": true,
      "last_fan_command": "medium",
      "prior_fan_command": "medium"
+    },
+    {
+     "held": true,
+     "last_fan_command": "medium",
+     "prior_fan_command": "medium"
     }
    ]
   },
@@ -978,6 +992,11 @@
      "held": true,
      "last_fan_command": "quiet",
      "prior_fan_command": "quiet"
+    },
+    {
+     "held": true,
+     "last_fan_command": "medium",
+     "prior_fan_command": "medium"
     },
     {
      "held": true,
@@ -2704,7 +2723,9 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "older": [
+     "auto"
+    ],
     "keys": [
      "latched"
     ],
@@ -2805,7 +2826,9 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "older": [
+     "auto"
+    ],
     "keys": [
      "latched"
     ],
@@ -2906,7 +2929,9 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "older": [
+     "auto"
+    ],
     "keys": [
      "latched"
     ],
@@ -3303,6 +3328,11 @@
      "held": true,
      "last_fan_command": "medium",
      "prior_fan_command": "medium"
+    },
+    {
+     "held": true,
+     "last_fan_command": "medium",
+     "prior_fan_command": "medium"
     }
    ]
   },
@@ -3409,6 +3439,11 @@
     }
    ],
    "climate.property_head_b": [
+    {
+     "held": true,
+     "last_fan_command": "low",
+     "prior_fan_command": "low"
+    },
     {
      "held": true,
      "last_fan_command": "low",
@@ -3626,6 +3661,11 @@
     }
    ],
    "climate.property_head_b": [
+    {
+     "held": true,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "quiet"
+    },
     {
      "held": true,
      "last_fan_command": "quiet",
@@ -4408,6 +4448,11 @@
      "held": true,
      "last_fan_command": "low",
      "prior_fan_command": "low"
+    },
+    {
+     "held": true,
+     "last_fan_command": "low",
+     "prior_fan_command": "low"
     }
    ]
   },
@@ -4522,6 +4567,11 @@
      "held": true,
      "last_fan_command": "middle",
      "prior_fan_command": "middle"
+    },
+    {
+     "held": true,
+     "last_fan_command": "middle",
+     "prior_fan_command": "middle"
     }
    ]
   },
@@ -4609,6 +4659,11 @@
   "calls": [],
   "published": {
    "climate.property_head_a": [
+    {
+     "held": true,
+     "last_fan_command": "quiet",
+     "prior_fan_command": "quiet"
+    },
     {
      "held": true,
      "last_fan_command": "quiet",

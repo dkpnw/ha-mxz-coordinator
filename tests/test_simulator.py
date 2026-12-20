@@ -479,7 +479,7 @@ SCRIPTS: dict[str, dict[str, Any]] = {
 # ``openings`` section, for features the invented house does not have; ``modeled`` checks
 # they are empty. ``saved_at`` is when the store last changed, which the page does not track:
 # a start reads it only against restore data, and the page has none.
-MODELED_SECTIONS = ("rooms", "switches", "fan", "mode", "head_writes")
+MODELED_SECTIONS = ("rooms", "switches", "fan", "mode", "head_writes", "head_write_state")
 
 
 def modeled(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -935,7 +935,8 @@ BREAKS = {
         "off_heal", "                self._ask(pl.heal_due(", "                (lambda _refresh: None)(pl.heal_due(",
     ),
     "head-write memories at a start": (
-        "restart_head_writes", "            room.memories.update(saved_room.head_writes)\n", "",
+        "restart_head_writes", "            room.writes = rs.resumed_write_state(\n",
+        "            ignored = rs.resumed_write_state(\n",
     ),
     "a timer due at a compute's start, still armed while it runs": (
         "two_holds_off", TAKEN_BEFORE_THE_COMPUTE, TAKEN_BEFORE_THE_COMPUTE_BROKEN,

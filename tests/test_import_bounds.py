@@ -36,9 +36,9 @@ def test_every_module_on_disk_is_checked():
 def test_without_its_exceptions_the_tree_shows_exactly_the_four_known_edges(monkeypatch):
     monkeypatch.setattr(import_bounds, "EXCEPTIONS", {})
     assert violations(SOURCES) == [
-        "dry.py:32: dry (layer lower controllers) type-only imports coordinator (layer coordinator)" + LOWER,
+        "dry.py:33: dry (layer lower controllers) type-only imports coordinator (layer coordinator)" + LOWER,
         "floor.py:41: floor (layer floor) type-only imports coordinator (layer coordinator)" + LOWER,
-        "heads.py:89: heads (layer head drivers) type-only imports coordinator (layer coordinator)" + LOWER,
+        "heads.py:90: heads (layer head drivers) type-only imports coordinator (layer coordinator)" + LOWER,
         "openings.py:50: openings (layer controllers) type-only imports coordinator (layer coordinator)" + LOWER,
     ]
 

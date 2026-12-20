@@ -134,15 +134,6 @@
      "target_temp_low": 69.0,
      "target_temp_high": 71.0
     }
-   },
-   {
-    "call": "climate.set_temperature",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "hvac_mode": "cool",
-     "target_temp_low": 69.0,
-     "target_temp_high": 71.0
-    }
    }
   ],
   "room": {
@@ -171,7 +162,7 @@
      ],
      [
       69.0,
-      2
+      1
      ]
     ],
     "target_temp_high": [
@@ -181,7 +172,7 @@
      ],
      [
       71.0,
-      2
+      1
      ]
     ]
    },
@@ -210,22 +201,6 @@
     "data": {
      "entity_id": "number.mxz_coordinator_study_target",
      "value": 73
-    }
-   },
-   {
-    "call": "climate.set_temperature",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "hvac_mode": "cool",
-     "target_temp_low": 71.0,
-     "target_temp_high": 73.0
-    }
-   },
-   {
-    "call": "climate.set_fan_mode",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "fan_mode": "medium"
     }
    }
   ],
@@ -257,10 +232,6 @@
      ],
      [
       69.0,
-      2
-     ],
-     [
-      71.0,
       1
      ]
     ],
@@ -271,10 +242,6 @@
      ],
      [
       71.0,
-      2
-     ],
-     [
-      73.0,
       1
      ]
     ]
@@ -293,14 +260,6 @@
    [
     "cancel",
     "('climate.property_head_a', 'adopt')"
-   ],
-   [
-    "cancel",
-    "('climate.property_head_a', 'band')"
-   ],
-   [
-    "cancel",
-    "('climate.property_head_a', 'off')"
    ],
    [
     "cancel",
@@ -335,12 +294,10 @@
     }
    },
    {
-    "call": "climate.set_temperature",
+    "call": "climate.set_fan_mode",
     "data": {
      "entity_id": "climate.property_head_a",
-     "hvac_mode": "cool",
-     "target_temp_low": 71.0,
-     "target_temp_high": 73.0
+     "fan_mode": "medium"
     }
    }
   ],
@@ -366,21 +323,21 @@
     "target_temp_low": [
      [
       69.0,
-      1
+      0
      ],
      [
       71.0,
-      3
+      1
      ]
     ],
     "target_temp_high": [
      [
       71.0,
-      1
+      0
      ],
      [
       73.0,
-      3
+      1
      ]
     ]
    },
@@ -406,6 +363,14 @@
    [
     "cancel",
     "('climate.property_head_a', 'adopt')"
+   ],
+   [
+    "cancel",
+    "('climate.property_head_a', 'band')"
+   ],
+   [
+    "cancel",
+    "('climate.property_head_a', 'off')"
    ]
   ],
   "refreshes": 0,
@@ -416,17 +381,7 @@
  },
  {
   "step": "after_the_hold",
-  "calls": [
-   {
-    "call": "climate.set_temperature",
-    "data": {
-     "entity_id": "climate.property_head_a",
-     "hvac_mode": "cool",
-     "target_temp_low": 71.0,
-     "target_temp_high": 73.0
-    }
-   }
-  ],
+  "calls": [],
   "room": {
    "target": "73.0",
    "enable": "on",
@@ -449,21 +404,21 @@
     "target_temp_low": [
      [
       69.0,
-      1
+      0
      ],
      [
       71.0,
-      4
+      1
      ]
     ],
     "target_temp_high": [
      [
       71.0,
-      1
+      0
      ],
      [
       73.0,
-      4
+      1
      ]
     ]
    },

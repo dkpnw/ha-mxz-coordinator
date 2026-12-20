@@ -428,6 +428,11 @@
      "held": true,
      "last_fan_command": "low",
      "prior_fan_command": "low"
+    },
+    {
+     "held": true,
+     "last_fan_command": "low",
+     "prior_fan_command": "low"
     }
    ],
    "climate.property_head_b": [

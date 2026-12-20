@@ -146,15 +146,15 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_properties_restart.py::test_a_start_changes_nothing_anyone_can_see',
     ),
     'C11': Mutant(
-        'the echo rule widens to the whole ladder', 'own',
-        'if observed in (self.last, self.prior):\n            return True',
-        'if observed in FAN_LADDER:\n            return True',
+        'every fan rung counts as a command', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior), ladder.rungs,',
         'tests/test_properties_fan.py::test_the_exception_is_exactly_the_last_two',
     ),
     'C12': Mutant(
-        'the echo exception is gone', 'own',
-        'if observed in (self.last, self.prior):\n            return True',
-        'if observed == self.last:\n            return True',
+        'a pick of the prior speed ceases to be an echo', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.last), None, (),',
         'tests/test_properties_fan.py::test_the_exception_can_lose_the_pick',
     ),
     'C13': Mutant(
@@ -206,15 +206,15 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_properties_restart.py::test_a_target_is_converted_on_a_unit_switch',
     ),
     'C22': Mutant(
-        'only the last command is an echo', 'own',
-        'if observed in (self.last, self.prior):\n            return True',
-        'if observed == self.last:\n            return True',
+        'the local hold loses the prior speed on a write', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.last), None, (),',
         'tests/test_properties_fan.py::test_a_slow_heads_own_echo_is_not_a_hold_one_write_behind',
     ),
     'C23': Mutant(
-        'the echo exception is gone, on a cloud head', 'own',
-        'if observed in (self.last, self.prior):\n            return True',
-        'if observed == self.last:\n            return True',
+        'the cloud hold loses the prior speed', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.last), None, (),',
         'tests/test_properties_fan.py::test_the_exception_on_a_cloud_head',
     ),
     'C24': Mutant(
@@ -266,69 +266,39 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_properties_restart.py::test_a_live_unit_switch_reloads_with_a_held_fan_and_the_hold_kept',
     ),
     'C31': Mutant(
-        "a slow head's older write reads as a pick", 'own',
-        'return observed in self.older_commands()',
-        'return False',
+        'a slow head loses its baseline while waiting', '_fan_wrote',
+        'token if prior is None else prior',
+        'token',
         'tests/test_properties_fan.py::test_no_person_no_hold_however_far_a_head_lags',
     ),
     'C32': Mutant(
-        'older writes still count once the head has caught up', 'caught_up',
-        'memory = self.older\n        if not memory or observed not in memory:',
-        'memory = None\n        if not memory or observed not in memory:',
+        'a speed passed by a prompt head is still owned', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior), (*history.older, "quiet"),',
         'tests/test_properties_fan.py::test_the_exception_is_exactly_the_last_two',
     ),
     'C33': Mutant(
-        'the whole ladder reads as an older write', 'own',
-        'return observed in self.older_commands()',
-        'return observed in FAN_LADDER',
+        'a lagging head treats every speed as sent', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior), ladder.speeds,',
         'tests/test_properties_fan.py::test_a_lagging_heads_pick_of_a_speed_mxz_never_wrote_is_held',
     ),
     'C34': Mutant(
-        'any report of the last write reads as caught up, a late one too', 'caught_up',
-        '        if observed == self.last or observed != self.prior:\n',
-        '        if observed == self.last:\n            memory.clear()\n            memory.append(observed)\n        elif observed != self.prior:\n',
+        'a report of the last speed is read against the prior alone', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.prior), ladder.reading(memory.prior), (),',
         'tests/test_properties_fan.py::test_no_person_no_hold_when_a_head_reports_every_write_in_order',
-    ),
-    'C35': Mutant(
-        'a start forgets where a repeated write came first', 'extra_state_attributes',
-        'if older := self.coordinator.fan.older_record(self._zone.climate_id):',
-        'if older := self.coordinator.fan.older_commands(self._zone.climate_id):',
-        'tests/test_fan_lag_memory.py::test_a_start_keeps_where_a_repeated_write_came_first',
-    ),
-    'C36': Mutant(
-        'a report drops nothing before it', 'caught_up',
-        '            while memory[0] != observed:\n                memory.popleft()\n',
-        '',
-        'tests/test_fan_lag_memory.py::test_a_report_drops_the_writes_before_it_and_no_others',
-    ),
-    'C37': Mutant(
-        'a report of the last write empties the memory, so the next write brings back a speed the head has passed', 'caught_up',
-        '        return changed\n',
-        '        if observed == self.last and len(memory) == 1:\n            memory.clear()\n        return changed\n',
-        'tests/test_fan_lag_memory.py::test_a_prompt_heads_passed_speed_holds_during_the_next_writes_window',
-    ),
-    'C39': Mutant(
-        "a start's record loses a queued write of auto", 'fan_record',
-        '    while older and older[0] == FAN_AUTO:\n        del older[0]\n',
-        '    older = [token for token in older if token != FAN_AUTO]\n',
-        'tests/test_properties_fan.py::test_no_person_no_hold_when_a_head_reports_every_write_in_order',
-    ),
-    'C38': Mutant(
-        'a speed written twice is kept only once', 'wrote',
-        '        memory.append(token)\n',
-        '        if token not in memory:\n            memory.append(token)\n',
-        'tests/test_fan_lag_memory.py::test_a_later_write_of_a_speed_outlives_a_report_past_its_first',
     ),
     'C40': Mutant(
-        'a write after a head has caught up brings back the speed before the last', 'wrote',
-        '        if not memory:\n            memory.extend(',
-        '        if len(memory) <= 1:\n            memory.clear()\n            memory.extend(',
+        'a speed older than the previous one is tolerated during a write', '_latch',
+        'ladder.reading(memory.last), ladder.reading(memory.prior),\n            history.older if keep_older else (),',
+        'ladder.reading(memory.last), ladder.reading(memory.prior), ladder.rungs,',
         'tests/test_properties_fan.py::test_the_exception_is_still_the_last_two_with_a_write_in_flight',
     ),
     'C41': Mutant(
-        'the memory keeps only the latest write', 'wrote',
-        '        memory.append(token)\n',
-        '        memory.clear()\n        memory.append(token)\n',
+        'a jump to the latest speed loses the previous speed', '_fan_wrote',
+        'token if prior is None else prior',
+        'token',
         'tests/test_properties_fan.py::test_no_person_no_hold_when_a_head_jumps_to_its_latest_write',
     ),
     # The mode's record and each head's command (RecordLeadsHeads, ci-apply).
@@ -347,9 +317,9 @@ MUTANTS: dict[str, Mutant] = {
     # Changes made at a head and MXZ's memory of its own writes (OwnWriteNeverAdopted,
     # HoldBlocksWrite, StartWriteNeverAdopted in ci-adopt and ci-adopt-restart).
     'C44': Mutant(
-        "a write to a head isn't remembered", 'remember_writes',
-        'if name in payload:',
-        'if False:',
+        'an outgoing write is never registered', 'issue_or_extend_pending',
+        'changed[name] = value',
+        'continue',
         'tests/test_accept_head_changes.py::test_a_head_two_writes_behind_is_not_adopted',
     ),
     'C45': Mutant(
@@ -359,15 +329,15 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_accept_head_changes.py::test_a_change_must_hold_and_isnt_overwritten_while_it_does',
     ),
     'C46': Mutant(
-        'a start loses the memory', 'resume',
-        'writes = (saved.item(SECTION_HEAD_WRITES, cid) or {}) if saved.unit == unit else {}',
-        'writes = {}',
+        'a reload discards the restored pending write', 'resumed_write_state',
+        'state.fan = memory',
+        'state.pending = None\n        state.fan = memory',
         'tests/test_accept_head_changes.py::test_the_memory_rides_a_reload_with_the_head_still_behind',
     ),
     'C52': Mutant(
-        'a restart loses the memory', '_resume',
-        'for name, memory in room.head_writes.items():',
-        'for name, memory in (room.head_writes if self.hass.is_running else {}).items():',
+        'a process restart loses the pending write', '_resume_write_state',
+        'record.cloud = window',
+        'if not self.hass.is_running:\n            record.pending = None\n        record.cloud = window',
         'tests/test_accept_head_changes.py::test_a_pre_restart_write_shown_late_is_not_adopted[after_startup_quiet]',
     ),
     'C47': Mutant(
@@ -384,18 +354,6 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_accept_head_changes.py::test_a_person_replaces_what_the_head_last_showed_not_what_is_still_coming',
     ),
     # A write still queued at a head stays remembered (QueuedWriteKept in ci-adopt and ci-adopt-restart).
-    'C49': Mutant(
-        'a rewrite of the last value is kept once', 'wrote',
-        'self._entries[-1][1] += 1',
-        'pass',
-        'tests/test_accept_head_changes.py::test_a_rewrite_still_queued_is_not_adopted_over_a_later_press',
-    ),
-    'C50': Mutant(
-        "a person's value replaces a value with copies still to come", 'seen',
-        '(not self._entries[0][1] or len(self._entries) == self._size)',
-        'True',
-        'tests/test_accept_head_changes.py::test_a_rewrite_still_queued_is_not_adopted_over_a_later_press',
-    ),
     'C51': Mutant(
         'a report that moves nothing shows a copy', 'caught_up',
         'if (passed or moved) and self._entries[0][1]:',
@@ -403,10 +361,9 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_accept_head_changes.py::test_a_report_that_moves_nothing_shows_no_copy',
     ),
     'C53': Mutant(
-        'a write of what the head shows adds a copy', 'wrote',
-        'same(shown, value) and same(shown, self._entries[-1][0])\n'
-        '            and not any(copies for _, copies in list(self._entries)[:-1])',
-        'False',
+        'a write of what the head shows adds a copy', 'issue_or_extend_pending',
+        'and name not in owed and name not in state.preempted',
+        'and False',
         'tests/test_accept_head_changes.py::test_off_and_on_at_the_head_count_after_target_changes',
     ),
     'C54': Mutant(
@@ -419,9 +376,9 @@ MUTANTS: dict[str, Mutant] = {
     # A call the head refused is never shown: the copy it counted is taken back (review 3 of
     # smfix1111). The model has no refused call, so this is a code-only check.
     'C55': Mutant(
-        "a refused write's copy is kept", '_async_call',
-        'self._host.take_back_head_write(climate_id, counted)',
-        'pass',
+        'a refused call keeps a live copy', 'refuse_write',
+        '    pending = state.pending',
+        '    return False\n    pending = state.pending',
         'tests/test_accept_head_changes.py::test_a_refused_write_leaves_no_copy_to_take_a_later_press',
     ),
     # A write of the value the head shows behind another write still to come counts a copy
@@ -437,10 +394,9 @@ MUTANTS: dict[str, Mutant] = {
     # and no value before it counts one, even with an older shown value still remembered, as
     # after a restart (review 6 of smfix1111): fix round 5's no-copy test, all that is remembered.
     'C57': Mutant(
-        'a rewrite of the shown value behind an older shown value counts a copy', 'wrote',
-        'same(shown, value) and same(shown, self._entries[-1][0])\n'
-        '            and not any(copies for _, copies in list(self._entries)[:-1])',
-        'same(shown, value) and len(self._entries) == 1',
+        'a rewrite of the shown mode adds a copy after restart', 'issue_or_extend_pending',
+        'and name not in owed and name not in state.preempted',
+        'and name != HEAD_WRITE_MODE and name not in owed and name not in state.preempted',
         'tests/test_accept_head_changes.py::test_after_a_restart_a_rewrite_of_the_shown_mode_takes_no_later_press',
     ),
     # A head's report during a plan waits out the request cooldown on Home Assistant before
@@ -453,7 +409,7 @@ MUTANTS: dict[str, Mutant] = {
         "a report during a plan is refreshed right after it, before HA 2025.11", 'request_for_report',
         'self._defer_request()',
         'self._host.hass.async_create_task(self._request())',
-        'tests/test_accept_head_changes.py::test_one_target_change_takes_no_later_press_back_to_it',
+        'tests/test_accept_head_changes.py::test_a_report_during_a_plan_gets_its_refresh_once_the_cooldown_ends',
         HA_BEFORE_2025_11,
     ),
     # Leave the head on at target, wired into the coordinator (the plan's own rules are H25-H40).
@@ -554,7 +510,7 @@ MUTANTS: dict[str, Mutant] = {
     'C73': Mutant(
         "a head change reads no mode write of MXZ's as still on its way, so its late echo can "
         "leave a room alone", 'head_change',
-        'mode_owed=bool(writes_outstanding(memories, HEAD_WRITE_MODE)),',
+        'mode_owed=mode_echo or (write_state is not None and write_state.mode_owed()),',
         'mode_owed=False,',
         'tests/test_leave_alone_plan.py::test_a_head_change_knows_whether_a_mode_write_of_mxz_is_still_on_its_way',
     ),
@@ -564,13 +520,6 @@ MUTANTS: dict[str, Mutant] = {
         'return token if token in speeds else FAN_AUTO',
         'return token if token in ("quiet", "low", "medium", "middle", "high") else FAN_AUTO',
         'tests/test_properties_fan.py::test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over',
-    ),
-    'C75': Mutant(
-        "a start's memory, read on the head's ladder, loses the last write a report left it as, so "
-        "the next write brings back a speed the head passed over the start (#184)", 'read_saved',
-        '(*kept, *dict.fromkeys(eligible(token) for token in last_two)),',
-        '(*kept, *dict.fromkeys(eligible(token) for token in last_two)) if kept else (),',
-        'tests/test_fan_lag_memory.py::test_a_head_caught_up_over_a_start_doesnt_bring_back_the_speed_it_passed',
     ),
     # The never-off rule (never_off.py, NoOffWhileLeftOn): L4 in tools/formal_tlc.py.
     'C76': Mutant(
@@ -832,11 +781,10 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_leave_alone.py::test_a_turn_on_while_the_room_waits_for_the_other_mode_is_parked_when_the_wait_ends',
     ),
     'C109': Mutant(
-        "the mode of a head the plan has on already is read as a person's turn-on, so MXZ's own "
-        "run start is held and adopted", 'turned_on',
+        "the mode of a head the plan has on already is read as a person's turn-on", 'turned_on',
         'if shows not in (MODE_COOL, MODE_HEAT) or on:',
         'if shows not in (MODE_COOL, MODE_HEAT):',
-        'tests/test_leave_alone.py::test_a_run_that_ends_at_target_leaves_the_head_on_in_the_mode[heat]',
+        'tests/test_never_off.py::test_a_turn_on_the_room_runs_for_opens_the_guard_no_longer',
     ),
     'C110': Mutant(
         "a turn-on is read against the select, which can show a pick no compute decided on, not "
@@ -910,6 +858,96 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_never_off.py::'
         'test_a_turn_on_after_a_standby_hold_no_compute_saw_is_taken_by_a_switch_as_a_parked_head_is'
         '[the-other-mode-pressed-then-picked]',
+    ),
+    'C119': Mutant(
+        'a person changes the record before the adoption delay', 'classify_report',
+        'actor = EXTERNAL',
+        'actor = EXTERNAL\n            confirmed = confirmed.with_value(name, value)',
+        'tests/test_head_write_state.py::test_a_persons_change_waits_for_the_adopt_hold_to_count',
+    ),
+    'C120': Mutant(
+        'a baseline outlives its own field', 'classify_report',
+        'name in pending.unconfirmed and name not in pending.baseline_cleared',
+        'name not in pending.baseline_cleared',
+        'tests/test_head_write_state.py::test_the_value_before_a_write_is_its_baseline_only_while_that_field_is_in_flight',
+    ),
+    'C121': Mutant(
+        'a refused local ESPHome setpoint is still expected', 'unsent',
+        'return name == "temperature" and self._esphome(climate_id)',
+        'return False',
+        'tests/test_parked_setpoint.py::test_a_press_at_a_refused_value_inside_its_echo_wait_is_a_persons',
+    ),
+    'C122': Mutant(
+        'a displaced repeat is counted only once', '_keep',
+        'kept.append((value, copy.until, group, copy.call))',
+        'if not any(item[0] == value for item in kept):\n        kept.append((value, copy.until, group, copy.call))',
+        'tests/test_head_write_state.py::test_two_sent_copies_of_one_value_are_two_displaced_writes',
+    ),
+    'C123': Mutant(
+        'confirming a write forgets displaced copies', 'classify_report',
+        'state.last_confirmed_wall = now_wall',
+        'state.preempted.clear()\n            state.last_confirmed_wall = now_wall',
+        'tests/test_head_write_state.py::test_a_displaced_write_outlives_the_write_that_displaced_it',
+    ),
+    'C124': Mutant(
+        'a stop waits for a running head to echo', 'async_deliver',
+        'and act not in (MODE_OFF, MODE_FAN_ONLY) and record.blocks_delivery()',
+        'and act in (MODE_OFF, MODE_FAN_ONLY) and record.blocks_delivery()',
+        'tests/test_one_write_integration.py::test_a_stop_passes_a_lagging_boost_but_handback_waits',
+    ),
+    'C125': Mutant(
+        'a slow local call has no expiry wakeup', 'arm_write_expiry',
+        'deadline = next_deadline(record)',
+        'deadline = None',
+        'tests/test_one_write_integration.py::test_the_wire_carries_only_one_target_at_a_time',
+    ),
+    'C126': Mutant(
+        'a remote departure leaves the fan in flight', '_keep',
+        'if not restoring and latch.held:',
+        'if False:',
+        'tests/test_one_write_integration.py::test_a_remote_pick_during_boost_is_held_before_the_next_plan',
+    ),
+    'C127': Mutant(
+        'an optimistic echo closes the cloud window', 'classify_report',
+        'if window is not None and now < window.window_until:',
+        'if window is not None and confirmed_now:\n        window.window_until = now\n    if window is not None and now < window.window_until:',
+        'tests/test_head_write_state.py::test_an_optimistic_cloud_echo_leaves_the_window_open',
+    ),
+    'C128': Mutant(
+        'a start forgets the gate on an unowned fan speed', 'reconcile_startup',
+        'if reading.get(HEAD_WRITE_FAN) != fan:',
+        'if False:',
+        'tests/test_one_write_integration.py::test_a_start_dropping_a_speed_keeps_the_fan_gate',
+    ),
+    'C129': Mutant(
+        'a waiting setpoint also waits for a dropped fan speed', '_settle',
+        'if state.desired_deferred and not state.blocks_delivery():',
+        'if state.desired_deferred and not state.blocks_delivery() and state.dropped_fan is None:',
+        'tests/test_one_write_integration.py::test_a_dropped_fan_speed_does_not_hold_up_a_waiting_setpoint',
+    ),
+    'C130': Mutant(
+        'a delivery arms an expiry wakeup while its replies come in', 'arm_write_expiry',
+        'if current is not None and current.owner is self.deliveries:',
+        'if False:',
+        'tests/test_one_write_integration.py::test_a_wakeup_waits_for_this_coordinators_delivery_not_an_older_ones',
+    ),
+    'C131': Mutant(
+        'a target put back while a write is in flight is forgotten', 'async_deliver',
+        'record.desired_deferred = record.pending is not None or bool(calls)',
+        'record.desired_deferred = bool(calls)',
+        'tests/test_one_write_integration.py::test_a_target_put_back_before_the_first_reply_still_wins',
+    ),
+    'C132': Mutant(
+        'a setpoint shown exactly as sent is not its echo', 'same_as',
+        'shown == sent or grid.already_at(shown, sent)',
+        'grid.already_at(shown, sent)',
+        'tests/test_one_write_integration.py::test_a_head_showing_exactly_what_was_sent_has_shown_it',
+    ),
+    'C133': Mutant(
+        'a speed dropped at a start holds back no other speed', 'blocks_fan',
+        'self.dropped_fan is not None',
+        'False',
+        'tests/test_one_write_integration.py::test_a_speed_dropped_at_a_start_holds_the_next_speed_until_its_deadline',
     ),
     'H1': Mutant(
         'the hold no longer gates a change', 'shared_mode',

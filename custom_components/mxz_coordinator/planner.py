@@ -49,7 +49,7 @@ from .const import (
     VOTE_EXPIRED,
 )
 from .grid import Grid
-from .head_writes import HEAD_WRITE_MODE, write_is_own, writes_outstanding
+from .head_writes import HEAD_WRITE_MODE, HeadWriteState
 from .logic import (
     PRIORITY_DEMAND,
     PRIORITY_FLOOR_HEAT,
@@ -58,7 +58,6 @@ from .logic import (
     STATE_UNAVAILABLE,
     Demand,
     Grant,
-    HeadWriteMemory,
     arbitrate,
     as_float,
     comfort_boost,
@@ -2580,7 +2579,8 @@ def head_change(
     cool_target: float,
     driven: bool,
     step: float,
-    memories: Mapping[str, HeadWriteMemory],
+    write_state: HeadWriteState | None,
+    mode_echo: bool = False,
     grid: Grid,
     mode_stale: Callable[[str], bool],
     setpoint_stale: Callable[[float], bool],
@@ -2594,7 +2594,7 @@ def head_change(
 
     The head's mode is what it shows, None for no state or unavailable; the setpoint is the one
     carrying the room's target in it (:func:`setpoint_field`), as a number. Whether MXZ's own
-    writes explain each is read off ``memories`` on the head's ``grid``. The candidate target is
+    writes explain each is read off ``write_state`` on the head's ``grid``. The candidate target is
     the target on the room's step that leaves the head where a person put it
     (``Grid.target_for_setpoint``), as the room takes it (``Grid.room_target``: held to the
     bounds a target may take on it, on the setpoint the head shows for it). ``current`` is
@@ -2604,8 +2604,8 @@ def head_change(
     ``alone_in``: the mode a turn-on at the head leaves its room alone in, if any, and
     ``declines``: whether the room's documented parks apply to one, both as the room reads now
     (:func:`turned_on`); ``leave_alone``: Leave the head on at target acts for the room.
-    Whether a mode write of MXZ's is still on its way is read off ``memories`` too
-    (:func:`head_writes.writes_outstanding`).
+    Whether a mode write of MXZ's is still on its way is read off ``write_state`` too
+    (:func:`head_writes.HeadWriteState.mode_owed`).
     """
     mode = state if state is not None and state not in UNAVAILABLE_STATES else None
     field: str | None = None
@@ -2627,14 +2627,14 @@ def head_change(
         paused=gates.paused,
         stale=mode is not None and mode_stale(mode),
         mode=mode,
-        mode_own=mode is not None and write_is_own(memories, HEAD_WRITE_MODE, mode, grid),
-        mode_owed=bool(writes_outstanding(memories, HEAD_WRITE_MODE)),
+        mode_own=mode is not None and write_state is not None and write_state.owns(HEAD_WRITE_MODE, mode, grid),
+        mode_owed=mode_echo or (write_state is not None and write_state.mode_owed()),
         enabled=enabled,
         planned=planned,
         field=field,
         setpoint=shown,
         setpoint_own=(
-            shown is not None and field is not None and write_is_own(memories, field, shown, grid)
+            shown is not None and field is not None and write_state is not None and write_state.owns(field, shown, grid)
         ),
         setpoint_stale=shown is not None and setpoint_stale(shown),
         driven=driven,

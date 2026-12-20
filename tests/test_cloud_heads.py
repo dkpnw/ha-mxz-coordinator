@@ -1009,7 +1009,6 @@ async def test_a_reload_starts_pending_and_sends_nothing_for_one_wait(
     assert row(hass, entry, 0)["cloud_status"] == "confirmed"
 
 
-@pytest.mark.shadow_direct_mutation
 async def test_the_latch_skips_only_an_older_fan_inside_the_wait(hass: HomeAssistant) -> None:
     """Two steps behind: a late "low" is not a pick inside the wait, and is one after it.
 
@@ -1022,8 +1021,17 @@ async def test_the_latch_skips_only_an_older_fan_inside_the_wait(hass: HomeAssis
     coordinator = entry.runtime_data
     cloud = cloud_record(coordinator, a.entity_id)
     clock = cloud.window_until  # any clock; the record is set relative to it
+    from custom_components.mxz_coordinator.head_writes import (
+        FanEchoState,
+        cloud_batch_sent,
+        write_states_of,
+    )
+
+    record = write_states_of(coordinator)[a.entity_id]
     cloud.sent(clock, ("heat", 72.0, "high"), "heat", "low")
+    cloud_batch_sent(record.cloud, clock, ("heat", 72.0, "high"), {"hvac_mode": "heat", "fan": "low"})
     coordinator.fan._echo[a.entity_id] = FanEcho("high", "medium")
+    record.fan = FanEchoState("high", "medium")
     coordinator.fan._idx[a.entity_id] = 4
     a.report(mode="heat", fan="low")
     await hass.async_block_till_done()
@@ -1039,6 +1047,7 @@ async def test_the_latch_skips_only_an_older_fan_inside_the_wait(hass: HomeAssis
     # After the wait, the older "low" is a departure from what MXZ sent.
     coordinator.fan._latched[a.entity_id] = False
     coordinator.fan._echo[a.entity_id] = FanEcho("high", "medium")
+    record.fan = FanEchoState("high", "medium")
     a.report(mode="heat", fan="low")
     await hass.async_block_till_done()
     state = hass.states.get(a.entity_id)

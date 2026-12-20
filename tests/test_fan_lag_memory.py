@@ -16,7 +16,11 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import FAN_LADDER, FAN_OLDER_WRITES
 from custom_components.mxz_coordinator.fan_hold import FanEcho
-from custom_components.mxz_coordinator.fan_latch import observe_fan, read_saved
+from custom_components.mxz_coordinator.fan_latch import (
+    FanLatch,
+    observe_fan,
+    read_saved,
+)
 from custom_components.mxz_coordinator.switch import FanHoldRestoreData
 from tests.property_rig import TARGET, Rig, open_rig
 from tests.restart import stopped
@@ -27,14 +31,17 @@ LOW_RUNG = TARGET + 0.7
 
 
 async def _lagging_walk(hass: HomeAssistant, freezer: Any, **kwargs: Any) -> Rig:
-    """The finding's walk: the head reports high, then two writes go unreported."""
+    """A change to low waits until the head reports medium."""
     rig = await open_rig(hass, freezer, temps=(HIGH_RUNG, TARGET), lags=True, **kwargs)
     await rig.report_fan()
     await rig.temp(0, MEDIUM_RUNG)
     await rig.temp(0, LOW_RUNG)
     head = rig.heads[0]
     assert head.fan == "high"
-    assert list(dict.fromkeys(head.fan_writes)) == ["high", "medium", "low"]  # rewrites aside
+    assert head.fan_writes == ["high", "medium"]
+    await rig.report_fan()
+    assert head.fan == "medium"
+    assert head.fan_writes == ["high", "medium", "low"]
     return rig
 
 
@@ -61,15 +68,14 @@ async def _report_each_write_in_order(rig: Rig) -> list[str]:
 
 
 async def _walk_back_to_auto(hass: HomeAssistant, freezer: Any) -> Rig:
-    """The head has reported high. Auto, medium, low and auto again are queued on it. MXZ only
-    writes auto to a head not showing it, so this is how auto comes to be written twice."""
+    """An auto handback is still pending through three more room changes."""
     rig = await _queued_walk(hass, freezer, HIGH_RUNG)
     await _report_each_write_in_order(rig)
     for temp in (TARGET, MEDIUM_RUNG, LOW_RUNG, TARGET):
         await rig.temp(0, temp)
     head = rig.heads[0]
     assert head.fan == "high"
-    assert [token for token, _ in groupby(head.fan_writes)] == ["high", "auto", "medium", "low", "auto"]
+    assert [token for token, _ in groupby(head.fan_writes)] == ["high", "auto"]
     return rig
 
 
@@ -90,7 +96,7 @@ async def test_the_findings_walk_holds_nothing_and_boost_keeps_driving(hass: Hom
     def memory() -> tuple[Any, ...]:
         return (*rig.coord.fan.command_memory(head), rig.coord.fan.older_commands(head))
 
-    assert memory() == ("low", "medium", ["high"])
+    assert memory() == ("low", "medium", [])
     assert rig.fan_held() is False
     assert rig.fan_auto_switch() == "on"
     await rig.report_fan()
@@ -156,7 +162,7 @@ async def test_a_lagging_heads_report_of_the_last_write_ends_the_tolerance(hass:
     """The same pick as the walk's echo, one report later, is a hold."""
     rig = await _lagging_walk(hass, freezer)
     head = rig.heads[0]
-    assert rig.coord.fan.older_commands(head.entity_id) == ["high"]
+    assert rig.coord.fan.older_commands(head.entity_id) == []
     await rig.report_fan()
     assert rig.coord.fan.older_commands(head.entity_id) == []
     await rig.person_fan("high")
@@ -169,11 +175,11 @@ async def test_a_lagging_heads_report_of_the_last_write_ends_the_tolerance(hass:
 async def test_the_memory_rides_a_start_with_the_head_still_behind(hass: HomeAssistant, freezer: Any, start: str) -> None:
     """The head still shows the speed before the last two writes when MXZ starts again."""
     rig = await _lagging_walk(hass, freezer)
-    assert _switch_attrs(rig)["older_fan_commands"] == ["high"]
+    assert "older_fan_commands" not in _switch_attrs(rig)
     await (rig.reload() if start == "reload" else rig.restart())
     head = rig.heads[0]
     assert rig.coord.fan.command_memory(head.entity_id) == ("low", "medium")
-    assert rig.coord.fan.older_commands(head.entity_id) == ["high"]
+    assert rig.coord.fan.older_commands(head.entity_id) == []
     assert rig.fan_held() is False
     assert rig.fan_auto_switch() == "on"
     await rig.report_fan()
@@ -193,7 +199,7 @@ async def test_a_report_before_the_first_compute_after_a_start_keeps_passed_writ
     async with stopped(hass, rig.entry):
         head._attr_fan_mode = None
         head.async_write_ha_state()
-    assert rig.coord.fan.older_commands(head.entity_id) == ["high"]
+    assert rig.coord.fan.older_commands(head.entity_id) == []
     # Both land before MXZ computes: the report's listener and the pick's run in order, and the
     # first compute after them reads high.
     written = len(head.fan_writes)
@@ -237,6 +243,8 @@ async def test_a_record_without_the_memory_still_holds_conservatively(hass: Home
     """A record from before this field: ``fan_latch.reconcile_restored_hold``'s documented false hold,
     unchanged. It is what the memory above is for, so a start with it lost must show it."""
     rig = await _lagging_walk(hass, freezer)
+    rig.heads[0].person_fan("high")
+    await hass.async_block_till_done()
     rig.coord.fan.restore(rig.heads[0].entity_id, False, last="low", prior="medium")
     await rig.settle()
     assert rig.fan_held() is True
@@ -296,7 +304,7 @@ async def test_the_memory_is_bounded_and_per_head(hass: HomeAssistant, freezer: 
         """The head reports ``token`` and the hold reads it, as a delivery does."""
         coord.fan.head_reported(head, token)
         latch = observe_fan(
-            coord.fan._latch(head), token, "cool", 1.0, coord.fan._limits(coord.fan.ladder(head)),
+            FanLatch(echo=coord.fan._echo[head]), token, "cool", 1.0, coord.fan._limits(coord.fan.ladder(head)),
         )
         coord.fan._keep(head, latch)
         return latch.held is True
@@ -313,7 +321,7 @@ async def test_a_rewrite_and_a_repeat_keep_the_memory_exact(hass: HomeAssistant,
     coord.fan._echo[head] = FanEcho("auto", "auto")
     for token in ("high", "medium", "medium", "low", "high", "low"):
         coord.fan._echo[head].wrote(token)
-    assert coord.fan.command_memory(head) == ("low", "high")
+    assert coord.fan.legacy_commands(head) == ("low", "high")
     assert coord.fan.older_commands(head) == ["medium"]
     await rig.close()
 
@@ -323,13 +331,13 @@ async def test_a_late_report_equal_to_the_last_write_keeps_the_writes_after_it(h
     either one. It is read as the first until the head has shown what came between."""
     rig = await _queued_walk(hass, freezer, HIGH_RUNG, MEDIUM_RUNG, LOW_RUNG, HIGH_RUNG)
     head = rig.heads[0]
-    assert list(dict.fromkeys(head.fan_writes)) == ["high", "medium", "low"]
-    assert rig.coord.fan.command_memory(head.entity_id) == ("high", "low")
-    assert rig.coord.fan.older_commands(head.entity_id) == ["medium"]
+    assert head.fan_writes == ["high"]
+    assert rig.coord.fan.command_memory(head.entity_id) == ("high", "auto")
+    assert rig.coord.fan.older_commands(head.entity_id) == []
 
     shown = await _report_each_write_in_order(rig)
 
-    assert shown == ["high", "medium", "low", "high"]
+    assert shown == ["high"]
     assert rig.coord.fan.older_commands(head.entity_id) == []
     await rig.close()
 
@@ -339,10 +347,10 @@ async def test_a_later_write_of_a_speed_outlives_a_report_past_its_first(hass: H
     and medium is neither of the last two by then."""
     rig = await _queued_walk(hass, freezer, HIGH_RUNG, MEDIUM_RUNG, LOW_RUNG, MEDIUM_RUNG, LOW_RUNG + 0.5, HIGH_RUNG)
     head = rig.heads[0]
-    assert [token for token, _ in groupby(head.fan_writes)] == ["high", "medium", "low", "medium", "low", "high"]
-    assert rig.coord.fan.command_memory(head.entity_id) == ("high", "low")
-    assert rig.coord.fan.older_commands(head.entity_id) == ["medium"]
-    assert await _report_each_write_in_order(rig) == ["high", "medium", "low", "medium", "low", "high"]
+    assert [token for token, _ in groupby(head.fan_writes)] == ["high"]
+    assert rig.coord.fan.command_memory(head.entity_id) == ("high", "auto")
+    assert rig.coord.fan.older_commands(head.entity_id) == []
+    assert await _report_each_write_in_order(rig) == ["high"]
     assert rig.coord.fan.older_commands(head.entity_id) == []
     await rig.close()
 
@@ -351,10 +359,10 @@ async def test_a_late_report_of_auto_doesnt_end_a_walk_back_to_auto(hass: HomeAs
     """The same stream with auto as the repeat. Auto's report is the last write's, or the first's."""
     rig = await _walk_back_to_auto(hass, freezer)
     head = rig.heads[0]
-    assert rig.coord.fan.command_memory(head.entity_id) == ("auto", "low")
-    assert rig.coord.fan.older_commands(head.entity_id) == ["high", "medium"]
+    assert rig.coord.fan.command_memory(head.entity_id) == ("auto", "high")
+    assert rig.coord.fan.older_commands(head.entity_id) == []
 
-    assert await _report_each_write_in_order(rig) == ["auto", "medium", "low", "auto"]
+    assert await _report_each_write_in_order(rig) == ["auto"]
     assert rig.coord.fan.older_commands(head.entity_id) == []
     await rig.close()
 
@@ -364,11 +372,11 @@ async def test_a_start_keeps_where_a_repeated_write_came_first(hass: HomeAssista
     """Without the repeat's place in the record, the first late report after a start would
     end the memory and the next would hold."""
     rig = await _queued_walk(hass, freezer, HIGH_RUNG, MEDIUM_RUNG, LOW_RUNG, HIGH_RUNG)
-    assert _switch_attrs(rig)["older_fan_commands"] == ["high", "medium"]
-    assert _restore_data(rig)["older_fan_commands"] == ["high", "medium"]
+    assert "older_fan_commands" not in _switch_attrs(rig)
+    assert "older_fan_commands" not in _restore_data(rig)
     await (rig.reload() if start == "reload" else rig.restart())
-    assert rig.coord.fan.older_commands(rig.heads[0].entity_id) == ["medium"]
-    assert await _report_each_write_in_order(rig) == ["high", "medium", "low", "high"]
+    assert rig.coord.fan.older_commands(rig.heads[0].entity_id) == []
+    assert await _report_each_write_in_order(rig) == ["high"]
     assert rig.coord.fan.older_commands(rig.heads[0].entity_id) == []
     await rig.close()
 
@@ -376,7 +384,7 @@ async def test_a_start_keeps_where_a_repeated_write_came_first(hass: HomeAssista
 @pytest.mark.parametrize("start", ["reload", "restart"])
 async def test_a_start_keeps_where_a_repeat_of_auto_came_first(hass: HomeAssistant, freezer: Any, start: str) -> None:
     rig = await _walk_back_to_auto(hass, freezer)
-    assert _restore_data(rig)["older_fan_commands"] == ["high", "auto", "medium"]
+    assert "older_fan_commands" not in _restore_data(rig)
     await (rig.reload() if start == "reload" else rig.restart())
     await _report_each_write_in_order(rig)
     assert rig.coord.fan.older_commands(rig.heads[0].entity_id) == []
@@ -384,39 +392,37 @@ async def test_a_start_keeps_where_a_repeat_of_auto_came_first(hass: HomeAssista
 
 
 @pytest.mark.parametrize("start", ["reload", "restart"])
-async def test_known_limit_a_start_on_the_first_of_two_writes_can_still_hold(
+async def test_a_start_after_repeated_requests_does_not_hold_a_late_speed(
     hass: HomeAssistant, freezer: Any, start: str
 ) -> None:
-    """F1's limit, pinned so it fails the day this changes. The head shows the first low of low,
-    medium, low when MXZ starts again. It looks just like a prompt head that went back to low,
-    whose record is pinned to carry nothing, so the first low's place is lost. Two more writes
-    and the rest of the queue then read as a pick, with nobody touching the fan."""
+    """The first low is the only speed sent before restart. Later edits coalesce."""
     rig = await _queued_walk(hass, freezer, TARGET + 1.2, MEDIUM_RUNG, LOW_RUNG)
     head = rig.heads[0]
     while head.fan != "low":
         assert await rig.report_next_fan()
-    assert rig.coord.fan.command_memory(head.entity_id) == ("low", "medium")
+    assert rig.coord.fan.command_memory(head.entity_id) == ("low", "auto")
     assert "older_fan_commands" not in _switch_attrs(rig)
     await (rig.reload() if start == "reload" else rig.restart())
     await rig.temp(0, TARGET + 0.2)
     await rig.temp(0, MEDIUM_RUNG)
-    assert [token for token, _ in groupby(head.fan_writes)] == ["low", "medium", "low", "quiet", "medium"]
+    assert head.fan_writes == ["low", "quiet"]
     assert rig.fan_held() is False
-    while not rig.fan_held():
-        assert await rig.report_next_fan()
-    assert head.fan == "low"
+    assert await _report_each_write_in_order(rig) == ["quiet", "medium"]
+    assert head.fan_writes == ["low", "quiet", "medium"]
+    assert head.fan == "medium"
     await rig.close()
 
 
 async def test_without_a_start_that_walk_holds_nothing(hass: HomeAssistant, freezer: Any) -> None:
-    """The limit above is the start's alone."""
+    """The same requests coalesce without a start."""
     rig = await _queued_walk(hass, freezer, TARGET + 1.2, MEDIUM_RUNG, LOW_RUNG)
     head = rig.heads[0]
     while head.fan != "low":
         assert await rig.report_next_fan()
     await rig.temp(0, TARGET + 0.2)
     await rig.temp(0, MEDIUM_RUNG)
-    assert await _report_each_write_in_order(rig) == ["low", "medium", "low", "quiet", "medium"]
+    assert await _report_each_write_in_order(rig) == ["quiet", "medium"]
+    assert head.fan_writes == ["low", "quiet", "medium"]
     assert rig.coord.fan.older_commands(head.entity_id) == []
     await rig.close()
 
@@ -424,16 +430,17 @@ async def test_without_a_start_that_walk_holds_nothing(hass: HomeAssistant, free
 async def test_a_report_drops_the_writes_before_it_and_no_others(hass: HomeAssistant, freezer: Any) -> None:
     """The head has passed high, so high can't be a late report any more: a pick of it holds.
     The tolerance ends write by write, not only at the last."""
-    rig = await _queued_walk(hass, freezer, HIGH_RUNG, TARGET + 3.2, MEDIUM_RUNG, LOW_RUNG)
+    rig = await _queued_walk(hass, freezer, HIGH_RUNG, TARGET + 3.2)
     head = rig.heads[0]
-    assert rig.coord.fan.command_memory(head.entity_id) == ("low", "medium")
-    assert rig.coord.fan.older_commands(head.entity_id) == ["high", "middle"]
-    while head.fan != "high":
-        assert await rig.report_next_fan()
-    assert rig.coord.fan.older_commands(head.entity_id) == ["high", "middle"]  # it is what's showing
-    while head.fan != "middle":
-        assert await rig.report_next_fan()
-    assert rig.coord.fan.older_commands(head.entity_id) == ["middle"]
+    assert head.fan_writes == ["high"]
+    assert await rig.report_next_fan()
+    assert head.fan_writes == ["high", "middle"]
+    await rig.temp(0, MEDIUM_RUNG)
+    assert await rig.report_next_fan()
+    assert head.fan == "middle"
+    assert head.fan_writes == ["high", "middle", "medium"]
+    assert rig.coord.fan.command_memory(head.entity_id) == ("medium", "middle")
+    assert rig.coord.fan.older_commands(head.entity_id) == []
     writes = len(head.fan_writes)
     await rig.person_fan("high")
     assert rig.fan_held() is True
@@ -452,15 +459,10 @@ async def test_a_head_that_only_reports_the_repeat_costs_one_pick_at_most(hass: 
     head = rig.heads[0]
     await rig.report_fan()
     assert head.fan == "high"
-    assert rig.coord.fan.older_commands(head.entity_id) == ["medium"]
-
-    await rig.person_fan("medium")
-    assert rig.fan_held() is False
-    assert head.unreported_fan == "high"  # boost is writing over the pick
-    await rig.report_fan()
-    assert head.fan == "high"
     assert rig.coord.fan.older_commands(head.entity_id) == []
 
+    assert head.fan_writes == ["high"]
+    assert head.unreported_fan is None
     writes = len(head.fan_writes)
     await rig.person_fan("medium")
     assert rig.fan_held() is True
@@ -537,13 +539,10 @@ async def test_a_jumping_heads_passed_speed_holds_during_the_next_writes_window(
 
 
 @pytest.mark.parametrize("start", ["reload", "restart"])
-async def test_known_cost_the_first_write_after_a_start_can_read_one_speed_more(
+async def test_a_speed_passed_before_a_start_holds_during_the_first_write(
     hass: HomeAssistant, freezer: Any, start: str
 ) -> None:
-    """F1's cost, pinned so it fails the day this changes. A start can't tell a head that has passed
-    the speed before the last write from one still showing it, and the record of a prompt head
-    carries nothing. So the first write after a start reads that speed as an echo, and a pick of
-    it is written over. The report of that write ends this, and the next pick holds."""
+    """The queue shows the earlier high landed before the start. A new high holds."""
     rig = await _prompt_walk(hass, freezer, HIGH_RUNG, MEDIUM_RUNG)
     head = rig.heads[0]
     await rig.report_fan()
@@ -553,15 +552,15 @@ async def test_known_cost_the_first_write_after_a_start_can_read_one_speed_more(
     await rig.temp(0, LOW_RUNG)
     assert head.unreported_fan == "low"
     assert rig.coord.fan.command_memory(head.entity_id) == ("low", "medium")
-    assert rig.coord.fan.older_commands(head.entity_id) == ["high"]
-    await rig.person_fan("high")
-    assert rig.fan_held() is False
-    assert head.unreported_fan == "low"  # boost is writing over the pick
-    await rig.report_fan()
-    assert head.fan == "low"
     assert rig.coord.fan.older_commands(head.entity_id) == []
     writes = len(head.fan_writes)
     await rig.person_fan("high")
+    assert rig.fan_held() is True
+    assert head.fan_writes[writes:] == []
+    assert head.fan == "high"
+    assert rig.coord.fan.older_commands(head.entity_id) == []
+    await rig.temp(0, MEDIUM_RUNG)
+    assert head.fan == "high"
     assert rig.fan_held() is True
     assert head.fan_writes[writes:] == []
     await rig.close()

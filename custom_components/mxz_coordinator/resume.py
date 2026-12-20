@@ -13,7 +13,7 @@ entity's restore data uses:
   seeds, the hands-off release and the floor record;
 - :func:`resumed_write_state` reads one head's one-write record (``head_writes``) from its
   section, or builds it from the legacy memory and fan record of a store without one, and
-  :func:`write_state_section` is that section as a store keeps it (not written yet).
+  :func:`write_state_section` is that section as a store keeps it.
 
 Time comes in as numbers. Which source wins (the store, or an entity's newer restore data),
 and when each is read, stays with the coordinator and the entities.
@@ -60,8 +60,7 @@ SECTION_HEAD_WRITES = "head_writes"
 # Each head's one-write record (head_writes.HeadWriteState), by head: what the head last showed
 # and the writes of MXZ's that can still land. Added beside the others under the same store
 # version, so a release that does not know it reads the rest of the store and leaves it out of
-# its next save. Not written yet: the record runs in read-only shadow mode, and each start
-# builds it from the legacy memory (``MXZCoordinator._resume_write_state``).
+# its next save. A start without this section migrates the legacy memory.
 SECTION_HEAD_WRITE_STATE = "head_write_state"
 
 # The switches the room state store keeps; each is a coordinator attribute of that name.
