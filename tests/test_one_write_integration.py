@@ -1345,10 +1345,10 @@ async def test_bounced_confirmed_fan_speed_keeps_shadow_aligned(
         await rig.temp(0, 72.2)  # sends medium over high
         await rig.report_fan()  # medium lands
         assert head.fan == "medium"
+        hass.states.async_set(SENSORS[0], "70.7", {"unit_of_measurement": "°F"})
         head.person_fan("high")  # bounce back to prior (not a hold)
         await hass.async_block_till_done()
         assert rig.fan_auto_switch() == "on"
-        await rig.temp(0, 70.7)  # sends low while head shows high
         assert head.fan_writes == ["high", "medium", "low"]
         await rig.report_fan()  # low lands
         assert head.fan == "low"

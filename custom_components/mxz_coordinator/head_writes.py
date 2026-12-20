@@ -522,6 +522,10 @@ class HeadWriteState:
     # Expiry timers can run before comparison. Keep evidence for the legacy
     # comparator only, so it can identify the same expiry on either path.
     expired_local: dict[str, list[tuple[Any, float]]] = field(default_factory=dict, compare=False)
+    # When a local send preserves ``fan.prior`` past an expired command, the unmodified
+    # legacy FanEcho still rolls ``prior`` to that expired speed and drops this baseline
+    # once the new speed lands. Keep it for reverse-shadow until ``fan`` rolls or rebases.
+    preserved_fan_prior: str | None = field(default=None, compare=False)
 
     def blocks_delivery(self) -> bool:
         """After expiry, does a local delivery still have to wait?"""
@@ -532,10 +536,24 @@ class HeadWriteState:
             for name, kept in self.preempted.items() for entry in kept
         )
 
-    def fan_sent(self, token: str, *, shown: str | None = None) -> None:
+    def fan_sent(self, token: str, *, shown: str | None = None, fresh: bool | None = None) -> None:
         """Publish the outgoing speed before the service can echo it synchronously."""
-        fresh = self.cloud is None and not self.fan_in_flight()
-        self.fan = _fan_wrote(self.fan, token, shown=shown if fresh else None)
+        if token == self.fan.last:
+            return
+        prev_last = self.fan.last
+        is_fresh = (self.cloud is None and not self.fan_in_flight()) if fresh is None else fresh
+        expired = self.expired_local.get(HEAD_WRITE_FAN, ())
+        keep_prior = (
+            is_fresh and shown is not None and shown == self.fan.prior and shown != token
+            and any(value == prev_last for value, _until in expired)
+        )
+        self.fan = _fan_wrote(self.fan, token, shown=shown if is_fresh else None, keep_prior=keep_prior)
+        if keep_prior:
+            self.preserved_fan_prior = self.fan.prior
+        else:
+            self.preserved_fan_prior = None
+            if is_fresh and shown is not None and shown == prev_last:
+                self.expired_local.pop(HEAD_WRITE_FAN, None)
 
     def blocks_fan(self, token: str) -> bool:
         """Only a restored speed can be retried once while it is still on the wire."""
@@ -834,14 +852,16 @@ def _call_deadline(state: HeadWriteState, now: float) -> float:
     return deadline
 
 
-def _fan_wrote(fan: FanEchoState, token: str, *, shown: str | None = None) -> FanEchoState:
+def _fan_wrote(
+    fan: FanEchoState, token: str, *, shown: str | None = None, keep_prior: bool = False,
+) -> FanEchoState:
     """The fan memory rolled for a speed MXZ sends (``fan_latch.FanEcho.wrote``'s last two): a
     rewrite of the speed already commanded rolls nothing, and with no memory yet it starts from
-    this one. On a fresh local send while the head still shows ``prior`` (the previous command
-    expired unshown or bounced back), keep ``prior`` instead of the unshown command."""
+    this one. On a fresh local send after the previous command expired unshown, keep ``prior``
+    while the head still shows it instead of the expired command."""
     if token == fan.last:
         return fan
-    prior = fan.prior if shown is not None and shown == fan.prior and shown != token else fan.last
+    prior = fan.prior if keep_prior and shown is not None and shown == fan.prior and shown != token else fan.last
     return FanEchoState(token, token if prior is None else prior, fan.own_speeds)
 
 
@@ -1052,9 +1072,9 @@ def issue_or_extend_pending(
             delivery_id=delivery_id,
         )
     if HEAD_WRITE_FAN in changed:
-        fresh = state.cloud is None and not fan_flying
-        state.fan = _fan_wrote(
-            state.fan, changed[HEAD_WRITE_FAN], shown=shown.get(HEAD_WRITE_FAN) if fresh else None,
+        state.fan_sent(
+            changed[HEAD_WRITE_FAN], shown=shown.get(HEAD_WRITE_FAN),
+            fresh=state.cloud is None and not fan_flying,
         )
     groups = {name: state.pending.group_of(name) for name in changed}
     return Issued(changed, refresh, groups, unsent_fields & changed.keys(), sent.call)
@@ -1134,7 +1154,8 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
     ):
         owed.discard(HEAD_WRITE_FAN)
         state.refused.pop(HEAD_WRITE_FAN, None)
-        state.expired_local.pop(HEAD_WRITE_FAN, None)
+        if state.preserved_fan_prior is None:
+            state.expired_local.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO
     if moved and state.dropped_fan is not None and value == state.dropped_fan[0]:
         state.dropped_fan = None
@@ -1359,6 +1380,13 @@ def _shadow_tag(
     same = _same(name, grid)
     if legacy.holds and any(same(value, kept_value) and now >= until for kept_value, until in kept):
         return SHADOW_LOCAL_EXPIRY if state.cloud is None else SHADOW_CLOUD_EXPIRY
+    if (
+        state.cloud is None and name == HEAD_WRITE_FAN and legacy.person
+        and state.preserved_fan_prior is not None and value == state.preserved_fan_prior
+        and value == state.fan.prior
+        and any(now >= until for _kept_value, until in state.expired_local.get(HEAD_WRITE_FAN, ()))
+    ):
+        return SHADOW_LOCAL_EXPIRY
     pending = state.pending
     landed_behind = (
         pending is not None and name in pending.unconfirmed and name != HEAD_WRITE_FAN

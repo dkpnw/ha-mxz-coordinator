@@ -557,6 +557,36 @@ def test_an_expired_write_of_another_value_is_no_local_expiry() -> None:
     assert mismatches == (ShadowMismatch("hvac_mode", "cool", False, EXTERNAL, SHADOW_UNEXPECTED),)
 
 
+def test_a_preserved_fan_prior_past_expiry_is_local_expiry_and_an_unexpired_prior_is_unexpected() -> None:
+    """After an expired local fan write, a fresh send while the head still shows prior keeps
+    prior; once that send lands, both bouncing to prior and picking the expired speed are
+    expected_local_expiry_shadow, whereas a legacy disagreement on an unpreserved prior is not."""
+    state = HeadWriteState(fan=FanEchoState("high", "high"))
+    issue(state, {"fan_mode": "medium"}, shows("cool", fan="high"), at=0.0)
+    issue(state, {"fan_mode": "low"}, shows("cool", fan="high"), at=ECHO_TIMEOUT + 1.0)
+    compare(state, shows("cool", fan="low"), {}, at=ECHO_TIMEOUT + 2.0, previous=shows("cool", fan="high"))
+    assert state.fan == FanEchoState("low", "high")
+
+    _, bounce = compare(
+        state, shows("cool", fan="high"), {"fan": PERSON}, at=ECHO_TIMEOUT + 3.0, previous=shows("cool", fan="low"),
+    )
+    assert bounce == (ShadowMismatch("fan", "high", True, STALE_BASELINE, SHADOW_LOCAL_EXPIRY),)
+
+    _, expired_pick = compare(
+        state, shows("cool", fan="medium"), {"fan": MXZ_HELD}, at=ECHO_TIMEOUT + 4.0, previous=shows("cool", fan="high"),
+    )
+    assert expired_pick == (ShadowMismatch("fan", "medium", False, EXTERNAL, SHADOW_LOCAL_EXPIRY),)
+
+    # Without an expired local fan write, a legacy disagreement on prior is still unexpected.
+    clean = HeadWriteState(fan=FanEchoState("high", "high"))
+    issue(clean, {"fan_mode": "low"}, shows("cool", fan="high"), at=0.0)
+    compare(clean, shows("cool", fan="low"), {}, at=1.0, previous=shows("cool", fan="high"))
+    _, unexpected = compare(
+        clean, shows("cool", fan="high"), {"fan": PERSON}, at=2.0, previous=shows("cool", fan="low"),
+    )
+    assert unexpected == (ShadowMismatch("fan", "high", True, STALE_BASELINE, SHADOW_UNEXPECTED),)
+
+
 def test_refused_calls_are_no_writes_in_flight() -> None:
     """Heat and then heat again, each refused: the record keeps heat as a refused call until its
     latest deadline. A refused call counts no copy, on either side, so a person's heat the record

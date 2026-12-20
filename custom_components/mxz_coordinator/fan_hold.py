@@ -451,6 +451,7 @@ class FanHold:
         else:
             self._echo[climate_id] = echo
             record.expired_local.pop(HEAD_WRITE_FAN, None)
+            record.preserved_fan_prior = None
         if latch.held or not echo.older_commands():
             self._legacy_older.discard(climate_id)
         record.before_pick = tuple(ladder.command(speed) for speed in echo.older_commands()) if latch.picked else ()
@@ -625,6 +626,7 @@ class FanHold:
             record = write_states_of(self._host)[cid]
             record.fan = FanEchoState()
             record.expired_local.pop(HEAD_WRITE_FAN, None)
+            record.preserved_fan_prior = None
             # The standby release already asks for a plan. Keep any other fields on the wire.
             if record.pending is not None and HEAD_WRITE_FAN in record.pending.written:
                 record.release_fan()
