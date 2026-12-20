@@ -16,7 +16,11 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import FAN_LADDER, FAN_OLDER_WRITES
 from custom_components.mxz_coordinator.fan_hold import FanEcho
-from custom_components.mxz_coordinator.fan_latch import FanLatch, observe_fan, read_saved
+from custom_components.mxz_coordinator.fan_latch import (
+    FanLatch,
+    observe_fan,
+    read_saved,
+)
 from custom_components.mxz_coordinator.switch import FanHoldRestoreData
 from tests.property_rig import TARGET, Rig, open_rig
 from tests.restart import stopped
