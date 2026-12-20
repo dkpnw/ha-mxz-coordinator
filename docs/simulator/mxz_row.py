@@ -602,8 +602,6 @@ class MxzRow:
                     updated = fl.observe_fan(latch, observed, MODE_OFF, 0.0, self._fan_limits(room))
                     if updated != latch:
                         self._perform(room, fl.KeepLatch(updated))
-                        if updated.held:
-                            room.writes.release_fan()
             case pl.WritesShown():
                 assert old is not None
                 mode, attributes = self._mode(room), self._attributes(room)
@@ -624,6 +622,8 @@ class MxzRow:
             case fl.KeepLatch(latch):
                 room.latch = latch
                 room.writes.fan = hw.FanEchoState(latch.echo.last, latch.echo.prior, latch.echo.own_speeds)
+                if latch.held:
+                    room.writes.release_fan()
             case fl.WroteFan(token):
                 room.latch.echo.wrote(token)
             case fl.SendFan(token):
@@ -764,11 +764,12 @@ class MxzRow:
                 self._perform(room, fl.KeepLatch(fl.fan_read(
                     room.latch, observed, pl.fan_act(c.mode, c.fan), c.delta, limits=self._fan_limits(room),
                 )))
-            room.writes.desired_deferred = room.writes.pending is not None or bool(gr.local_calls(
-                c.mode, c.low, c.high, mode=self._mode(room),
-                attributes=self._attributes(room), grid=self.grid(), combined=False,
-            ))
-            return
+            if room.writes.blocks_delivery():
+                room.writes.desired_deferred = room.writes.pending is not None or bool(gr.local_calls(
+                    c.mode, c.low, c.high, mode=self._mode(room),
+                    attributes=self._attributes(room), grid=self.grid(), combined=False,
+                ))
+                return
         room.writes.desired_deferred = room.writes.fan_deferred = False
         room.delivery += 1
         room.active, room.disowned = c.mode, False

@@ -48,7 +48,7 @@ from .fan_latch import (
     observe_fan,
     restored,
 )
-from .head_writes import HEAD_WRITE_FAN, FanEchoState, write_states_of
+from .head_writes import HEAD_WRITE_FAN, FanEchoState, HeadWriteState, write_states_of
 from .host import ControllerHost, HeadCommands
 
 if TYPE_CHECKING:
@@ -390,12 +390,8 @@ class FanHold:
             return
         updated = observe_fan(latch, observed, MODE_OFF, 0.0, self._limits(ladder))
         if updated != latch:
-            self._keep(climate_id, updated)
-            had_pending = record.pending
-            if updated.held and record.release_fan():
+            if self._keep(climate_id, updated):
                 host.hass.async_create_task(host.async_request_refresh())
-            if record.pending != had_pending:
-                host.arm_write_expiry(climate_id)
             self.publish(climate_id)
 
     def _uses_older(self, climate_id: str) -> bool:
@@ -430,8 +426,19 @@ class FanHold:
             picked=self._picked.get(climate_id),
         )
 
-    def _keep(self, climate_id: str, latch: FanLatch) -> None:
-        """Keep what ``fan_latch`` left of this head's hold; a None leaves nothing set."""
+    def _release_held_fan(self, climate_id: str, record: HeadWriteState) -> bool:
+        """Drop any in-flight MXZ fan step once a hold takes over, and update the expiry timer."""
+        had_pending = record.pending
+        refresh = record.release_fan()
+        if record.pending != had_pending:
+            self._host.arm_write_expiry(climate_id)
+        return refresh
+
+    def _keep(self, climate_id: str, latch: FanLatch, *, restoring: bool = False) -> bool:
+        """Keep what ``fan_latch`` left of this head's hold; a None leaves nothing set.
+
+        Returns whether releasing a held head's pending fan write cleared a waiting delivery.
+        """
         echo = latch.echo
         ladder = self.ladder(climate_id)
         record = write_states_of(self._host)[climate_id]
@@ -469,6 +476,9 @@ class FanHold:
                 ids.add(climate_id)
             else:
                 ids.discard(climate_id)
+        if not restoring and latch.held:
+            return self._release_held_fan(climate_id, record)
+        return False
 
     def _limits(self, ladder: FanLadder) -> FanLimits:
         """The head's ladder, the settings and the clock reading the fan hold's decision reads."""
@@ -516,7 +526,7 @@ class FanHold:
             self._latch(climate_id), held,
             last=last, prior=prior, older=older, on_pending=on_pending, own_speeds=own_speeds,
             picked=picked, queue=queue, queue_kept=queue_kept, upgrade=upgrade,
-        ))
+        ), restoring=True)
         if not held and self._echo[climate_id].older_commands():
             self._legacy_older.add(climate_id)
 
@@ -704,12 +714,6 @@ class FanHold:
                 observed,
             )
             return
-        if latch.held:
-            record = write_states_of(self._host)[climate_id]
-            had_pending = record.pending
-            record.release_fan()
-            if record.pending != had_pending:
-                self._host.arm_write_expiry(climate_id)
         self.publish(climate_id)
         # The recompute asked for below can wait out its cooldown; the room's row shows
         # the hold as the switch does, now.

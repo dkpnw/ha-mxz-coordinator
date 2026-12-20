@@ -902,8 +902,8 @@ MUTANTS: dict[str, Mutant] = {
         'tests/test_one_write_integration.py::test_the_wire_carries_only_one_target_at_a_time',
     ),
     'C126': Mutant(
-        'a remote departure leaves the fan in flight', 'observe_report',
-        'if updated.held and record.release_fan():',
+        'a remote departure leaves the fan in flight', '_keep',
+        'if not restoring and latch.held:',
         'if False:',
         'tests/test_one_write_integration.py::test_a_remote_pick_during_boost_is_held_before_the_next_plan',
     ),
@@ -933,8 +933,8 @@ MUTANTS: dict[str, Mutant] = {
     ),
     'C131': Mutant(
         'a target put back while a write is in flight is forgotten', 'async_deliver',
-        'record.blocks_delivery() and (record.pending is not None or bool(calls))',
-        'record.blocks_delivery() and bool(calls)',
+        'record.desired_deferred = record.pending is not None or bool(calls)',
+        'record.desired_deferred = bool(calls)',
         'tests/test_one_write_integration.py::test_a_target_put_back_before_the_first_reply_still_wins',
     ),
     'C132': Mutant(
