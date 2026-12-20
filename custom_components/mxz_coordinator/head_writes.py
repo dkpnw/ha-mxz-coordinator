@@ -632,13 +632,19 @@ def _keep(
     entries: dict[str, list[tuple[Any, float, int, int]]], name: str, value: Any, copy: Copy, group: int,
     parked: Collection[int] = (),
 ) -> None:
-    """One more displaced write of this field: a copy, with its group; the oldest goes past
-    ``DISPLACED_KEPT``."""
+    """One more displaced write of this field: a copy, with its group; past ``DISPLACED_KEPT``,
+    drop the oldest non-active copy (preferring a duplicate value over the sole copy of another
+    displaced value), else the oldest duplicate or oldest entry."""
     kept = entries.setdefault(name, [])
     kept.append((value, copy.until, group, copy.call))
     if len(kept) > DISPLACED_KEPT:
-        # A burst of parks must never evict the active copy that holds the gate.
-        index = next((i for i, entry in enumerate(kept) if not _active_copy(name, entry, parked)), 0)
+        # A burst of parks must never evict the active copy that holds the gate, and repeated
+        # copies of one value must not crowd out the sole copy of another value still on the wire.
+        candidates = [i for i, entry in enumerate(kept) if not _active_copy(name, entry, parked)]
+        if not candidates:
+            candidates = list(range(len(kept)))
+        counts = Counter(entry[0] for entry in kept)
+        index = next((i for i in candidates if counts[kept[i][0]] > 1), candidates[0])
         kept.pop(index)
 
 
