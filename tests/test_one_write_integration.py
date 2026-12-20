@@ -278,12 +278,38 @@ async def test_a_remote_pick_during_boost_is_held_before_the_next_plan(hass: Hom
         for token in ("quiet", "low"):
             freezer.tick(0.3)
             head.person_fan(token)
+            await hass.async_block_till_done()
             assert not rig.coord.fan.auto_is_on(cid)
             assert record.fan.last == token
             assert record.pending is None
             assert not rig.coord.clock.waiting("head_write_expiry", cid)
-            await hass.async_block_till_done()
             assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+async def test_remote_fan_pick_cancels_expiry_for_fan_only_pending(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 71)
+        record = write_states_of(rig.coord)[cid]
+        assert record.pending is not None and record.pending.unconfirmed == {"fan"}
+        assert rig.coord.clock.waiting("head_write_expiry", cid)
+        # Keep the report-triggered refresh from running a follow-up delivery so observe_report
+        # itself must cancel the now-unused expiry timer on every HA release.
+        monkeypatch.setattr(rig.coord.deliveries, "request_for_report", lambda: None)
+        freezer.tick(0.3)
+        head.person_fan("quiet")
+        await hass.async_block_till_done()
+        assert not rig.coord.fan.auto_is_on(cid)
+        assert record.pending is None
+        assert not rig.coord.clock.waiting("head_write_expiry", cid)
+        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
