@@ -821,13 +821,23 @@ def _without(pending: PendingWrite, names: frozenset[str]) -> PendingWrite | Non
     )
 
 
+def _displace_copy(state: HeadWriteState, pending: PendingWrite, name: str, copy: Copy) -> None:
+    """Keep one copy of ``pending``'s field in ``preempted``. A restored parked setpoint copy
+    carries call 0, so it gets a fresh non-zero call id before entering ``parked_calls`` and
+    never collides with restored active copies (also call 0)."""
+    if pending.kind == "parked_setpoint" and name == "temperature":
+        if copy.call == 0:
+            state.last_group += 1
+            copy = Copy(copy.until, state.last_group)
+        state.parked_calls.add(copy.call)
+    _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name), state.parked_calls)
+
+
 def _displace(state: HeadWriteState, pending: PendingWrite, name: str) -> None:
     """Each copy of this field of the write in flight that went out is a displaced write, with
     its own deadline."""
     for copy in pending.field_copies(name):
-        if pending.kind == "parked_setpoint":
-            state.parked_calls.add(copy.call)
-        _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name), state.parked_calls)
+        _displace_copy(state, pending, name, copy)
 
 
 def _copy_group(state: HeadWriteState, name: str, value: Any, grid: Grid, group: int) -> int:
@@ -1157,7 +1167,7 @@ def classify_report(
             first, *rest = pending.field_copies(name)
             state.taken.setdefault(name, []).append((pending.group_of(name), first.call))
             for copy in rest:
-                _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name), state.parked_calls)
+                _displace_copy(state, pending, name, copy)
         elif (
             (moved and _take(state.refused, name, value, same) is not None)
             or (moved and any(same(value, old) for old in state.late.get(name, ())))
@@ -1474,7 +1484,7 @@ def reconcile_startup(
             continue
         state.confirmed = state.confirmed.with_value(name, reading[name])
         for copy in pending.field_copies(name)[1:]:
-            _keep(state.preempted, name, pending.written[name], copy, pending.group_of(name), state.parked_calls)
+            _displace_copy(state, pending, name, copy)
     return True
 
 
