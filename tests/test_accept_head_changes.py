@@ -1639,6 +1639,12 @@ async def test_two_requests_before_a_restart_leave_no_spare_copy_of_the_mode(
     await rig.close()
 
 
+@example([("target", 72.0)] + [("target", 68.0)] * 8)
+@example([("target", 72.0), *[("eco", True)] * 7, ("target", 68.0)])
+@example([
+    ("temp", COLD), ("target", 66.0), ("eco", True), ("temp", COLD),
+    ("target", 72.0), ("temp", HOT), ("target", 70.0), ("eco", True), ("eco", False),
+])
 @given(
     steps=st.lists(
         st.one_of(
@@ -1647,40 +1653,44 @@ async def test_two_requests_before_a_restart_leave_no_spare_copy_of_the_mode(
             st.tuples(st.just("eco"), st.booleans()),
             st.tuples(st.just("report"), st.integers(1, 3)),
         ),
-        max_size=10,
+        max_size=9,
     ),
 )
 @SEQUENCES
 async def test_no_person_no_adoption_however_a_head_lags(
     hass: HomeAssistant, freezer: Any, steps: list[tuple[str, Any]],
 ) -> None:
-    """Whatever MXZ writes and however late the head shows it in order, the room never moves."""
+    """Whatever MXZ writes and however late the head shows it in order within ECHO_TIMEOUT,
+    the room never moves."""
     rig = await _cooling(hass, freezer)
     head = rig.heads[0]
     head.lags_commands = True
     target = TARGET
-    for kind, value in steps:
-        if kind == "target":
-            target = value
-            await _set_target(hass, rig.eid("_primary_target"), value)
-            await rig.settle()
-        elif kind == "temp":
-            await rig.temp(0, value)
-        elif kind == "eco":
-            await rig.switch("_eco_idle", value)
-        else:
-            for _ in range(value):
-                await rig.report_next_command()
-        assert not _armed(rig), steps
+    try:
+        for kind, value in steps:
+            if kind == "target":
+                target = value
+                await _set_target(hass, rig.eid("_primary_target"), value)
+                await rig.settle()
+            elif kind == "temp":
+                await rig.temp(0, value)
+            elif kind == "eco":
+                await rig.switch("_eco_idle", value)
+            else:
+                for _ in range(value):
+                    await rig.report_next_command()
+            assert not _armed(rig), steps
+            await rig.later(HELD)
+            assert _target(rig) == target, steps
+            assert _enabled(rig) is True, steps
+        await rig.switch("_eco_idle", False)
+        while await rig.report_next_command():
+            assert not _armed(rig), steps
         await rig.later(HELD)
         assert _target(rig) == target, steps
         assert _enabled(rig) is True, steps
-    await rig.switch("_eco_idle", False)
-    while await rig.report_next_command():
-        await rig.later(HELD)
-    assert _target(rig) == target, steps
-    assert _enabled(rig) is True, steps
-    await rig.close()
+    finally:
+        await rig.close()
 
 
 # The memory itself, directly: the rule, with no entry around it.

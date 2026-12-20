@@ -277,6 +277,30 @@ def test_a_restored_parked_setpoint_second_copy_stays_parked_without_colliding_w
     assert not restored.blocks_delivery()
 
 
+def test_repeated_park_copies_do_not_evict_the_sole_copy_of_another_displaced_mode() -> None:
+    """Repeated bypass stop/park writes (e.g. off then fan_only) must drop duplicate copies
+    before evicting the sole remaining copy of another displaced mode still on the wire."""
+    state = HeadWriteState()
+    old = shows("cool", 70)
+    for at in range(4):
+        issue(state, {"hvac_mode": "fan_only"}, old, at=at)
+    for at in range(4, 10):
+        issue(state, {"hvac_mode": "off"}, old, at=at)
+    for at in range(10, 15):
+        issue(state, {"hvac_mode": "fan_only"}, old, at=at)
+    # First fan_only lands, then off lands, then the later fan_only lands: all are MXZ's.
+    first = classify_report(state, shows("fan_only", 70), previous=old, grid=PLAIN, now=20, now_wall=WALL)
+    assert first.field_actors["hvac_mode"] == MXZ_ECHO
+    second = classify_report(
+        state, shows("off", 70), previous=shows("fan_only", 70), grid=PLAIN, now=21, now_wall=WALL,
+    )
+    assert second.field_actors["hvac_mode"] == MXZ_ECHO
+    third = classify_report(
+        state, shows("fan_only", 70), previous=shows("off", 70), grid=PLAIN, now=22, now_wall=WALL,
+    )
+    assert third.field_actors["hvac_mode"] == MXZ_ECHO
+
+
 @pytest.mark.parametrize("lands", [True, False])
 def test_a_start_dropping_a_speed_keeps_the_fan_gate(lands: bool) -> None:
     state = HeadWriteState()
