@@ -171,7 +171,9 @@ def test_a_displaced_run_blocks_the_next_run_until_its_original_deadline(bypass:
 
 
 @example(["run", *["park"] * 5, "run"])
-@given(st.lists(st.sampled_from(["run", "park", "refuse_stop", "wait"]), min_size=1, max_size=20))
+@example(["run", "park", "restart", "park", "run"])
+@example(["run", "park", "restart", "refuse_stop", "run"])
+@given(st.lists(st.sampled_from(["run", "park", "refuse_stop", "wait", "restart"]), min_size=1, max_size=20))
 def test_active_calls_still_on_the_wire(actions: list[str]) -> None:
     state = HeadWriteState()
     deadlines: list[int] = []
@@ -191,7 +193,88 @@ def test_active_calls_still_on_the_wire(actions: list[str]) -> None:
                 state, {"hvac_mode": "off"}, shown=old, grid=PLAIN, kind="delivery", now=now, now_wall=WALL,
             )
             refuse_write(state, stop, PLAIN, now=now)
+        elif action == "restart":
+            restored = write_state_restored(write_state_record(state), now=now, deadline=now + 60)
+            assert restored is not None
+            state = restored
         assert sum(now < end for end in deadlines) <= 1
+
+
+@pytest.mark.parametrize("displacer", ["parked_setpoint", "refused_stop", "vane_kick"])
+def test_displacing_a_restored_parked_setpoint_keeps_an_active_preempted_run_blocked(displacer: str) -> None:
+    """Displacing a restored parked_setpoint (call == 0) must not mark call 0 as parked and
+    unblock a restored active preempted setpoint (also call == 0)."""
+    state = HeadWriteState()
+    old = shows("heat", 70)
+    issue(state, {"temperature": 72.0}, old, at=0, kind="delivery")
+    issue(state, {"temperature": 68.0}, old, at=5, kind="parked_setpoint")
+    restored = write_state_restored(write_state_record(state), now=10, deadline=70)
+    assert restored is not None
+    assert restored.blocks_delivery()
+    if displacer == "parked_setpoint":
+        issue(restored, {"temperature": 66.0}, old, at=15, kind="parked_setpoint")
+    elif displacer == "refused_stop":
+        stop = issue_or_extend_pending(
+            restored, {"hvac_mode": "off"}, shown=old, grid=PLAIN, kind="delivery", now=15, now_wall=WALL,
+        )
+        refuse_write(restored, stop, PLAIN, now=16)
+        assert restored.pending is None
+    else:
+        issue(restored, {"hvac_mode": "fan_only"}, old, at=15, kind="vane_kick")
+        assert classify_report(
+            restored, shows("fan_only", 70), previous=old, grid=PLAIN, now=16, now_wall=WALL,
+        ).confirmed_now
+        assert restored.pending is None
+    assert 0 not in restored.parked_calls
+    assert restored.blocks_delivery()
+    saved = write_state_record(restored)
+    assert saved["preempted"]["temperature"] == [72.0, 68.0]
+    assert saved["parked"] == [1]
+    re_restored = write_state_restored(saved, now=20, deadline=80)
+    assert re_restored is not None
+    assert re_restored.blocks_delivery()
+    assert not expire_write(restored, now=69).changed
+    assert restored.blocks_delivery()
+    expire_write(restored, now=70)
+    assert not restored.blocks_delivery()
+
+
+@pytest.mark.parametrize("via", ["report", "reconcile"])
+def test_a_restored_parked_setpoint_second_copy_stays_parked_without_colliding_with_call_zero(via: str) -> None:
+    """Confirming the first copy of a restored multi-copy parked_setpoint moves the extra copy
+    into preempted as parked with a non-zero call id, never marking call 0 as parked."""
+    record = {
+        "v": 1,
+        "confirmed": {"hvac_mode": "off", "temperature": 70.0},
+        "pending": {
+            "written": {"temperature": 68.0},
+            "baseline": {"hvac_mode": "off", "temperature": 70.0},
+            "unconfirmed": ["temperature"],
+            "sent_wall": WALL,
+            "kind": "parked_setpoint",
+            "copies": {"temperature": 2},
+        },
+        "preempted": {"temperature": [72.0]},
+    }
+    restored = write_state_restored(record, now=10, deadline=70)
+    assert restored is not None
+    if via == "report":
+        assert classify_report(
+            restored, shows("off", 68.0), previous=shows("off", 70.0), grid=PLAIN, now=15, now_wall=WALL,
+        ).confirmed_now
+    else:
+        assert reconcile_startup(restored, shows("off", 68.0), PLAIN, held=False)
+    assert restored.pending is None
+    assert 0 not in restored.parked_calls
+    assert restored.blocks_delivery()
+    saved = write_state_record(restored)
+    assert saved["preempted"]["temperature"] == [72.0, 68.0]
+    assert saved["parked"] == [1]
+    # Once the active 72.0 lands, only the parked 68.0 remains and no longer blocks delivery.
+    classify_report(
+        restored, shows("off", 72.0), previous=shows("off", 68.0), grid=PLAIN, now=20, now_wall=WALL,
+    )
+    assert not restored.blocks_delivery()
 
 
 @pytest.mark.parametrize("lands", [True, False])
