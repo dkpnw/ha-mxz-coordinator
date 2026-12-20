@@ -4706,14 +4706,14 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 # A-judge: a turn-on is judged, never dropped; a restart's waits out startup
                 # quiet first, planner.adopt_head_change).
                 self._resume_turn_on(zone.climate_id)
-            if room.fan is not None:
-                self.fan.restore_record(zone.climate_id, room.fan)
             apart = self._head_writes_apart(zone.climate_id)
             for name, memory in room.head_writes.items():
                 if name in apart:
                     memory.keep_apart()
                 self._head_writes.setdefault(zone.climate_id, {})[name] = memory
             self._resume_write_state(saved, zone, room.fan, frozenset(apart))
+            if room.fan is not None:
+                self.fan.restore_record(zone.climate_id, room.fan)
         self._resumed |= stored.resumed
 
     def _resume_sensor(self, zone: Zone, room: RoomResume) -> None:

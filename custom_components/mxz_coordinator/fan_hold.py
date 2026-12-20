@@ -106,6 +106,7 @@ class FanHost(ControllerHost, Protocol):
     def fan_boost_range(self, climate_id: str) -> tuple[str | None, str | None]:
         """The head's room's own lowest and highest boost speeds; None where unset."""
         ...
+    def arm_write_expiry(self, climate_id: str) -> None: ...
     def publish_delivery(self, climate_id: str | None = None) -> None: ...
 
 
@@ -378,8 +379,11 @@ class FanHold:
         updated = observe_fan(latch, observed, MODE_OFF, 0.0, self._limits(ladder))
         if updated != latch:
             self._keep(climate_id, updated)
+            had_pending = record.pending
             if updated.held and record.release_fan():
                 host.hass.async_create_task(host.async_request_refresh())
+            if record.pending != had_pending:
+                host.arm_write_expiry(climate_id)
             self.publish(climate_id)
 
     def _latch(self, climate_id: str) -> FanLatch:
@@ -651,7 +655,11 @@ class FanHold:
             )
             return
         if latch.held:
-            write_states_of(self._host)[climate_id].release_fan()
+            record = write_states_of(self._host)[climate_id]
+            had_pending = record.pending
+            record.release_fan()
+            if record.pending != had_pending:
+                self._host.arm_write_expiry(climate_id)
         self.publish(climate_id)
         # The recompute asked for below can wait out its cooldown; the room's row shows
         # the hold as the switch does, now.
@@ -696,7 +704,7 @@ class FanHold:
 
     def diagnostics(self, climate_id: str) -> dict[str, Any]:
         """The hold and echo memory of one head, as the diagnostics download shows them."""
-        echo = self._echo[climate_id]
+        echo = self._latch(climate_id).echo
         return {
             "latched": self._latched.get(climate_id, False),
             "commanded": echo.last,

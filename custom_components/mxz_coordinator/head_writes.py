@@ -1068,7 +1068,8 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid, *, now: floa
 def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool) -> str:
     """What a report of this fan speed is: MXZ's write in flight or a refused one landing (only
     a speed the report ``moved`` to shows a write landing), the last speed MXZ commanded, the
-    one before it, a first speed with no fan memory, or a person's pick."""
+    one before it, a first speed with no fan memory, or a person's pick. A speed dropped at a
+    start still clears its gate when it lands, then leaves ownership to the fan memory."""
     pending = state.pending
     if (
         moved and pending is not None and HEAD_WRITE_FAN in pending.unconfirmed
@@ -1079,7 +1080,6 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
         return MXZ_ECHO
     if moved and state.dropped_fan is not None and value == state.dropped_fan[0]:
         state.dropped_fan = None
-        return MXZ_ECHO
     if moved and _take(state.refused, HEAD_WRITE_FAN, value, operator.eq) is not None:
         state.refused.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO

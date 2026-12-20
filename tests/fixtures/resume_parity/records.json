@@ -1285,8 +1285,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "quiet",
-       "prior_fan_command": "quiet",
+       "last_fan_command": null,
+       "prior_fan_command": null,
        "fan_queue": [
         "quiet",
         null
@@ -2590,8 +2590,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "quiet",
-       "prior_fan_command": "quiet",
+       "last_fan_command": null,
+       "prior_fan_command": null,
        "fan_queue": [
         "quiet",
         null
@@ -3290,8 +3290,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "low",
-       "prior_fan_command": "low",
+       "last_fan_command": null,
+       "prior_fan_command": null,
        "fan_queue": [
         "low",
         null
@@ -3998,8 +3998,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "quiet",
-       "prior_fan_command": "quiet",
+       "last_fan_command": null,
+       "prior_fan_command": null,
        "fan_queue": [
         "quiet",
         null
@@ -4704,8 +4704,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "low",
-       "prior_fan_command": "low",
+       "last_fan_command": null,
+       "prior_fan_command": null,
        "fan_queue": [
         "low",
         null
@@ -5424,8 +5424,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "quiet",
-       "prior_fan_command": "quiet",
+       "last_fan_command": null,
+       "prior_fan_command": null,
        "fan_queue": [
         "quiet",
         null

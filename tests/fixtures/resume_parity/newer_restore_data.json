@@ -738,8 +738,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "quiet",
-       "prior_fan_command": "quiet"
+       "last_fan_command": null,
+       "prior_fan_command": null
       },
       "problem": null
      }
@@ -1439,8 +1439,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "middle",
-       "prior_fan_command": "middle"
+       "last_fan_command": null,
+       "prior_fan_command": null
       },
       "problem": null
      },
@@ -1460,8 +1460,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "low",
-       "prior_fan_command": "low"
+       "last_fan_command": null,
+       "prior_fan_command": null
       },
       "problem": null
      }

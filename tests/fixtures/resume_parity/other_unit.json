@@ -711,8 +711,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "quiet",
-       "prior_fan_command": "quiet"
+       "last_fan_command": null,
+       "prior_fan_command": null
       },
       "problem": null
      },
@@ -732,8 +732,8 @@
       ],
       "record": {
        "held": true,
-       "last_fan_command": "quiet",
-       "prior_fan_command": "quiet"
+       "last_fan_command": null,
+       "prior_fan_command": null
       },
       "problem": null
      }
