@@ -23,12 +23,12 @@ from custom_components.mxz_coordinator.const import (
 )
 from custom_components.mxz_coordinator.fan_ladder import fan_ladder
 from custom_components.mxz_coordinator.fan_latch import (
-    FanEcho,
     FanLatch,
     FanLimits,
     fan_read,
     observe_fan,
 )
+from custom_components.mxz_coordinator.head_writes import FanEchoState
 from custom_components.mxz_coordinator.planner import DeliverySteps, delivery_steps
 from tests.test_fan_latch import LIMITS
 
@@ -80,7 +80,7 @@ def test_the_order_and_the_fan_step_agree() -> None:
 
 
 def _latch(**change: object) -> FanLatch:
-    return replace(FanLatch(echo=FanEcho(last="low", prior="auto")), **change)  # type: ignore[arg-type]
+    return replace(FanLatch(echo=FanEchoState(last="low", prior="auto")), **change)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("act", [MODE_OFF, MODE_DRY])

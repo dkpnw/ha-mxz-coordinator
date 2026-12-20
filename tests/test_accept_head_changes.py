@@ -55,8 +55,8 @@ from custom_components.mxz_coordinator.const import (
     ZONE_NAME,
     ZONE_SENSOR,
 )
-from custom_components.mxz_coordinator.logic import HeadWriteMemory
-from custom_components.mxz_coordinator.resume import SECTION_HEAD_WRITES
+from custom_components.mxz_coordinator.head_writes import write_states_of
+from custom_components.mxz_coordinator.resume import SECTION_HEAD_WRITE_STATE
 from tests.cloud_heads import (
     COMFORT,
     ComfortHead,
@@ -78,7 +78,6 @@ from tests.property_rig import (
     CLOSE_DELAY,
     HOLD,
     OPEN_DELAY,
-    PURE,
     SEQUENCES,
     TARGET,
     Rig,
@@ -355,7 +354,6 @@ async def test_a_flip_alone_doesnt_read_a_setpoint_mxz_has_forgotten(hass: HomeA
     rig.heads[0].lags_commands = True
     await _set_target(hass, rig.eid("_primary_target"), 72)
     await rig.settle()
-    rig.coord._head_writes.clear()
     rig.coord._write_states.clear()
     rig.heads[0].lags_commands = False
     await _press(rig, mode="heat")
@@ -603,7 +601,6 @@ async def test_the_plans_off_is_no_request_even_with_the_memory_lost(hass: HomeA
     head.lags_commands = True
     await rig.temp(0, TARGET)
     assert head.mode == "cool"
-    rig.coord._head_writes.clear()
     rig.coord._write_states.clear()
     assert await rig.report_next_command()
     assert head.mode == "off"
@@ -865,12 +862,14 @@ async def test_a_rewrite_doesnt_forget_what_the_head_still_shows(hass: HomeAssis
     await _set_target(hass, rig.eid("_primary_target"), 72)
     for _ in range(5):
         await rig.settle()
-    memory = rig.coord._head_writes[head.entity_id]["target_temp_high"]
-    assert memory.values == (TARGET, 72)
+    memory = write_states_of(rig.coord)[head.entity_id]
+    assert memory.pending is not None
+    assert memory.pending.baseline.target_temp_high == TARGET
+    assert memory.pending.written["target_temp_high"] == 72
     while await rig.report_next_command():
         assert not _armed(rig)
     assert _edges(rig) == (70, 72)
-    assert memory.values == (72,)
+    assert memory.confirmed.target_temp_high == 72 and memory.pending is None
     await rig.later(HELD)
     assert _target(rig) == 72
     await rig.close()
@@ -1186,162 +1185,6 @@ async def test_known_cost_a_write_of_the_shown_value_landing_after_a_press_is_ad
     await rig.close()
 
 
-def test_known_cost_a_late_write_of_the_shown_value_passes_the_writes_queued_after_it() -> None:
-    """Known cost, docs/STATE-MACHINES.md SM-10 path (c), accepted (the owner's decision,
-    Nov 17, 2026), shown on HeadWriteMemory alone. The head shows MXZ's 1. MXZ writes 1
-    again, which counts no copy (the value the head shows, with nothing else queued), then
-    0, then 1, all still queued at a head that shows writes late. A person presses 5. The
-    first 1 lands late. The memory takes it as the later 1 and ends the 0 queued between
-    them, so when the 0 lands it reads as a person's press. If that 0 is adopted, the
-    memory forgets the later 1 too, so it also reads as a person's when it lands.
-
-    MXZ sees only the head's reports: its 1, a person's 5, then 1 again, a value it wrote
-    after the 0. A report of a later write ends the writes before it
-    (test_a_report_of_the_last_write_ends_all_the_others), and a press of a value the head
-    has passed is a person's (test_a_press_of_a_write_the_head_has_passed_is_adopted).
-    Nothing in the reports tells the late first 1 from the later 1: a head that took the
-    first 1 at once showed nothing for it. No rule that reads only reports can give both
-    answers. It is the second case that
-    test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value doesn't check."""
-    memory = HeadWriteMemory(8)
-    memory.wrote(1, 0)
-    memory.caught_up(1)  # the head shows MXZ's 1
-    assert memory.wrote(1, 1) is False  # the value it shows, nothing else queued: no copy
-    memory.wrote(0, 1)
-    memory.wrote(1, 1)
-    memory.seen(5)  # a person's press
-    assert memory.own(0) and memory.own(1)
-    memory.caught_up(1)  # the first 1, late
-    assert not memory.own(0)
-    assert memory.own(1)
-    memory.seen(0)  # the 0 lands and is adopted as a person's
-    assert not memory.own(1)
-
-
-def test_a_rewrite_of_the_shown_value_behind_another_write_is_kept() -> None:
-    """docs/STATE-MACHINES.md SM-10, shape B (fix round 5 of smfix1111): path (a)'s case
-    reached by another write order. The head shows MXZ's 1. MXZ writes 0, then 1, then 1
-    again, all still queued at a head that shows writes late. The last 1 is a write of the
-    value the head shows, but the 0 is still to come, so the head will show something new
-    for it. It counts a copy. After the 0 and the first 1 land, a person presses 5, and the
-    last 1, still queued, stays MXZ's: when it lands it isn't read as a person's press.
-
-    The oracle's example:
-    [('write', 1), ('land', None), ('write', 0), ('write', 1), ('write', 1), ('land', None),
-    ('land', None), ('press', 5)]"""
-    memory = HeadWriteMemory(8)
-    memory.wrote(1, 0)
-    memory.caught_up(1)  # the head shows MXZ's 1
-    memory.wrote(0, 1)
-    memory.wrote(1, 1)
-    assert memory.wrote(1, 1) is True  # the 0 is still to come: the head will show this 1
-    memory.caught_up(0)
-    memory.caught_up(1)  # the first 1
-    memory.seen(5)  # a person's press
-    assert memory.own(1)  # the last 1 is still queued
-    memory.caught_up(1)  # it lands
-    assert memory.values == (1,)
-
-
-def test_known_cost_a_late_write_of_the_shown_value_uses_up_the_later_writes_copy() -> None:
-    """Known cost, docs/STATE-MACHINES.md SM-10 path (c), shape A, accepted under the
-    overnight release mandate (Nov 17, 2026), shown on HeadWriteMemory alone. The head shows
-    MXZ's 1. MXZ writes 1 again, which counts no copy (the value the head shows, the last one
-    remembered, with nothing before it still to come). A person presses 5. MXZ writes 1 again, which counts a copy. Both
-    1s are still queued at a head that shows writes late. The first 1 lands late. The memory
-    takes it as the later 1 and uses up that write's copy. A person presses 5 again, and the
-    memory forgets the later 1, which is still queued: when it lands, it reads as a person's.
-
-    MXZ sees only the head's reports: its 1, a person's 5, 1 again, a person's 5. A head
-    that took the first 1 at once showed nothing for it and sends the same reports, but
-    there the 1 is the later write, now shown, and a person's next press of 1 must be
-    adopted. No rule that reads only reports can give both answers. It is the case
-    test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value stops checking at,
-    until the queue is empty."""
-    memory = HeadWriteMemory(8)
-    memory.wrote(1, 0)
-    memory.caught_up(1)  # the head shows MXZ's 1
-    assert memory.wrote(1, 1) is False  # the value it shows, nothing before it to come: no copy
-    memory.seen(5)  # a person's press
-    assert memory.wrote(1, 5) is True
-    memory.caught_up(1)  # the first 1, late
-    assert memory.record() == [[1, 0]]  # the later 1's copy is used up
-    memory.seen(5)  # a person's press
-    assert not memory.own(1)  # the later 1, still queued, is forgotten
-
-
-def test_known_cost_a_rewrite_of_the_shown_value_behind_another_write_takes_a_press_back_once() -> None:
-    """Known cost (F1's, docs/formal/PARKED-FINDINGS.md), accepted under the overnight
-    release mandate (Nov 17, 2026), shown on HeadWriteMemory alone. It is the price of
-    test_a_rewrite_of_the_shown_value_behind_another_write_is_kept. The head shows "cool".
-    MXZ sends it off and then on, and a setpoint write then sends "cool" once more, all
-    before the head shows the off. That last "cool" rewrites the value the head shows,
-    with MXZ's off queued before it, so it counts a copy. The head shows the off, then the
-    on, and shows nothing new for the rewrite, so no report counts that copy off. A person
-    then turns the head off and on again at its remote: the memory takes the person's "on"
-    as MXZ's, once. The next off and on are a person's.
-
-    This is the cost test_a_press_back_to_a_rewritten_value_reads_as_mxzs_once pins, where
-    the head showed another value while MXZ wrote twice. It is not free: that one press of
-    the person's is not adopted. It needs MXZ's own rewrite of the shown value while a value
-    remembered before it still counts a copy: here MXZ's off, queued before it. After a
-    restart that copy can also be a write the head took while MXZ was down
-    (test_known_cost_after_a_restart_a_rewrite_behind_a_write_shown_while_mxz_was_down_counts_a_copy).
-    It takes only a later person's press of that same value, once."""
-    memory = HeadWriteMemory(8)
-    memory.wrote("off", "cool")
-    memory.wrote("cool", "cool")
-    assert memory.wrote("cool", "cool") is True  # MXZ's off is queued before it: a copy
-    memory.caught_up("off")
-    memory.caught_up("cool")  # the head shows the on, and nothing new for the rewrite
-    assert memory.record() == [["cool", 1]]
-    memory.seen("off")  # a person's off at the head
-    assert memory.own("cool")  # the person's on reads as MXZ's
-    memory.caught_up("cool")
-    memory.seen("off")  # the person's next off
-    assert not memory.own("cool")  # and the next on is a person's
-
-
-def test_a_rewrite_of_the_shown_last_write_after_a_restart_adds_no_copy() -> None:
-    """Review 6 of smfix1111, on HeadWriteMemory: a restart restores the head's "off" and
-    MXZ's one queued "cool". The head showed that "cool" while MXZ was down, and MXZ writes
-    "cool" again before the head reports anything. It is the last value remembered and no
-    value before it counts a copy, so nothing of MXZ's is still to come: it counts none.
-    After the head's report, a person's off and then on are both a person's."""
-    memory = HeadWriteMemory.restored(8, [["off", 0], ["cool", 1]])
-    assert memory is not None
-    assert memory.wrote("cool", "cool") is False
-    memory.caught_up("cool")  # the head's first report after the start
-    assert memory.record() == [["cool", 0]]
-    memory.seen("off")  # a person's off
-    assert not memory.own("cool")  # the person's on is a person's
-
-
-def test_known_cost_after_a_restart_a_rewrite_behind_a_write_shown_while_mxz_was_down_counts_a_copy() -> None:
-    """Known cost (F1's, docs/formal/PARKED-FINDINGS.md), the F1 rewrite cost's restart
-    trigger, accepted under the overnight release mandate (Nov 17, 2026), shown on
-    HeadWriteMemory alone. A restart restores MXZ's off and then its on, both still to
-    come. The head took both while MXZ was down and shows "cool", but nothing reconciles
-    the restored memory with what the head shows, so the off still counts a copy. MXZ
-    writes "cool" again before the head reports anything. As far as the memory knows, the
-    off is still to come before it, so it counts a copy. The head shows nothing new for it,
-    and no report counts it off. Fix round 4's rule counted none here; fix round 5's
-    counted one too.
-
-    It is not free: like the copy that
-    test_known_cost_a_rewrite_of_the_shown_value_behind_another_write_takes_a_press_back_once
-    pins, it can take a person's later press of "cool" as MXZ's. The restored off's copy
-    already takes a person's off as MXZ's on every rule, as path (b) does. What a person
-    loses after that on the integration is not replayed here. Whether MXZ ever has an off
-    and then an on queued at one head is unknown: in one attempt on invented heads (fix
-    round 6 of smfix1111), MXZ sent nothing more while its off was still queued."""
-    memory = HeadWriteMemory.restored(8, [["cool", 0], ["off", 1], ["cool", 1]])
-    assert memory is not None
-    assert memory.wrote("cool", "cool") is True  # the restored off still counts a copy
-    memory.caught_up("cool", moved=False)  # the head's report of that write moves nothing
-    assert memory.record() == [["cool", 0], ["off", 1], ["cool", 2]]
-
-
 def _refuses_the_first_setpoint(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The first head refuses MXZ's first setpoint call (a cloud timeout, say), then takes them."""
     head = rig.heads[0]
@@ -1399,8 +1242,11 @@ async def test_a_refused_write_leaves_no_copy_in_the_store(
     """The memory a restart resumes holds no copy of the refused call either."""
     rig = await _cooling(hass, freezer)
     await _refused_then_shown(rig, monkeypatch)
-    saved = await saved_section(hass, rig.entry, SECTION_HEAD_WRITES)
-    assert saved[rig.heads[0].entity_id]["target_temp_high"] == [[72, 0]]
+    saved = await saved_section(hass, rig.entry, SECTION_HEAD_WRITE_STATE)
+    state = saved[rig.heads[0].entity_id]
+    assert state["confirmed"]["target_temp_high"] == 72
+    assert "target_temp_high" not in state.get("refused", {})
+    assert "pending" not in state
     await rig.restart()
     await rig.later(STARTUP_RECOVER_DELAY + 1)
     await _press_away_and_back(rig)
@@ -1414,7 +1260,8 @@ async def test_a_press_of_a_write_the_head_has_passed_is_adopted(hass: HomeAssis
     await rig.settle()
     await _set_target(hass, rig.eid("_primary_target"), 74)
     await rig.settle()
-    assert rig.coord._head_writes[rig.heads[0].entity_id]["target_temp_high"].values == (74,)
+    state = write_states_of(rig.coord)[rig.heads[0].entity_id]
+    assert state.confirmed.target_temp_high == 74 and state.pending is None
     await _press(rig, low=70, high=72)
     await rig.later(HELD)
     assert _target(rig) == 72
@@ -1574,8 +1421,9 @@ async def _on_shown_while_mxz_was_down(rig: Rig, applies: int = 1) -> None:
     for _ in range(applies - 1):
         await rig.settle()
     assert [command.get("hvac_mode") for command in head.unreported_commands] == ["cool"]
-    saved = await saved_section(rig.hass, rig.entry, SECTION_HEAD_WRITES)
-    assert saved[head.entity_id]["hvac_mode"] == [["off", 0], ["cool", 1]]
+    saved = await saved_section(rig.hass, rig.entry, SECTION_HEAD_WRITE_STATE)
+    assert saved[head.entity_id]["pending"]["baseline"]["hvac_mode"] == "off"
+    assert saved[head.entity_id]["pending"]["written"]["hvac_mode"] == "cool"
     async with stopped(rig.hass, rig.entry):
         assert head.report_next_command()  # the head shows MXZ's first "cool"
     assert head.mode == "cool"
@@ -1692,199 +1540,6 @@ async def test_no_person_no_adoption_however_a_head_lags(
     finally:
         await rig.close()
 
-
-# The memory itself, directly: the rule, with no entry around it.
-_WRITES = st.lists(st.integers(0, 6), max_size=12)
-
-
-@given(
-    actions=st.lists(st.one_of(st.integers(0, 6).map(lambda v: ("write", v)), st.just(("report", None))), max_size=30),
-)
-@PURE
-def test_every_report_of_a_head_showing_writes_in_order_reads_as_own(actions: list[tuple[str, Any]]) -> None:
-    """The invariant against an independent queue: the head shows its writes in order."""
-    memory = HeadWriteMemory(64)
-    shown = 100
-    queue: list[int] = []
-    for kind, value in actions:
-        if kind == "write":
-            if not memory.values or memory.values[-1] != value:
-                queue.append(value)
-            memory.wrote(value, shown)
-        elif queue:
-            shown = queue.pop(0)
-            assert memory.own(shown), (actions, memory.values)
-            memory.caught_up(shown)
-            assert memory.own(shown)
-        assert memory.own(shown) or not memory.values
-
-
-@given(writes=_WRITES)
-@PURE
-def test_a_value_never_written_or_shown_is_not_own(writes: list[int]) -> None:
-    memory = HeadWriteMemory(64)
-    for value in writes:
-        memory.wrote(value, value - 1 if value else None)
-    assert not memory.own(99)
-
-
-@given(writes=st.lists(st.integers(0, 6), min_size=1, unique=True))
-@PURE
-def test_a_report_of_the_last_write_ends_all_the_others(writes: list[int]) -> None:
-    memory = HeadWriteMemory(64)
-    for value in writes:
-        memory.wrote(value)
-    memory.caught_up(writes[-1])
-    assert memory.values == (writes[-1],)
-
-
-def test_a_rewrite_rolls_nothing_and_a_write_twice_stays_until_ruled_out() -> None:
-    memory = HeadWriteMemory(64)
-    for value in (1, 2, 2, 2, 3, 1):
-        memory.wrote(value)
-    assert memory.values == (1, 2, 3, 1)
-    memory.caught_up(1)  # the earliest 1: the writes after it may still come
-    assert memory.values == (1, 2, 3, 1)
-    memory.caught_up(3)
-    assert memory.values == (3, 1)
-    memory.caught_up(1)
-    assert memory.values == (1,)
-
-
-def test_a_person_replaces_what_the_head_last_showed_not_what_is_still_coming() -> None:
-    memory = HeadWriteMemory(64)
-    memory.wrote(1, 0)
-    assert memory.values == (0, 1)
-    memory.seen(9)
-    assert memory.values == (9, 1)
-    assert not memory.own(0)
-    memory.wrote(2, 8)  # shown isn't remembered: the same again
-    assert memory.values == (8, 1, 2)
-
-
-@given(
-    actions=st.lists(
-        st.one_of(
-            st.integers(0, 4).map(lambda v: ("write", v)),
-            st.just(("land", None)),
-            st.integers(5, 9).map(lambda v: ("press", v)),
-        ),
-        max_size=30,
-    ),
-)
-@example(actions=[("write", 1), ("land", None), ("write", 1), ("write", 0), ("write", 1), ("press", 5), ("land", None)])
-@example(actions=[("write", 1), ("land", None), ("write", 1), ("press", 5), ("write", 1), ("land", None), ("press", 5)])
-@example(actions=[("write", 2), ("land", None), ("write", 2), ("write", 0), ("write", 0), ("write", 2), ("write", 0),
-                  ("press", 5), ("land", None), ("land", None)])
-@example(actions=[("write", 1), ("land", None), ("write", 1), ("press", 5), ("write", 0), ("write", 1), ("land", None),
-                  ("land", None), ("write", 0), ("press", 5)])
-@example(actions=[("write", 1), ("land", None), ("write", 0), ("write", 1), ("write", 1), ("land", None), ("land", None),
-                  ("press", 5)])
-@PURE
-def test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value(actions: list[tuple[str, Any]]) -> None:
-    """SM-10 as far as a report can tell: against an independent queue, a head shows its
-    writes in order, a copy of the value it shows lands with nothing new to show, and a
-    person presses only values MXZ never wrote (a press of a queued value is SM-10 path (b)).
-
-    Some queued writes are not checked. All of them are part of SM-10's accepted known
-    cost, path (c) (the owner's decision, Nov 17, 2026, and the overnight release mandate,
-    Nov 17, 2026):
-
-    - A write of the value the head shows, with only that value queued. A head that takes
-      it at once shows nothing for it, so a kept copy would never be counted off and would
-      take a person's next press of that value (review 2 of smfix1111). If it lands late,
-      after a person's press, it reads as a person's:
-      test_known_cost_a_write_of_the_shown_value_landing_after_a_press_is_adopted.
-    - Every write still queued when such a write lands late, and every write made after
-      that, until the queue is empty. "Late" means it lands after a person's press, off
-      the value the head shows, while a later write of the same value is still queued. The
-      memory takes it as that later write: it ends the writes queued between them, as a
-      report of a later write must (test_a_report_of_the_last_write_ends_all_the_others),
-      and it uses up that later write's copy. From then on the memory and the head's queue
-      are out of step until the queue drains. Those writes can read as a person's when
-      they land:
-      test_known_cost_a_late_write_of_the_shown_value_passes_the_writes_queued_after_it and
-      test_known_cost_a_late_write_of_the_shown_value_uses_up_the_later_writes_copy.
-
-    Every other queued write is checked. The examples, in order: the writes between the late
-    write and the later one (fix round 3); the later write itself (shape A, fix round 4); two
-    that seed 12 found in fix round 4, with writes still queued and made after the late
-    landing; and shape B, which no exemption covers
-    (test_a_rewrite_of_the_shown_value_behind_another_write_is_kept). Random runs found each
-    of them only under some seeds."""
-    memory = HeadWriteMemory(64)
-    shown = 100
-    queue: list[tuple[int, bool]] = []  # each write, and whether a report can count it off
-    adrift = False  # from a late landing of an unchecked write until the queue is empty
-    for kind, value in actions:
-        if kind == "write":
-            unseen = adrift or (value == shown and all(queued == shown for queued, _ in queue))
-            memory.wrote(value, shown)
-            queue.append((value, not unseen))
-        elif kind == "land" and queue:
-            landed, checked = queue.pop(0)
-            if not checked and landed != shown and landed in (queued for queued, _ in queue):
-                adrift = True
-                queue[:] = [(queued, False) for queued, _ in queue]
-            adrift = adrift and bool(queue)
-            if landed != shown:
-                memory.caught_up(landed)
-                shown = landed
-        elif kind == "press" and value != shown:
-            memory.seen(value)
-            shown = value
-        assert all(memory.own(queued) for queued, checked in queue if checked), (actions, memory.values, queue)
-
-
-def test_a_write_of_what_the_head_shows_adds_no_copy() -> None:
-    """Every setpoint write sends the mode the head shows too; no report will count that off."""
-    memory = HeadWriteMemory(8)
-    memory.wrote("cool", "cool")
-    memory.wrote("cool", "cool")
-    assert memory.record() == [["cool", 0]]
-    memory.seen("off")
-    assert not memory.own("cool")
-    memory = HeadWriteMemory(8)
-    memory.wrote(70, 72)
-    memory.wrote(72, 72)  # behind the 70 still to come, the head shows it again
-    assert memory.record() == [[72, 0], [70, 1], [72, 1]]
-    memory = HeadWriteMemory(8)
-    memory.wrote(72, 70)
-    memory.wrote(72, 70)  # the head shows 70: both copies of 72 are still to come
-    assert memory.record() == [[70, 0], [72, 2]]
-
-
-def test_a_report_that_moves_nothing_shows_no_copy() -> None:
-    """A fan report, say, while the head shows MXZ's write: that copy may still be coming."""
-    memory = HeadWriteMemory(8)
-    memory.wrote(1)
-    memory.caught_up(1, moved=False)
-    memory.seen(9)
-    assert memory.values == (9, 1)
-    memory = HeadWriteMemory(8)
-    memory.wrote(1)
-    memory.caught_up(1)
-    memory.seen(9)
-    assert memory.values == (9,)
-
-
-def test_the_memory_is_bounded() -> None:
-    memory = HeadWriteMemory(3)
-    for value in range(10):
-        memory.wrote(value)
-    assert memory.values == (7, 8, 9)
-    assert not memory.own(6)
-
-
-def test_a_setpoint_compares_on_the_heads_grid() -> None:
-    near = lambda reported, written: abs(reported - written) < 0.5
-    memory = HeadWriteMemory(8)
-    memory.wrote(64.0, None, near)
-    memory.wrote(66.0, 64.2, near)
-    assert memory.values == (64.0, 66.0)  # 64.2 is 64 on this grid: nothing new to remember
-    memory.caught_up(66.3, near)
-    assert memory.values == (66.0,)
-    assert not memory.own(65.0, near)
 
 
 # ---------------------------------------------------------------------------
@@ -2013,11 +1668,10 @@ async def test_a_unit_switch_keeps_the_target_and_adopts_nothing(hass: HomeAssis
     assert _target(rig) == target
     assert _enabled(rig) is True
     # What's remembered in °F isn't compared with a report in °C (and see the next test).
-    remembered = (await saved_section(hass, rig.entry, SECTION_HEAD_WRITES))[rig.heads[0].entity_id]
-    assert remembered["target_temp_high"]
-    assert not {TARGET - 2, TARGET} & {
-        value for name, entries in remembered.items() if name != "hvac_mode" for value, _ in entries
-    }
+    remembered = (await saved_section(hass, rig.entry, SECTION_HEAD_WRITE_STATE))[rig.heads[0].entity_id]
+    assert remembered["confirmed"]["target_temp_high"]
+    assert not {TARGET - 2, TARGET} & set(remembered["confirmed"].values())
+    assert "pending" not in remembered and "preempted" not in remembered
     await rig.close()
 
 
@@ -2028,12 +1682,14 @@ async def test_writes_remembered_in_one_unit_dont_resume_in_the_other(hass: Home
     head = rig.heads[0].entity_id
     await rig.switch("_coordinator_enable", False)
     await rig.reload()
-    saved = await saved_section(hass, rig.entry, SECTION_HEAD_WRITES)
-    assert [value for value, _ in saved[head]["target_temp_high"]] == [TARGET]
+    saved = await saved_section(hass, rig.entry, SECTION_HEAD_WRITE_STATE)
+    assert saved[head]["confirmed"]["target_temp_high"] == TARGET
     assert await rig.hass.config.async_update(unit_system="metric") is None
     await hass.async_block_till_done()
     assert rig.coord.temp_unit == UnitOfTemperature.CELSIUS
-    assert await saved_section(hass, rig.entry, SECTION_HEAD_WRITES) == {}
+    state = (await saved_section(hass, rig.entry, SECTION_HEAD_WRITE_STATE))[head]
+    assert isinstance(state.pop("confirmed_wall"), float)
+    assert state == {"v": 1, "confirmed": dict.fromkeys(("hvac_mode", "temperature", "target_temp_low", "target_temp_high"))}
     await rig.close()
 
 

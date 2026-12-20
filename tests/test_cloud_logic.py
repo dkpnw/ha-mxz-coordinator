@@ -17,6 +17,10 @@ from custom_components.mxz_coordinator.cloud import (
     CloudHead,
     drive_setpoint,
 )
+from custom_components.mxz_coordinator.head_writes import (
+    CloudWindowState,
+    cloud_batch_sent,
+)
 from custom_components.mxz_coordinator.units import clamp, offset_in_unit, snap_to_step
 from tests.clocks import time_approx
 
@@ -61,8 +65,8 @@ def test_clamp() -> None:
     assert clamp(90.0, None) == 90.0
 
 
-def _head() -> CloudHead:
-    return CloudHead(write_interval=60, confirm_wait=90, window_until=1090.0)
+def _head() -> CloudWindowState:
+    return CloudWindowState(confirm_wait=90, window_until=1090.0)
 
 
 def test_startup_window_reads_every_report_as_possibly_stale() -> None:
@@ -79,7 +83,7 @@ def test_startup_window_reads_every_report_as_possibly_stale() -> None:
 
 def test_a_batch_window_reads_only_older_states_as_stale() -> None:
     head = _head()
-    head.sent(2000.0, ("heat", 72.0, "low"), "fan_only", "auto")
+    cloud_batch_sent(head, 2000.0, ("heat", 72.0, "low"), {"hvac_mode": "fan_only", "fan": "auto"})
     assert head.window_until == time_approx(2090.0)
     assert not head.startup
     assert head.intent == ("heat", 72.0, "low")
@@ -98,8 +102,8 @@ def test_a_batch_window_reads_only_older_states_as_stale() -> None:
 
 def test_an_unconfirmed_intent_becomes_an_older_state() -> None:
     head = _head()
-    head.sent(2000.0, ("heat", 72.0, "low"), "fan_only", "auto")
-    head.sent(2100.0, ("cool", 68.0, "quiet"), "fan_only", "auto")
+    cloud_batch_sent(head, 2000.0, ("heat", 72.0, "low"), {"hvac_mode": "fan_only", "fan": "auto"})
+    cloud_batch_sent(head, 2100.0, ("cool", 68.0, "quiet"), {"hvac_mode": "fan_only", "fan": "auto"})
     # The heat batch never showed: a late report of it is stale now.
     assert head.stale(2110.0, mode="heat")
     assert head.stale(2110.0, fan="low")
@@ -109,9 +113,9 @@ def test_an_unconfirmed_intent_becomes_an_older_state() -> None:
 
 def test_a_confirmed_intent_clears_the_older_states() -> None:
     head = _head()
-    head.sent(2000.0, ("heat", 72.0, "low"), "fan_only", "auto")
+    cloud_batch_sent(head, 2000.0, ("heat", 72.0, "low"), {"hvac_mode": "fan_only", "fan": "auto"})
     head.confirmed = True
-    head.sent(2200.0, ("cool", 68.0, None), "heat", "low")
+    cloud_batch_sent(head, 2200.0, ("cool", 68.0, None), {"hvac_mode": "heat", "fan": "low"})
     assert head.older_modes == {"heat"}
     # A batch with no fan supersedes no fan: the "low" the head shows is
     # what it should keep showing (cloud review NIT 3).
@@ -121,12 +125,12 @@ def test_a_confirmed_intent_clears_the_older_states() -> None:
     assert not head.confirmed
     # A batch with a fan does supersede the one the head showed.
     head.confirmed = True
-    head.sent(2250.0, ("cool", 68.0, "medium"), "cool", "low")
+    cloud_batch_sent(head, 2250.0, ("cool", 68.0, "medium"), {"hvac_mode": "cool", "fan": "low"})
     assert head.older_fans == {"low"}
     assert head.stale(2260.0, fan="low")
     assert not head.stale(2260.0, fan="medium")
     # A batch's own values are never older states.
-    head.sent(2300.0, ("heat", 72.0, None), "heat", None)
+    cloud_batch_sent(head, 2300.0, ("heat", 72.0, None), {"hvac_mode": "heat", "fan": None})
     assert "heat" not in head.older_modes
 
 
@@ -134,14 +138,14 @@ def test_a_batch_with_no_fan_keeps_an_unconfirmed_fan_current() -> None:
     """Cloud review NIT 3: the last fan sent stays what the head should show
     until a batch sends another, confirmed or not."""
     head = _head()
-    head.sent(2000.0, ("heat", 72.0, "low"), "fan_only", "auto")
-    head.sent(2070.0, ("heat", 74.0, None), "heat", "low")
+    cloud_batch_sent(head, 2000.0, ("heat", 72.0, "low"), {"hvac_mode": "fan_only", "fan": "auto"})
+    cloud_batch_sent(head, 2070.0, ("heat", 74.0, None), {"hvac_mode": "heat", "fan": "low"})
     assert not head.stale(2080.0, fan="low")
     # The fan that batch replaced is still older: only the current one is spared.
     assert head.stale(2080.0, fan="auto")
     assert head.older_fans == {"auto"}
     # Negative: a later fan makes it older, though the head never showed it.
-    head.sent(2150.0, ("heat", 74.0, "medium"), "heat", "auto")
+    cloud_batch_sent(head, 2150.0, ("heat", 74.0, "medium"), {"hvac_mode": "heat", "fan": "auto"})
     assert head.stale(2160.0, fan="low")
     assert not head.stale(2160.0, fan="medium")
     assert head.older_fans == {"auto", "low"}
@@ -149,18 +153,18 @@ def test_a_batch_with_no_fan_keeps_an_unconfirmed_fan_current() -> None:
 
 def test_a_confirmation_forgets_the_last_fan() -> None:
     head = _head()
-    head.sent(2000.0, ("heat", 72.0, "low"), "fan_only", "auto")
+    cloud_batch_sent(head, 2000.0, ("heat", 72.0, "low"), {"hvac_mode": "fan_only", "fan": "auto"})
     head.confirmed = True
-    head.sent(2200.0, ("heat", 74.0, None), "heat", "low")
-    head.sent(2300.0, ("heat", 74.0, "medium"), "heat", None)
+    cloud_batch_sent(head, 2200.0, ("heat", 74.0, None), {"hvac_mode": "heat", "fan": "low"})
+    cloud_batch_sent(head, 2300.0, ("heat", 74.0, "medium"), {"hvac_mode": "heat", "fan": None})
     # "low" was seen and confirmed, so no later batch can make it a late report.
     assert head.older_fans == set()
 
 
 def test_write_interval_slot() -> None:
-    head = _head()
+    head = CloudHead(write_interval=60, confirm_wait=90)
     assert head.wait_for_slot(1000.0) == time_approx(0.0)  # nothing sent yet
-    head.sent(2000.0, ("heat", 72.0, None), "off", None)
+    head.note_batch(2000.0)
     assert head.wait_for_slot(2000.0) == time_approx(60.0)
     assert head.wait_for_slot(2045.0) == time_approx(15.0)
     assert head.wait_for_slot(2045.1) == time_approx(14.9)
@@ -170,14 +174,13 @@ def test_write_interval_slot() -> None:
 
 def test_status() -> None:
     head = _head()
-    head.sent(2000.0, ("heat", 72.0, None), "off", None)
+    cloud_batch_sent(head, 2000.0, ("heat", 72.0, None), {"hvac_mode": "off", "fan": None})
     assert head.status(2050.0) == CLOUD_PENDING
     assert head.status(2090.0) == CLOUD_UNCONFIRMED
     head.confirmed = True
     assert head.status(2090.0) == CLOUD_CONFIRMED
-    head.unresponsive = True
-    assert head.status(2090.0) == CLOUD_NOT_CONTROLLABLE
-    assert head.status(2050.0) == CLOUD_NOT_CONTROLLABLE  # out of control beats pending
+    assert head.status(2090.0, unresponsive=True) == CLOUD_NOT_CONTROLLABLE
+    assert head.status(2050.0, unresponsive=True) == CLOUD_NOT_CONTROLLABLE
 
 
 @pytest.mark.parametrize(
@@ -214,25 +217,32 @@ def test_offset_in_unit_round_trips() -> None:
 
 
 def test_a_refused_batch_leaves_nothing_to_wait_on_and_keeps_the_rate() -> None:
-    head = CloudHead(write_interval=60, confirm_wait=90, window_until=0, startup=False)
-    head.sent(100, ("heat", 72.0, None), "fan_only", "auto", 70.0)
+    transport = CloudHead(write_interval=60, confirm_wait=90)
+    head = CloudWindowState(confirm_wait=transport.confirm_wait, window_until=0, startup=False)
+    transport.note_batch(100)
+    cloud_batch_sent(head, 100, ("heat", 72.0, None), {"hvac_mode": "fan_only", "fan": "auto", "temperature": 70.0})
     assert head.status(101) == CLOUD_PENDING
-    head.refused(101)
+    transport.note_refused(101)
+    head.intent = None
     assert head.status(101) == CLOUD_UNCONFIRMED
-    assert head.wait_for_slot(101) == time_approx(59)
-    assert head.release_at == time_approx(160)  # the plan's wakeup for the next batch
+    assert transport.wait_for_slot(101) == time_approx(59)
+    assert transport.release_at == time_approx(160)  # the plan's wakeup for the next batch
     assert head.stale(101, mode="fan_only")
     assert not head.stale(101, mode="heat")
-    head.sent(160, ("heat", 72.0, None), "fan_only", "auto", 70.0)
+    transport.note_batch(160)
+    cloud_batch_sent(head, 160, ("heat", 72.0, None), {"hvac_mode": "fan_only", "fan": "auto", "temperature": 70.0})
     assert head.status(161) == CLOUD_PENDING
-    assert head.release_at is None
+    assert transport.release_at is None
 
 
 def test_a_refusal_slower_than_the_write_interval_releases_the_next_batch_at_once() -> None:
-    head = CloudHead(write_interval=60, confirm_wait=600, window_until=0, startup=False)
-    head.sent(100, ("heat", 72.0, None), "fan_only", "auto", 70.0)
-    head.refused(175)
-    assert head.wait_for_slot(175) == time_approx(0)
-    assert head.release_at == time_approx(175)
+    transport = CloudHead(write_interval=60, confirm_wait=600)
+    head = CloudWindowState(confirm_wait=transport.confirm_wait, window_until=0, startup=False)
+    transport.note_batch(100)
+    cloud_batch_sent(head, 100, ("heat", 72.0, None), {"hvac_mode": "fan_only", "fan": "auto", "temperature": 70.0})
+    transport.note_refused(175)
+    head.intent = None
+    assert transport.wait_for_slot(175) == time_approx(0)
+    assert transport.release_at == time_approx(175)
     assert head.pending(175)  # the window still reads a late older state as stale
     assert head.status(175) == CLOUD_UNCONFIRMED

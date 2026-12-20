@@ -507,13 +507,6 @@ FAN_MIDDLE = "middle"
 FAN_HIGH = "high"
 # Ascending true airflow speed; idx 0..4.
 FAN_LADDER = (FAN_QUIET, FAN_LOW, FAN_MEDIUM, FAN_MIDDLE, FAN_HIGH)
-# Older fan writes a head still behind may yet show, kept per head beyond the
-# last two: enough for a slow head to lag down the whole ladder and back, twice.
-# Past it the oldest goes, and a report of that one would read as a pick.
-FAN_OLDER_WRITES = 4 * len(FAN_LADDER)
-# The same bound for what MXZ remembers of its mode and setpoint writes, per head
-# and per mode or setpoint (logic.HeadWriteMemory).
-HEAD_WRITES_REMEMBERED = FAN_OLDER_WRITES + 2
 # delta (°F off-target) >= up_at[i] to step UP into rung i+1
 FAN_BOOST_UP_AT = (1.0, 2.0, 3.0, 4.0)
 # up_at - 0.5 hysteresis; leave rung i once delta < down_at[i-1]

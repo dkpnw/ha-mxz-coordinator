@@ -27,7 +27,6 @@ from datetime import datetime
 from typing import Any
 
 from .const import (
-    HEAD_WRITES_REMEMBERED,
     KEY_COOL_LOCKOUT,
     KEY_COORDINATOR_ENABLE,
     KEY_ECO_IDLE,
@@ -38,14 +37,13 @@ from .const import (
 )
 from .fan_latch import FanRecord
 from .head_writes import (
-    HEAD_WRITE_FIELDS,
     FanEchoState,
     HeadWriteState,
     write_state_from_legacy,
     write_state_record,
     write_state_restored,
 )
-from .logic import HeadWriteMemory, SensorRecovery, finite_number
+from .logic import SensorRecovery, finite_number
 from .parked_setpoint import ECHO_TIMEOUT
 from .units import offset_in_unit, snap_to_step, target_in_unit
 
@@ -56,6 +54,7 @@ SECTION_FAN = "fan"
 SECTION_FLOOR = "floor"
 SECTION_MODE = "mode"
 SECTION_OPENINGS = "openings"
+# Read only when upgrading a store without head_write_state.
 SECTION_HEAD_WRITES = "head_writes"
 # Each head's one-write record (head_writes.HeadWriteState), by head: what the head last showed
 # and the writes of MXZ's that can still land. Added beside the others under the same store
@@ -65,8 +64,6 @@ SECTION_HEAD_WRITE_STATE = "head_write_state"
 
 # The switches the room state store keeps; each is a coordinator attribute of that name.
 SWITCH_KEYS = (KEY_COORDINATOR_ENABLE, KEY_ECO_IDLE, KEY_HEAT_LOCKOUT, KEY_COOL_LOCKOUT)
-
-# What MXZ remembers of its head writes (logic.HeadWriteMemory), by service field.
 
 # The mode record: the room state store's ``mode`` section, and for one release also its
 # own file (coordinator.py, where it is written and loaded). It holds the time of the last
@@ -281,7 +278,6 @@ class RoomResume:
     enable: bool | None = None
     enable_record: dict[str, Any] = field(default_factory=dict)
     fan: FanRecord | None = None
-    head_writes: dict[str, HeadWriteMemory] = field(default_factory=dict)
     reading: float | None = None
     recovery: SensorRecovery | None = None
     turn_on_waits: bool = False
@@ -405,12 +401,6 @@ def resume(
             fan := FanRecord.from_dict(stored_fan)
         ) is not None:
             resumed.add(("fan", cid))
-        writes = (saved.item(SECTION_HEAD_WRITES, cid) or {}) if saved.unit == unit else {}
-        memories: dict[str, HeadWriteMemory] = {}
-        for name in HEAD_WRITE_FIELDS:
-            memory = HeadWriteMemory.restored(HEAD_WRITES_REMEMBERED, writes.get(name))
-            if memory is not None:
-                memories[name] = memory
         resumed_rooms.append(
             RoomResume(
                 target=target,
@@ -422,7 +412,6 @@ def resume(
                 enable=enable,
                 enable_record=enable_record,
                 fan=fan,
-                head_writes=memories,
                 reading=reading,
                 recovery=recovery,
                 turn_on_waits=room.get("turn_on_waits") is True,
@@ -477,7 +466,7 @@ def resumed_write_state(
     legacy = (saved.item(SECTION_HEAD_WRITES, climate_id) or {}) if same_unit else {}
     return write_state_from_legacy(
         legacy, now=now, now_wall=now_wall, deadline=deadline, unsent_fields=unsent_fields,
-        fan=memory, fan_behind=fan is not None and bool(fan.older),
+        fan=memory, fan_behind=fan is not None and bool(fan.preceding),
     )
 
 

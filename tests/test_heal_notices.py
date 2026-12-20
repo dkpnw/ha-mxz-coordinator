@@ -21,12 +21,16 @@ import pytest
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.util import dt as dt_util
 
-from custom_components.mxz_coordinator.cloud import CloudHead
 from custom_components.mxz_coordinator.const import (
     BAND_DRIFT_DELAY,
     CONF_ACCEPT_HEAD_CHANGES,
     CONF_NOTIFY_SERVICE,
     OFF_WHILE_ENABLED_DELAY,
+)
+from custom_components.mxz_coordinator.head_writes import (
+    CloudWindowState,
+    cloud_batch_sent,
+    write_states_of,
 )
 from tests.clocks import pass_time
 from tests.cloud_heads import past_window, recompute, record, writes
@@ -34,7 +38,7 @@ from tests.ha_test import (
     async_fire_time_changed,
     async_mock_service,
 )
-from tests.peek import armed, cloud_record
+from tests.peek import armed
 from tests.property_rig import TARGET, Rig, open_rig
 from tests.test_accept_head_changes import (
     HELD,
@@ -363,14 +367,14 @@ async def test_a_held_back_notice_still_heals(hass: HomeAssistant, freezer: Any)
 
 
 def test_a_cloud_batch_window_reads_an_older_setpoint_as_stale() -> None:
-    head = CloudHead(write_interval=60, confirm_wait=90, window_until=1090.0)
-    head.sent(2000.0, ("cool", 72.0, None), "cool", None, 70.0)
+    head = CloudWindowState(confirm_wait=90, window_until=1090.0)
+    cloud_batch_sent(head, 2000.0, ("cool", 72.0, None), {"hvac_mode": "cool", "fan": None, "temperature": 70.0})
     assert head.stale(2010.0, setpoint=70.0)  # what it showed before the batch
     assert not head.stale(2010.0, setpoint=72.0)  # the batch's own: the echo
     assert not head.stale(2010.0, setpoint=66.0)  # never had it: a real change
     assert not head.stale(2090.0, setpoint=70.0)  # after the window, nothing is stale
     # An unconfirmed setpoint becomes an older one when the next batch moves on.
-    head.sent(2100.0, ("cool", 74.0, None), "cool", None, 70.0)
+    cloud_batch_sent(head, 2100.0, ("cool", 74.0, None), {"hvac_mode": "cool", "fan": None, "temperature": 70.0})
     assert head.stale(2110.0, setpoint=72.0)
     assert not head.stale(2110.0, setpoint=74.0)
     # On the head's grid, not by equality.
@@ -379,7 +383,7 @@ def test_a_cloud_batch_window_reads_an_older_setpoint_as_stale() -> None:
     assert not head.stale(2110.0, setpoint=70.3)
     # A batch with no setpoint supersedes none; a confirmed one clears them.
     head.confirmed = True
-    head.sent(2200.0, ("fan_only", None, None), "cool", None, 74.0)
+    cloud_batch_sent(head, 2200.0, ("fan_only", None, None), {"hvac_mode": "cool", "fan": None, "temperature": 74.0})
     assert head.older_setpoints == set()
     assert not head.stale(2210.0, setpoint=74.0)
 
@@ -394,7 +398,7 @@ async def _cloud_moved_to(hass: HomeAssistant, offset: float | None) -> tuple[An
     after = head.device["temperature"]
     assert after != before
     assert hass.states.get(head.entity_id).attributes["temperature"] == after
-    assert cloud_record(entry.runtime_data, head.entity_id).pending(entry.runtime_data.clock())
+    assert write_states_of(entry.runtime_data)[head.entity_id].cloud.pending(entry.runtime_data.clock())
     return head, entry, before, after
 
 

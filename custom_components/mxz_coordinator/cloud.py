@@ -20,9 +20,7 @@ No Home Assistant dependency, so the math is tested directly.
 
 from __future__ import annotations
 
-import operator
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Protocol
 
 from .const import MODE_COOL, MODE_HEAT
@@ -36,138 +34,27 @@ CLOUD_NOT_CONTROLLABLE = "not_controllable"
 
 @dataclass
 class CloudHead:
-    """What MXZ has sent one cloud head, and what it is waiting to see.
-
-    On the monotonic clock, like every other MXZ timer. In memory only: a new
-    coordinator (a restart or a reload) opens one confirm wait of its own
-    (``startup``), in which every report may be a stale poll from before it.
-    """
+    """Rate limits and transport health for a cloud or generic head."""
 
     write_interval: float
     confirm_wait: float
-    # The end of the current pending window, and whether it is the startup one.
-    window_until: float
-    startup: bool = True
-    # The last batch's (mode, setpoint or None, fan token or None).
-    intent: tuple[str, float | None, str | None] | None = None
-    # What the head showed when that batch went out, and every earlier intent
-    # since the last confirmation: a report of one of these inside the window
-    # is stale.
-    older_modes: set[str] = field(default_factory=set)
-    older_fans: set[str] = field(default_factory=set)
-    older_setpoints: set[float] = field(default_factory=set)
-    # The last fan and setpoint sent since the last confirmation. Not older
-    # states until a later batch sends another: a batch with no fan or no
-    # setpoint leaves that one current.
-    last_fan: str | None = None
-    last_setpoint: float | None = None
     last_batch: float | None = None
     # The last fan boost step written, for the one-rung-per-step limit.
     fan_at: float | None = None
     # When the next batch may go out, while one waits on the write interval or
     # a fan step waits on its limit; None otherwise.
     release_at: float | None = None
-    # Whether the head has been seen holding everything the last batch sent
-    # once its window closed, and when that was (ISO, display only).
-    confirmed: bool = False
-    confirmed_at: str | None = None
     # Not controllable: unavailable or silent past the limit.
     unresponsive: bool = False
     # A generic head (beta): silence never makes it unresponsive.
     generic: bool = False
 
-    def pending(self, clock: float) -> bool:
-        """Whether the head is inside a confirm window now."""
-        return clock < self.window_until
-
-    def stale(
-        self,
-        clock: float,
-        *,
-        mode: str | None = None,
-        fan: str | None = None,
-        setpoint: float | None = None,
-        same: Callable[[float, float], bool] = operator.eq,
-    ) -> bool:
-        """Whether a report inside the window can be an older state.
-
-        Inside the startup window any report can be. Inside a batch's window,
-        a mode, fan or setpoint the head showed before that batch (or one MXZ
-        sent earlier and has not seen confirmed) is stale. A value the head
-        never had is a real change, window or not, and so is the batch's own
-        setpoint. ``same(reported, older)`` compares setpoints, on the head's
-        grid where the caller knows it.
-        """
-        if not self.pending(clock):
-            return False
-        if self.startup:
-            return True
-        return (
-            (mode is not None and mode in self.older_modes)
-            or (fan is not None and fan in self.older_fans)
-            or (
-                setpoint is not None
-                and any(same(setpoint, older) for older in self.older_setpoints)
-                and not (
-                    self.intent is not None and self.intent[1] is not None
-                    and same(setpoint, self.intent[1])
-                )
-            )
-        )
-
-    def sent(
-        self,
-        clock: float,
-        intent: tuple[str, float | None, str | None],
-        shown_mode: str | None,
-        shown_fan: str | None,
-        shown_setpoint: float | None = None,
-    ) -> None:
-        """Record one batch: a new window, and the states it supersedes.
-
-        A batch with no fan supersedes no fan: the fan the head shows then,
-        and the last fan MXZ sent even if unconfirmed, is the one it should
-        keep showing, so a report of it is current. The same for a batch
-        with no setpoint.
-        """
-        if self.confirmed:
-            self.older_modes.clear()
-            self.older_fans.clear()
-            self.older_setpoints.clear()
-            self.last_fan = None
-            self.last_setpoint = None
-        elif self.intent is not None:
-            self.older_modes.add(self.intent[0])
-        if shown_mode is not None:
-            self.older_modes.add(shown_mode)
-        self.older_modes.discard(intent[0])
-        if intent[2] is not None:
-            self.older_fans.update(f for f in (self.last_fan, shown_fan) if f is not None)
-            self.older_fans.discard(intent[2])
-            self.last_fan = intent[2]
-        if intent[1] is not None:
-            self.older_setpoints.update(
-                v for v in (self.last_setpoint, shown_setpoint) if v is not None
-            )
-            self.older_setpoints.discard(intent[1])
-            self.last_setpoint = intent[1]
-        self.intent = intent
+    def note_batch(self, clock: float) -> None:
+        """Charge the rate slot even if a later call in this batch fails."""
         self.last_batch = clock
-        self.window_until = clock + self.confirm_wait
-        self.startup = False
         self.release_at = None
-        self.confirmed = False
 
-    def refused(self, clock: float) -> None:
-        """The last batch raised, so it is not one to wait on.
-
-        The next batch goes out as soon as the write interval allows, which
-        still counts from the refused one: that is the rate the user set.
-        ``release_at`` is that moment (``clock`` if it has already come), so
-        the plan can wake for it with nothing else happening. The window
-        stays open, so a late report of an older state is still stale.
-        """
-        self.intent = None
+    def note_refused(self, clock: float) -> None:
         self.release_at = clock + self.wait_for_slot(clock)
 
     def wait_for_slot(self, clock: float) -> float:
@@ -175,14 +62,6 @@ class CloudHead:
         if self.last_batch is None:
             return 0.0
         return max(0.0, self.last_batch + self.write_interval - clock)
-
-    def status(self, clock: float) -> str:
-        """The plan's word for this head now."""
-        if self.unresponsive:
-            return CLOUD_NOT_CONTROLLABLE
-        if self.pending(clock) and (self.startup or self.intent is not None):
-            return CLOUD_PENDING
-        return CLOUD_CONFIRMED if self.confirmed else CLOUD_UNCONFIRMED
 
 
 class CloudRecords(Protocol):

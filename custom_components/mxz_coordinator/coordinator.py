@@ -19,7 +19,6 @@ import copy
 import logging
 import math
 from collections.abc import Callable, Collection, Iterable, Mapping
-from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -114,13 +113,11 @@ from .const import (
     ENGAGE_SATISFIED,
     EVENT_RECOMPUTE,
     EVIDENCE_HA_WRITE,
-    FAN_AUTO,
     FAN_LADDER,
     FINISH_WAIT_BOUNDS,
     FLOOR_RANGE_C,
     FLOOR_RANGE_F,
     HEAD_TYPE_LOCAL,
-    HEAD_WRITES_REMEMBERED,
     HEAL_NOTICE_SECONDS,
     HEALTH_AWAITING,
     HEALTH_ELIGIBLE,
@@ -202,35 +199,18 @@ from .head_writes import (
     HEAD_WRITE_FIELDS,
     HEAD_WRITE_MODE,
     MXZ_ECHO,
-    CallWrites,
-    CloudWindowState,
-    HeadWriteState,
-    LegacyVerdict,
+    Issued,
     ReportClassification,
     classify_report,
-    compare_shadow,
     expire_write,
-    field_shows,
     head_reading,
     issue_or_extend_pending,
     mark_pressed,
     next_deadline,
     reconcile_startup,
     refuse_write,
-    remember_writes,
-    shadow_mismatch,
-    shadow_step,
-    shadow_tally_of,
-    write_is_held,
-    write_is_own,
     write_state_record,
     write_states_of,
-    writes_caught_up,
-    writes_expired,
-    writes_outstanding,
-    writes_pressed,
-    writes_refused,
-    writes_withdrawn,
 )
 from .heads import (
     LEAVE_ALONE_INELIGIBLE_BECAUSE,
@@ -242,7 +222,6 @@ from .last_change import BY_HEAD, REQUEST_OFF, REQUEST_ON, REQUEST_TARGET, Chang
 from .leave_alone import Ineligible, StopReason, past
 from .logic import (
     HeadSight,
-    HeadWriteMemory,
     RangeError,
     SensorDropout,
     bounded,
@@ -353,7 +332,6 @@ from .resume import (
     SECTION_FAN,
     SECTION_FLOOR,
     SECTION_HEAD_WRITE_STATE,
-    SECTION_HEAD_WRITES,
     SECTION_MODE,
     SECTION_OPENINGS,
     SECTION_ROOMS,
@@ -1254,7 +1232,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.room_state.track(SECTION_SWITCHES, self._switches_record)
         self.room_state.track(SECTION_FAN, self._fan_record)
         self.room_state.track(SECTION_FLOOR, self._floor_record)
-        self.room_state.track(SECTION_HEAD_WRITES, self._head_writes_record)
         self.room_state.track(SECTION_HEAD_WRITE_STATE, partial(write_state_section, write_states_of(self)))
         self.room_state.track(
             SECTION_MODE, lambda: self._mode_data, _mode_change_store(hass, entry.entry_id)
@@ -1329,10 +1306,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self._unpublished: set[str | None] = set()
         self._publish_task: asyncio.Task[None] | None = None
         self.deliveries = DeliveryQueue(self, debouncer, super().async_request_refresh)
-        # MXZ's memory of its mode and setpoint writes, by head and field. The room
-        # state store keeps it, so a reload or a restart keeps what a head may still
-        # report (_resume).
-        self._head_writes: dict[str, dict[str, HeadWriteMemory]] = {}
         # What moved at each head since its adopt timer was armed: "mode", "setpoint".
         self._adopt_moved: dict[str, set[str]] = {}
         # A turn-on witnessed before the head went offline still needs a decision.
@@ -3663,7 +3636,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 if usable and not self._check_overrun(zone, new_state, temp):
                     self._cancel_park(zone)
         woke = self.heads.observe_parked(
-            entity_id, new_state, self.clock(), held=dry_allowed, before=old_state,
+            entity_id, new_state, self.clock(), held=dry_allowed,
             idle=zone is not None and wants_no_setpoint(
                 coordinator=self.coordinator_enable, paused=self.openings.paused(zone),
                 enabled=zone.enable, eco=self.eco_active(), inhibited=self.inhibited,
@@ -3738,7 +3711,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                     ):
                         self.fan.observe_report(entity_id, fan)
                 case WritesShown():
-                    self._head_writes_caught_up(entity_id, old_state, new_state)
                     if (
                         mode == MODE_OFF and report.old_mode != MODE_OFF and zone is not None
                         and (not zone.enable or report.old_mode in (None, *UNAVAILABLE_STATES))
@@ -3841,22 +3813,11 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         )
 
     # -- accept changes made at the head ---------------------------------------
-    # From @BHSPitMonkey's fork (Discussion #103), rebuilt on MXZ's write memory: a
-    # report MXZ's own writes can explain is never a person, however late it comes.
-    def remember_head_write(
+    def issue_head_call(
         self, climate_id: str, payload: Mapping[str, Any], *,
         kind: str = "delivery", manual: bool = False, delivery: int | None = None,
-    ) -> CallWrites:
-        """Keep a mode or setpoint MXZ is sending, as ``FanEcho.wrote`` does a fan.
-
-        Every call MXZ sends a head passes here, so the parked setpoint guard hears of each
-        one too (``HeadDrivers.note_write``), and so does the write record
-        (``head_writes.issue_or_extend_pending``: ``kind``, ``manual`` and the ``delivery``
-        the call is a step of). A delivery's call to a cloud or generic head is a call of its
-        batch (``cloud_batch``). Returns what the call counted in each (the legacy memories'
-        fields that counted a copy, ``head_writes.remember_writes``, and the record's
-        ``Issued``), for :meth:`take_back_head_write`.
-        """
+    ) -> Issued | None:
+        """Register a call before the service can report it, including cleanup calls."""
         state = self.hass.states.get(climate_id)
         self.heads.note_write(climate_id, payload)
         if (
@@ -3868,22 +3829,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             # Still send the park. HA can drop it before it reaches the head.
             # Only the first report back can be its echo. Counting a pending
             # copy here would hide a later off at the remote.
-            memories = self._head_writes.setdefault(climate_id, {})
-            memories.setdefault(HEAD_WRITE_MODE, HeadWriteMemory(HEAD_WRITES_REMEMBERED)).offline_park = True
             write_states_of(self)[climate_id].attempted_park(self.clock())
-            return CallWrites({})
+            return None
         grid = self.heads.grid.read(climate_id)
-        apart = self._head_writes_apart(climate_id)
-        counted: dict[str, Any] = {}
-        with shadow_step(self, climate_id, "legacy issue"):
-            counted = remember_writes(
-                self._head_writes.setdefault(climate_id, {}), payload,
-                mode=state.state if state is not None else None,
-                attributes=state.attributes if state is not None else None,
-                grid=grid,
-                size=HEAD_WRITES_REMEMBERED,
-                apart=apart,
-            )
         issued = issue_or_extend_pending(
             write_states_of(self)[climate_id], payload,
             shown=head_reading(
@@ -3891,7 +3839,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             ),
             grid=grid, now=self.clock(), now_wall=dt_util.utcnow().timestamp(),
             kind="cloud_batch" if kind == "delivery" and self.heads.cloud(climate_id) is not None else kind,
-            delivery_id=delivery, unsent_fields=frozenset(apart), manual=manual,
+            delivery_id=delivery, unsent_fields=self._unsent_fields(climate_id), manual=manual,
         )
         if "fan_mode" in payload and not manual and self.heads.cloud(climate_id) is None:
             # The fan step rolled its memory for this speed. Both records go out in one save.
@@ -3900,7 +3848,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.room_state.changed()
         if issued.refresh:
             self.ask(Refresh.NOW)
-        return CallWrites(counted, issued)
+        return issued
 
     def arm_write_expiry(self, climate_id: str) -> None:
         """Wake when a local head's next unshown copy can no longer land.
@@ -3928,7 +3876,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     @callback
     def _on_write_expired(self, climate_id: str, deadline: float) -> None:
-        self.heads.expire_setpoints(climate_id)
         # The clock has fired this deadline. The callback can also be late
         # enough that several copies have expired together.
         expired = expire_write(write_states_of(self)[climate_id], now=max(deadline, self.clock()))
@@ -3939,161 +3886,40 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             self.ask(Refresh.NOW)
 
     def _read_report(self, climate_id: str, old_state: State | None, state: State) -> ReportClassification:
-        """Read once before either the fan hold or the legacy memories see the report."""
+        """Classify once before the fan latch and adoption read this report."""
         record = write_states_of(self)[climate_id]
-        before = deepcopy(record)
         reading = head_reading(state.state, state.attributes)
         previous = None if old_state is None else head_reading(old_state.state, old_state.attributes)
-        classification = classify_report(
+        return classify_report(
             record, reading, previous=previous, grid=self.heads.grid.read(climate_id), now=self.clock(),
             now_wall=dt_util.utcnow().timestamp(),
         )
-        with shadow_step(self, climate_id, "report"):
-            self._shadow_report(climate_id, before, reading, previous, classification)
-        return classification
-
-    def _shadow_report(
-        self, climate_id: str, record: HeadWriteState, reading: dict[str, Any],
-        previous: dict[str, Any] | None, classification: ReportClassification,
-    ) -> None:
-        """Compare each moved field with the legacy verdict before advancing those memories."""
-        ladder = self.fan.ladder(climate_id)
-        last, prior = self.fan.legacy_commands(climate_id)
-        grid = self.heads.grid.read(climate_id)
-        memories = self._head_writes.get(climate_id, {})
-        legacy: dict[str, LegacyVerdict] = {}
-        for name, value in reading.items():
-            if value is None or (previous is not None and previous[name] == value):
-                continue
-            if name == HEAD_WRITE_FAN:
-                observed = ladder.reading(value)
-                if observed == FAN_AUTO:
-                    continue
-                older = self.fan.older_commands(climate_id)
-                legacy[name] = LegacyVerdict(
-                    person=last is not None and observed not in (last, prior, *older)
-                    and not self.heads.legacy_stale_report(climate_id, fan=value),
-                    waiting=0 if last is None else 1 + len(older),
-                    known=last is not None,
-                    holds=last is not None and observed in (last, prior, *older),
-                )
-                continue
-            stale = (
-                self.heads.legacy_stale_report(climate_id, mode=value) if name == HEAD_WRITE_MODE
-                else name == "temperature" and self.heads.legacy_stale_report(climate_id, setpoint=value)
-            )
-            memory = memories.get(name)
-            legacy[name] = LegacyVerdict(
-                person=not stale and not write_is_own(memories, name, value, grid),
-                waiting=0 if memory is None else sum(copies for _value, copies in memory.record()),
-                known=memory is not None,
-                holds=write_is_held(memories, name, value, grid),
-            )
-        cloud = self.heads.cloud(climate_id)
-        _classification, mismatches = compare_shadow(
-            record, reading, legacy, previous=previous, grid=grid, now=self.clock(), classification=classification,
-            now_wall=dt_util.utcnow().timestamp(),
-            window=None if cloud is None else CloudWindowState(
-                cloud.window_until, cloud.confirm_wait, cloud.startup, cloud.intent,
-                set(cloud.older_modes), set(cloud.older_fans), set(cloud.older_setpoints),
-                cloud.last_fan, cloud.last_setpoint, cloud.confirmed, cloud.confirmed_at,
-            ),
-        )
-        for mismatch in mismatches:
-            shadow_mismatch(self, climate_id, mismatch)
 
     def head_write_diagnostics(self, climate_id: str) -> dict[str, Any]:
-        """The one-write record of this head as a store would keep it (None before it has one),
-        and the report fields it read apart from the legacy ledgers by reason, with its shadow
-        steps that raised (``head_writes.SHADOW_ERROR``)."""
+        """The same per-head record that a restart would read."""
         record = write_states_of(self).get(climate_id)
         return {
             "record": None if record is None else write_state_record(record),
-            "shadow_mismatches": dict(shadow_tally_of(self).get(climate_id, {})),
         }
 
-    def _head_writes_apart(self, climate_id: str) -> tuple[str, ...]:
-        """The fields of this head whose refused writes never went out (``HeadDrivers.unsent``),
-        the ones a refusal or an echo wait's end takes back: their memories keep what the head
-        showed apart from MXZ's writes of it (``HeadWriteMemory`` ``apart``)."""
-        return tuple(name for name in HEAD_WRITE_FIELDS if self.heads.unsent(climate_id, name))
+    def _unsent_fields(self, climate_id: str) -> frozenset[str]:
+        """Fields a refusal proves never reached this head."""
+        return frozenset(name for name in HEAD_WRITE_FIELDS if self.heads.unsent(climate_id, name))
 
-    def take_back_head_write(self, climate_id: str, counted: CallWrites) -> None:
-        """The head refused the call: the copies it counted will never show. An ESPHome head's
-        refused setpoint never went out, so the entry it made goes too, unless the head shows
-        it (``HeadDrivers.unsent``, ``head_writes.writes_withdrawn``), and it changes no echo
-        wait (``HeadDrivers.note_refused``). The one-write record takes back what the call put
-        in flight (``head_writes.refuse_write``)."""
-        memories = self._head_writes.get(climate_id, {})
-        written = counted.counted
-        unsent = {name: value for name, value in written.items() if self.heads.unsent(climate_id, name)}
-        shows = self._head_shows(climate_id, self.hass.states.get(climate_id))
-        writes_withdrawn(memories, unsent, shows=shows)
-        writes_refused(memories, {name: value for name, value in written.items() if name not in unsent})
-        if counted.issued is not None and refuse_write(
-            write_states_of(self)[climate_id], counted.issued, self.heads.grid.read(climate_id), now=self.clock(),
-        ):
-            self.ask(Refresh.NOW)
-        if written or counted.issued is not None:
+    def refuse_head_call(self, climate_id: str, issued: Issued | None) -> None:
+        """Withdraw only this call and restore any parked guard it interrupted."""
+        if issued is not None:
+            if refuse_write(write_states_of(self)[climate_id], issued, self.heads.grid.read(climate_id), now=self.clock()):
+                self.ask(Refresh.NOW)
             self.room_state.changed()
         self.heads.note_refused(climate_id)
 
-    def _head_shows(self, climate_id: str, state: Any) -> Callable[[str, Any], bool]:
-        """Whether ``state``, a state of this head, shows a value of a field
-        (``head_writes.field_shows``)."""
-        return partial(
-            field_shows,
-            state.state if state is not None else None,
-            state.attributes if state is not None else None,
-            self.heads.grid.read(climate_id),
-        )
-
-    def head_setpoints(self, climate_id: str) -> tuple[float, ...]:
-        """The setpoints MXZ's write memory still waits on or holds for this head
-        (``head_writes.writes_outstanding``)."""
-        return writes_outstanding(self._head_writes.get(climate_id, {}), "temperature")
-
-    def expire_head_write(self, climate_id: str, value: float, state: Any) -> None:
-        """No write of this setpoint can land any more (timed by ``HeadDrivers``' parked guard):
-        its copies are taken back and it is forgotten unless ``state``, the head as MXZ has read
-        it, shows it, so a report of it is a person's (``head_writes.writes_expired``)."""
-        if writes_expired(
-            self._head_writes.get(climate_id, {}), "temperature", value,
-            shows=self._head_shows(climate_id, state),
-        ):
-            self.room_state.changed()
-
-    def _head_writes_caught_up(
-        self, climate_id: str, old_state: Any, state: Any,
-        memories: Mapping[str, HeadWriteMemory] | None = None,
-    ) -> None:
-        """A head's report: the writes before it are behind the head for good
-        (``head_writes.writes_caught_up``), in each of its memories or the ones given."""
-        if memories is None:
-            memories = self._head_writes.get(climate_id, {})
-        if memories:
-            writes_caught_up(
-                memories,
-                old_mode=old_state.state if old_state is not None else None,
-                old_attributes=old_state.attributes if old_state is not None else None,
-                mode=state.state if state is not None else None,
-                attributes=state.attributes if state is not None else None,
-                grid=self.heads.grid.read(climate_id),
-                landing=partial(self._head_write_landing, climate_id),
-            )
-            self.room_state.changed()
-
     def _head_writes_started(self, initial: Mapping[str, State | None]) -> None:
-        """Reconcile calls that landed during the stop before planning or reading a report.
-
-        The old memory also needs that observation for each newly confirmed field.
-        Otherwise it counts a second copy that never went out.
-        """
+        """Reconcile calls that landed during the stop before reading a report."""
         for zone in self.zones:
             climate_id = zone.climate_id
             state = initial.get(climate_id, self.hass.states.get(climate_id))
             record = write_states_of(self)[climate_id]
-            before = record.confirmed
             reconcile_startup(
                 record,
                 head_reading(
@@ -4104,18 +3930,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 auto=self.fan.ladder(climate_id).auto,
             )
             self.arm_write_expiry(climate_id)
-            apart = self._head_writes_apart(climate_id)
-            memories = {
-                name: memory for name, memory in self._head_writes.get(climate_id, {}).items()
-                if name in apart or before.get(name) != record.confirmed.get(name)
-            }
-            if memories:
-                self._head_writes_caught_up(climate_id, state, state, memories)
-
-    def _head_write_landing(self, climate_id: str, name: str, value: Any) -> bool:
-        """Whether MXZ's write of this setpoint can still land, so a report does not pass it
-        (``HeadDrivers.landing``): the guard times the head's setpoint only."""
-        return name == "temperature" and self.heads.landing(climate_id, value)
 
     def _head_setpoint_field(self, climate_id: str, state: Any) -> str | None:
         """The setpoint carrying the room's target in the mode this head shows (``planner.setpoint_field``)."""
@@ -4321,12 +4135,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
 
     def _head_change_seen(self, climate_id: str, state: Any, names: tuple[str, ...]) -> None:
         """Record a press or an off that needs no adoption.
-        Both memories retain any writes that can still land."""
+        Retain any writes that can still land."""
         mode = state.state if state is not None else None
         attributes = state.attributes if state is not None else None
         grid = self.heads.grid.read(climate_id)
-        with shadow_step(self, climate_id, "legacy press"):
-            writes_pressed(self._head_writes.get(climate_id, {}), names, mode=mode, attributes=attributes, grid=grid)
         mark_pressed(write_states_of(self)[climate_id], names, head_reading(mode, attributes), grid)
         self.room_state.changed()
 
@@ -4536,12 +4348,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if self.hands_off_phase(zone) != "released" or self.inhibited:
             return None  # (a standby hold is holding it off)
         sight = self._sight[zone.climate_id]
-        if (cloud := self.heads.cloud(zone.climate_id)) is not None and (
-            cloud.unresponsive or cloud.stale(clock, mode=sight.mode)
-        ):
-            # A cloud head out of control, or reporting what may be an older
-            # state inside its confirm wait, shows nothing to vote on.
-            return None
+        if (cloud := self.heads.cloud(zone.climate_id)) is not None:
+            window = write_states_of(self)[zone.climate_id].cloud
+            if cloud.unresponsive or (window is not None and window.stale(clock, mode=sight.mode)):
+                return None
         if safety or self._vote_basis(zone) != VOTE_BASIS_ACTION:
             return sight.vote(clock, self.lost_vote_ttl)
         return sight.action_vote(clock, self.lost_vote_ttl, self.action_vote_hold)
@@ -4708,12 +4518,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 # A-judge: a turn-on is judged, never dropped; a restart's waits out startup
                 # quiet first, planner.adopt_head_change).
                 self._resume_turn_on(zone.climate_id)
-            apart = self._head_writes_apart(zone.climate_id)
-            for name, memory in room.head_writes.items():
-                if name in apart:
-                    memory.keep_apart()
-                self._head_writes.setdefault(zone.climate_id, {})[name] = memory
-            self._resume_write_state(saved, zone, room.fan, frozenset(apart))
+            self._resume_write_state(saved, zone, room.fan, self._unsent_fields(zone.climate_id))
             if room.fan is not None:
                 self.fan.restore_record(zone.climate_id, room.fan)
         self._resumed |= stored.resumed
@@ -4751,7 +4556,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     ) -> None:
         """A start takes back the head's one-write record (``resume.resumed_write_state``): its
         own section if the store has one, else built from the legacy write memory and the fan
-        record, as the legacy memories come back. A cloud or generic head keeps the confirm
+        record. A cloud or generic head keeps the confirm
         window its driver opened for this start."""
         states = write_states_of(self)
         climate_id = zone.climate_id
@@ -4896,13 +4701,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
     def _fan_record(self) -> dict[str, Any]:
         """Each head's fan hold and echo memory (``room_state.SECTION_FAN``)."""
         return {zone.climate_id: self.fan.record(zone.climate_id).as_dict() for zone in self.zones}
-
-    def _head_writes_record(self) -> dict[str, Any]:
-        """Each head's memory of MXZ's writes (``room_state.SECTION_HEAD_WRITES``)."""
-        return {
-            cid: {name: memory.record() for name, memory in fields.items()}
-            for cid, fields in self._head_writes.items()
-        }
 
     def _floor_record(self) -> dict[str, Any]:
         """Each disabled room's floor run or yield, by head (``room_state.SECTION_FLOOR``)."""

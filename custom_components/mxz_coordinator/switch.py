@@ -32,17 +32,18 @@ from .coordinator import MXZCoordinator, Zone
 from .entity import MXZEntity
 from .fan_hold import FanHoldRestoreData
 from .fan_latch import (
+    ATTR_FAN_BEFORE_PICK,
     ATTR_FAN_ON_PENDING,
     ATTR_FAN_PICKED,
     ATTR_FAN_QUEUE,
     ATTR_FAN_UPGRADE,
+    ATTR_FAN_UPGRADE_PENDING,
     ATTR_LAST_FAN_COMMAND,
-    ATTR_OLDER_FAN_COMMANDS,
     ATTR_OWN_FAN_SPEEDS,
     ATTR_PRIOR_FAN_COMMAND,
-    older_tokens,
     own_tokens,
     pending_handback,
+    preceding_tokens,
     queue_tokens,
     stored_token,
     upgrade_writes,
@@ -346,7 +347,7 @@ class MXZZoneFanAutoSwitch(
                     stored_token(last.attributes.get(ATTR_LAST_FAN_COMMAND)),
                     stored_token(last.attributes.get(ATTR_PRIOR_FAN_COMMAND)),
                     pending_handback(last.attributes, last.state == "off"),
-                    older_tokens(last.attributes.get(ATTR_OLDER_FAN_COMMANDS)),
+                    preceding_tokens(last.attributes),
                     own_tokens(last.attributes.get(ATTR_OWN_FAN_SPEEDS)),
                     stored_token(last.attributes.get(ATTR_FAN_PICKED)) if last.state == "off" else None,
                     queue_tokens(last.attributes.get(ATTR_FAN_QUEUE)),
@@ -398,14 +399,15 @@ class MXZZoneFanAutoSwitch(
         }
         if self.coordinator.fan.on_pending(self._zone.climate_id):
             attributes[ATTR_FAN_ON_PENDING] = True
-        if older := self.coordinator.fan.older_record(self._zone.climate_id):
-            attributes[ATTR_OLDER_FAN_COMMANDS] = older
-        if (own := self.coordinator.fan.record(self._zone.climate_id).own_speeds) is not None:
+        record = self.coordinator.fan.record(self._zone.climate_id)
+        if record.preceding:
+            key = ATTR_FAN_BEFORE_PICK if record.picked else ATTR_FAN_UPGRADE_PENDING
+            attributes[key] = list(record.preceding)
+        if (own := record.own_speeds) is not None:
             attributes[ATTR_OWN_FAN_SPEEDS] = list(own)
         if (picked := self.coordinator.fan.picked(self._zone.climate_id)) is not None:
             # A speed asked for on the room's thermostat that the head hasn't shown yet.
             attributes[ATTR_FAN_PICKED] = picked
-        record = self.coordinator.fan.record(self._zone.climate_id)
         if record.queue:
             # The speed the head was last seen at, then MXZ's writes it has yet to show.
             attributes[ATTR_FAN_QUEUE] = list(record.queue)

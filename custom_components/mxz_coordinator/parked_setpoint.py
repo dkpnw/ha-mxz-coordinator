@@ -294,22 +294,12 @@ def _off_or_gone(
 
 
 class ParkedSetpointGuard:
-    """Each head's parked writes this run, whether it is stopped, and when each setpoint MXZ
-    sent it can no longer land (see the module docstring). ``started``: this run's start on
-    MXZ's clock, before which every value kept from an earlier run was sent. ``wall``: the time
-    now as an ISO 8601 UTC string, for :meth:`status` alone."""
+    """Track parked setpoints and stop writing to a head that mishandles them."""
 
-    def __init__(self, started: float = 0.0, *, wall: Callable[[], str] = _utc_now) -> None:
+    def __init__(self, *, wall: Callable[[], str] = _utc_now) -> None:
         self._heads: dict[str, _Head] = {}
-        self._started = started
         self._wall = wall
-        # The heads that take a parked setpoint (watch), and, per head, when MXZ last sent each
-        # setpoint value it may still show.
         self._watched: set[str] = set()
-        self._sent: dict[str, dict[float, float]] = {}
-        # Per head, the value of the last write (:meth:`wrote`) and when MXZ had sent that value
-        # before it (None: not this run), for a refusal of that call (:meth:`unsent`).
-        self._last: dict[str, tuple[float, float | None]] = {}
         # Per head, its record as the last call that runs it found it (:meth:`active`), for a
         # refusal of that call (:meth:`refused_run`).
         self._before_run: dict[str, _Head] = {}
@@ -404,53 +394,6 @@ class ParkedSetpointGuard:
         cloud head's reports can come minutes late."""
         return climate_id in self._watched
 
-    def wrote(self, climate_id: str, value: float, clock: float) -> None:
-        """MXZ is sending the head setpoint ``value`` at ``clock``, from any path: the value can
-        land until ``ECHO_TIMEOUT`` after this, unless the head refuses the call (:meth:`unsent`).
-        A value whose wait has ended is dropped here, as the start then times it the same
-        (:meth:`lapsed`)."""
-        sent = self._sent.get(climate_id, {})
-        self._last[climate_id] = (value, sent.get(value))
-        self._sent[climate_id] = {
-            other: at for other, at in sent.items() if at + ECHO_TIMEOUT > clock
-        } | {value: clock}
-
-    def unsent(self, climate_id: str, value: float) -> None:
-        """The call that sent ``value`` to this head, the last :meth:`wrote` of it, was refused and
-        never went out (``HeadDrivers.unsent``): nothing of it can land, so the value's echo wait
-        is what it was before that call. A write of the value that went out before still lands
-        until ECHO_TIMEOUT after it went out, and one from before the start until ECHO_TIMEOUT after
-        the start; a refused retry never makes it wait longer. Only the last write's call can be
-        the one refused (MXZ sends a head one call at a time), and only once."""
-        last = self._last.get(climate_id)
-        if last is None or last[0] != value:
-            return
-        del self._last[climate_id]
-        sent = self._sent.setdefault(climate_id, {})
-        before = last[1]
-        if before is None:
-            sent.pop(value, None)
-        else:
-            sent[value] = before
-
-    def _lands_until(self, climate_id: str, value: float) -> float:
-        """When a write of ``value`` to this head can no longer land: ECHO_TIMEOUT after MXZ last
-        sent it, or after the start for one sent before it."""
-        return self._sent.get(climate_id, {}).get(value, self._started) + ECHO_TIMEOUT
-
-    def landing(self, climate_id: str, value: float, clock: float) -> bool:
-        """Whether a write of ``value`` to this head can still land at ``clock``: a watched head,
-        and its value's echo wait not over. No report passes such a write (SM-11 path (ii))."""
-        return climate_id in self._watched and self._lands_until(climate_id, value) > clock
-
-    def lapsed(self, climate_id: str, values: tuple[float, ...], clock: float) -> tuple[float, ...]:
-        """Of ``values``, the setpoints MXZ's write memory still waits on or holds for this head,
-        those no write of which can land any more, in their order: their copies are to be taken
-        back and the value forgotten, unless the head shows it. None on a head not watched."""
-        if climate_id not in self._watched:
-            return ()
-        return tuple(value for value in values if self._lands_until(climate_id, value) <= clock)
-
     def expire(self, climate_id: str, clock: float) -> bool:
         """MXZ looks at the head at ``clock``: a parked write it has not shown ECHO_TIMEOUT after
         the oldest unshown one went out stops it, whatever call comes next. True the once it
@@ -458,19 +401,13 @@ class ParkedSetpointGuard:
         head = self._heads.get(climate_id)
         return head is not None and not head.stopped and head.ignored(clock)
 
-    def next_due(self, climate_id: str, values: tuple[float, ...], clock: float) -> float | None:
-        """When MXZ must next look at this head (:meth:`lapsed`, :meth:`expire`), asked right after a
-        look at ``clock``: the first end still to come, or None. An end already past was that
-        look's to act on; one it could not (a value the head also shows) waits for the next look,
-        which comes before any report of the head is read or any write remembered."""
-        if climate_id not in self._watched:
-            return None
-        times = [self._lands_until(climate_id, value) for value in values]
+    def next_due(self, climate_id: str, clock: float) -> float | None:
+        """When the first unshown park will stop further parked writes."""
         head = self._heads.get(climate_id)
-        if head is not None and not head.stopped and head.pending is not None:
-            times.append(head.pending[1] + ECHO_TIMEOUT)
-        ahead = [at for at in times if at > clock]
-        return min(ahead) if ahead else None
+        if climate_id not in self._watched or head is None or head.stopped or head.pending is None:
+            return None
+        deadline = head.pending[1] + ECHO_TIMEOUT
+        return deadline if deadline > clock else None
 
     def waking(self, climate_id: str) -> bool:
         """Whether the head is in a run a parked write woke (:meth:`observe` said so), until it

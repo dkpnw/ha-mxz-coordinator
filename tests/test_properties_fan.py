@@ -378,9 +378,7 @@ async def test_no_person_no_hold_when_a_head_reports_every_write_in_order(
 ) -> None:
     """F1 again, with a head that applies its writes one at a time and shows each, late and in
     order, starting from auto. A late report can equal the last write while others are still
-    coming. No hold, ever, and with the queue done no older write is left. The one start this
-    leaves out is F1's known limit, which test_known_limit_a_start_on_the_first_of_two_writes_
-    can_still_hold in tests/test_fan_lag_memory.py pins."""
+    coming. Once the queue drains, no additional speed belongs to MXZ."""
     rig = await open_rig(hass, freezer, temps=(TARGET, TARGET), lags=True)
     try:
         head = rig.heads[0]
@@ -395,8 +393,6 @@ async def test_no_person_no_hold_when_a_head_reports_every_write_in_order(
             elif step[0] == "report":
                 await rig.report_next_fan()
             else:
-                memory = rig.coord.fan._echo[head.entity_id].older
-                assume(not (len(memory) > 1 and head.fan == rig.coord.fan.command_memory(head.entity_id)[0]))
                 await (rig.reload() if step[0] == "reload" else rig.restart())
             await nobody_touched_it()
         for _ in range(100):
@@ -405,7 +401,7 @@ async def test_no_person_no_hold_when_a_head_reports_every_write_in_order(
             await nobody_touched_it()
         else:
             raise AssertionError("the head never got through its queue")
-        assert rig.coord.fan.older_commands(head.entity_id) == []
+        assert rig.coord.fan._latch(head.entity_id).other_speeds() == []
     finally:
         await rig.close()
 

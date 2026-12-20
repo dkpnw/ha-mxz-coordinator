@@ -36,7 +36,6 @@ from custom_components.mxz_coordinator.resume import (
     SECTION_FAN,
     SECTION_HEAD_WRITE_STATE,
     SECTION_HEAD_WRITES,
-    Resume,
     RoomSlot,
     SavedState,
     resume,
@@ -151,7 +150,7 @@ def test_a_legacy_record_that_is_not_one_is_no_memory() -> None:
 
 def test_older_fan_speeds_put_the_last_one_in_flight() -> None:
     """A fan record with older speeds: the head was still behind MXZ's last speed at the stop."""
-    behind = FanRecord(False, "auto", "high", older=("medium",))
+    behind = FanRecord(False, "auto", "high", preceding=("medium",))
     state = start(saved(), fan=behind)
     assert state.fan == FanEchoState("auto", "high")
     assert state.pending is not None and dict(state.pending.written) == {"fan": "auto"}
@@ -191,7 +190,7 @@ def test_the_heads_record_wins_over_the_legacy_one() -> None:
         head_write_state={A: in_flight_record()},
         head_writes={A: {"hvac_mode": [["off", 0], ["heat", 1]]}},
     )
-    state = start(store, fan=FanRecord(False, "high", "auto", older=("low",)))
+    state = start(store, fan=FanRecord(False, "high", "auto", preceding=("low",)))
     assert state.pending is not None
     assert dict(state.pending.written) == {"temperature": 74.0, "fan": "high"}
     assert state.confirmed.hvac_mode == "cool"
@@ -214,7 +213,7 @@ def test_the_heads_record_wins_over_the_legacy_one() -> None:
 )
 def test_a_record_that_is_not_one_is_migrated_from_the_legacy_one(record: Any) -> None:
     legacy = {"hvac_mode": [["cool", 1]]}
-    fan = FanRecord(False, "auto", "high", older=("medium",))
+    fan = FanRecord(False, "auto", "high", preceding=("medium",))
     from_legacy = start(saved(head_writes={A: legacy}), fan=fan)
     assert from_legacy.pending is not None
     assert dict(from_legacy.pending.written) == {"hvac_mode": "cool", "fan": "auto"}
@@ -229,7 +228,7 @@ def test_a_store_with_records_for_some_heads_migrates_the_rest() -> None:
 
 
 def test_the_section_reads_back_what_it_wrote() -> None:
-    fan = FanRecord(False, "auto", "high", older=("medium",))
+    fan = FanRecord(False, "auto", "high", preceding=("medium",))
     states = {
         A: start(saved(head_writes={A: {
             "temperature": [[72.0, 0], [73.0, 1], [74.0, 1]], "hvac_mode": [["off", 0], ["heat", 0]],
@@ -269,7 +268,7 @@ def test_in_another_unit_only_a_fan_speed_in_flight_comes_back(kept_in: str | No
         "head_writes": {A: {"hvac_mode": [["cool", 1]], "temperature": [[72.0, 0], [74.0, 1]]}},
     }
     store = saved(kept_in, **{source: sections[source]})
-    behind = FanRecord(False, "high", "auto", older=("low",))
+    behind = FanRecord(False, "high", "auto", preceding=("low",))
     state = start(store, fan=behind if source == "head_writes" else FanRecord(False, "high", "auto"))
     assert state.confirmed == HeadSnapshot()
     assert state.preempted == {} and state.refused == {}
@@ -385,16 +384,6 @@ def migrated_store(fixture: dict[str, Any]) -> dict[str, Any]:
     return {**data, SECTION_HEAD_WRITE_STATE: write_state_section(states)}
 
 
-def _kept(resumed: Resume) -> tuple[Any, ...]:
-    """Everything ``resume`` resumes, with each head write memory as the record it keeps
-    (``HeadWriteMemory`` has no equality of its own)."""
-    rooms = [
-        (replace(room, head_writes={}), {name: memory.record() for name, memory in room.head_writes.items()})
-        for room in resumed.rooms
-    ]
-    return rooms, resumed.switches, resumed.resumed
-
-
 def test_the_store_version_stays_1() -> None:
     """Decision 2A: a later version makes 3.23.0's Store raise and throw the whole store away
     (every target, enable, switch and fan hold); an added section does not."""
@@ -427,16 +416,17 @@ async def test_the_section_changes_nothing_else_a_start_resumes(
         name: value for name, value in store.sections.items() if name != SECTION_HEAD_WRITE_STATE
     })
     with_section, without_section = resume(store, SLOTS, **SYSTEM), resume(without, SLOTS, **SYSTEM)
-    assert [room.head_writes.keys() for room in with_section.rooms] == [
+    assert [set(store.sections[SECTION_HEAD_WRITES][cid]) for cid in (A, B)] == [
         {"hvac_mode", "temperature"}, {"hvac_mode"},
     ]
-    assert {
-        cid: {name: memory.record() for name, memory in room.head_writes.items()}
-        for cid, room in zip((A, B), with_section.rooms, strict=True)
-    } == store.sections[SECTION_HEAD_WRITES]
-    assert with_section.rooms[1].fan == FanRecord(False, "auto", "auto", older=("high",))
+    migrated = {cid: write_state_record(state) for cid, state in _started(without).items()}
+    for cid, state in migrated.items():
+        expected = deepcopy(store.sections[SECTION_HEAD_WRITE_STATE][cid])
+        expected["pending"]["sent_wall"] = WALL  # A legacy start dates each write from startup.
+        assert state == expected
+    assert with_section.rooms[1].fan == FanRecord(False, "auto", "auto", preceding=("high",))
     assert SECTION_FAN in store.sections
-    assert _kept(with_section) == _kept(without_section)
+    assert with_section == without_section
     # And the section reads back as the records a start of this release builds.
     assert {cid: write_state_record(state) for cid, state in _started(store).items()} == (
         store.sections[SECTION_HEAD_WRITE_STATE]

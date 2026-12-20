@@ -34,17 +34,16 @@ from custom_components.mxz_coordinator.const import (
     CONF_INHIBIT_ENTITY,
     FAN_AUTO,
     FAN_LADDER,
-    FAN_OLDER_WRITES,
     IDLE_ACTION_FAN_ONLY,
     INHIBIT_ACTION_OFF,
     MODE_COOL,
 )
 from custom_components.mxz_coordinator.fan_ladder import FanLadder
 from custom_components.mxz_coordinator.fan_latch import (
-    FanEcho,
     FanLatch,
     FanLimits,
     FanRecord,
+    FanReports,
     fan_auto,
     fan_pick,
     fan_record,
@@ -53,6 +52,7 @@ from custom_components.mxz_coordinator.fan_latch import (
     observe_fan,
     restored,
 )
+from custom_components.mxz_coordinator.head_writes import FanEchoState
 from tests.property_rig import PURE, TARGET, Rig, open_rig
 from tests.restart import stopped
 from tests.room_state_store import (
@@ -763,12 +763,12 @@ async def test_a_report_that_passes_a_write_is_saved_though_the_echo_memory_is_u
     unshown = head.fan_writes[1:]
     assert unshown[0] == "medium" and unshown[-1] == "low"
     assert fan.record(cid).queue == ("high", *unshown)
-    memory = (fan.command_memory(cid), list(fan._echo[cid].older))
-    assert memory == (("low", "medium"), ["high", "medium", "low"])
+    memory = fan.command_memory(cid)
+    assert memory == ("low", "medium")
     saved: list[tuple[str | None, ...]] = []
     monkeypatch.setattr(rig.coord.room_state, "changed", lambda: saved.append(fan.record(cid).queue))
     fan.head_reported(cid, "medium")
-    assert (fan.command_memory(cid), list(fan._echo[cid].older)) == memory
+    assert fan.command_memory(cid) == memory
     assert saved == [("medium", *unshown[1:])]
     fan.head_reported(cid, "medium")  # the same report again changes nothing
     assert len(saved) == 1
@@ -947,7 +947,7 @@ LIMITS = FanLimits(
 def _reports(latch: FanLatch, *shown: str) -> FanLatch:
     """The head shows each speed in turn, read as a running head's reports are."""
     for observed in shown:
-        latch.echo.caught_up(observed)
+        latch.caught_up(observed)
         latch = observe_fan(latch, observed, MODE_COOL, 3.0, LIMITS)
     return latch
 
@@ -957,7 +957,7 @@ def _running(last: str, prior: str, *older: str) -> FanLatch:
     Those are also what MXZ sent the head that it has yet to show: the older writes, else the
     last two, with where the head has got to in them not yet seen."""
     unshown = older or tuple(dict.fromkeys((prior, last)))
-    return FanLatch(echo=FanEcho(last, prior, older, unshown=unshown), held=False, rung=2)
+    return FanLatch(echo=FanEchoState(last, prior), reports=FanReports(unshown=unshown), held=False, rung=2)
 
 
 @pytest.mark.parametrize(
@@ -972,7 +972,7 @@ def test_a_speed_asked_for_is_held_at_once_and_stands_until_the_head_shows_it(
     assert fan_step(latch, showing, MODE_COOL, 6.0, limits=LIMITS)[1] is None  # no write over it
     shown = _reports(latch, asked)
     assert (shown.held, shown.picked) == (True, None)
-    assert (shown.echo.last, shown.echo.prior, list(shown.echo.older)) == (asked, asked, [])
+    assert (shown.echo.last, shown.echo.prior, list(shown.reports.preceding)) == (asked, asked, [])
 
 
 def test_auto_and_other_speeds_shown_before_the_speed_asked_for_do_not_end_the_hold() -> None:
@@ -980,7 +980,7 @@ def test_auto_and_other_speeds_shown_before_the_speed_asked_for_do_not_end_the_h
     for. It goes on showing medium, then MXZ's auto, then quiet (set at its remote): none is the
     speed asked for and the auto is MXZ's own, so the hold stands and stays waiting."""
     latch = fan_pick(_running(FAN_AUTO, "medium"), "high", "medium", LADDER)
-    assert list(latch.echo.older) == ["medium", FAN_AUTO, "high"]
+    assert list(latch.reports.preceding) == ["medium", FAN_AUTO, "high"]
     for seen in ("medium", FAN_AUTO, "quiet"):
         latch = _reports(latch, seen)
         assert (latch.holds, latch.picked) == (True, "high"), seen
@@ -992,7 +992,7 @@ def test_an_earlier_write_of_the_same_speed_is_not_taken_for_the_one_asked_for()
     Had the first low settled the hold, MXZ's own auto would have released it."""
     behind = _running(FAN_AUTO, "low", "high", "low", FAN_AUTO)
     latch = fan_pick(behind, "low", "high", LADDER)
-    assert list(latch.echo.older) == ["high", "low", FAN_AUTO, "low"]
+    assert list(latch.reports.preceding) == ["high", "low", FAN_AUTO, "low"]
     for seen in ("low", FAN_AUTO):
         latch = _reports(latch, seen)
         assert (latch.holds, latch.picked) == (True, "low"), seen
@@ -1019,10 +1019,10 @@ def test_auto_at_the_remote_hands_back_a_speed_still_waiting_behind_a_write_the_
     its report reads as the earlier high. Auto is none of the writes still to show, so it is
     a person's at the remote. It hands the fan back, and boost writes the fan again."""
     latch = fan_pick(_running("medium", "high", "high", "medium"), "high", "high", LADDER)
-    assert list(latch.echo.older) == ["high", "medium", "high"]
+    assert list(latch.reports.preceding) == ["high", "medium", "high"]
     latch = _reports(latch, "high", "high")
     assert (latch.holds, latch.picked) == (True, "high")
-    latch.echo.caught_up(FAN_AUTO)
+    latch.caught_up(FAN_AUTO)
     latch, write = fan_step(latch, FAN_AUTO, MODE_COOL, 3.0, limits=LIMITS)
     assert (latch.holds, latch.held, latch.picked) == (False, False, None)
     assert write in LADDER.rungs
@@ -1045,9 +1045,9 @@ def test_an_auto_between_two_writes_of_the_speed_the_head_shows_is_still_to_show
     shows next is MXZ's own, so the hold stands; the high after it settles the hold."""
     handed_back = fan_pick(_running("high", "high"), FAN_AUTO, "high", LADDER)
     first = fan_pick(handed_back, "high", "high", LADDER)
-    assert list(first.echo.older) == ["high", FAN_AUTO, "high"]
+    assert list(first.reports.preceding) == ["high", FAN_AUTO, "high"]
     latch = fan_pick(first, "high", "high", LADDER)
-    assert list(latch.echo.older) == ["high", FAN_AUTO, "high", "high"]
+    assert list(latch.reports.preceding) == ["high", FAN_AUTO, "high", "high"]
     for seen in ("high", FAN_AUTO):
         latch = _reports(latch, seen)
         assert (latch.holds, latch.picked) == (True, "high"), seen
@@ -1061,7 +1061,7 @@ def test_known_cost_auto_at_the_remote_is_not_read_while_an_earlier_auto_can_be_
     then sets auto at the remote: it reads as the auto MXZ wrote, which a slow head would show
     at this point too, so the hold stands. Auto on the thermostat hands the fan back."""
     latch = fan_pick(_running(FAN_AUTO, "high"), "high", "high", LADDER)
-    assert list(latch.echo.older) == ["high", FAN_AUTO, "high"]
+    assert list(latch.reports.preceding) == ["high", FAN_AUTO, "high"]
     latch = _reports(latch, "high", FAN_AUTO, FAN_AUTO)
     assert (latch.holds, latch.picked) == (True, "high")
     latch = fan_pick(latch, FAN_AUTO, FAN_AUTO, LADDER)
@@ -1088,7 +1088,7 @@ def test_once_shown_the_hold_is_an_ordinary_one() -> None:
 def test_auto_asked_for_is_remembered_as_mxzs_own_write() -> None:
     """A hold at high is handed back with Auto. The head still shows high, then the auto it
     was sent: neither is a pick, and boost drives from the top of the ladder."""
-    held = hold_at(FanLatch(echo=FanEcho()), "high")
+    held = hold_at(FanLatch(echo=FanEchoState()), "high")
     latch = fan_pick(held, FAN_AUTO, "high", LADDER)
     assert (latch.holds, latch.rung) == (False, LADDER.top)
     assert (latch.echo.last, latch.echo.prior) == (FAN_AUTO, "high")
@@ -1120,7 +1120,7 @@ def test_fan_auto_off_while_the_speed_waits_holds_what_the_head_shows() -> None:
 
 
 def test_a_speed_asked_for_replaces_a_starts_truth_still_waiting_for_a_report() -> None:
-    waiting = restored(FanLatch(echo=FanEcho()), False, last="medium", prior="high", older=(), on_pending=True)
+    waiting = restored(FanLatch(echo=FanEchoState()), False, last="medium", prior="high", preceding=(), on_pending=True)
     latch = fan_pick(waiting, "low", None, LADDER)
     assert (latch.holds, latch.restored, latch.on_pending, latch.unread, latch.picked) == (
         True, None, False, False, "low",
@@ -1132,14 +1132,14 @@ def test_the_record_keeps_a_waiting_speed_and_a_start_takes_it_back() -> None:
     holds it as it was: MXZ's own auto on the way does not release it, the speed does settle it."""
     behind = _running(FAN_AUTO, "low", "high", "low", FAN_AUTO)
     record = fan_record(fan_pick(behind, "low", "high", LADDER), "high", LADDER)
-    assert (record.held, record.picked, record.older) == (True, "low", ("high", "low", FAN_AUTO))
+    assert (record.held, record.picked, record.preceding) == (True, "low", ("high", "low", FAN_AUTO))
     saved = record.as_dict()
     assert saved["fan_picked"] == "low"
     assert "older_fan_commands" not in saved
     back = FanRecord.from_dict(saved)
     assert back == record
     latch = restored(
-        FanLatch(echo=FanEcho()), back.held, last=back.last, prior=back.prior, older=back.older,
+        FanLatch(echo=FanEchoState()), back.held, last=back.last, prior=back.prior, preceding=back.preceding,
         on_pending=back.on_pending, own_speeds=back.own_speeds, picked=back.picked,
         queue=back.queue,
     )
@@ -1166,22 +1166,22 @@ def test_the_record_keeps_every_auto_the_head_may_show_before_the_waiting_speed(
     start the head's report of it is still no person's, and the hold stands until high shows."""
     latch = fan_pick(_running(*behind), "high", showing, LADDER)
     record = fan_record(latch, showing, LADDER)
-    assert (record.held, record.picked, record.older) == (True, "high", kept)
+    assert (record.held, record.picked, record.preceding) == (True, "high", kept)
     back = FanRecord.from_dict(record.as_dict())
     assert back == record
     latch = restored(
-        FanLatch(echo=FanEcho()), back.held, last=back.last, prior=back.prior, older=back.older,
+        FanLatch(echo=FanEchoState()), back.held, last=back.last, prior=back.prior, preceding=back.preceding,
         on_pending=back.on_pending, own_speeds=back.own_speeds, picked=back.picked,
         queue=back.queue,
     )
-    assert list(latch.echo.older) == [*kept, "high"]
+    assert list(latch.reports.preceding) == [*kept, "high"]
     latch = _reports(latch, FAN_AUTO)
     assert (latch.holds, latch.picked) == (True, "high")
     assert _reports(latch, "high").picked is None
 
 
 def test_a_record_with_no_waiting_speed_keeps_its_old_shape() -> None:
-    held = fan_record(hold_at(FanLatch(echo=FanEcho()), "high"), "high", LADDER)
+    held = fan_record(hold_at(FanLatch(echo=FanEchoState()), "high"), "high", LADDER)
     assert "fan_picked" not in held.as_dict()
     assert "fan_picked" not in fan_record(_running("medium", "high"), "medium", LADDER).as_dict()
 
@@ -1213,7 +1213,7 @@ class _History:
         self.states = [first]
         self.requested = [False]
         self.at = 0
-        self.latch = FanLatch(echo=FanEcho(first, first), held=False)
+        self.latch = FanLatch(echo=FanEchoState(first, first), held=False)
         self.asked: str | None = None
         self.room = (3.0, False)
 
@@ -1227,12 +1227,17 @@ class _History:
         if delta is not None and eco_idle is not None:
             self.room = (delta, eco_idle)
         delta, eco_idle = self.room
-        self.latch.echo.caught_up(self.shown)
+        self.latch.caught_up(self.shown)
         self.latch, token = fan_step(
             self.latch, self.shown, MODE_COOL, delta, limits=replace(LIMITS, eco_idle=eco_idle),
         )
         if token is not None:
-            self.latch.echo.wrote(token)
+            self.latch = self.latch.sent(token)
+            # This history can queue writes that the local gate now defers.
+            # Supply the sequence a pre-gate head could still be showing.
+            reports = self.latch.reports
+            if not any(self.requested) and len(reports.unshown) > 1 and None not in reports.unshown:
+                reports.preceding = (self.shown, *reports.unshown)
             self.states.append(token)
             self.requested.append(False)
 
@@ -1271,7 +1276,7 @@ class _History:
         record = FanRecord.from_dict(fan_record(self.latch, self.shown, LADDER).as_dict())
         assert record is not None
         kept = {field.name: getattr(record, field.name) for field in fields(record)}
-        self.latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept)
+        self.latch = restored(FanLatch(echo=FanEchoState()), kept.pop("held"), **kept)
 
     def starts(self) -> None:
         """A stop and a start, wherever the head has got to in showing what it was sent."""
@@ -1289,10 +1294,12 @@ class _History:
             self.shows(1)
             assert self.at > before
         saved = fan_record(self.latch, self.shown, LADDER).as_dict()
+        if "fan_upgrade_pending" in saved:
+            saved["older_fan_commands"] = saved.pop("fan_upgrade_pending")
         record = FanRecord.from_dict({key: saved[key] for key in saved if key in EARLIER_FAN_RECORD_KEYS})
         assert record is not None and record.queue == ()
         kept = {field.name: getattr(record, field.name) for field in fields(record)}
-        self.latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept, queue_kept=False)
+        self.latch = restored(FanLatch(echo=FanEchoState()), kept.pop("held"), **kept, queue_kept=False)
 
     def to_come(self) -> tuple[str, ...]:
         """What the head was sent and has yet to show, as the head itself has it."""
@@ -1306,13 +1313,13 @@ class _History:
         for name, *args in steps:
             getattr(self, name)(*args)
             assert self.asked is None or self.latch.holds, (steps, self.states, self.at)
-            kept, truly = tuple(self.latch.echo.unshown), self.to_come()
+            kept, truly = tuple(self.latch.reports.unshown), self.to_come()
             both = min(len(kept), len(truly))
             assert all(
                 mine in (None, sent)
                 for mine, sent in zip(kept[len(kept) - both:], truly[len(truly) - both:], strict=True)
             ), (steps, self.states, kept)
-            assert both == len(truly) or len(kept) == self.latch.echo.unshown.maxlen, (steps, kept)
+            assert both == len(truly) or len(kept) == self.latch.reports.unshown.maxlen, (steps, kept)
 
 
 def _satisfied_with_its_auto_unshown() -> _History:
@@ -1339,7 +1346,7 @@ def test_an_auto_mxz_sent_is_still_to_come_after_the_echo_memory_starts_again(
     after it settles the hold."""
     history = _satisfied_with_its_auto_unshown()
     history.run([between, ("asks", "medium")])
-    assert list(history.latch.echo.older) == [showing, FAN_AUTO, "medium"]
+    assert list(history.latch.reports.preceding) == [showing, FAN_AUTO, "medium"]
     history.run([("shows", 1)])
     assert (history.shown, history.latch.picked) == (FAN_AUTO, "medium")
     history.run([("shows", 1)])
@@ -1352,7 +1359,7 @@ def test_an_auto_the_head_showed_and_then_left_is_not_still_to_come() -> None:
     shows settles the hold at once, and auto at the remote hands the fan back."""
     history = _satisfied_with_its_auto_unshown()
     history.run([("shows", 1), ("remote", "low"), ("asks", "low")])
-    assert list(history.latch.echo.older) == ["low", "low"]
+    assert list(history.latch.reports.preceding) == ["low", "low"]
     history.run([("shows", 1)])
     assert (history.latch.held, history.latch.picked) == (True, None)
     history.remote(FAN_AUTO)
@@ -1366,7 +1373,7 @@ def test_a_request_for_what_the_head_shows_is_a_write_it_has_yet_to_show() -> No
     history = _History(FAN_AUTO)
     history.run([("reads", 0.0, True), ("asks", FAN_AUTO), ("remote", "low"), ("asks", "high")])
     assert history.states == [FAN_AUTO, "low", FAN_AUTO, "high"]
-    assert list(history.latch.echo.older) == ["low", FAN_AUTO, "high"]
+    assert list(history.latch.reports.preceding) == ["low", FAN_AUTO, "high"]
     history.run([("shows", 1), ("shows", 1)])
     assert (history.latch.held, history.latch.picked) == (True, None)
 
@@ -1380,7 +1387,7 @@ def test_a_rewrite_of_an_auto_is_still_to_come_after_the_head_shows_the_first() 
     assert history.states == ["high", FAN_AUTO, FAN_AUTO]
     history.run([("shows", 1), ("remote", "low"), ("asks", "quiet")])
     assert history.states == ["high", FAN_AUTO, "low", FAN_AUTO, "quiet"]
-    assert list(history.latch.echo.older) == ["low", FAN_AUTO, "quiet"]
+    assert list(history.latch.reports.preceding) == ["low", FAN_AUTO, "quiet"]
     history.run([("shows", 1), ("shows", 1)])
     assert (history.shown, history.latch.held, history.latch.picked) == ("quiet", True, None)
 
@@ -1426,9 +1433,9 @@ def test_the_record_keeps_what_mxz_sent_from_a_request_until_the_head_has_shown_
     assert FanRecord.from_dict(record.as_dict()) == record
     history.run([("starts",), ("remote", "low")])
     held = fan_record(history.latch, "low", LADDER)
-    assert (held.held, held.last, held.older, held.queue) == (True, "low", (), ("low", FAN_AUTO))
+    assert (held.held, held.last, held.preceding, held.queue) == (True, "low", (), ("low", FAN_AUTO))
     history.run([("starts",), ("asks", "high")])
-    assert list(history.latch.echo.older) == ["low", FAN_AUTO, "high"]
+    assert list(history.latch.reports.preceding) == ["low", FAN_AUTO, "high"]
     history.run([("shows", 1), ("shows", 1)])
     assert (history.shown, history.latch.held, history.latch.picked) == ("high", True, None)
     assert fan_record(history.latch, "high", LADDER).as_dict() == {
@@ -1448,7 +1455,7 @@ def test_a_speed_asked_for_and_then_given_up_at_the_switch_is_still_to_come_afte
     history = _satisfied_with_its_auto_unshown()
     before = [("starts",)] if start_first else []
     history.run([("asks", "medium"), *before, ("gesture", False), ("starts",), ("asks", "low")])
-    assert list(history.latch.echo.older) == ["high", FAN_AUTO, "medium", "low"]
+    assert list(history.latch.reports.preceding) == ["high", FAN_AUTO, "medium", "low"]
     history.run([("shows", 1)] * 3)
     assert (history.shown, history.latch.held, history.latch.picked) == ("low", True, None)
 
@@ -1468,9 +1475,9 @@ def test_with_no_request_on_the_thermostat_the_record_keeps_what_the_head_has_ye
         "held": True, "last_fan_command": "low", "prior_fan_command": "low",
         "fan_queue": ["low", FAN_AUTO],
     }
-    history.latch.echo.caught_up("quiet")  # set at the remote: it passes nothing MXZ sent
+    history.latch.caught_up("quiet")  # set at the remote: it passes nothing MXZ sent
     assert fan_record(history.latch, "quiet", LADDER).queue == ("quiet", FAN_AUTO)
-    history.latch.echo.caught_up(FAN_AUTO)
+    history.latch.caught_up(FAN_AUTO)
     assert fan_record(history.latch, FAN_AUTO, LADDER).as_dict() == {
         "held": True, "last_fan_command": "low", "prior_fan_command": "low",
     }
@@ -1497,18 +1504,18 @@ def test_a_head_never_seen_at_any_speed_keeps_what_it_was_sent_across_a_start() 
     takes it back. The head then shows low, and medium is asked for. The Auto from before the
     start is MXZ's own, so the head's report of it does not end the hold, and the medium
     settles it."""
-    latch = fan_pick(FanLatch(echo=FanEcho()), FAN_AUTO, None, LADDER)
-    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [FAN_AUTO])
+    latch = fan_pick(FanLatch(echo=FanEchoState()), FAN_AUTO, None, LADDER)
+    assert (latch.reports.shown, list(latch.reports.unshown)) == (None, [FAN_AUTO])
     record = fan_record(latch, None, LADDER)
     assert record.queue == (None, FAN_AUTO)
     back = FanRecord.from_dict(record.as_dict())
     assert back == record
     kept = {field.name: getattr(back, field.name) for field in fields(back)}
-    latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept)
-    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [FAN_AUTO])
+    latch = restored(FanLatch(echo=FanEchoState()), kept.pop("held"), **kept)
+    assert (latch.reports.shown, list(latch.reports.unshown)) == (None, [FAN_AUTO])
     latch = _reports(latch, "low")
     latch = fan_pick(latch, "medium", "low", LADDER)
-    assert list(latch.echo.older) == ["low", FAN_AUTO, "medium"]
+    assert list(latch.reports.preceding) == ["low", FAN_AUTO, "medium"]
     latch = _reports(latch, FAN_AUTO)
     assert (latch.holds, latch.picked) == (True, "medium")
     latch = _reports(latch, "medium")
@@ -1532,10 +1539,10 @@ def test_a_queue_behind_a_speed_that_is_not_known_is_read() -> None:
     assert record.queue == (None, FAN_AUTO, "low")
     assert record.as_dict()["fan_queue"] == [None, FAN_AUTO, "low"]
     latch = restored(
-        FanLatch(echo=FanEcho()), False, last=None, prior=None, older=(), on_pending=False,
+        FanLatch(echo=FanEchoState()), False, last=None, prior=None, preceding=(), on_pending=False,
         queue=record.queue,
     )
-    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [FAN_AUTO, "low"])
+    assert (latch.reports.shown, list(latch.reports.unshown)) == (None, [FAN_AUTO, "low"])
 
 
 def test_a_queue_whose_first_write_is_not_known_is_read() -> None:
@@ -1547,18 +1554,18 @@ def test_a_queue_whose_first_write_is_not_known_is_read() -> None:
         assert record.queue == tuple(saved)
         assert record.as_dict()["fan_queue"] == saved
         latch = restored(
-            FanLatch(echo=FanEcho()), True, last=None, prior=None, older=(), on_pending=False,
+            FanLatch(echo=FanEchoState()), True, last=None, prior=None, preceding=(), on_pending=False,
             queue=record.queue,
         )
-        assert (latch.echo.shown, list(latch.echo.unshown)) == (saved[0], saved[1:])
+        assert (latch.reports.shown, list(latch.reports.unshown)) == (saved[0], saved[1:])
 
 
 # -- a record from before records kept what a head has yet to show ------------------------------
 def _from_an_earlier_record(held: bool, **memory: Any) -> FanLatch:
     """The latch a start makes of a record the earlier release wrote: no ``queue``, read on a
     store that does not say its records keep one."""
-    kept: dict[str, Any] = {"last": None, "prior": None, "older": (), "on_pending": False, **memory}
-    return restored(FanLatch(echo=FanEcho()), held, **kept, queue_kept=False)
+    kept: dict[str, Any] = {"last": None, "prior": None, "preceding": (), "on_pending": False, **memory}
+    return restored(FanLatch(echo=FanEchoState()), held, **kept, queue_kept=False)
 
 
 def test_a_record_from_before_queues_were_kept_may_have_an_auto_of_mxzs_still_to_come() -> None:
@@ -1566,55 +1573,55 @@ def test_a_record_from_before_queues_were_kept_may_have_an_auto_of_mxzs_still_to
     of a low held at the remote says nothing of the auto MXZ sent before it. Medium is asked
     for: the auto, when the head shows it, does not end the hold, and the medium settles it."""
     latch = _from_an_earlier_record(True)
-    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [None])
+    assert (latch.reports.shown, list(latch.reports.unshown)) == (None, [None])
     latch = _reports(latch, "low")
-    assert (latch.held, latch.echo.shown, list(latch.echo.unshown)) == (True, "low", [None])
+    assert (latch.held, latch.reports.shown, list(latch.reports.unshown)) == (True, "low", [None])
     latch = fan_pick(latch, "medium", "low", LADDER)
-    assert list(latch.echo.older) == ["low", "?", "medium"]
+    assert list(latch.reports.preceding) == ["low", "?", "medium"]
     latch = _reports(latch, FAN_AUTO)
     assert (latch.holds, latch.picked) == (True, "medium")
-    assert list(latch.echo.older) == [FAN_AUTO, "medium"]
+    assert list(latch.reports.preceding) == [FAN_AUTO, "medium"]
     latch = _reports(latch, "medium")
     assert (latch.held, latch.picked) == (True, None)
-    assert None not in latch.echo.unshown
+    assert None not in latch.reports.unshown
 
 
 def test_a_record_keeps_how_many_writes_are_left_before_the_upgrade_is_behind_the_head() -> None:
     """The first start after an upgrade reads its head as the earlier release did until MXZ
-    has sent it ``FAN_OLDER_WRITES + 2`` writes; every record made before then says how many
+    has sent it ``22`` writes; every record made before then says how many
     are left, a hold's too, and a start takes it back. A record with none left, or with
     anything but a count above none, keeps its old shape and says none are left."""
     latch = _from_an_earlier_record(True)
-    assert latch.echo.legacy == FAN_OLDER_WRITES + 2
+    assert latch.reports.legacy == 22
     latch = _reports(latch, "low")
-    latch.echo.wrote("high")
+    latch = latch.sent("high")
     record = fan_record(latch, "low", LADDER)
-    assert record.upgrade == FAN_OLDER_WRITES + 1
-    assert record.as_dict()["fan_upgrade_writes_left"] == FAN_OLDER_WRITES + 1
+    assert record.upgrade == 21
+    assert record.as_dict()["fan_upgrade_writes_left"] == 21
     back = FanRecord.from_dict(record.as_dict())
     assert back == record
     kept = {field.name: getattr(back, field.name) for field in fields(back)}
-    latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept)
-    assert latch.echo.legacy == FAN_OLDER_WRITES + 1
+    latch = restored(FanLatch(echo=FanEchoState()), kept.pop("held"), **kept)
+    assert latch.reports.legacy == 21
     for saved in (0, -3, True, "5", 2.0, None):
         record = FanRecord.from_dict({"held": True, "fan_upgrade_writes_left": saved})
         assert record is not None
         assert record.upgrade == 0, saved
         assert "fan_upgrade_writes_left" not in record.as_dict()
-    plain = restored(FanLatch(echo=FanEcho()), True, last=None, prior=None, older=(), on_pending=False)
-    assert plain.echo.legacy == 0
+    plain = restored(FanLatch(echo=FanEchoState()), True, last=None, prior=None, preceding=(), on_pending=False)
+    assert plain.reports.legacy == 0
 
 
 def test_a_record_of_this_release_with_nothing_unshown_has_no_auto_still_to_come() -> None:
     """The same start from a record this release wrote, which says all the head has yet to
     show: nothing. Auto shown while the medium waits is a person's, and hands the fan back."""
     latch = restored(
-        FanLatch(echo=FanEcho()), True, last=None, prior=None, older=(), on_pending=False,
+        FanLatch(echo=FanEchoState()), True, last=None, prior=None, preceding=(), on_pending=False,
     )
-    assert (latch.echo.shown, list(latch.echo.unshown)) == (None, [])
+    assert (latch.reports.shown, list(latch.reports.unshown)) == (None, [])
     latch = _reports(latch, "low")
     latch = fan_pick(latch, "medium", "low", LADDER)
-    assert list(latch.echo.older) == ["low", "medium"]
+    assert list(latch.reports.preceding) == ["low", "medium"]
     latch = _reports(latch, FAN_AUTO)
     assert (latch.holds, latch.picked) == (False, None)
 
@@ -1623,10 +1630,10 @@ def test_a_queue_this_release_wrote_is_read_as_it_is_whatever_the_store_says() -
     """A record with a queue is from a release that keeps them, so the queue is all the head
     has yet to show, beside a store that does not say so too (one that can't be read)."""
     latch = restored(
-        FanLatch(echo=FanEcho()), False, last=None, prior=None, older=(), on_pending=False,
+        FanLatch(echo=FanEchoState()), False, last=None, prior=None, preceding=(), on_pending=False,
         queue=("low", FAN_AUTO), queue_kept=False,
     )
-    assert (latch.echo.shown, list(latch.echo.unshown)) == ("low", [FAN_AUTO])
+    assert (latch.reports.shown, list(latch.reports.unshown)) == ("low", [FAN_AUTO])
 
 
 def test_what_an_earlier_record_did_not_keep_stays_in_the_record_until_the_head_shows_a_later_write() -> None:
@@ -1642,15 +1649,15 @@ def test_what_an_earlier_record_did_not_keep_stays_in_the_record_until_the_head_
     back = FanRecord.from_dict(record.as_dict())
     assert back == record
     kept = {field.name: getattr(back, field.name) for field in fields(back)}
-    latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept)
-    assert (latch.echo.shown, list(latch.echo.unshown)) == ("high", [None])
+    latch = restored(FanLatch(echo=FanEchoState()), kept.pop("held"), **kept)
+    assert (latch.reports.shown, list(latch.reports.unshown)) == ("high", [None])
     latch = _reports(latch, "high")
-    latch.echo.wrote("low")
+    latch = latch.sent("low")
     assert fan_record(latch, "high", LADDER).queue == ("high", None, "low")
     latch = _reports(latch, "quiet")  # set at the remote: no write of MXZ's
     assert fan_record(latch, "quiet", LADDER).queue == ("quiet", None, "low")
-    latch.echo.caught_up("low")
-    assert (latch.echo.shown, list(latch.echo.unshown)) == ("low", ["low"])
+    latch.caught_up("low")
+    assert (latch.reports.shown, list(latch.reports.unshown)) == ("low", ["low"])
 
 
 def test_a_write_from_before_an_upgrade_start_at_the_speed_sent_since_does_not_pass_an_auto() -> None:
@@ -1660,10 +1667,10 @@ def test_a_write_from_before_an_upgrade_start_at_the_speed_sent_since_does_not_p
     way. Medium is asked for, and the auto then shown is MXZ's own."""
     latch = _from_an_earlier_record(False, last="low", prior="high")
     latch = _reports(latch, "high")
-    latch.echo.wrote(FAN_AUTO)
-    latch.echo.wrote("low")
-    latch.echo.caught_up("low")
-    assert list(latch.echo.unshown) == [FAN_AUTO, "low"]
+    latch = latch.sent(FAN_AUTO)
+    latch = latch.sent("low")
+    latch.caught_up("low")
+    assert list(latch.reports.unshown) == [FAN_AUTO, "low"]
     latch = fan_pick(replace(latch, held=False, restored=None), "medium", "low", LADDER)
     latch = _reports(latch, FAN_AUTO)
     assert (latch.holds, latch.picked) == (True, "medium")
@@ -1718,11 +1725,11 @@ def test_after_a_standby_hold_the_writes_a_head_has_yet_to_show_are_still_to_com
     """A standby hold's release starts the echo memory with nothing in it. What MXZ sent the
     head before the hold is still on its way to it."""
     history = _satisfied_with_its_auto_unshown()
-    released = history.latch.echo.rebased()
-    assert (released.last, released.prior, list(released.older)) == (None, None, [])
-    history.latch = replace(history.latch, echo=released, restored=False, held=None, rung=None)
+    released = history.latch.rebased()
+    assert (released.echo.last, released.echo.prior, list(released.reports.preceding)) == (None, None, [])
+    history.latch = replace(released, restored=False, held=None, rung=None)
     history.run([("asks", "medium")])
-    assert list(history.latch.echo.older) == ["high", FAN_AUTO, "medium"]
+    assert list(history.latch.reports.preceding) == ["high", FAN_AUTO, "medium"]
     history.run([("shows", 1), ("shows", 1)])
     assert (history.latch.held, history.latch.picked) == (True, None)
 
@@ -1801,14 +1808,10 @@ def test_a_head_two_writes_behind_at_the_upgrade_stop_keeps_the_asked_speed_when
     history = _History("high")
     history.run([("reads", 1.2, False), ("reads", 0.0, True)])
     assert (history.states, history.shown) == (["high", "low", FAN_AUTO], "high")
-    saved = fan_record(history.latch, history.shown, LADDER).as_dict()
-    record = FanRecord.from_dict({key: saved[key] for key in saved if key in EARLIER_FAN_RECORD_KEYS})
-    assert record is not None
-    kept = {field.name: getattr(record, field.name) for field in fields(record)}
-    history.latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept, queue_kept=False)
+    history.upgrades(2)
     history.reads(1.2, False)
     history.shows(1)  # earlier low passes None
-    assert list(history.latch.echo.unshown) == ["low"]
+    assert list(history.latch.reports.unshown) == ["low"]
     history.remote("quiet")
     history.reads(0.0, True)
     history.asks("medium")
@@ -1829,14 +1832,10 @@ def test_a_head_two_writes_behind_at_the_upgrade_stop_still_holds_when_calling()
     history = _History("high")
     history.run([("reads", 1.2, False), ("reads", 0.0, True)])
     assert (history.states, history.shown) == (["high", "low", FAN_AUTO], "high")
-    saved = fan_record(history.latch, history.shown, LADDER).as_dict()
-    record = FanRecord.from_dict({key: saved[key] for key in saved if key in EARLIER_FAN_RECORD_KEYS})
-    assert record is not None
-    kept = {field.name: getattr(record, field.name) for field in fields(record)}
-    history.latch = restored(FanLatch(echo=FanEcho()), kept.pop("held"), **kept, queue_kept=False)
+    history.upgrades(2)
     history.reads(1.2, False)
     history.shows(1)  # earlier low passes None
-    assert list(history.latch.echo.unshown) == ["low"]
+    assert list(history.latch.reports.unshown) == ["low"]
     history.asks("medium")
     while history.at < len(history.states) - 1:
         history.shows(1)
@@ -1858,7 +1857,7 @@ def _upgrades_two_writes_behind() -> _History:
     history.reads(1.2, False)
     history.shows(1)
     assert history.shown == "low"
-    assert list(history.latch.echo.unshown) == ["low"]
+    assert list(history.latch.reports.unshown) == ["low"]
     return history
 
 
@@ -1899,29 +1898,29 @@ def _remote_auto_while_medium_waits(history: _History) -> _History:
 
 def test_the_earlier_release_reading_lasts_until_mxz_has_sent_more_writes_than_a_head_lags() -> None:
     """After an upgrade start a head may still show writes the earlier release sent, which no
-    record says. MXZ remembers at most ``FAN_OLDER_WRITES + 2`` writes a head has yet to show,
+    record says. MXZ remembers at most ``22`` writes a head has yet to show,
     because no head lags further, so once it has sent that many since the start every write from
     before it is behind the head. Until then, auto at the remote while a speed asked for on the
     thermostat waits is read as the earlier release read it, and its late report of the asked
     speed is held. From then on it is read as on any start from this release's records: the
     auto hands the fan back and the late medium is MXZ's own. The count rides a start."""
-    bound = FAN_OLDER_WRITES + 2
+    bound = 22
     history = _History("high")
     history.run([("reads", 0.0, True), ("shows", 1)])
     history.upgrades(0)
-    assert history.latch.echo.legacy == bound
+    assert history.latch.reports.legacy == bound
     # Boost steps between two speeds and the head shows each write, one short of the bound.
     for step in range(bound - 2):
         history.reads(1.2 if step % 2 else 2.2, False)
         history.shows(1)
         if step == 5:
             history.starts()
-    assert history.latch.echo.legacy == 2
+    assert history.latch.reports.legacy == 2
     record = fan_record(history.latch, history.shown, LADDER)
     assert record.as_dict()["fan_upgrade_writes_left"] == 2
     earlier = _remote_auto_while_medium_waits(history)
     assert earlier.latch.holds is True, earlier.states  # as the earlier release reads it
-    assert earlier.latch.echo.legacy == 0
+    assert earlier.latch.reports.legacy == 0
     assert "fan_upgrade_writes_left" not in fan_record(earlier.latch, earlier.shown, LADDER).as_dict()
 
     history = _History("high")
@@ -1930,9 +1929,9 @@ def test_the_earlier_release_reading_lasts_until_mxz_has_sent_more_writes_than_a
     for step in range(bound):
         history.reads(1.2 if step % 2 else 2.2, False)
         history.shows(1)
-    assert history.latch.echo.legacy == 0
+    assert history.latch.reports.legacy == 0
     history.starts()
-    assert history.latch.echo.legacy == 0
+    assert history.latch.reports.legacy == 0
     later = _remote_auto_while_medium_waits(history)
     assert later.latch.holds is False, later.states  # as on any start from this release
     assert later.states[-1] in SPEEDS

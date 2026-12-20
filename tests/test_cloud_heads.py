@@ -37,7 +37,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_HEAD_TYPE,
     ZONE_WRITE_INTERVAL,
 )
-from custom_components.mxz_coordinator.fan_hold import FanEcho
+from custom_components.mxz_coordinator.head_writes import write_states_of
 from tests.clocks import TIME_TOLERANCE, pass_time
 from tests.cloud_heads import (
     COMFORT,
@@ -638,7 +638,7 @@ async def test_a_fan_step_due_inside_a_setpoint_only_wait_goes_out_then(
     both limits still hold: no step before five minutes since the last, and
     no write inside the write interval."""
     a, entry, sent = await _setpoint_only_wait(hass)
-    cloud = cloud_record(entry.runtime_data, a.entity_id)
+    cloud = write_states_of(entry.runtime_data)[a.entity_id].cloud
     assert cloud.older_fans == set()
     past_window(entry, a.entity_id, 30)  # 20 s before the step: not yet
     await recompute(hass, entry)
@@ -646,7 +646,7 @@ async def test_a_fan_step_due_inside_a_setpoint_only_wait_goes_out_then(
     past_window(entry, a.entity_id, 20)  # the step is due; the interval has 10 s left
     await recompute(hass, entry)
     assert sent()[2:] == []
-    assert cloud.release_at is not None  # the plan wakes when the slot opens
+    assert cloud_record(entry.runtime_data, a.entity_id).release_at is not None
     assert a.device["fan"] == "low"
     past_window(entry, a.entity_id, 10)  # the interval is over; the wait has 30 s left
     await recompute(hass, entry)
@@ -1019,18 +1019,17 @@ async def test_the_latch_skips_only_an_older_fan_inside_the_wait(hass: HomeAssis
     a, _b, entry = await _comfort_pair(hass)
     await past_startup(hass, entry)
     coordinator = entry.runtime_data
+    clock = write_states_of(coordinator)[a.entity_id].cloud.window_until
     cloud = cloud_record(coordinator, a.entity_id)
-    clock = cloud.window_until  # any clock; the record is set relative to it
     from custom_components.mxz_coordinator.head_writes import (
         FanEchoState,
         cloud_batch_sent,
-        write_states_of,
     )
 
     record = write_states_of(coordinator)[a.entity_id]
-    cloud.sent(clock, ("heat", 72.0, "high"), "heat", "low")
+    cloud.note_batch(clock)
     cloud_batch_sent(record.cloud, clock, ("heat", 72.0, "high"), {"hvac_mode": "heat", "fan": "low"})
-    coordinator.fan._echo[a.entity_id] = FanEcho("high", "medium")
+    coordinator.fan._reports.pop(a.entity_id, None)
     record.fan = FanEchoState("high", "medium")
     coordinator.fan._idx[a.entity_id] = 4
     a.report(mode="heat", fan="low")
@@ -1046,7 +1045,7 @@ async def test_the_latch_skips_only_an_older_fan_inside_the_wait(hass: HomeAssis
     assert not coordinator.fan.auto_is_on(a.entity_id)
     # After the wait, the older "low" is a departure from what MXZ sent.
     coordinator.fan._latched[a.entity_id] = False
-    coordinator.fan._echo[a.entity_id] = FanEcho("high", "medium")
+    coordinator.fan._reports.pop(a.entity_id, None)
     record.fan = FanEchoState("high", "medium")
     a.report(mode="heat", fan="low")
     await hass.async_block_till_done()

@@ -1476,8 +1476,7 @@ async def test_a_turn_on_entirely_offline_keeps_the_room_disabled_on_reconnect(
 async def test_a_reconnect_off_after_the_park_expired_precedes_a_real_turn_on(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, outage: int,
 ) -> None:
-    """Only the returning off can differ. The mode write expired in the
-    one-write record. Both records must recognize the next heat as a press."""
+    """The expired off cannot hide the next heat press."""
     home, world = await run_steps(hass, freezer, caplog, [
         ("node", "down"), ("head", "off"), ("wait", outage), ("node", "up"),
         ("sensor", "back"), ("wait", 30), ("head", "heat"), ("wait", 30),
@@ -1486,9 +1485,7 @@ async def test_a_reconnect_off_after_the_park_expired_precedes_a_real_turn_on(
         assert home.row()["enabled"]
         assert home.row()["left_alone"] == "heat"
         assert home.shows()[0] == "heat"
-        assert home.coord.head_write_diagnostics(world.head)["shadow_mismatches"] == {
-            "expected_local_expiry_shadow": 1,
-        }
+        assert home.coord.head_write_diagnostics(world.head)["record"]["confirmed"]["hvac_mode"] == "heat"
     finally:
         await close_house(hass, home)
 
@@ -1515,7 +1512,7 @@ async def test_an_offline_park_cannot_explain_a_press_after_reconnecting_in_heat
         await drive(home, world, ("wait", 30))
         assert home.row()["enabled"]
         assert home.shows()[0] == "heat"
-        assert not home.coord.head_write_diagnostics(world.head)["shadow_mismatches"]
+        assert home.coord.head_write_diagnostics(world.head)["record"]["confirmed"]["hvac_mode"] == "heat"
     finally:
         await close_house(hass, home)
 
@@ -1534,7 +1531,7 @@ async def test_an_offline_park_before_the_first_action_report_cannot_hide_a_remo
         assert any(park.shows == "unavailable" and park.mode == "off" for park in world.parks)
         assert not home.row()["enabled"]
         assert home.shows()[0] == "off"
-        assert not home.coord.head_write_diagnostics(world.head)["shadow_mismatches"]
+        assert home.coord.head_write_diagnostics(world.head)["record"]["confirmed"]["hvac_mode"] == "off"
     finally:
         await close_house(hass, home)
 

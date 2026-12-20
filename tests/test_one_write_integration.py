@@ -14,7 +14,6 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from custom_components.mxz_coordinator import coordinator
 from custom_components.mxz_coordinator.const import (
     CONF_INHIBIT_ACTION,
     CONF_INHIBIT_ACTIVE_STATE,
@@ -26,24 +25,19 @@ from custom_components.mxz_coordinator.const import (
     ZONE_HEAD_TYPE,
 )
 from custom_components.mxz_coordinator.delivery import Delivery, DeliveryQueue
-from custom_components.mxz_coordinator.fan_latch import FanEcho
 from custom_components.mxz_coordinator.head_writes import (
     EXTERNAL,
     MXZ_ECHO,
-    SHADOW_LOCAL_EXPIRY,
     STALE_BASELINE,
     CloudWindowState,
     FanEchoState,
     HeadWriteState,
-    LegacyVerdict,
     classify_report,
-    compare_shadow,
     expire_write,
     issue_or_extend_pending,
     mark_pressed,
     reconcile_startup,
     refuse_write,
-    shadow_tally_of,
     write_state_record,
     write_state_restored,
     write_states_of,
@@ -61,12 +55,12 @@ from tests.cloud_heads import (
     setup_rooms,
 )
 from tests.ha_test import async_fire_time_changed
-from tests.peek import armed, cloud_record
+from tests.peek import armed
 from tests.property_rig import SENSORS, TARGET, Rig, open_rig
 from tests.restart import stopped
 from tests.test_drive import _eid, _set_target, _set_temp
 from tests.test_local_driver_steps import HEAD, Heads, Host
-from tests.test_one_write_shadow import PLAIN, WALL, issue, shows
+from tests.test_one_write_calls import PLAIN, WALL, issue, shows
 from tests.test_parked_setpoint import ParkedHead, _house
 
 
@@ -139,7 +133,6 @@ async def test_the_wire_carries_only_one_target_at_a_time(
         assert float(hass.states.get(rig.eid("_primary_target")).state) == expected
         assert len(calls) == (2 if interruption in ("edits", "lost") else 1)
         assert not rig.coord.clock.waiting("head_write_expiry", cid)
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -336,13 +329,11 @@ def test_a_start_dropping_a_speed_keeps_the_fan_gate(lands: bool) -> None:
     assert restored.pending is None
     assert restored.blocks_fan("auto")
     if lands:
-        reply, mismatches = compare_shadow(
+        reply = classify_report(
             restored, shows("cool", fan="high"),
-            {"fan": LegacyVerdict(person=True, waiting=1, known=True, holds=False)},
             previous=old, grid=PLAIN, now=20, now_wall=WALL,
         )
         assert reply.field_actors["fan"] == EXTERNAL
-        assert mismatches == ()
         assert restored.dropped_fan is None
     else:
         expire_write(restored, now=69)
@@ -353,14 +344,14 @@ def test_a_start_dropping_a_speed_keeps_the_fan_gate(lands: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    ("fan_memory", "expected_actor", "legacy_person"),
+    ("fan_memory", "expected_actor", "person"),
     [
         (FanEchoState("low", "auto"), EXTERNAL, True),
         (FanEchoState("low", "high"), STALE_BASELINE, False),
     ],
 )
 def test_a_dropped_fan_speed_defers_ownership_to_fan_memory(
-    fan_memory: FanEchoState, expected_actor: str, legacy_person: bool,
+    fan_memory: FanEchoState, expected_actor: str, person: bool,
 ) -> None:
     state = HeadWriteState()
     old = shows("cool", fan="low")
@@ -370,13 +361,12 @@ def test_a_dropped_fan_speed_defers_ownership_to_fan_memory(
     restored.fan = fan_memory
     assert reconcile_startup(restored, old, PLAIN, held=False)
     assert restored.dropped_fan == ("high", 70)
-    reply, mismatches = compare_shadow(
+    reply = classify_report(
         restored, shows("cool", fan="high"),
-        {"fan": LegacyVerdict(person=legacy_person, waiting=1, known=True, holds=not legacy_person)},
         previous=old, grid=PLAIN, now=20, now_wall=WALL,
     )
     assert reply.field_actors["fan"] == expected_actor
-    assert mismatches == ()
+    assert (reply.field_actors["fan"] == EXTERNAL) is person
     assert restored.dropped_fan is None
     assert not restored.blocks_fan("auto")
 
@@ -413,7 +403,6 @@ async def test_a_remote_pick_during_boost_is_held_before_the_next_plan(hass: Hom
             assert record.fan.last == token
             assert record.pending is None
             assert not rig.coord.clock.waiting("head_write_expiry", cid)
-            assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -439,7 +428,6 @@ async def test_remote_fan_pick_cancels_expiry_for_fan_only_pending(
         assert not rig.coord.fan.auto_is_on(cid)
         assert record.pending is None
         assert not rig.coord.clock.waiting("head_write_expiry", cid)
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -468,7 +456,6 @@ async def test_fan_auto_off_cancels_expiry_for_fan_only_pending(
         assert not rig.coord.fan.auto_is_on(cid)
         assert record.pending is None
         assert not rig.coord.clock.waiting("head_write_expiry", cid)
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -492,7 +479,6 @@ async def test_fan_diagnostics_reads_head_write_state_fan(hass: HomeAssistant, f
     rig = await open_rig(hass, freezer, temps=(85, TARGET))
     cid = rig.heads[0].entity_id
     try:
-        rig.coord.fan._echo[cid] = FanEcho("quiet", "auto")
         write_states_of(rig.coord)[cid].fan = FanEchoState("high", "low")
         diag = rig.coord.fan.diagnostics(cid)
         assert diag["commanded"] == "high"
@@ -554,7 +540,6 @@ async def test_the_thermostat_pick_clears_a_fan_only_gate_and_holds_through_anot
         assert rig.fan_held()
         assert head.fan == "low"
         assert [payload["fan_mode"] for _, payload in calls] == ["quiet"]
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -724,7 +709,6 @@ async def test_a_target_put_back_before_the_first_reply_still_wins(
         assert await rig.report_next_command()
         assert head.target_temperature_high == TARGET
         assert float(hass.states.get(rig.eid("_primary_target")).state) == TARGET
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -946,14 +930,12 @@ async def test_a_speed_dropped_at_a_start_holds_the_next_speed_until_its_deadlin
             assert not rig.coord.clock.waiting("head_write_expiry", cid)
             assert not rig.coord.fan.auto_is_on(cid)
             assert calls == []
-            assert not shadow_tally_of(rig.coord)
         else:
             head.unreported_fan = None  # lost
             await rig.later(31)
             assert before.dropped_fan is None
             await replan(rig)
             assert [(service, payload["fan_mode"]) for service, payload in calls] == [("set_fan_mode", "middle")]
-            assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -1004,7 +986,6 @@ async def test_a_cleanup_stop_across_a_reload_is_counted_and_holds_no_stop_back(
         assert not armed(rig.coord, "heal", (cid, "adopt"))
         await replan(rig)
         assert [payload.get("target_temp_high") for _, payload in calls] == [71, None, 74]
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -1038,32 +1019,27 @@ async def test_superseded_cloud_target_arrives_after_both_windows(hass: HomeAssi
             async_fire_time_changed(hass, dt_util.utcnow())
             await hass.async_block_till_done()
             assert float(hass.states.get(eid).state) == 74
-            assert not shadow_tally_of(coord)
         head.report(temperature=72)
         await hass.async_block_till_done()
         assert armed(coord, "heal", (cid, "adopt"))
-        assert not shadow_tally_of(coord)
     finally:
         await hass.config_entries.async_remove(entry.entry_id)
 
 
-async def test_cloud_shadow_detects_a_broken_startup_window(
+async def test_classification_uses_the_startup_window(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     head, entry = await delayed_cloud(hass)
     coord = entry.runtime_data
     cid = head.entity_id
     try:
-        assert cloud_record(coord, cid).stale(coord.clock(), setpoint=74)
-        found = []
+        assert coord.heads.stale_report(cid, setpoint=74)
         with monkeypatch.context() as patch:
             patch.setattr(CloudWindowState, "stale", lambda *args, **kwargs: False)
-            patch.setattr(coordinator, "shadow_mismatch", lambda _host, _cid, mismatch: found.append(mismatch))
             result = coord._read_report(
                 cid, State(cid, "cool", {"temperature": 70}), State(cid, "cool", {"temperature": 74}),
             )
         assert result.field_actors["temperature"] == EXTERNAL
-        assert [(m.field, m.legacy_person, m.actor) for m in found] == [("temperature", False, EXTERNAL)]
     finally:
         await hass.config_entries.async_remove(entry.entry_id)
 
@@ -1131,7 +1107,6 @@ async def test_remote_pick_of_an_expired_fan_speed_is_held(hass: HomeAssistant, 
         assert write_states_of(rig.coord)[cid].pending is None
         await rig.temp(0, 85)
         assert head.fan_writes == ["high", "medium", "low", "quiet"]
-        assert shadow_tally_of(rig.coord) == {cid: {SHADOW_LOCAL_EXPIRY: 1}}
     finally:
         await rig.close()
 
@@ -1165,7 +1140,6 @@ async def test_restart_cannot_retry_a_dropped_or_superseded_speed(
         assert head.fan_writes == ["high", "low"]
         assert state.blocks_fan("low")
         assert rig.coord.clock.waiting("head_write_expiry", cid)
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -1186,7 +1160,6 @@ async def test_standby_release_resumes_cooling_over_an_obsolete_fan_write(hass: 
             await hass.async_block_till_done()
             await rig.settle()
             assert head.mode == expected
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -1246,7 +1219,6 @@ async def test_a_fan_baseline_after_lost_calls_lasts_only_while_unchanged(hass: 
         assert head.fan_writes == ["high", "medium", "low", "quiet", "medium"]
         await rig.person_fan("high")
         assert rig.fan_auto_switch() == "off"
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -1269,7 +1241,7 @@ def test_cloud_late_ownership_survives_adoption_and_re_sending_shown_target() ->
     assert classify_report(state2, shows("cool", 70), previous=shows("cool", 72), grid=PLAIN, now=105, now_wall=WALL).field_actors["temperature"] == MXZ_ECHO
 
 
-async def test_cloud_stale_report_stays_authoritative_while_shadow_uses_legacy_window(
+async def test_cloud_stale_report_stays_authoritative(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     head, entry = await delayed_cloud(hass)
@@ -1279,7 +1251,6 @@ async def test_cloud_stale_report_stays_authoritative_while_shadow_uses_legacy_w
         with monkeypatch.context() as patch:
             patch.setattr(CloudWindowState, "stale", lambda *args, **kwargs: False)
             assert coord.heads.stale_report(cid, setpoint=74) is False
-            assert coord.heads.legacy_stale_report(cid, setpoint=74) is True
     finally:
         await hass.config_entries.async_remove(entry.entry_id)
 
@@ -1287,10 +1258,9 @@ async def test_cloud_stale_report_stays_authoritative_while_shadow_uses_legacy_w
 async def test_expired_local_fan_commands_keep_shown_baseline_and_hold_expired_picks(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
-    """Lost local fan commands leave the shown speed as prior, never in legacy older."""
+    """Lost local fan commands leave the shown speed as prior, outside the expired command."""
     rig = await open_rig(hass, freezer, temps=(76, TARGET))
     head = rig.heads[0]
-    cid = head.entity_id
     try:
         head.lags = True
         await rig.temp(0, 72.2)
@@ -1300,7 +1270,7 @@ async def test_expired_local_fan_commands_keep_shown_baseline_and_hold_expired_p
             await rig.later(61)
         assert head.fan == "high"
         assert head.fan_writes == ["high", "medium", "low", "quiet"]
-        # Reconnect at the unchanged shown speed must not read as external or mismatch shadow.
+        # Reconnect at the unchanged shown speed must not read as external.
         head._attr_available = False
         head.async_write_ha_state()
         await hass.async_block_till_done()
@@ -1308,25 +1278,22 @@ async def test_expired_local_fan_commands_keep_shown_baseline_and_hold_expired_p
         head.async_write_ha_state()
         await hass.async_block_till_done()
         assert rig.fan_auto_switch() == "on"
-        assert not shadow_tally_of(rig.coord)
         # Picking the expired prior command (low) must still hold as a manual choice.
         head.person_fan("low")
         await hass.async_block_till_done()
         assert rig.fan_auto_switch() == "off"
-        assert shadow_tally_of(rig.coord) == {cid: {SHADOW_LOCAL_EXPIRY: 1}}
     finally:
         await rig.close()
 
 
 @pytest.mark.parametrize(("report", "expected_auto"), [("high", "on"), ("medium", "off")])
-async def test_expired_then_landed_local_fan_reports_match_local_expiry_shadow(
+async def test_expired_then_landed_local_fan_reports_hold_the_expired_speed(
     hass: HomeAssistant, freezer: Any, report: str, expected_auto: str,
 ) -> None:
     """After a lost local fan speed expires and a newer speed lands, bouncing to the shown
-    baseline stays owned and picking the expired speed holds, with only local-expiry shadow."""
+    baseline stays owned and picking the expired speed holds."""
     rig = await open_rig(hass, freezer, temps=(76, TARGET))
     head = rig.heads[0]
-    cid = head.entity_id
     try:
         head.lags = True
         await rig.temp(0, 72.2)  # sends medium over high
@@ -1338,21 +1305,19 @@ async def test_expired_then_landed_local_fan_reports_match_local_expiry_shadow(
         await rig.report_fan()  # low lands
         assert head.fan == "low"
         assert rig.fan_auto_switch() == "on"
-        assert not shadow_tally_of(rig.coord)
 
         head.person_fan(report)
         await hass.async_block_till_done()
         assert rig.fan_auto_switch() == expected_auto
-        assert shadow_tally_of(rig.coord) == {cid: {SHADOW_LOCAL_EXPIRY: 1}}
     finally:
         await rig.close()
 
 
-async def test_bounced_confirmed_fan_speed_keeps_shadow_aligned(
+async def test_bounced_confirmed_fan_speed_stays_owned(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
     """A confirmed fan speed that bounces back to prior before the next send has no expiry
-    and must not diverge from the legacy fan memory."""
+    and stays owned until the next distinct command."""
     rig = await open_rig(hass, freezer, temps=(76, TARGET))
     head = rig.heads[0]
     try:
@@ -1370,7 +1335,6 @@ async def test_bounced_confirmed_fan_speed_keeps_shadow_aligned(
         head.person_fan("high")
         await hass.async_block_till_done()
         assert rig.fan_auto_switch() == "off"
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
 
@@ -1404,6 +1368,5 @@ async def test_post_restart_manual_fan_pick_releases_pending_fan_and_unblocks_de
             await _set_target(hass, rig.eid("_primary_target"), 68.0)
             await rig.settle()
         assert head.target_temperature_high == 68.0
-        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()

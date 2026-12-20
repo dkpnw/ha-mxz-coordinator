@@ -2,7 +2,7 @@
 
 planner.head_report (a head's report against the hold), holds_change (the apply's gate),
 adopt_end (the hold's end), startup_report (a startup seed and a reported off) and
-HeadWriteMemory.pressed, and planned_act, the mode the plan wants a head in. Each expectation is the rule as Accept changes made at the head states
+mark_pressed, and planned_act, the mode the plan wants a head in. Each expectation is the rule as Accept changes made at the head states
 it, worked by hand; each callable that may be read only where it decides raises when read
 anywhere else. Every head and value is invented.
 """
@@ -20,8 +20,11 @@ from custom_components.mxz_coordinator.const import (
 from custom_components.mxz_coordinator.head_writes import (
     HEAD_WRITE_FIELDS,
     HEAD_WRITE_MODE,
+    HeadWriteState,
+    issue_or_extend_pending,
+    mark_pressed,
+    write_state_record,
 )
-from custom_components.mxz_coordinator.logic import HeadWriteMemory
 from custom_components.mxz_coordinator.planner import (
     Adoption,
     adopt_end,
@@ -33,6 +36,7 @@ from custom_components.mxz_coordinator.planner import (
 )
 from custom_components.mxz_coordinator.timing import Arm
 from tests.clocks import time_approx
+from tests.test_head_writes import PLAIN
 
 KEY = ("climate.a", "adopt")
 
@@ -182,25 +186,25 @@ def test_the_same_mode_or_no_mode_does_not_replan(mode, old) -> None:
 # -- what a person's change leaves in MXZ's write memory ------------------------------------
 
 
-def _memory() -> HeadWriteMemory:
-    memory = HeadWriteMemory(4)
-    memory.wrote(70.0)
-    memory.wrote(72.0)
+def _memory() -> HeadWriteState:
+    memory = HeadWriteState()
+    for value in (70.0, 72.0):
+        issue_or_extend_pending(memory, {"temperature": value}, shown={}, grid=PLAIN, kind="delivery", now=0, now_wall=0)
     return memory
 
 
 def test_a_persons_value_replaces_what_the_head_last_showed() -> None:
     memory = _memory()
-    memory.pressed(64.0)
-    assert memory.values[0] == 64.0
+    mark_pressed(memory, ("temperature",), {"temperature": 64.0}, PLAIN)
+    assert memory.confirmed.temperature == 64.0
 
 
 @pytest.mark.parametrize("shown", [None, 72.0, 70.0], ids=["nothing_shown", "own_last", "own_earlier"])
 def test_nothing_shown_or_mxzs_own_value_changes_nothing(shown) -> None:
     memory = _memory()
-    before = memory.record()
-    memory.pressed(shown)
-    assert memory.record() == before
+    before = write_state_record(memory)
+    mark_pressed(memory, ("temperature",), {"temperature": shown}, PLAIN)
+    assert write_state_record(memory) == before
 
 
 # -- the mode the plan wants a head in -------------------------------------------------------
