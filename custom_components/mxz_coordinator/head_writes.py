@@ -995,7 +995,7 @@ def issue_or_extend_pending(
         if seen is not None and name != HEAD_WRITE_FAN:
             state.confirmed = state.confirmed.with_value(name, seen)
         same = _same(name, grid)
-        if seen is not None and same(seen, value) and name not in owed and name not in state.preempted:
+        if seen is not None and same(seen, value) and name not in owed and name not in state.preempted and name not in state.late:
             if not same(value, seen):
                 # A value between the head's steps. It moves nothing, but the head can show it
                 # as sent before it shows its step again.
@@ -1072,7 +1072,7 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid, *, now: floa
     gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
     of MXZ's of the field shows or a person's change of it is adopted first: a refused value
     counts no copy. Returns whether a plan the gate held back is owed a refresh now."""
-    _expire(state, now)
+    _changed, dropped = _expire(state, now)
     pending = state.pending
     left: dict[str, tuple[Copy, ...]] = {}
     for name, group in sorted(issued.groups.items()):
@@ -1112,7 +1112,7 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid, *, now: floa
             frozenset(name for name, kept in left.items() if not kept),
         )
     _forget_taken(state)
-    return _settle(state)
+    return _settle(state, dropped)
 
 
 def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool) -> str:
@@ -1341,7 +1341,7 @@ def _shadow_tag(
     ledger still holds, more than one write of the field that can still land, on either side,
     or none of these."""
     kept = _kept_writes(state, name, state.pending) + state.expired_local.get(name, [])
-    known = bool(kept) or (
+    known = bool(kept) or bool(state.late.get(name)) or (
         state.fan.last is not None if name == HEAD_WRITE_FAN else state.confirmed.get(name) is not None
     )
     if legacy.known != known or window != state.cloud:
@@ -1464,14 +1464,12 @@ def mark_pressed(
         pending = state.pending
         remembered = (
             state.confirmed.get(name) is not None or name in state.preempted or name in state.refused
-            or (pending is not None and name in pending.written)
+            or name in state.late or (pending is not None and name in pending.written)
         )
         if remembered and state.confirmed.get(name) != value:
             state.confirmed = state.confirmed.with_value(name, value)
             changed = True
         if state.refused.pop(name, None) is not None:
-            changed = True
-        if state.late.pop(name, None) is not None:
             changed = True
         state.expired_local.pop(name, None)
         if pending is not None and name not in pending.baseline_cleared:
@@ -1504,6 +1502,8 @@ def reconcile_startup(
             continue
         last = state.confirmed.get(name)
         if (last is not None and same(value, last)) or any(
+            same(value, old) for old in state.late.get(name, ())
+        ) or any(
             same(value, entry[0]) for kept in (state.preempted, state.refused) for entry in kept.get(name, ())
         ):
             continue

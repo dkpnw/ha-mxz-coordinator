@@ -1269,6 +1269,17 @@ class HeadDrivers:
         driver = self._clouds.get(climate_id)
         return driver is not None and driver.stale(mode=mode, fan=fan, setpoint=setpoint)
 
+    def legacy_stale_report(
+        self, climate_id: str, *, mode: str | None = None, fan: str | None = None,
+        setpoint: float | None = None,
+    ) -> bool:
+        """The legacy report verdict, kept independent for the reverse comparison."""
+        cloud = self.cloud(climate_id)
+        return cloud is not None and cloud.stale(
+            self._host.clock(), mode=mode, fan=fan, setpoint=setpoint,
+            same=partial(self.grid.already_at, climate_id),
+        )
+
     def attributes(self, zone: Zone) -> dict[str, Any]:
         """A cloud room's head type, write state and settings; nothing for a local one.
 

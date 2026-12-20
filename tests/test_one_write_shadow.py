@@ -1200,7 +1200,7 @@ async def test_a_fan_speed_read_apart_with_one_legacy_fan_write_has_no_structura
             if token != "auto" and ladder.reading(token) not in (last, prior)
         )
         monkeypatch.setattr(
-            rig.coord.heads, "stale_report",
+            rig.coord.heads, "legacy_stale_report",
             lambda _climate_id, *, mode=None, fan=None, setpoint=None: fan is not None,
         )
 

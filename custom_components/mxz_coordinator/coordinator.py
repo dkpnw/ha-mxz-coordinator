@@ -3961,8 +3961,6 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         last, prior = self.fan.legacy_commands(climate_id)
         grid = self.heads.grid.read(climate_id)
         memories = self._head_writes.get(climate_id, {})
-        cloud = self.heads.cloud(climate_id)
-        now = self.clock()
         legacy: dict[str, LegacyVerdict] = {}
         for name, value in reading.items():
             if value is None or (previous is not None and previous[name] == value):
@@ -3974,15 +3972,15 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 older = self.fan.older_commands(climate_id)
                 legacy[name] = LegacyVerdict(
                     person=last is not None and observed not in (last, prior, *older)
-                    and not (cloud and cloud.stale(now, fan=value)),
+                    and not self.heads.legacy_stale_report(climate_id, fan=value),
                     waiting=0 if last is None else 1 + len(older),
                     known=last is not None,
                     holds=last is not None and observed in (last, prior, *older),
                 )
                 continue
-            stale = cloud is not None and (
-                cloud.stale(now, mode=value) if name == HEAD_WRITE_MODE
-                else name == "temperature" and cloud.stale(now, setpoint=value, same=grid.already_at)
+            stale = (
+                self.heads.legacy_stale_report(climate_id, mode=value) if name == HEAD_WRITE_MODE
+                else name == "temperature" and self.heads.legacy_stale_report(climate_id, setpoint=value)
             )
             memory = memories.get(name)
             legacy[name] = LegacyVerdict(
@@ -3991,8 +3989,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 known=memory is not None,
                 holds=write_is_held(memories, name, value, grid),
             )
+        cloud = self.heads.cloud(climate_id)
         _classification, mismatches = compare_shadow(
-            record, reading, legacy, previous=previous, grid=grid, now=now, classification=classification,
+            record, reading, legacy, previous=previous, grid=grid, now=self.clock(), classification=classification,
             now_wall=dt_util.utcnow().timestamp(),
             window=None if cloud is None else CloudWindowState(
                 cloud.window_until, cloud.confirm_wait, cloud.startup, cloud.intent,
