@@ -1370,3 +1370,58 @@ async def test_post_restart_manual_fan_pick_releases_pending_fan_and_unblocks_de
         assert head.target_temperature_high == 68.0
     finally:
         await rig.close()
+
+
+@pytest.mark.parametrize("phase", ["after_wait", "during_wait", "restart"])
+async def test_lagging_cloud_fan_echo_more_than_two_writes_behind_does_not_hold(
+    hass: HomeAssistant, phase: str,
+) -> None:
+    """A cloud head lagging >2 MXZ fan writes must not falsely latch Fan auto off when its
+    earliest write arrives (on report, after confirm_wait closes, or across a reload)."""
+    head, entry = await delayed_cloud(hass)
+    cid = head.entity_id
+    try:
+        await past_startup(hass, entry)
+        # Step through three distinct fan speeds while the delayed cloud head still shows "auto".
+        for _ in range(3):
+            past_window(entry, cid, 301)
+            await recompute(hass, entry)
+        sent = [p["fan_mode"] for service, p in head.received if service == "set_fan_mode"]
+        assert sent == ["low", "medium", "high"]
+        coord = entry.runtime_data
+        assert coord.fan.auto_is_on(cid)
+
+        if phase == "after_wait":
+            past_window(entry, cid, 91)
+            head.report(fan="low")
+            await hass.async_block_till_done()
+            assert coord.fan.auto_is_on(cid)
+            await recompute(hass, entry)
+            assert coord.fan.auto_is_on(cid)
+        elif phase == "during_wait":
+            # Arrives inside confirm_wait (stale), then confirm_wait closes while head still shows "low".
+            head.report(fan="low")
+            await hass.async_block_till_done()
+            assert coord.fan.auto_is_on(cid)
+            past_window(entry, cid, 91)
+            await recompute(hass, entry)
+            assert coord.fan.auto_is_on(cid)
+        else:
+            head.report(fan="low")
+            await hass.async_block_till_done()
+            await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            coord = entry.runtime_data
+            await past_startup(hass, entry)
+            assert coord.fan.auto_is_on(cid)
+
+        # Once the head catches up to "high", a later report of "low" is a real manual pick.
+        past_window(entry, cid, 91)
+        head.report(fan="high")
+        await hass.async_block_till_done()
+        assert coord.fan.auto_is_on(cid)
+        head.report(fan="low")
+        await hass.async_block_till_done()
+        assert not coord.fan.auto_is_on(cid)
+    finally:
+        await hass.config_entries.async_remove(entry.entry_id)

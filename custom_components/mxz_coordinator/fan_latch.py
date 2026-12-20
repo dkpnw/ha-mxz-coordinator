@@ -70,7 +70,7 @@ def stored_token(value: Any) -> str | None:
 
 
 def preceding_tokens(data: Any) -> tuple[str, ...]:
-    """Read a pending pick or the remainder of a pre-upgrade sequence."""
+    """Read a pending pick or the remainder of an overlapping cloud or pre-upgrade sequence."""
     key = ATTR_FAN_BEFORE_PICK if data.get(ATTR_FAN_PICKED) else ATTR_FAN_UPGRADE_PENDING
     value = data.get(key, data.get("older_fan_commands"))
     if not isinstance(value, list) or not all(isinstance(token, str) for token in value):
@@ -147,8 +147,9 @@ class FanRecord:
     Readers before this field ignore it; a record without it restores the
     bool alone.
 
-    ``preceding`` is the sequence a manual pick must wait through, or the
-    remainder of a pre-upgrade sequence. Ordinary local sends never extend it.
+    ``preceding`` is the sequence a manual pick must wait through, an
+    overlapping cloud batch sequence, or the remainder of a pre-upgrade
+    sequence. Ordinary local sends never extend it.
 
     ``own_speeds`` is which of those remembered speeds can be MXZ's own writes,
     judged on the limits in force when they were remembered (``fan_record``): a
@@ -247,11 +248,12 @@ class FanRecord:
 
 
 class FanReports:
-    """Reports still possible before a thermostat pick reaches the head.
+    """Reports still possible before a thermostat pick or overlapping cloud batch reaches the head.
 
     Keep the actual sends across changes of ownership. A hold can start while
-    an earlier hand-back to auto is still on its way. Only an explicit pick or
-    an upgrade needs the order of reports preceding it.
+    an earlier hand-back to auto is still on its way. An explicit pick, an
+    overlapping cloud sequence, or a pre-upgrade sequence keeps the order of
+    reports preceding it.
     """
 
     def __init__(
@@ -301,6 +303,22 @@ class FanReports:
         self.unshown.append(token)
         if self.legacy > 0:
             self.legacy -= 1
+
+    def wrote(self, token: str, pair: FanEchoState, *, cloud: bool = False) -> None:
+        """Record an outgoing fan speed; overlapping cloud batches keep their older sequence."""
+        if cloud and pair.last is not None and token != pair.last:
+            if not self.preceding:
+                seed = (
+                    (pair.last,)
+                    if not self.unshown
+                    else tuple(
+                        dict.fromkeys(written for written in (pair.prior, pair.last) if written is not None)
+                    )
+                )
+                self.preceding = (*seed, token)[-UPGRADE_WRITES:]
+            else:
+                self.preceding = (*self.preceding, token)[-UPGRADE_WRITES:]
+        self.sending(token)
 
     def queue(self) -> tuple[str | None, ...]:
         """What a start's record keeps of these (``FanRecord.queue``): the speed the head was
@@ -361,24 +379,19 @@ class FanLatch:
         return self.reports.observe(observed, self.echo)
 
     def own(self, observed: str) -> bool:
-        return (
-            observed in (self.echo.last, self.echo.prior)
-            or observed in self.reports.preceding
-            or (self.cloud and observed in self.reports.unshown)
-        )
+        return observed in (self.echo.last, self.echo.prior) or observed in self.reports.preceding
 
     def other_speeds(self) -> list[str]:
         """Additional speeds possible during an upgrade, pick or cloud batch."""
-        skip = (self.echo.last, self.echo.prior, FAN_AUTO, FAN_NOT_KNOWN, None)
-        possible = (*self.reports.preceding, *(self.reports.unshown if self.cloud else ()))
-        return [token for token in dict.fromkeys(possible) if token is not None and token not in skip]
+        skip = (self.echo.last, self.echo.prior, FAN_AUTO, FAN_NOT_KNOWN)
+        return [token for token in dict.fromkeys(self.reports.preceding) if token not in skip]
 
     def rebased(self, observed: str | None = None, prior: str | None = None) -> FanLatch:
         pair = FanEchoState(observed, observed if prior is None else prior)
         return replace(self, echo=pair, reports=self.reports.at(observed))
 
     def sent(self, token: str) -> FanLatch:
-        self.reports.sending(token)
+        self.reports.wrote(token, self.echo, cloud=self.cloud)
         return replace(self, echo=fan_command(self.echo, token))
 
     @property

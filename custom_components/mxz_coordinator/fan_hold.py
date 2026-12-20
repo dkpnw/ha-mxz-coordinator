@@ -337,11 +337,15 @@ class FanHold:
         ladder = self.ladder(climate_id)
         shown = self._shown(climate_id, ladder)
         reports = self._reports[climate_id]
-        if record.cloud is None and not record.fan_in_flight():
+        cloud = record.cloud is not None
+        if not cloud and not record.fan_in_flight():
             # The first fresh step ends any outstanding pre-upgrade sequence.
             reports.preceding = ()
+        pair = FanEchoState(
+            ladder.reading(record.fan.last), ladder.reading(record.fan.prior), record.fan.own_speeds,
+        )
+        reports.wrote(token, pair, cloud=cloud)
         record.fan_sent(ladder.command(token), shown=None if shown is None else ladder.command(shown))
-        reports.sending(token)
 
     # -- the manual-fan latch -------------------------------------------------
     def head_reported(self, climate_id: str, shown: Any) -> None:

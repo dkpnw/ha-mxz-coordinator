@@ -39,6 +39,7 @@ from custom_components.mxz_coordinator.fan_latch import (
     adopt,
     cloud_fan_step,
     fan_auto,
+    fan_read,
     fan_record,
     fan_step,
     hold_at,
@@ -880,3 +881,69 @@ def test_a_cloud_head_above_the_new_fastest_steps_to_it_not_up_from_the_bottom()
         latch, "high", MODE_COOL, 6.0, limits=limited(top="medium"), since=10_000.0,
     )
     assert (latch.held, latch.rung, token, wait) == (False, MEDIUM, "medium", None)
+
+
+@pytest.mark.parametrize("start", [FanEchoState(), FanEchoState(FAN_AUTO, FAN_AUTO)], ids=["empty", "auto"])
+def test_a_lagging_cloud_head_owns_older_writes_after_caught_up(start: FanEchoState) -> None:
+    """Overlapping cloud fan sends stay owned after caught_up, across recomputes and restarts,
+    until a later write passes them."""
+    latch = FanLatch(echo=start, cloud=True, held=False, rung=LOW)
+    for token in ("low", "medium", "high"):
+        latch = latch.sent(token)
+    assert latch.other_speeds() == ["low"]
+
+    # First report of the oldest unconfirmed write ("low"): caught_up runs before observe_fan.
+    latch.caught_up("low")
+    assert latch.own("low")
+    stepped, token, wait = cloud_fan_step(latch, "low", MODE_COOL, 5.0, limits=LIMITS, since=10_000.0)
+    assert stepped.held is False
+    assert token == "medium"
+    assert wait is None
+    assert fan_read(latch, "low", MODE_OFF, 0.0, limits=LIMITS).held is False
+
+    # Recompute after confirm_wait closes while head still shows "low".
+    latch.caught_up("low")
+    stepped2, token2, wait2 = cloud_fan_step(latch, "low", MODE_COOL, 5.0, limits=LIMITS, since=10_000.0)
+    assert stepped2.held is False
+    assert token2 == "medium"
+    assert wait2 is None
+
+    # Restart while head still shows "low" (even if limits narrow before the reload).
+    saved = fan_record(latch, "low", FULL)
+    assert saved.preceding == ("low",)
+    assert saved.own_speeds == ("low", "medium", "high")
+    restarted = restored(
+        FanLatch(cloud=True), saved.held,
+        last=saved.last, prior=saved.prior, preceding=saved.preceding,
+        on_pending=saved.on_pending, own_speeds=saved.own_speeds,
+        picked=saved.picked, queue=saved.queue, upgrade=saved.upgrade,
+    )
+    restarted.caught_up("low")
+    reconciled, token3, _wait3 = cloud_fan_step(
+        restarted, "low", MODE_COOL, 5.0, limits=limited(floor="medium"), since=10_000.0,
+    )
+    assert reconciled.held is False
+    assert reconciled.rung == 0
+    assert token3 == "middle"
+
+    # Once the head catches up to "high", "low" is passed for good and a pick of "low" holds.
+    latch.caught_up("high")
+    assert latch.other_speeds() == []
+    assert not latch.own("low")
+    latch.caught_up("low")
+    assert observe_fan(latch, "low", MODE_COOL, 5.0, LIMITS).held is True
+
+
+def test_a_cloud_rebase_drops_older_echo_tolerance() -> None:
+    """A new baseline (hold or Fan auto ON) drops older cloud echo tolerance while keeping unshown."""
+    latch = FanLatch(echo=FanEchoState(FAN_AUTO, FAN_AUTO), cloud=True, held=False, rung=LOW)
+    for token in ("low", "medium", "high"):
+        latch = latch.sent(token)
+    held = hold_at(latch, "quiet")
+    assert held.other_speeds() == []
+    assert not held.own("low")
+    assert tuple(held.reports.unshown) == ("low", "medium", "high")
+    handed, acted = fan_auto(held, "quiet", True, LADDER)
+    assert acted is True
+    assert not handed.own("low")
+    assert observe_fan(handed, "low", MODE_COOL, 5.0, LIMITS).held is True
