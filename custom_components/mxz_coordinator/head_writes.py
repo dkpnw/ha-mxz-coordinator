@@ -32,7 +32,7 @@ from functools import partial
 from itertools import pairwise
 from typing import Any, NamedTuple
 
-from .const import MODE_FAN_ONLY, MODE_OFF, UNAVAILABLE_STATES
+from .const import HEAD_WRITES_REMEMBERED, MODE_FAN_ONLY, MODE_OFF, UNAVAILABLE_STATES
 from .grid import Grid
 from .logic import HeadWriteMemory, as_float, finite_number
 from .parked_setpoint import ECHO_TIMEOUT
@@ -696,6 +696,22 @@ def _copies(deadline: float, copies: Mapping[str, tuple[Copy, ...]]) -> dict[str
     }
 
 
+def _remember_late(state: HeadWriteState, name: str, values: list[Any]) -> None:
+    """Cloud writes leave the send gate before the head necessarily shows them."""
+    state.late[name] = [*state.late.get(name, ()), *values][-HEAD_WRITES_REMEMBERED:]
+
+
+def _pass_late(state: HeadWriteState, name: str, value: Any, same: Callable[[Any, Any], bool]) -> bool:
+    """A late echo passes the first matching batch and all earlier batches of this field."""
+    for index, old in enumerate(state.late.get(name, ())):
+        if same(value, old):
+            del state.late[name][:index + 1]
+            if not state.late[name]:
+                del state.late[name]
+            return True
+    return False
+
+
 def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | None]:
     """Drop the write in flight once its deadline comes, each copy of it whose own deadline has
     come (a field with no copy left leaves it), and every displaced or refused value whose
@@ -727,7 +743,7 @@ def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | Non
             ):
                 expired.append(pending.written[name])
             if expired:
-                state.late[name] = list(dict.fromkeys([*state.late.get(name, ()), *expired]))[-DISPLACED_KEPT:]
+                _remember_late(state, name, expired)
     fan_ended = state.dropped_fan is not None and now >= state.dropped_fan[1]
     if fan_ended:
         state.dropped_fan = None
@@ -765,10 +781,11 @@ def _forget_taken(state: HeadWriteState) -> bool:
     return changed
 
 
-def _settle(state: HeadWriteState) -> bool:
-    """A delivery or a fan step that waited is owed one refresh, once what it waited for can no
-    longer land: whether it is owed now."""
-    owed = False
+def _settle(state: HeadWriteState, dropped: PendingWrite | None = None) -> bool:
+    """Replan a lost local command even when no newer request waited behind it.
+    The parked setpoint guard handles its own timeout and cloud heads have their own pacing.
+    """
+    owed = state.cloud is None and dropped is not None and dropped.kind != "parked_setpoint"
     if state.desired_deferred and not state.blocks_delivery():
         state.desired_deferred, owed = False, True
     if state.fan_deferred and not state.fan_in_flight():
@@ -780,7 +797,7 @@ def expire_write(state: HeadWriteState, *, now: float) -> Expiry:
     """The record at ``now``: a write in flight whose deadline came is dropped, and so is each
     displaced or refused value whose deadline came. ``confirmed`` is never forgotten."""
     changed, dropped = _expire(state, now)
-    return Expiry(changed, dropped, _settle(state))
+    return Expiry(changed, dropped, _settle(state, dropped))
 
 
 def next_deadline(state: HeadWriteState) -> float | None:
@@ -855,6 +872,14 @@ def _copy_group(state: HeadWriteState, name: str, value: Any, grid: Grid, group:
     return next((entry[2] for entry in reversed(state.preempted.get(name, [])) if same(value, entry[0])), group)
 
 
+def _supersede(state: HeadWriteState, pending: PendingWrite, name: str, kind: str) -> None:
+    """A replaced cloud target keeps its place in report order without holding the gate."""
+    if state.cloud is not None and kind == pending.kind == "cloud_batch":
+        _remember_late(state, name, [pending.written[name]])
+    else:
+        _displace(state, pending, name)
+
+
 def _sent_again(
     state: HeadWriteState, pending: PendingWrite, changed: Mapping[str, Any], grid: Grid, call: Copy,
 ) -> PendingWrite:
@@ -874,7 +899,7 @@ def _sent_again(
                 copies[name] = (*copies[name], call)
                 continue
             if name != HEAD_WRITE_FAN:
-                _displace(state, pending, name)
+                _supersede(state, pending, name, pending.kind)
         written[name] = value
         copies[name] = (call,)
         groups[name] = _copy_group(state, name, value, grid, call.call)
@@ -928,7 +953,7 @@ def issue_or_extend_pending(
     of its mode and setpoint fields still unconfirmed is kept as a displaced write with its own
     deadline, once per copy of it that went out, and a fan speed still unconfirmed goes on in
     the new write unless the call sends one. On a cloud head, a batch after a batch leaves the
-    earlier one's superseded values to the confirm wait (:func:`cloud_batch_sent`) and its
+    earlier one's superseded values in report order beyond the confirm wait and its
     still-wanted ones in flight. A field sent with a value of which a displaced copy can still
     land joins that copy's group (:func:`_copy_group`). A fan speed MXZ sends rolls the fan
     memory. The returned :class:`Issued` names every field the call sent, its copy groups, the
@@ -986,11 +1011,11 @@ def issue_or_extend_pending(
         carried: dict[str, Any] = {}
         if pending is not None:
             if state.cloud is not None and kind == pending.kind == "cloud_batch":
-                going_on = pending.unconfirmed
+                going_on = pending.unconfirmed - changed.keys()
             else:
                 going_on = pending.unconfirmed & {HEAD_WRITE_FAN}
-                for name in sorted(pending.unconfirmed - going_on):
-                    _displace(state, pending, name)
+            for name in sorted(pending.unconfirmed - going_on - {HEAD_WRITE_FAN}):
+                _supersede(state, pending, name, kind)
             carried = {name: pending.written[name] for name in going_on if name not in changed}
         copies = {
             **({name: pending.field_copies(name) for name in carried} if pending is not None else {}),
@@ -1141,7 +1166,7 @@ def classify_report(
     changed, dropped = _expire(state, now)
     actors: dict[str, str] = {}
     if reading.get(HEAD_WRITE_MODE) is None:
-        return ReportClassification(actors, dropped is not None, False, _settle(state), changed)
+        return ReportClassification(actors, dropped is not None, False, _settle(state, dropped), changed)
     offline_park = state.offline_park_until is not None and now < state.offline_park_until
     state.offline_park_until = None
     pending = state.pending
@@ -1161,7 +1186,10 @@ def classify_report(
         same = _same(name, grid)
         last = confirmed.get(name)
         before = pending.baseline.get(name) if pending is not None else None
-        if moved and (entry := _take(state.preempted, name, value, same)) is not None:
+        late = moved and _pass_late(state, name, value, same)
+        if late:
+            actor = MXZ_ECHO
+        elif moved and (entry := _take(state.preempted, name, value, same)) is not None:
             actor = MXZ_ECHO
             state.taken.setdefault(name, []).append((entry[2], entry[3]))
         elif (
@@ -1176,7 +1204,6 @@ def classify_report(
                 _displace_copy(state, pending, name, copy)
         elif (
             (moved and _take(state.refused, name, value, same) is not None)
-            or (moved and any(same(value, old) for old in state.late.get(name, ())))
             or (offline_park and name == HEAD_WRITE_MODE and value == MODE_OFF)
         ):
             actor = MXZ_ECHO
@@ -1195,7 +1222,8 @@ def classify_report(
         if actor == MXZ_ECHO:
             changed = True
             state.refused.pop(name, None)
-            state.late.pop(name, None)
+            if not late:
+                state.late.pop(name, None)
             state.expired_local.pop(name, None)
             confirmed = confirmed.with_value(name, value)
         actors[name] = actor
@@ -1219,7 +1247,7 @@ def classify_report(
                 setpoint=reading[name] if name == "temperature" else None, same=grid.already_at,
             ):
                 actors[name] = CLOUD_STALE
-    return ReportClassification(actors, dropped is not None, confirmed_now, _settle(state), changed)
+    return ReportClassification(actors, dropped is not None, confirmed_now, _settle(state, dropped), changed)
 
 
 # Why the legacy ledgers and the record read a field of a report differently (compare_shadow).
@@ -1631,7 +1659,7 @@ def _pending(data: Any, now: float, deadline: float) -> PendingWrite:
         raise _NotARecord("pending") from err
 
 
-def _values(data: Any, allowed: Collection[str]) -> dict[str, list[Any]]:
+def _values(data: Any, allowed: Collection[str], limit: int = DISPLACED_KEPT) -> dict[str, list[Any]]:
     if not isinstance(data, dict):
         raise _NotARecord("entries")
     entries: dict[str, list[Any]] = {}
@@ -1639,7 +1667,7 @@ def _values(data: Any, allowed: Collection[str]) -> dict[str, list[Any]]:
         if name not in allowed or not isinstance(values, list):
             raise _NotARecord(name)
         if values:
-            entries[name] = [_value(name, value) for value in values[-DISPLACED_KEPT:]]
+            entries[name] = [_value(name, value) for value in values[-limit:]]
     return entries
 
 
@@ -1675,7 +1703,7 @@ def write_state_restored(
         if not isinstance(record, dict) or record.get("v") != WRITE_STATE_VERSION:
             raise _NotARecord("version")
         confirmed = _snapshot(record.get("confirmed"))
-        late = _values(record.get("late", {}), HEAD_WRITE_FIELDS)
+        late = _values(record.get("late", {}), HEAD_WRITE_FIELDS, HEAD_WRITES_REMEMBERED)
         expired = _values(record.get("expired", {}), HEAD_WRITE_FIELDS)
         speed = _value(HEAD_WRITE_FAN, record["dropped_fan"]) if "dropped_fan" in record else None
         parked = record.get("parked", [])
