@@ -1135,6 +1135,7 @@ def test_the_record_keeps_a_waiting_speed_and_a_start_takes_it_back() -> None:
     assert (record.held, record.picked, record.older) == (True, "low", ("high", "low", FAN_AUTO))
     saved = record.as_dict()
     assert saved["fan_picked"] == "low"
+    assert "older_fan_commands" not in saved
     back = FanRecord.from_dict(saved)
     assert back == record
     latch = restored(

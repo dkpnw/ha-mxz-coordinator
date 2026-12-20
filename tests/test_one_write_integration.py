@@ -473,6 +473,21 @@ async def test_fan_auto_off_cancels_expiry_for_fan_only_pending(
         await rig.close()
 
 
+async def test_a_pending_call_is_saved_only_in_the_write_state(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await open_rig(hass, freezer)
+    head = rig.heads[0]
+    try:
+        head.lags_commands = True
+        await rig.temp(0, TARGET + 5)
+        saved = rig.coord.room_state.record()
+        pending = saved["head_write_state"][head.entity_id]["pending"]
+        assert pending["written"]["hvac_mode"] == "cool"
+        assert "head_writes" not in saved
+        assert "shadow_mismatches" not in rig.coord.head_write_diagnostics(head.entity_id)
+    finally:
+        await rig.close()
+
+
 async def test_fan_diagnostics_reads_head_write_state_fan(hass: HomeAssistant, freezer: Any) -> None:
     rig = await open_rig(hass, freezer, temps=(85, TARGET))
     cid = rig.heads[0].entity_id
