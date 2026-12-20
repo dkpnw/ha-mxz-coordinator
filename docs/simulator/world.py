@@ -14,7 +14,7 @@ stock head takes them as they are. On the MXZ row, off or on is the room's switc
 is its target number, and the fan is pressed at the room's remote, where a speed is held and
 auto hands the fan back (``fan_latch.observe_fan``). A speed the head already shows is held
 with the room's Fan auto off, because pressing it changes nothing MXZ sees. A pick of the
-speed MXZ set one step earlier is not held: MXZ reads it as its own write (``FanEcho.own``) and
+speed MXZ set one step earlier is not held: MXZ reads it as its own write (``FanLatch.own``) and
 puts back its own speed, as it does in Home Assistant.
 
 Each room moves on its own 5-second tick, a second apart from the room before it, so each room's

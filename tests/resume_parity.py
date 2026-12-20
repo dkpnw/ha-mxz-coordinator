@@ -66,6 +66,8 @@ from custom_components.mxz_coordinator.const import (
     ZONE_HANDS_OFF,
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
+from custom_components.mxz_coordinator.head_writes import write_states_of
+from custom_components.mxz_coordinator.resume import write_state_section
 from tests.property_rig import CLOSE_DELAY, HOLD, OPEN_DELAY, TARGET, Rig, open_rig
 from tests.restart import stopped
 from tests.restore_store import replace_stored_state
@@ -139,7 +141,7 @@ def _coordinator(coord: MXZCoordinator) -> dict[str, Any]:
             }
             for zone in coord.zones
         },
-        "head_writes": coord._head_writes_record(),
+        "head_write_state": write_state_section(write_states_of(coord)),
         "saved": {
             "saved_at": saved.saved_at,
             "unit": saved.unit,

@@ -57,7 +57,6 @@ from custom_components.mxz_coordinator.const import (
     DEFAULT_IDLE_ACTION,
     DEFAULT_LOST_VOTE_TTL,
     DEFAULT_MODE_HYSTERESIS,
-    HEAD_WRITES_REMEMBERED,
     KEY_COOL_LOCKOUT,
     KEY_COORDINATOR_ENABLE,
     KEY_ECO_IDLE,
@@ -71,7 +70,6 @@ from custom_components.mxz_coordinator.const import (
 )
 from custom_components.mxz_coordinator.logic import (
     HeadSight,
-    HeadWriteMemory,
     comfort_priority,
     sensor_health,
 )
@@ -261,8 +259,7 @@ class Room:
     adopting: bool = False
     comfort: bool = False
     comfort_at: float = 0.0
-    latch: fl.FanLatch = field(default_factory=lambda: fl.FanLatch(echo=fl.FanEcho()))
-    memories: dict[str, HeadWriteMemory] = field(default_factory=dict)
+    latch: fl.FanLatch = field(default_factory=fl.FanLatch)
     writes: hw.HeadWriteState = field(default_factory=hw.HeadWriteState)
     delivery: int = 0
     last_run: tuple[str, float] | None = None
@@ -422,10 +419,9 @@ class MxzRow:
             if saved_room.fan is not None:
                 fan = saved_room.fan
                 room.latch = fl.restored(
-                    room.latch, fan.held, last=fan.last, prior=fan.prior, older=fan.older,
+                    room.latch, fan.held, last=fan.last, prior=fan.prior, preceding=fan.preceding,
                     on_pending=fan.on_pending, own_speeds=fan.own_speeds,
                 )
-            room.memories.update(saved_room.head_writes)
             room.shown = self.heads.shown(room.key)
             room.writes = rs.resumed_write_state(
                 state, room.climate_id, unit=FAHRENHEIT, now=self.now, now_wall=self.wall, fan=saved_room.fan,
@@ -475,10 +471,6 @@ class MxzRow:
             },
             **({rs.SECTION_MODE: self.mode_data} if self.mode_data is not None else {}),
             rs.SECTION_HEAD_WRITE_STATE: rs.write_state_section({r.climate_id: r.writes for r in self.rooms}),
-            rs.SECTION_HEAD_WRITES: {
-                room.climate_id: {name: memory.record() for name, memory in room.memories.items()}
-                for room in self.rooms if room.memories
-            },
         }
 
     def restart(self) -> dict[str, Any]:
@@ -593,7 +585,7 @@ class MxzRow:
                 ladder = self._ladder(room)
                 observed = ladder.reading(fan)
                 latch = room.latch
-                latch.echo.caught_up(observed)
+                latch.caught_up(observed)
                 if (
                     self.coordinator and self.settings.fan_boost and self._mode(room) not in hw.UNAVAILABLE_STATES
                     and ladder.auto is not None and observed is not None and room.writes.fan.last is not None
@@ -603,12 +595,7 @@ class MxzRow:
                     if updated != latch:
                         self._perform(room, fl.KeepLatch(updated))
             case pl.WritesShown():
-                assert old is not None
-                mode, attributes = self._mode(room), self._attributes(room)
-                hw.writes_caught_up(
-                    room.memories, old_mode=old[0], old_attributes=old[1], mode=mode,
-                    attributes=attributes, grid=self.grid(),
-                )
+                pass  # classify_report has already recorded the fields.
             case pl.SeedCancelled():
                 self.startup[room.slug] = ""
             case pl.HeadReport(pending, hold, disown, _replan):
@@ -621,21 +608,19 @@ class MxzRow:
                 self._ask(step)
             case fl.KeepLatch(latch):
                 room.latch = latch
-                room.writes.fan = hw.FanEchoState(latch.echo.last, latch.echo.prior, latch.echo.own_speeds)
+                room.writes.fan = latch.echo
                 if latch.held:
                     room.writes.release_fan()
             case fl.WroteFan(token):
-                room.latch.echo.wrote(token)
+                room.writes.fan_sent(token, shown=self._attributes(room).get("fan_mode"))
+                room.latch.reports.sending(token)
+                room.latch = replace(room.latch, echo=room.writes.fan)
             case fl.SendFan(token):
                 self._send(room, "set_fan_mode", {"fan_mode": self._ladder(room).command(token)})
             case fl.EchoCaughtUp():
                 pass  # the product publishes the Fan auto switch here
             case pl.Pressed(fields):
                 hw.mark_pressed(room.writes, fields, hw.head_reading(self._mode(room), self._attributes(room)), self.grid())
-                hw.writes_pressed(
-                    room.memories, fields, mode=self._mode(room), attributes=self._attributes(room),
-                    grid=self.grid(),
-                )
             case pl.SetTarget(number, value):
                 if number != "target":
                     raise NotModeled(f"a write to {number}")
@@ -664,25 +649,14 @@ class MxzRow:
 
     # -- a call to a head, and the heads' reports ------------------------------------------
     def _send(self, room: Room, service: str, data: Mapping[str, Any]) -> None:
-        """One call to a head (``head_writes.issue_steps``): remember, then send."""
-        counted: Mapping[str, Any] = {}
-        for step in hw.issue_steps(data):
-            match step:
-                case hw.RememberWrites(payload):
-                    hw.issue_or_extend_pending(
-                        room.writes, payload, shown=hw.head_reading(self._mode(room), self._attributes(room)),
-                        grid=self.grid(), kind="delivery", now=self.now, now_wall=self.wall, delivery_id=room.delivery,
-                    )
-                    counted = hw.remember_writes(
-                        room.memories, payload, mode=self._mode(room),
-                        attributes=self._attributes(room), grid=self.grid(),
-                        size=HEAD_WRITES_REMEMBERED,
-                    )
-                case hw.SendCall():
-                    self.log.calls.append((self.now, room.key, service, dict(data)))
-                    self.heads.call(room.key, service, data)
-                    self.world_changed()
-        del counted  # a simulated head refuses no call (``writes_refused`` is never needed)
+        """Register each call before the simulated head can answer it."""
+        hw.issue_or_extend_pending(
+            room.writes, data, shown=hw.head_reading(self._mode(room), self._attributes(room)),
+            grid=self.grid(), kind="delivery", now=self.now, now_wall=self.wall, delivery_id=room.delivery,
+        )
+        self.log.calls.append((self.now, room.key, service, dict(data)))
+        self.heads.call(room.key, service, data)
+        self.world_changed()
 
     def world_changed(self) -> None:
         """The house wrote its entities: each head, then its room's sensor, in house
@@ -811,10 +785,7 @@ class MxzRow:
                         if room.disowned:
                             return
                 elif (fan := steps.fan(inhibited=False)) == "drop_rung":
-                    room.latch = fl.FanLatch(
-                        echo=room.latch.echo, held=room.latch.held, restored=room.latch.restored,
-                        on_pending=room.latch.on_pending, rung=None,
-                    )
+                    room.latch = replace(room.latch, rung=None)
                 elif fan == "boost":
                     boost(c.mode)
         finally:
@@ -1162,6 +1133,7 @@ class MxzRow:
             room.latch, ladder.reading(self._attributes(room).get("fan_mode")), on, ladder,
         )
         room.latch = latch
+        room.writes.fan = latch.echo
         if acted:
             self._ask(tm.Refresh.REQUEST)
 

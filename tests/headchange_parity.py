@@ -41,6 +41,8 @@ from custom_components.mxz_coordinator.const import (
     ADOPT_DELAY,
     CONF_ACCEPT_HEAD_CHANGES,
 )
+from custom_components.mxz_coordinator.head_writes import write_states_of
+from custom_components.mxz_coordinator.resume import write_state_section
 from tests.property_rig import TARGET, Rig, open_rig
 
 FIXTURES = Path(__file__).with_name("fixtures") / "headchange_parity"
@@ -135,7 +137,7 @@ class Presses:
                 },
                 "hold": coord.clock.waiting("heal", (cid, "adopt")),
                 "moved": sorted(coord._adopt_moved.get(cid, set())),
-                "memory": json.loads(json.dumps(coord._head_writes_record())),
+                "memory": write_state_section(write_states_of(coord)),
                 "log": self._log.lines,
             }
         )
