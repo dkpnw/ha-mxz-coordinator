@@ -1225,9 +1225,9 @@ def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[HeadWriteState, bool,
     looks: list[tuple[HeadWriteState, bool, Any, Any]] = []
     real = coordinator.reconcile_startup
 
-    def spy(state: HeadWriteState, reading: Any, grid: Any, *, held: bool) -> bool:
+    def spy(state: HeadWriteState, reading: Any, grid: Any, *, held: bool, **kwargs: Any) -> bool:
         before = state.pending
-        changed = real(state, reading, grid, held=held)
+        changed = real(state, reading, grid, held=held, **kwargs)
         looks.append((state, held, before, state.pending))
         return changed
 

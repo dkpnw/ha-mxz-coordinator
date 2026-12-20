@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import FAN_LADDER, FAN_OLDER_WRITES
 from custom_components.mxz_coordinator.fan_hold import FanEcho
-from custom_components.mxz_coordinator.fan_latch import observe_fan, read_saved
+from custom_components.mxz_coordinator.fan_latch import FanLatch, observe_fan, read_saved
 from custom_components.mxz_coordinator.switch import FanHoldRestoreData
 from tests.property_rig import TARGET, Rig, open_rig
 from tests.restart import stopped
@@ -300,7 +300,7 @@ async def test_the_memory_is_bounded_and_per_head(hass: HomeAssistant, freezer: 
         """The head reports ``token`` and the hold reads it, as a delivery does."""
         coord.fan.head_reported(head, token)
         latch = observe_fan(
-            coord.fan._latch(head), token, "cool", 1.0, coord.fan._limits(coord.fan.ladder(head)),
+            FanLatch(echo=coord.fan._echo[head]), token, "cool", 1.0, coord.fan._limits(coord.fan.ladder(head)),
         )
         coord.fan._keep(head, latch)
         return latch.held is True

@@ -48,7 +48,7 @@ from .fan_latch import (
     observe_fan,
     restored,
 )
-from .head_writes import FanEchoState, write_states_of
+from .head_writes import HEAD_WRITE_FAN, FanEchoState, write_states_of
 from .host import ControllerHost, HeadCommands
 
 if TYPE_CHECKING:
@@ -158,6 +158,8 @@ class FanHold:
         self._unread: set[str] = set()
         # A speed asked for on the room's thermostat that the head hasn't shown yet.
         self._picked: dict[str, str] = {}
+        # Heads still draining pre-cutover older_fan_commands restored at startup.
+        self._legacy_older: set[str] = set()
 
     # -- boost: what a delivery sends -----------------------------------------
     async def async_apply(self, climate_id: str, act: str, delta: float) -> None:
@@ -334,13 +336,17 @@ class FanHold:
         can overlap and keep their older commands through the confirm window.
         """
         record = write_states_of(self._host)[climate_id]
-        record.fan_sent(self.ladder(climate_id).command(token))
+        ladder = self.ladder(climate_id)
+        shown = self._shown(climate_id, ladder)
+        if record.cloud is None and not record.fan_in_flight():
+            self._legacy_older.discard(climate_id)
+        record.fan_sent(ladder.command(token), shown=None if shown is None else ladder.command(shown))
         echo = self._echo[climate_id]
-        single = record.cloud is None and not record.fan_in_flight()
-        if not single and not echo.older and not echo.unshown and echo.last is not None:
+        if not echo.older and not echo.unshown and echo.last is not None:
             # A prompt head's saved queue proves the previous command landed.
+            # Don't put the speed before it back on the wire after a restart.
             echo.older.append(echo.last)
-        echo.wrote(token, single=single)
+        echo.wrote(token)
 
     # -- the manual-fan latch -------------------------------------------------
     def head_reported(self, climate_id: str, shown: Any) -> None:
@@ -356,6 +362,8 @@ class FanHold:
         unshown = echo.queue()
         ladder = self.ladder(climate_id)
         if echo.caught_up(ladder.reading(shown)) or echo.queue() != unshown:
+            if climate_id in self._legacy_older and not echo.older_commands():
+                self._legacy_older.discard(climate_id)
             if climate_id in self._picked:
                 record = write_states_of(self._host)[climate_id]
                 record.before_pick = tuple(ladder.command(speed) for speed in echo.older_commands())
@@ -390,17 +398,27 @@ class FanHold:
                 host.arm_write_expiry(climate_id)
             self.publish(climate_id)
 
+    def _uses_older(self, climate_id: str) -> bool:
+        """Whether this head's authoritative latch still reads the legacy fan queue."""
+        return (
+            climate_id in self._picked or climate_id in self._unread
+            or climate_id in self._restore or climate_id in self._legacy_older
+            or write_states_of(self._host)[climate_id].cloud is not None
+        )
+
     def _latch(self, climate_id: str) -> FanLatch:
         """This head's hold as ``fan_latch`` reads it."""
-        # The command pair belongs to the write record. The latch also needs
-        # the queue for thermostat gestures and records from older releases.
+        # The command pair belongs to the write record. The legacy queue is kept
+        # out of normal local heads and used only for thermostat picks, cloud
+        # heads, and records restored from an earlier release.
         memory = write_states_of(self._host)[climate_id].fan
         ladder = self.ladder(climate_id)
         history = self._echo[climate_id]
+        keep_older = self._uses_older(climate_id)
         echo = FanEcho(
             ladder.reading(memory.last), ladder.reading(memory.prior),
-            history.older, memory.own_speeds, shown=history.shown,
-            unshown=history.unshown, legacy=history.legacy, single=history.single,
+            history.older if keep_older else (), memory.own_speeds, shown=history.shown,
+            unshown=history.unshown, legacy=history.legacy,
         )
         return FanLatch(
             echo=echo,
@@ -414,10 +432,27 @@ class FanHold:
 
     def _keep(self, climate_id: str, latch: FanLatch) -> None:
         """Keep what ``fan_latch`` left of this head's hold; a None leaves nothing set."""
-        self._echo[climate_id] = latch.echo
         echo = latch.echo
         ladder = self.ladder(climate_id)
         record = write_states_of(self._host)[climate_id]
+        memory = record.fan
+        old = self._echo[climate_id]
+        unchanged_local = (
+            not self._uses_older(climate_id) and latch.picked is None and not latch.unread
+            and (latch.held == self._latched.get(climate_id) or latch.restored is not None)
+            and echo.last == ladder.reading(memory.last)
+            and echo.prior == ladder.reading(memory.prior)
+            and echo.own_speeds == memory.own_speeds
+        )
+        if unchanged_local:
+            old.shown = echo.shown
+            old.unshown = echo.unshown
+            old.legacy = echo.legacy
+        else:
+            self._echo[climate_id] = echo
+            record.expired_local.pop(HEAD_WRITE_FAN, None)
+        if latch.held or not echo.older_commands():
+            self._legacy_older.discard(climate_id)
         record.before_pick = tuple(ladder.command(speed) for speed in echo.older_commands()) if latch.picked else ()
         record.fan = FanEchoState(
             None if echo.last is None else ladder.command(echo.last),
@@ -481,6 +516,8 @@ class FanHold:
             last=last, prior=prior, older=older, on_pending=on_pending, own_speeds=own_speeds,
             picked=picked, queue=queue, queue_kept=queue_kept, upgrade=upgrade,
         ))
+        if not held and self._echo[climate_id].older_commands():
+            self._legacy_older.add(climate_id)
 
     def restore_record(self, climate_id: str, record: FanRecord) -> None:
         """``restore`` from a saved record; replaces what an earlier record restored.
@@ -584,10 +621,12 @@ class FanHold:
             if cid not in self._restore:
                 self._restore[cid] = self._latched.get(cid, False)
             self._echo[cid] = self._echo[cid].rebased()
+            self._legacy_older.discard(cid)
             record = write_states_of(self._host)[cid]
             record.fan = FanEchoState()
+            record.expired_local.pop(HEAD_WRITE_FAN, None)
             # The standby release already asks for a plan. Keep any other fields on the wire.
-            if record.pending is not None and "fan" in record.pending.written:
+            if record.pending is not None and HEAD_WRITE_FAN in record.pending.written:
                 record.release_fan()
                 self._host.arm_write_expiry(cid)
             self._unread.discard(cid)

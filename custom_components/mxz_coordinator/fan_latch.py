@@ -288,9 +288,7 @@ class FanEcho:
         self, last: str | None = None, prior: str | None = None, older: Iterable[str] = (),
         own_speeds: Iterable[str] | None = None, *,
         shown: str | None = None, unshown: Iterable[str | None] = (), legacy: int = 0,
-        single: bool = False,
     ) -> None:
-        self.single = single
         self.last = last
         self.prior = prior
         self.older: deque[str] = deque(older, maxlen=FAN_OLDER_WRITES + 2)
@@ -362,7 +360,7 @@ class FanEcho:
             self.unshown = deque(self.unshown_at(observed), maxlen=self.unshown.maxlen)
             self.shown = observed
 
-    def wrote(self, token: str, *, single: bool = False) -> None:
+    def wrote(self, token: str) -> None:
         """Roll the memory for a fan speed MXZ is sending.
 
         A rewrite of the token already commanded rolls nothing (see
@@ -372,22 +370,13 @@ class FanEcho:
         speed in it: a later report of ``auto`` may be that first one.
         """
         self.sending(token)
-        self.single = single
         last = self.last
-        if single:
-            # The previous local command showed or expired before this one went out.
-            # Keep the unchanged reading across lost calls, never a chain of lost
-            # speeds. The thermostat's ordered queue (unshown) is independent.
-            self.older.clear()
-            if self.shown is not None and self.shown != token:
-                self.older.append(self.shown)
-            self.older.append(token)
         if token == last:
             return
         prev = self.prior
         self.prior = token if last is None else last
         self.last = token
-        if last is None or single:
+        if last is None:
             return
         memory = self.older
         if not memory:
@@ -446,15 +435,7 @@ class FanEcho:
 
         Returns whether the memory changed.
         """
-        previous = self.shown
         self._seen_at(observed)
-        if self.single and self.shown != previous:
-            # The speed shown before this command is no longer an unchanged reading.
-            # A bounce to the prior command still belongs to the command pair.
-            if len(self.older) > 1:
-                self.older.popleft()
-                return True
-            return False
         if self._pass_unknown(observed):
             return True
         memory = self.older

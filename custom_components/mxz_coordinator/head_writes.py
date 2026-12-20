@@ -532,9 +532,10 @@ class HeadWriteState:
             for name, kept in self.preempted.items() for entry in kept
         )
 
-    def fan_sent(self, token: str) -> None:
+    def fan_sent(self, token: str, *, shown: str | None = None) -> None:
         """Publish the outgoing speed before the service can echo it synchronously."""
-        self.fan = _fan_wrote(self.fan, token)
+        fresh = self.cloud is None and not self.fan_in_flight()
+        self.fan = _fan_wrote(self.fan, token, shown=shown if fresh else None)
 
     def blocks_fan(self, token: str) -> bool:
         """Only a restored speed can be retried once while it is still on the wire."""
@@ -739,7 +740,7 @@ def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | Non
             state.pending = _without(replace(pending, copies=_copies(pending.deadline, live)), ended)
             dropped = pending if state.pending is None else None
     if state.cloud is None:
-        for name in HEAD_WRITE_FIELDS:
+        for name in WRITE_STATE_FIELDS:
             elapsed = [(value, end) for value, end in _kept_writes(state, name, pending) if end <= now]
             if elapsed:
                 state.expired_local[name] = [*state.expired_local.get(name, ()), *elapsed][-DISPLACED_KEPT:]
@@ -833,13 +834,15 @@ def _call_deadline(state: HeadWriteState, now: float) -> float:
     return deadline
 
 
-def _fan_wrote(fan: FanEchoState, token: str) -> FanEchoState:
+def _fan_wrote(fan: FanEchoState, token: str, *, shown: str | None = None) -> FanEchoState:
     """The fan memory rolled for a speed MXZ sends (``fan_latch.FanEcho.wrote``'s last two): a
     rewrite of the speed already commanded rolls nothing, and with no memory yet it starts from
-    this one."""
+    this one. On a fresh local send while the head still shows ``prior`` (the previous command
+    expired unshown or bounced back), keep ``prior`` instead of the unshown command."""
     if token == fan.last:
         return fan
-    return FanEchoState(token, token if fan.last is None else fan.last, fan.own_speeds)
+    prior = fan.prior if shown is not None and shown == fan.prior and shown != token else fan.last
+    return FanEchoState(token, token if prior is None else prior, fan.own_speeds)
 
 
 def _without(pending: PendingWrite, names: frozenset[str]) -> PendingWrite | None:
@@ -1004,6 +1007,7 @@ def issue_or_extend_pending(
         changed[name] = value
     if not changed:
         return Issued({}, refresh)
+    fan_flying = state.fan_in_flight()
     state.last_group += 1
     sent = Copy(deadline, state.last_group)
     if pending is not None and delivery_id is not None and pending.delivery_id == delivery_id:
@@ -1048,7 +1052,10 @@ def issue_or_extend_pending(
             delivery_id=delivery_id,
         )
     if HEAD_WRITE_FAN in changed:
-        state.fan_sent(changed[HEAD_WRITE_FAN])
+        fresh = state.cloud is None and not fan_flying
+        state.fan = _fan_wrote(
+            state.fan, changed[HEAD_WRITE_FAN], shown=shown.get(HEAD_WRITE_FAN) if fresh else None,
+        )
     groups = {name: state.pending.group_of(name) for name in changed}
     return Issued(changed, refresh, groups, unsent_fields & changed.keys(), sent.call)
 
@@ -1072,7 +1079,7 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid, *, now: floa
     gone out: a report of it is MXZ's until the copy's deadline (``refused``), unless any write
     of MXZ's of the field shows or a person's change of it is adopted first: a refused value
     counts no copy. Returns whether a plan the gate held back is owed a refresh now."""
-    _changed, dropped = _expire(state, now)
+    _expire(state, now)
     pending = state.pending
     left: dict[str, tuple[Copy, ...]] = {}
     for name, group in sorted(issued.groups.items()):
@@ -1112,7 +1119,7 @@ def refuse_write(state: HeadWriteState, issued: Issued, grid: Grid, *, now: floa
             frozenset(name for name, kept in left.items() if not kept),
         )
     _forget_taken(state)
-    return _settle(state, dropped)
+    return _settle(state)
 
 
 def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool) -> str:
@@ -1127,6 +1134,7 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
     ):
         owed.discard(HEAD_WRITE_FAN)
         state.refused.pop(HEAD_WRITE_FAN, None)
+        state.expired_local.pop(HEAD_WRITE_FAN, None)
         return MXZ_ECHO
     if moved and state.dropped_fan is not None and value == state.dropped_fan[0]:
         state.dropped_fan = None
@@ -1315,6 +1323,8 @@ def _kept_writes(state: HeadWriteState, name: str, pending: PendingWrite | None)
     kept = [(entry[0], entry[1]) for entries in (state.preempted, state.refused) for entry in entries.get(name, ())]
     if name == HEAD_WRITE_MODE and state.offline_park_until is not None:
         kept.append((MODE_OFF, state.offline_park_until))
+    if name == HEAD_WRITE_FAN and state.dropped_fan is not None:
+        kept.append(state.dropped_fan)
     if pending is not None and name in pending.unconfirmed:
         kept.extend((pending.written[name], copy.until) for copy in pending.field_copies(name))
     return kept
@@ -1480,6 +1490,7 @@ def mark_pressed(
 
 def reconcile_startup(
     state: HeadWriteState, reading: Mapping[str, Any], grid: Grid, *, held: bool,
+    auto: str | None = None,
 ) -> bool:
     """A start's look at a head showing ``reading``, with the record restored. Each mode and
     setpoint of the write in flight the head already shows landed while Home Assistant was down,
@@ -1511,7 +1522,7 @@ def reconcile_startup(
     dropped: frozenset[str] = frozenset()
     if HEAD_WRITE_FAN in pending.unconfirmed:
         fan = pending.written[HEAD_WRITE_FAN]
-        if held or state.fan.last != fan:
+        if held or (state.fan.last != fan and (auto is None or fan != auto)):
             dropped = frozenset({HEAD_WRITE_FAN})
             if reading.get(HEAD_WRITE_FAN) != fan:
                 state.dropped_fan = (fan, max(copy.until for copy in pending.field_copies(HEAD_WRITE_FAN)))
@@ -1713,7 +1724,7 @@ def write_state_restored(
             raise _NotARecord("version")
         confirmed = _snapshot(record.get("confirmed"))
         late = _values(record.get("late", {}), HEAD_WRITE_FIELDS, HEAD_WRITES_REMEMBERED)
-        expired = _values(record.get("expired", {}), HEAD_WRITE_FIELDS)
+        expired = _values(record.get("expired", {}), WRITE_STATE_FIELDS)
         speed = _value(HEAD_WRITE_FAN, record["dropped_fan"]) if "dropped_fan" in record else None
         parked = record.get("parked", [])
         if not isinstance(parked, list) or not all(type(index) is int for index in parked):

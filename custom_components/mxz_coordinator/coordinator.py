@@ -4099,7 +4099,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 head_reading(
                     state.state if state is not None else None, state.attributes if state is not None else None,
                 ),
-                self.heads.grid.read(climate_id), held=not self.fan.auto_is_on(climate_id),
+                self.heads.grid.read(climate_id),
+                held=not self.fan.auto_is_on(climate_id),
+                auto=self.fan.ladder(climate_id).auto,
             )
             self.arm_write_expiry(climate_id)
             apart = self._head_writes_apart(climate_id)

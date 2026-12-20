@@ -432,7 +432,7 @@ class MxzRow:
             )
             hw.reconcile_startup(
                 room.writes, hw.head_reading(self._mode(room), self._attributes(room)),
-                self.grid(), held=room.latch.holds,
+                self.grid(), held=room.latch.holds, auto=self._ladder(room).auto,
             )
             room.temp = self.heads.reading(room.key)
             room.comfort, room.comfort_at = (comfort or {}).get(room.key, (False, self.wall0))
@@ -625,7 +625,7 @@ class MxzRow:
                 room.latch = latch
                 room.writes.fan = hw.FanEchoState(latch.echo.last, latch.echo.prior, latch.echo.own_speeds)
             case fl.WroteFan(token):
-                room.latch.echo.wrote(token, single=not room.writes.fan_in_flight())
+                room.latch.echo.wrote(token)
             case fl.SendFan(token):
                 self._send(room, "set_fan_mode", {"fan_mode": self._ladder(room).command(token)})
             case fl.EchoCaughtUp():

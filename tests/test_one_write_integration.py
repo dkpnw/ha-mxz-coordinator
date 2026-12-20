@@ -1116,7 +1116,7 @@ async def test_remote_pick_of_an_expired_fan_speed_is_held(hass: HomeAssistant, 
         assert write_states_of(rig.coord)[cid].pending is None
         await rig.temp(0, 85)
         assert head.fan_writes == ["high", "medium", "low", "quiet"]
-        assert not shadow_tally_of(rig.coord)
+        assert shadow_tally_of(rig.coord) == {cid: {SHADOW_LOCAL_EXPIRY: 1}}
     finally:
         await rig.close()
 
@@ -1224,9 +1224,12 @@ async def test_a_fan_baseline_after_lost_calls_lasts_only_while_unchanged(hass: 
             await rig.later(61)
         assert head.fan == "high"
         assert head.fan_writes == ["high", "medium", "low", "quiet"]
-        await rig.person_fan("low")  # prior speed is still an echo
+        await rig.report_fan()  # quiet lands; high is still prior for bounce protection
+        assert head.fan == "quiet"
         assert rig.fan_auto_switch() == "on"
-        await rig.person_fan("high")  # no longer an unchanged reading
+        await rig.temp(0, 72.2)  # sends medium over quiet; high is no longer prior
+        assert head.fan_writes == ["high", "medium", "low", "quiet", "medium"]
+        await rig.person_fan("high")
         assert rig.fan_auto_switch() == "off"
         assert not shadow_tally_of(rig.coord)
     finally:
