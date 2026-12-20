@@ -30,6 +30,7 @@ from custom_components.mxz_coordinator.fan_latch import FanEcho
 from custom_components.mxz_coordinator.head_writes import (
     EXTERNAL,
     MXZ_ECHO,
+    SHADOW_LOCAL_EXPIRY,
     STALE_BASELINE,
     CloudWindowState,
     FanEchoState,
@@ -1228,5 +1229,72 @@ async def test_a_fan_baseline_after_lost_calls_lasts_only_while_unchanged(hass: 
         await rig.person_fan("high")  # no longer an unchanged reading
         assert rig.fan_auto_switch() == "off"
         assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+def test_cloud_late_ownership_survives_adoption_and_re_sending_shown_target() -> None:
+    """An unshown cloud write can still land after a person's press or before a write back."""
+    state = HeadWriteState(cloud=CloudWindowState(window_until=0, confirm_wait=90, startup=False))
+    issue(state, {"temperature": 72}, shows("cool", 70), at=0, kind="cloud_batch")
+    expire_write(state, now=91)
+    assert state.pending is None and state.late["temperature"] == [72]
+    assert mark_pressed(state, ("temperature",), shows("cool", 76), PLAIN)
+    assert state.confirmed.temperature == 76
+    assert classify_report(state, shows("cool", 72), previous=shows("cool", 76), grid=PLAIN, now=95, now_wall=WALL).field_actors["temperature"] == MXZ_ECHO
+
+    state2 = HeadWriteState(cloud=CloudWindowState(window_until=0, confirm_wait=90, startup=False))
+    issue(state2, {"temperature": 72}, shows("cool", 70), at=0, kind="cloud_batch")
+    expire_write(state2, now=91)
+    issue(state2, {"temperature": 70}, shows("cool", 70), at=95, kind="cloud_batch")
+    assert classify_report(state2, shows("cool", 72), previous=shows("cool", 70), grid=PLAIN, now=100, now_wall=WALL).field_actors["temperature"] == MXZ_ECHO
+    assert classify_report(state2, shows("cool", 70), previous=shows("cool", 72), grid=PLAIN, now=105, now_wall=WALL).field_actors["temperature"] == MXZ_ECHO
+
+
+async def test_cloud_stale_report_stays_authoritative_while_shadow_uses_legacy_window(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head, entry = await delayed_cloud(hass)
+    coord = entry.runtime_data
+    cid = head.entity_id
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(CloudWindowState, "stale", lambda *args, **kwargs: False)
+            assert coord.heads.stale_report(cid, setpoint=74) is False
+            assert coord.heads.legacy_stale_report(cid, setpoint=74) is True
+    finally:
+        await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_expired_local_fan_commands_keep_shown_baseline_and_hold_expired_picks(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Lost local fan commands leave the shown speed as prior, never in legacy older."""
+    rig = await open_rig(hass, freezer, temps=(76, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 72.2)
+        for temp in (70.7, 70.2):
+            head.unreported_fan = None
+            await rig.temp(0, temp)
+            await rig.later(61)
+        assert head.fan == "high"
+        assert head.fan_writes == ["high", "medium", "low", "quiet"]
+        # Reconnect at the unchanged shown speed must not read as external or mismatch shadow.
+        head._attr_available = False
+        head.async_write_ha_state()
+        await hass.async_block_till_done()
+        head._attr_available = True
+        head.async_write_ha_state()
+        await hass.async_block_till_done()
+        assert rig.fan_auto_switch() == "on"
+        assert not shadow_tally_of(rig.coord)
+        # Picking the expired prior command (low) must still hold as a manual choice.
+        head.person_fan("low")
+        await hass.async_block_till_done()
+        assert rig.fan_auto_switch() == "off"
+        assert shadow_tally_of(rig.coord) == {cid: {SHADOW_LOCAL_EXPIRY: 1}}
     finally:
         await rig.close()
