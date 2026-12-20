@@ -7,12 +7,24 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from custom_components.mxz_coordinator import coordinator
+from custom_components.mxz_coordinator.const import (
+    CONF_INHIBIT_ACTION,
+    CONF_INHIBIT_ACTIVE_STATE,
+    CONF_INHIBIT_ENTITY,
+    HEAD_TYPE_CLOUD,
+    INHIBIT_ACTION_OFF,
+    ZONE_CONFIRM_WAIT,
+    ZONE_DRIVE_OFFSET,
+    ZONE_HEAD_TYPE,
+)
 from custom_components.mxz_coordinator.delivery import Delivery, DeliveryQueue
 from custom_components.mxz_coordinator.fan_latch import FanEcho
 from custom_components.mxz_coordinator.head_writes import (
@@ -38,10 +50,12 @@ from custom_components.mxz_coordinator.head_writes import (
 from custom_components.mxz_coordinator.heads import LocalDriver
 from custom_components.mxz_coordinator.parked_setpoint import ParkedSetpointGuard
 from tests.clocks import time_approx
+from tests.cloud_heads import COMFORT, ComfortHead, past_startup, past_window, recompute, register, setup_rooms
 from tests.ha_test import async_fire_time_changed
-from tests.peek import armed
-from tests.property_rig import TARGET, Rig, open_rig
-from tests.test_drive import _set_target
+from tests.peek import armed, cloud_record
+from tests.property_rig import SENSORS, TARGET, Rig, open_rig
+from tests.restart import stopped
+from tests.test_drive import _eid, _set_target, _set_temp
 from tests.test_local_driver_steps import HEAD, Heads, Host
 from tests.test_one_write_shadow import PLAIN, WALL, issue, shows
 from tests.test_parked_setpoint import ParkedHead, _house
@@ -966,6 +980,188 @@ async def test_a_cleanup_stop_across_a_reload_is_counted_and_holds_no_stop_back(
         assert not armed(rig.coord, "heal", (cid, "adopt"))
         await replan(rig)
         assert [payload.get("target_temp_high") for _, payload in calls] == [71, None, 74]
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+async def delayed_cloud(hass: HomeAssistant) -> tuple[ComfortHead, Any]:
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    head = ComfortHead("a", mode="cool", temperature=70)
+    head.delayed = True
+    await register(hass, {COMFORT: [head]})
+    options = {ZONE_HEAD_TYPE: HEAD_TYPE_CLOUD, ZONE_DRIVE_OFFSET: 0, ZONE_CONFIRM_WAIT: 90}
+    return head, await setup_rooms(hass, [(head, options)], temps=(85.0,))
+
+
+async def test_superseded_cloud_target_arrives_after_both_windows(hass: HomeAssistant, freezer: Any) -> None:
+    head, entry = await delayed_cloud(hass)
+    cid = head.entity_id
+    coord = entry.runtime_data
+    eid = _eid(hass, entry, "_primary_target")
+    try:
+        await past_startup(hass, entry)
+        for value in (72, 74):
+            past_window(entry, cid, 61)
+            await _set_target(hass, eid, value)
+            await recompute(hass, entry)
+        assert [p["temperature"] for service, p in head.received if service == "set_temperature"] == [72, 74]
+        past_window(entry, cid, 91)
+        for value in (72, 74):
+            head.report(temperature=value)
+            await hass.async_block_till_done()
+            freezer.tick(6)
+            async_fire_time_changed(hass, dt_util.utcnow())
+            await hass.async_block_till_done()
+            assert float(hass.states.get(eid).state) == 74
+            assert not shadow_tally_of(coord)
+        head.report(temperature=72)
+        await hass.async_block_till_done()
+        assert armed(coord, "heal", (cid, "adopt"))
+        assert not shadow_tally_of(coord)
+    finally:
+        await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_cloud_shadow_detects_a_broken_startup_window(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head, entry = await delayed_cloud(hass)
+    coord = entry.runtime_data
+    cid = head.entity_id
+    try:
+        assert cloud_record(coord, cid).stale(coord.clock(), setpoint=74)
+        found = []
+        with monkeypatch.context() as patch:
+            patch.setattr(CloudWindowState, "stale", lambda *args, **kwargs: False)
+            patch.setattr(coordinator, "shadow_mismatch", lambda _host, _cid, mismatch: found.append(mismatch))
+            result = coord._read_report(
+                cid, State(cid, "cool", {"temperature": 70}), State(cid, "cool", {"temperature": 74}),
+            )
+        assert result.field_actors["temperature"] == EXTERNAL
+        assert [(m.field, m.legacy_person, m.actor) for m in found] == [("temperature", False, EXTERNAL)]
+    finally:
+        await hass.config_entries.async_remove(entry.entry_id)
+
+
+@pytest.mark.parametrize("first", ["report", "timer"])
+async def test_expiry_retries_a_lost_target_once_without_a_deferred_request(
+    hass: HomeAssistant, freezer: Any, monkeypatch: pytest.MonkeyPatch, first: str,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+
+    async def advance(seconds: float) -> None:
+        # Let only the coordinator's own wakeups run. Rig.later also forces a plan.
+        freezer.tick(seconds)
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    try:
+        for _ in range(5):
+            await advance(12)
+        head.lags_commands = True
+        calls = watch(monkeypatch, rig)
+        await _set_target(hass, rig.eid("_primary_target"), 71)
+        assert len(head.unreported_commands) == 1
+        head.unreported_commands.clear()
+        for _ in range(5):
+            await advance(11)
+        state = write_states_of(rig.coord)[cid]
+        assert state.pending and not state.desired_deferred
+        assert rig.coord.clock.waiting("head_write_expiry", cid)
+        if first == "report":
+            freezer.tick(5.01)
+            old = hass.states.get(cid)
+            hass.states.async_set(cid, old.state, {**old.attributes, "current_temperature": 83.0})
+            await hass.async_block_till_done()
+        else:
+            await advance(5.01)
+        for _ in range(5):
+            await advance(10)
+        assert [payload["target_temp_high"] for service, payload in calls if service == "set_temperature"] == [71, 71]
+        assert len(head.unreported_commands) == 1
+        assert rig.coord.clock.waiting("head_write_expiry", cid)
+    finally:
+        await rig.close()
+
+
+async def test_remote_pick_of_an_expired_fan_speed_is_held(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await open_rig(hass, freezer, temps=(76, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 72.2)
+        for temp in (70.7, 70.2):
+            head.unreported_fan = None
+            await rig.temp(0, temp)
+            await rig.later(61)
+        assert head.fan_writes == ["high", "medium", "low", "quiet"]
+        assert head.fan == "high"
+        head.person_fan("medium")
+        await hass.async_block_till_done()
+        assert not rig.coord.fan.auto_is_on(cid)
+        assert rig.fan_auto_switch() == "off"
+        assert write_states_of(rig.coord)[cid].pending is None
+        await rig.temp(0, 85)
+        assert head.fan_writes == ["high", "medium", "low", "quiet"]
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+@pytest.mark.parametrize("gate", ["dropped", "different_request"])
+async def test_restart_cannot_retry_a_dropped_or_superseded_speed(
+    hass: HomeAssistant, freezer: Any, gate: str,
+) -> None:
+    rig = await open_rig(hass, freezer, temps=(85, TARGET))
+    head = rig.heads[0]
+    cid = head.entity_id
+    try:
+        head.lags = True
+        await rig.temp(0, 71)
+        assert head.fan_writes == ["high", "low"]
+        if gate == "dropped":
+            state = write_states_of(rig.coord)[cid]
+            rig.coord.fan.restore(cid, False, last=head.fan, prior="auto")
+            reconcile_startup(
+                state, {"hvac_mode": "cool", "fan": head.fan}, rig.coord.heads.grid.read(cid), held=False,
+            )
+            rig.coord.arm_write_expiry(cid)
+            assert state.dropped_fan and state.dropped_fan[0] == "low"
+        else:
+            async with stopped(hass, rig.entry):
+                await _set_temp(hass, SENSORS[0], 73)
+            await rig.later(41)
+            state = write_states_of(rig.coord)[cid]
+            assert state.fan_deferred
+        await rig.temp(0, 71)
+        assert head.fan_writes == ["high", "low"]
+        assert state.blocks_fan("low")
+        assert rig.coord.clock.waiting("head_write_expiry", cid)
+        assert not shadow_tally_of(rig.coord)
+    finally:
+        await rig.close()
+
+
+async def test_standby_release_resumes_cooling_over_an_obsolete_fan_write(hass: HomeAssistant, freezer: Any) -> None:
+    switch = "binary_sensor.standby"
+    hass.states.async_set(switch, "off")
+    rig = await open_rig(hass, freezer, temps=(85, TARGET), data={
+        CONF_INHIBIT_ENTITY: switch, CONF_INHIBIT_ACTION: INHIBIT_ACTION_OFF, CONF_INHIBIT_ACTIVE_STATE: "on",
+    })
+    head = rig.heads[0]
+    try:
+        head.lags = True
+        await rig.temp(0, 71)
+        assert head.fan_writes == ["high", "low"]
+        for setting, expected in (("on", "off"), ("off", "cool")):
+            hass.states.async_set(switch, setting)
+            await hass.async_block_till_done()
+            await rig.settle()
+            assert head.mode == expected
         assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
