@@ -1,15 +1,18 @@
-"""Each room's head driver: how one delivery's steps reach its head.
+"""DeliveryQueue dispatches each command batch through HeadDrivers.async_deliver.
 
 A local head waits for an active write to land before starting another.
-An ESPHome head parked off also gets its single target through a guard that
-stops at a head that refuses, wakes or ignores it, and that says when each
-setpoint MXZ sent such a head can no longer land (``parked_setpoint``): MXZ
-looks at the head then, on a wakeup of its own (``_look``). A cloud head (beta) is
-written in batches through its ``cloud.CloudHead`` record, and a generic head
-(beta) takes the same path with ``generic`` set (see ``cloud``). Both read what
-the head accepts, its native band and its setpoint grid, through ``HeadGrid``.
-The delivery queue runs a delivery through ``HeadDrivers.async_deliver``; the
-coordinator reads a cloud head's record, control and stale reports through it.
+HeadWriteState tracks each field until the head reports it or its deadline
+passes. The coordinator schedules that deadline on head_write_expiry.
+
+A parked ESPHome head has a separate guard. The guard stops sending parked
+setpoints if one wakes the head, is refused or goes unconfirmed. Its timer
+only checks whether the head ignored the parked setpoint.
+
+Cloud and generic heads send batches. CloudHead tracks the transport's rate
+limit and availability. The driver reads the confirmation window from the
+head's write record to distinguish stale polls from changes at the head.
+
+All drivers read the head's native band and setpoint grid through HeadGrid.
 """
 
 from __future__ import annotations
