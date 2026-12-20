@@ -50,7 +50,15 @@ from custom_components.mxz_coordinator.head_writes import (
 from custom_components.mxz_coordinator.heads import LocalDriver
 from custom_components.mxz_coordinator.parked_setpoint import ParkedSetpointGuard
 from tests.clocks import time_approx
-from tests.cloud_heads import COMFORT, ComfortHead, past_startup, past_window, recompute, register, setup_rooms
+from tests.cloud_heads import (
+    COMFORT,
+    ComfortHead,
+    past_startup,
+    past_window,
+    recompute,
+    register,
+    setup_rooms,
+)
 from tests.ha_test import async_fire_time_changed
 from tests.peek import armed, cloud_record
 from tests.property_rig import SENSORS, TARGET, Rig, open_rig
@@ -1199,5 +1207,26 @@ async def test_a_restart_evaluation_that_needs_no_fan_call_also_spends_the_retry
         assert head.fan_writes == ["high", "low"]
         await rig.temp(0, 71)
         assert head.fan_writes == ["high", "low"]
+    finally:
+        await rig.close()
+
+
+async def test_a_fan_baseline_after_lost_calls_lasts_only_while_unchanged(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await open_rig(hass, freezer, temps=(76, TARGET))
+    head = rig.heads[0]
+    try:
+        head.lags = True
+        await rig.temp(0, 72.2)
+        for temp in (70.7, 70.2):
+            head.unreported_fan = None
+            await rig.temp(0, temp)
+            await rig.later(61)
+        assert head.fan == "high"
+        assert head.fan_writes == ["high", "medium", "low", "quiet"]
+        await rig.person_fan("low")  # prior speed is still an echo
+        assert rig.fan_auto_switch() == "on"
+        await rig.person_fan("high")  # no longer an unchanged reading
+        assert rig.fan_auto_switch() == "off"
+        assert not shadow_tally_of(rig.coord)
     finally:
         await rig.close()
