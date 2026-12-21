@@ -1,5 +1,29 @@
 # Upgrading and migrating MXZ Coordinator
 
+## One change at a time per local head (unreleased)
+
+No setup changes are needed. Your room targets, switches and manual fan holds carry
+over. If you change a target several times while a local head is still answering,
+MXZ sends only the latest target the room needs once the head answers. A lost packet
+can delay the next change by up to 60 seconds. This limit now applies to **every**
+local head. After that, a change to the missing value can count as a remote press.
+See [When a local head takes time to answer](HOW-IT-WORKS.md#when-a-local-head-takes-time-to-answer).
+
+MXZ still uses version 1 of the room state store. It reads the old `head_writes`
+and fan records on upgrade and saves each head's confirmed and outstanding settings
+in `head_write_state` (record version 1). At a reload or restart, MXZ checks what
+the head already shows and gives outstanding local writes a fresh minute to arrive.
+Changing between °F and °C discards the old mode and setpoint history. Fan holds
+still come from the fan record or newer **Fan auto** restore data.
+
+If you use `older_fan_commands` in an automation, expect it to be absent during
+ordinary local fan changes. [Fan auto attributes](ENTITY-MAP.md#integration-diagnostic-surfaces-340)
+describe when it can still appear.
+
+**Rolling back to 3.23.0** keeps the saved room settings and fan holds. That version
+ignores the new section and drops it on its next save, so it can't recognize a late
+command from that section. If you upgrade again, MXZ reads the records 3.23.0 saved.
+
 ## The thermostat's action is the head's own report (unreleased)
 
 A room thermostat's `hvac_action` used to read `heating` or `cooling` whenever MXZ had asked
