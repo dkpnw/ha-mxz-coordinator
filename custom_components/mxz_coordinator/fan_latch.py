@@ -203,11 +203,16 @@ class FanRecord:
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize for the restore store."""
-        data: dict[str, Any] = {
+        return {
             "held": self.held,
             ATTR_LAST_FAN_COMMAND: self.last,
             ATTR_PRIOR_FAN_COMMAND: self.prior,
+            **self.optional_attributes(),
         }
+
+    def optional_attributes(self) -> dict[str, Any]:
+        """Fields shared by the restore record and the Fan auto switch after their fixed attributes."""
+        data: dict[str, Any] = {}
         # Absent means false, preserving the legacy payload when no explicit
         # handback awaits a report. Contradictory held truth always wins.
         if self.on_pending is True and self.held is False:

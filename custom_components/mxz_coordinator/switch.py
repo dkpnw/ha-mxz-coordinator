@@ -388,10 +388,13 @@ class MXZZoneFanAutoSwitch(
                 "Current fan speed unavailable; waiting for a head report. "
                 "Fan auto intent is retained; no fan command is sent until speed returns."
             )
-        attributes = self.coordinator.fan.record(self._zone.climate_id).as_dict()
-        del attributes["held"]  # The switch state carries the hold when available.
-        attributes["fan_control_reason"] = reason
-        return attributes
+        record = self.coordinator.fan.record(self._zone.climate_id)
+        return {
+            ATTR_LAST_FAN_COMMAND: record.last,
+            ATTR_PRIOR_FAN_COMMAND: record.prior,
+            "fan_control_reason": reason,
+            **record.optional_attributes(),
+        }
 
     @property
     def extra_restore_state_data(self) -> FanHoldRestoreData:
