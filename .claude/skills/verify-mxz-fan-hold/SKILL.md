@@ -1,6 +1,6 @@
 ---
 name: verify-mxz-fan-hold
-description: "Formal checks of MXZ Coordinator's manual fan hold and Fan auto: a fan speed a person picks at the head is held and never written over until it is handed back, a speed MXZ wrote is never mistaken for a person's pick (also from a head that reports late), and both survive a restart or crash as documented. A TLA+ model checked with TLC (ci-fan, ci-fan-crash, ci-fan-lag), Hypothesis properties and tests on the real code, and broken copies of both that each check must catch. Use before and after any change to fan_hold.py (FanHold: _observe_latch, async_apply, cloud_token, async_set_auto, restore), fan_latch.py (observe_fan, fan_step, fan_boost, reconcile_restored_hold, hold_at, adopt, restored, fan_auto; FanEcho: wrote, own, caught_up), or the Fan auto switch's restore data in switch.py, and when the model or a replay reports a break."
+description: "Verify the manual fan hold and Fan auto across late reports, reloads and restarts. Use before and after changes to FanHold, fan_latch.py, HeadWriteState, local fan delivery, the Fan auto switch or restore data, and when a model check or replay fails."
 ---
 
 # Verify the manual fan hold
@@ -26,33 +26,38 @@ Model rules (`docs/formal/tla/MXZCoordinator.tla` with `WithFan`, room 1's fan):
   person chose is lost at the next update.
 - **ManualFanShown.** A held pick shows as a hold (Fan auto off), across every start. Harm:
   Fan auto reads on while MXZ holds, or the hold is lost at a restart.
-- **NoFalseHold.** MXZ doesn't hold a speed nobody touched, with the head up to one write
-  behind. **NoFalseHoldTwoBehind** (in `ci-fan-lag`): nor further behind, including at a
-  start's first read. Harm: Fan auto turns itself off and boost stops.
-- The other rules each config lists hold with the fan in the model.
-- Reachability goals, which must break so the rules aren't vacuous:
-  `NeverStrictHoldAcrossAStart`, `NeverKnownExceptionLosesAPick` (the documented exception
-  does happen), `NeverLagEcho`, `NeverTwoBehindEcho`.
+- **NoFalseHold** checks live reads. In `ci-fan-lag`, **AtMostOneFanInFlight**
+  checks actual sends. While the head owes a reply, MXZ can decide on another
+  speed but must withhold it. **NoFalseHoldTwoBehind** also checks for a false
+  hold if a broken implementation does let a second speed through.
+- Require counterexamples to the four reachability goals.
+  `NeverStrictHoldAcrossAStart` and `NeverKnownExceptionLosesAPick` exercise a
+  saved hold and a documented exception. In the `NeverLagEcho` trace, the head
+  still shows the previous speed while the new command is outstanding.
+  In `NeverDefersFanMidFlight`, MXZ decides on a different speed and waits
+  to send it.
 
-Code checks (in CI on every lane): `tests/test_properties_fan.py` (Hypothesis, on the real
-integration, local and cloud heads), the fan part of `tests/test_properties_restart.py`,
-`tests/test_fan_lag_memory.py` (the order of a lagging head's reports, which the model
-doesn't have) and `tests/test_fan_hold_restore.py` (what a start reconciles).
+The fan check runs five files under `tests/`. `test_properties_fan.py` and
+`test_properties_restart.py` exercise choices and restarts. `test_fan_lag_memory.py`
+and `test_fan_hold_restore.py` check the command pair and the restored hold.
+`test_one_write_integration.py` checks that a stop goes through while the fan
+hand-back waits and that a remote pick can clear the pending fan field.
 
 ## Coverage record
 
-Sync commit: `ca78324aca3d5402252a585693ae98193cee24ca` (main, release 3.22.0). The model and
-tests were confirmed against the code at that commit. Move the sync commit forward only after
-you have re-read the functions below at the new commit, confirmed the model still describes
-them, and run both commands under Run.
+The table maps the one-write model at `2b92cf6` to the implementation. The last
+recorded full sync was `ca78324aca3d5402252a585693ae98193cee24ca`. Advance that
+comparison point only after reading the functions, checking the model against
+them and running both commands under Run.
 
 | Check | Covers (custom_components/mxz_coordinator/) |
 | --- | --- |
-| Model `Decide` (`Observe`, `ApplyFan`, `Rolled`) | `fan_hold.py` `FanHold._observe_latch`, `FanHold.async_apply`, `FanHold._wrote`, `FanHold.cloud_token`; `fan_latch.py` `observe_fan`, `fan_boost`, `fan_step`, `seed_matches_boost`, `seed_is_own_idle`, `hold_at`, `FanEcho.own`, `FanEcho.wrote`, `FanEcho.caught_up`; `logic.py` `fan_for_delta` |
-| Model `PersonFan`, `HeadReports` | `coordinator.py` `_on_head_change` (the fan report); `fan_hold.py` `FanHold.head_reported`; `fan_latch.py` `FanEcho.caught_up` |
+| Model `Decide` (`Observe`, `ApplyFan`, `Rolled`) | `heads.py` `LocalDriver.async_deliver`, `fan_hold.py` `FanHold.async_apply`, `_wrote`, `_latch`, `fan_latch.py` `observe_fan`, `fan_boost`, `fan_step`, `FanLatch.own`, `head_writes.py` `fan_command`, `HeadWriteState.blocks_fan` |
+| Model `PersonFan`, `HeadReports` | `coordinator.py` `_on_head_change`, `head_writes.py` `classify_report`, `fan_hold.py` `head_reported`, `observe_report`, `_keep`, `fan_latch.py` `FanReports.observe`, `FanLatch.caught_up` |
 | Model `FanAutoOnGesture`, `FanAutoOffGesture` | `fan_hold.py` `FanHold.async_set_auto`; `fan_latch.py` `fan_auto`, `adopt` |
-| Model `Restart`, `Crash`, `Dump` (`Reconcile`) | `switch.py` `MXZZoneFanAutoSwitch.async_added_to_hass`, `MXZZoneFanAutoSwitch.extra_restore_state_data`; `fan_hold.py` `FanHold.restore`, `FanHold.restore_record`, `FanHold.command_memory`, `FanHold.older_record`, `FanHold.record`; `fan_latch.py` `fan_record`, `FanLatch.holds`, `restored`, `reconcile_restored_hold`, `FanRecord.from_dict`; `resume.py` `resume` (the store's fan record) |
-| Code mutants C8 to C13, C22, C23, C31 to C41 | the functions above; each mutant names its function in `tools/code_mutants.py` |
+| Model `Restart`, `Crash`, `Dump` (`Reconcile`) | `switch.py` `MXZZoneFanAutoSwitch`, `FanHold.record`, `restore_record`, `restore`, `fan_latch.py` `fan_record`, `restored`, `read_saved`, `reconcile_restored_hold`, `resume.py` `resumed_write_state`, `head_writes.py` `reconcile_startup` |
+| Hold and command pair | C8–C13, C22, C23, C31–C34, C40, C41 |
+| Stop, manual pick and pending fan after restart | C124, C126, C128, C133 |
 
 Does a change touch it?
 
@@ -60,6 +65,7 @@ Does a change touch it?
 git diff --stat ca78324aca3d5402252a585693ae98193cee24ca -- \
   custom_components/mxz_coordinator/coordinator.py custom_components/mxz_coordinator/fan_hold.py \
   custom_components/mxz_coordinator/fan_latch.py custom_components/mxz_coordinator/switch.py \
+  custom_components/mxz_coordinator/heads.py custom_components/mxz_coordinator/head_writes.py \
   custom_components/mxz_coordinator/resume.py \
   docs/formal/tla/MXZCoordinator.tla
 ```
@@ -69,10 +75,9 @@ the check run, and possibly the model updated.
 
 ## Tools
 
-The question is the order of MXZ's writes, a head's late reports, a person's picks, Fan auto
-and a start. That suits a model checker, and TLA+ is the default for it. The model's lagging
-head reports only the latest write, so the order of a head that shows every write is held by
-Hypothesis and plain tests on the real code instead. TLC is `tla2tools.jar` 1.7.4 (sha256
+TLC explores the order of fan commands, reports, gestures and starts.
+The model keeps a single fan command on the wire. The integration tests
+also cover the order of reports from manual choices and cloud batches. TLC is `tla2tools.jar` 1.7.4 (sha256
 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`; the runner refuses any
 other jar), on Java 11 or later. The tests run on a lane venv per `docs/DEVELOPMENT.md`.
 
@@ -81,14 +86,15 @@ other jar), on Java 11 or later. The tests run on a lane venv per `docs/DEVELOPM
 ```sh
 export TLA2TOOLS=/path/to/tla2tools.jar      # and JAVA if java isn't on PATH
 export MXZ_PYTHON=/path/to/lane/bin/python   # a lane venv with hypothesis in it
-python3 tools/formal_area.py check fan       # about 2 minutes; ends AREA_OK or AREA_FAILED
-python3 tools/formal_area.py mutants fan     # about 3 minutes
+python3 tools/formal_area.py check fan
+python3 tools/formal_area.py mutants fan
 ```
 
-`check` runs TLC on `ci-fan`, `ci-fan-crash` and `ci-fan-lag` (each must pass every rule it
-lists), requires each reachability goal to break, then runs the four test files above.
-`mutants` breaks a scratch copy, never the checkout: F1 to F9 break the spec, and C8 to C13,
-C22, C23 and C31 to C41 the code; each must be caught by its named rule or test.
+`check` runs `ci-fan`, `ci-fan-crash` and `ci-fan-lag`, checks the reachability
+goals and runs the five files above. `mutants` must catch F1–F5, F7, F9 and F10
+and every code mutant in the table. F5 loses the previous speed, F7 lets a
+changed speed through, F9 forgets the pending speed on restart and F10 bypasses
+the send check. Require `AREA_OK` from both commands.
 `python3 tools/formal_area.py list` prints what each part runs. Output is kept in the folder
 printed on the first line (`--out` chooses it).
 
@@ -109,14 +115,10 @@ A break is a real bug or a modeling error. Tell them apart before reporting:
    while the bug is there. A finding's replay goes in `verification/findings/`, outside CI's
    suite, as F1's did.
 2. Give it a control: the same steps without the trigger. The control must pass.
-3. If the replay does not fail, assume the model is wrong until you show it is not. Known
-   differences: the model's head reports only the latest write and keeps older writes as a
-   set, its ladder is three rungs with the ceiling at the second, and its echo after a head
-   catches up is wider than the code's (`docs/formal/README.md`, "What is modeled"). And
-   in the model a gesture can come between a person's pick and MXZ's next update. In the test
-   rig, a head's fan report asks for an update that runs at once, so such a path doesn't
-   replay there. Whether Home Assistant's refresh debouncer can let a gesture in first in a
-   house is not tested (2026-11-11: Fan auto on between a pick and its read, a scratch probe).
+3. If the replay does not fail, check the model's assumptions. A remote
+   change replaces the model's outstanding command. A gesture can precede
+   the next decision in TLC, while the rig may refresh immediately. Record
+   which events the replay actually reached.
 
 Check every break against the documented exceptions first: a pick of kind `echo`, `outage`,
 `crash`, `seed` or `inflight` can be written over on purpose, and each has a pinned test.
@@ -125,21 +127,22 @@ purpose, change the rule, the docs and the tests together, and say so in the PR.
 
 ## Findings
 
-None open for a head that shows MXZ's writes in order or jumps to the latest. F1, a slow head
-read as a person's pick, is fixed; its limits (a head that shows writes out of order, a lag
-past `FAN_OLDER_WRITES`, one moment for a start) are in `docs/formal/PARKED-FINDINGS.md`. A
-re-pick, on a cloud head, of the speed MXZ just wrote is an accepted exception.
+F1 reproduced a false hold when a slow head reported an earlier command.
+Ordinary local boost now waits for the pending speed. MXZ keeps both
+echo baselines even after confirmation, so a remote pick matching
+either can look like an echo. Check the exceptions in `docs/formal/README.md`.
 
 ## Scope and bounds
 
-- One room's fan, readings that only call for cooling (`CoolingReadings`), a three-rung ladder
-  with the boost ceiling at the second, no passing time. `ci-fan`: picks during an outage and
-  restarts, 145,949 distinct states. `ci-fan-crash`: crashes and the periodic restore-data
-  dump too, 287,947. `ci-fan-lag`: a head that reports late, however many writes behind,
-  310,946 (TLC 1.7.4, at the sync commit).
-- Not in the model: a second room's fan (the state is per head), cloud batching and its write
-  interval, idle actions other than `fan_only`, vanes. The properties run on a cloud head.
-- A pass covers the model at these bounds and the tests as drawn, not the whole integration.
-  Nothing here ran on a real head.
+The model uses one room, cooling readings, three rungs, a ceiling at the second
+rung and no passing time. The recorded TLC counts in `docs/formal/README.md`
+are 145,949 distinct states for `ci-fan`, 287,947 for `ci-fan-crash` and
+395,664 for `ci-fan-lag`. Use the integration tests for cloud pacing and
+the real timeout. For explicit thermostat requests also run
+`tests/test_explicit_fan_pick.py`. On a head with Auto, check that MXZ sets
+the hold before it sends a fixed speed and releases it when you choose Auto.
+`FanReports` keeps the speeds that may arrive first. On a head without Auto,
+check that MXZ sends the speed without setting a hold and that the Fan auto
+switch stays unavailable. These checks use simulated heads.
 
 Keep this in step with the code with `/maintain-formal-verification-skill`.

@@ -18,6 +18,26 @@ every wait on the clock.
    and gives its reason. A PR that adds, widens or removes one says so in its description,
    and is reviewed as a change to the architecture, not as a detail of the feature.
 
+## Head commands and reports
+
+Keep one `HeadWriteState` per head in `head_writes.py`. Register each service call
+through `DeliveryQueue._async_issue` before the head can answer. Calls in the same
+delivery can share one pending write. A handler return only updates command status.
+Use `classify_report` once per report, before fan and adoption decisions, so the
+same change cannot confirm two writes.
+
+- `LocalDriver` checks `blocks_delivery()` before ordinary heating or cooling.
+  Recompute from current inputs when the wait ends. Keep stop and safety commands
+  independent of that wait, including retries and the return to the previous setting.
+- `FanHold` owns the manual hold. Its fan record and the Fan auto switch's restore
+  data decide who controls the fan. A pending fan field records what can still arrive.
+- Schedule local echo expiry on the coordinator clock as `head_write_expiry`,
+  keyed by head. Keep the parked-setpoint guard's own wait separate. Cloud and
+  generic heads use their batch timer and their full confirmation window.
+
+See [the write and adoption rules](STATE-MACHINES.md#311-changes-made-at-a-head-and-the-head-write-ledger)
+and `tests/test_one_write_integration.py` for the cases where a call can go ahead.
+
 ## The import check
 
 `tools/import_bounds.py` is the one place the layers and exceptions are written. Each

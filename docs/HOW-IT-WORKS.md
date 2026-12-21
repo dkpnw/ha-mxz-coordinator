@@ -237,39 +237,48 @@ neither to decide anything. Automations can use them; see
   the wall in a room with Allow Dry counts for nothing from its start, unless it comes within
   15 seconds of a parked setpoint: a head that a parked setpoint wakes can wake in Dry, so
   that Dry counts as any other turn-on, and a Dry that is a wake is put back off.
-  Every setpoint MXZ sends an ESPHome head and that the head takes with no error can still land
-  and show until a minute after MXZ last sent that value in a call the head took, so until then
-  MXZ counts it as its own write still to come. A refused retry of the value does not restart
-  that minute, however often it comes. That includes a setpoint the head never showed or turned on before
-  showing, and one MXZ sent while running the head. A turn-on at that setpoint in that minute
-  is read as MXZ's write and is not adopted, as a press of any write MXZ still has on its way
-  is not: MXZ cannot tell it from the write landing. Such a press never makes MXZ lose an
-  earlier write still on its way to the head: that write stays MXZ's own, so it is not adopted
-  when it lands, and a later press of another value stays the room's target. When the minute
-  ends, MXZ looks at the head on a wakeup of its own (no report, compute or later write is
-  needed), takes back what it counted and forgets the setpoint unless the head shows it, so a
-  person who turns the head on at it later is adopted as any other press. That includes MXZ's
-  first write to a head that showed no setpoint (one that blanks it while off, or before its
-  first report): MXZ never takes such a write as the setpoint the head showed. The setpoint the
-  head did show is never forgotten that way: when MXZ writes that same setpoint while the head
-  shows none (parked off on a head that blanks it, or reporting unknown) and the write is
-  refused, or lost and its minute ends, MXZ still holds it as what the head showed, also across
-  a reload or restart, so a plain turn-on at the head's old setpoint is no change. A write the head
-  shows on its own grid has shown: a 0.5 °C head shows MXZ's 70 °F as 21.0 °C (69.8 °F), and a
-  person's press back to 21.0 °C a few seconds after MXZ has moved on to 72 °F is adopted. A write
-  that lands while MXZ is reloading or restarting has shown too: MXZ looks at each head when it
-  starts. A memory saved by an earlier version is read as that version kept it, so a setpoint
-  the head showed there, with a write of it still unconfirmed, stays what the head showed. When the report
-  that finds the minute over is itself the turn-on at that setpoint, MXZ judges by what the head
-  showed before it, so the turn-on is still adopted. A setpoint kept from
-  before a reload or restart is timed from the start, whatever the head shows then or its room
-  is doing: running, unavailable, disabled or with Coordinator enable off. A setpoint an
-  ESPHome head refused is not waited for at all. Home Assistant's ESPHome integration refuses
-  a call only before it sends it (the device is not connected, or the call is invalid), so
-  MXZ forgets the refused setpoint at once, also when it was MXZ's first write to a head that
-  showed no setpoint, and a turn-on at it, even a second later, is a person's. A setpoint refused by a head that is not on ESPHome, and a refused mode or Heat to /
-  Cool to pair on any head, keep the old rule: the value stays MXZ's own until a later write of
-  MXZ's shows, since another integration may have sent the call before it raised.
+
+### When a local head takes time to answer
+
+MXZ sends each local head one heating or cooling change at a time. It waits for the
+head to report the settings it sent. That report is the **echo**. If the head answers
+right away, you won't notice a difference. Other rooms can carry on while one head waits.
+
+Suppose MXZ sends 72 °F and you change the target to 73 °F and then 74 °F before the
+head answers. The room thermostat shows 74 °F. When the head reports 72 °F, MXZ
+recognizes its own change and sends 74 °F if the room still needs it. It skips 73 °F.
+Fan boost also waits for the previous change. If a packet gets lost, MXZ waits up to
+60 seconds from the send, then checks what the room needs again.
+
+MXZ can still turn the head off or switch it to fan only, run freeze or overheat
+protection and return control afterwards. A fan speed or Dry mode you choose on the
+room thermostat also goes through without waiting for the echo. A setpoint sent while
+the head is parked off never delays heating or cooling. Cloud and generic heads keep
+their own write intervals and confirmation waits.
+
+### How MXZ recognizes a change at the head
+
+With **Accept changes made at the head** on, MXZ can adopt a new setpoint that stays
+on the head for five seconds. If you press the exact value MXZ is still waiting for,
+it can't tell your press from its own command arriving. After the minute ends, a
+change to that value can count as your press again. A command that arrives that late
+can look like a press too. After a reload or restart, the minute starts again for
+each local write MXZ is still waiting for.
+
+MXZ compares temperatures on the head's own steps. A head with 0.5 °C steps can
+report 70 °F as 21.0 °C (69.8 °F). That counts as an answer. If the head goes blank
+while off, MXZ remembers the last setpoint it actually showed. A lost command can't
+replace it. Simply turning the head back on at that old setting leaves the target alone.
+
+A failed call adds no echo wait of its own. Another setting on the same head can
+still delay a retry. For example, if the mode call succeeds but the setpoint call
+fails, MXZ waits for the head to report the new mode or for the 60 seconds to
+expire before retrying the setpoint.
+
+If ESPHome refuses a single setpoint before sending it, MXZ forgets the attempt
+immediately. For a mode, a Heat to / Cool to pair or a setpoint sent through another
+local integration, the call may have gone through before the error. MXZ can still
+recognize a late report of that value for up to 60 seconds from the send.
 
 ## More scenarios
 
