@@ -176,8 +176,9 @@ MUTANTS = {
             "ci-adopt-giveup", "LookForgetsEveryDueValue"),
     "A28": ("a start confirms a pending write on a blank display",
             "spConfirmed' = IF matches THEN shown ELSE spConfirmed",
-            "spConfirmed' = IF shown = NoSp /\\ spConfirmed = NoSp THEN spPending "
-            "ELSE IF matches THEN shown ELSE spConfirmed", "ci-adopt-giveup", "UnshownWriteNotKeptAsShown"),
+            ("spConfirmed' = IF shown = NoSp /\\ spConfirmed = NoSp THEN spPending "
+             "ELSE IF matches THEN shown ELSE spConfirmed"),
+            "ci-adopt-giveup", "UnshownWriteNotKeptAsShown"),
     "A29": ("a start forgets a lost write", "spPending' = restored",
             "spPending' = IF spWire = NoWire THEN NoSp ELSE restored", "ci-adopt-giveup", "AtMostOneWriteInFlight"),
     # Leave the head on at target (WithLeave): the code's twins are H26 to H28 in tools/code_mutants.py.
