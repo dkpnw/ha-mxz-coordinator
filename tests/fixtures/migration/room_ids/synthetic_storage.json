@@ -1,0 +1,898 @@
+{
+  "core.config_entries": {
+    "key": "core.config_entries",
+    "version": 1,
+    "data": {
+      "entries": [
+        {
+          "domain": "example",
+          "data": {
+            "token": "FAKE-OTHER"
+          }
+        },
+        {
+          "domain": "mxz_coordinator",
+          "entry_id": "testQuartz9876",
+          "version": 2,
+          "minor_version": 3,
+          "title": "Quartz unit",
+          "data": {
+            "zones": [
+              {
+                "climate": "climate.quartz_hvac",
+                "sensor": "sensor.quartz_degrees",
+                "name": "Quartz",
+                "dual_setpoint": true,
+                "opening_entity": "binary_sensor.quartz_contact",
+                "opening_pause_enable": true,
+                "opening_notify_service": "notify.quartz_app",
+                "vane_vertical": "select.quartz_vert",
+                "vane_horizontal": "select.quartz_horizontal",
+                "stage_sensor": "sensor.quartz_stage",
+                "safety_priority_entity": "binary_sensor.quartz_alert",
+                "comfort_priority_entity": "binary_sensor.quartz_flag",
+                "unknown": "FAKE-ROOM"
+              }
+            ],
+            "notify_service": "notify.quartz_service",
+            "token": "FAKE-TOKEN",
+            "saved_temp_unit": "°F"
+          },
+          "options": {
+            "inhibit_entity": "binary_sensor.quartz_block",
+            "changeover_entity": "select.quartz_change",
+            "password": "FAKE-PASSWORD"
+          }
+        }
+      ]
+    }
+  },
+  "core.device_registry": {
+    "key": "core.device_registry",
+    "version": 1,
+    "data": {
+      "devices": [
+        {
+          "area_id": "opaqueQuartz",
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "configuration_url": "https://github.com/dkpnw/ha-mxz-coordinator#removing",
+          "connections": [],
+          "disabled_by": null,
+          "entry_type": null,
+          "hw_version": null,
+          "id": "syntheticQuartz0",
+          "identifiers": [
+            [
+              "mxz_coordinator",
+              "testQuartz9876"
+            ]
+          ],
+          "labels": [],
+          "composite_device_id": null,
+          "composite_primary_config_entry": null,
+          "split_at": null,
+          "manufacturer": "MXZ Coordinator",
+          "model": "Multi-zone mini-split coordinator",
+          "model_id": null,
+          "name_by_user": "FAKE-UNIT",
+          "name": "MXZ Coordinator",
+          "has_composite_identifiers": false,
+          "primary_config_entry": "testQuartz9876",
+          "serial_number": "FAKE-SERIAL",
+          "sw_version": null,
+          "via_device_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          }
+        },
+        {
+          "id": "FAKE-OTHER"
+        }
+      ]
+    }
+  },
+  "core.entity_registry": {
+    "key": "core.entity_registry",
+    "version": 1,
+    "data": {
+      "entities": [
+        {
+          "aliases": [
+            "FAKE-old"
+          ],
+          "aliases_v2": [
+            null,
+            "FAKE-alias"
+          ],
+          "area_id": "opaqueQuartz",
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": {
+            "min": 60.0,
+            "max": 86.0,
+            "step": 1.0,
+            "mode": "box",
+            "secret": "FAKE-CAP"
+          },
+          "compat_name": "FAKE-Compat",
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "number.precious_quartz",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz1",
+          "has_entity_name": true,
+          "labels": [
+            "FAKE-label"
+          ],
+          "name": "FAKE-Target",
+          "object_id_base": "Quartz target",
+          "options": {
+            "number": {
+              "display_precision": 1,
+              "unknown": "FAKE-NESTED"
+            }
+          },
+          "original_device_class": null,
+          "original_icon": "mdi:thermostat",
+          "original_name": "Quartz target",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_target",
+          "unique_id": "testQuartz9876_primary_target",
+          "previous_unique_id": "testQuartz9876_secondary_target",
+          "unit_of_measurement": "°F"
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": {
+            "min": 0.5,
+            "max": 5.0,
+            "step": 0.25,
+            "mode": "box"
+          },
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": "config",
+          "entity_id": "number.mxz_coordinator_quartz_drift",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz2",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz drift",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:arrow-expand-vertical",
+          "original_name": "Quartz drift",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_drift",
+          "unique_id": "testQuartz9876_primary_drift",
+          "previous_unique_id": null,
+          "unit_of_measurement": "°F"
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": {
+            "min": 60.0,
+            "max": 86.0,
+            "step": 1.0,
+            "mode": "box"
+          },
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "number.mxz_coordinator_quartz_heat_to",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz3",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz heat to",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:fire",
+          "original_name": "Quartz heat to",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_heat_to",
+          "unique_id": "testQuartz9876_primary_target_low",
+          "previous_unique_id": null,
+          "unit_of_measurement": "°F"
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": {
+            "min": 60.0,
+            "max": 86.0,
+            "step": 1.0,
+            "mode": "box"
+          },
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "number.mxz_coordinator_quartz_cool_to",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz4",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz cool to",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:snowflake",
+          "original_name": "Quartz cool to",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_cool_to",
+          "unique_id": "testQuartz9876_primary_target_high",
+          "previous_unique_id": null,
+          "unit_of_measurement": "°F"
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "switch.mxz_coordinator_quartz_enable",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz5",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz enable",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:bed",
+          "original_name": "Quartz enable",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_enable",
+          "unique_id": "testQuartz9876_primary_enable",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "switch.mxz_coordinator_quartz_fan_auto",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz6",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz fan auto",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:fan-auto",
+          "original_name": "Quartz fan auto",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_fan_auto",
+          "unique_id": "testQuartz9876_primary_fan_auto",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "switch.mxz_coordinator_coordinator_enable",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz7",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Coordinator enable",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:hvac",
+          "original_name": "Coordinator enable",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "coordinator_enable",
+          "unique_id": "testQuartz9876_coordinator_enable",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "switch.mxz_coordinator_eco_idle",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz8",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Eco idle",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:leaf",
+          "original_name": "Eco idle",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "eco_idle",
+          "unique_id": "testQuartz9876_eco_idle",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "switch.mxz_coordinator_heat_lockout",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz9",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Heat lockout",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:fire-off",
+          "original_name": "Heat lockout",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "heat_lockout",
+          "unique_id": "testQuartz9876_heat_lockout",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "switch.mxz_coordinator_cool_lockout",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz10",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Cool lockout",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:snowflake-off",
+          "original_name": "Cool lockout",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "cool_lockout",
+          "unique_id": "testQuartz9876_cool_lockout",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "switch.mxz_coordinator_quartz_window_override",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz11",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz window override",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:window-open-variant",
+          "original_name": "Quartz window override",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_window_override",
+          "unique_id": "testQuartz9876_primary_window_override",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": {
+            "options": [
+              "cool",
+              "heat"
+            ]
+          },
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "select.mxz_coordinator_shared_mode",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz12",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Shared mode",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:swap-horizontal",
+          "original_name": "Shared mode",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "shared_mode",
+          "unique_id": "testQuartz9876_shared_mode",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "sensor.mxz_coordinator_plan",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz13",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Plan",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:head-cog",
+          "original_name": "Plan",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "plan",
+          "unique_id": "testQuartz9876_plan",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": {
+            "hvac_modes": [
+              "off",
+              "heat_cool"
+            ],
+            "min_temp": 60,
+            "max_temp": 86,
+            "target_temp_step": 1.0,
+            "fan_modes": [
+              "auto",
+              "low",
+              "medium",
+              "high"
+            ],
+            "swing_modes": null,
+            "swing_horizontal_modes": null
+          },
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": null,
+          "entity_id": "climate.mxz_coordinator_quartz_thermostat",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz14",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz thermostat",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:home-thermometer",
+          "original_name": "Quartz thermostat",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 938,
+          "translation_key": "zone_thermostat",
+          "unique_id": "testQuartz9876_primary_thermostat",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": "config",
+          "entity_id": "button.mxz_coordinator_quartz_follow_global_drift",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz15",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz follow global drift",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:backup-restore",
+          "original_name": "Quartz follow global drift",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_drift_follow_global",
+          "unique_id": "testQuartz9876_primary_drift_follow_global",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "aliases": [],
+          "aliases_v2": [
+            null
+          ],
+          "area_id": null,
+          "categories": {
+            "FAKE-key": "FAKE-CATEGORY"
+          },
+          "capabilities": null,
+          "compat_name": null,
+          "config_entry_id": "testQuartz9876",
+          "config_subentry_id": null,
+          "device_class": null,
+          "device_id": "syntheticQuartz0",
+          "disabled_by": null,
+          "entity_category": "diagnostic",
+          "entity_id": "binary_sensor.mxz_coordinator_quartz_paused_open",
+          "hidden_by": null,
+          "icon": null,
+          "id": "syntheticQuartz16",
+          "has_entity_name": true,
+          "labels": [],
+          "name": null,
+          "object_id_base": "Quartz paused open",
+          "options": {},
+          "original_device_class": null,
+          "original_icon": "mdi:window-open-variant",
+          "original_name": "Quartz paused open",
+          "platform": "mxz_coordinator",
+          "suggested_object_id": null,
+          "supported_features": 0,
+          "translation_key": "zone_paused_open",
+          "unique_id": "testQuartz9876_primary_paused_open",
+          "previous_unique_id": null,
+          "unit_of_measurement": null
+        },
+        {
+          "config_entry_id": "other",
+          "entity_id": "sensor.other",
+          "token": "FAKE-OTHER"
+        }
+      ]
+    }
+  },
+  "core.restore_state": {
+    "key": "core.restore_state",
+    "version": 1,
+    "data": [
+      {
+        "state": {
+          "entity_id": "climate.quartz_hvac",
+          "state": "off",
+          "attributes": {
+            "hvac_modes": [
+              "off",
+              "heat",
+              "cool"
+            ],
+            "fan_modes": [
+              "auto",
+              "low",
+              "medium",
+              "high"
+            ],
+            "min_temp": 60,
+            "max_temp": 86,
+            "target_temp_step": 1,
+            "supported_features": 9,
+            "unit_of_measurement": "°F",
+            "token": "FAKE-ATTR"
+          },
+          "context": {
+            "user_id": "FAKE-USER"
+          }
+        }
+      },
+      {
+        "state": {
+          "entity_id": "sensor.quartz_degrees",
+          "state": "70",
+          "attributes": {
+            "unit_of_measurement": "°F"
+          },
+          "context": {
+            "user_id": "FAKE-USER"
+          }
+        }
+      },
+      {
+        "state": {
+          "entity_id": "binary_sensor.quartz_contact",
+          "state": "off",
+          "attributes": {},
+          "context": {
+            "user_id": "FAKE-USER"
+          }
+        }
+      },
+      {
+        "state": {
+          "entity_id": "number.precious_quartz",
+          "state": "71",
+          "attributes": {
+            "friendly_name": "FAKE-NAME",
+            "secret": "FAKE-ATTR"
+          },
+          "context": {
+            "user_id": "FAKE-USER"
+          }
+        },
+        "entity_registry_id": "syntheticQuartz1",
+        "extra_data": {
+          "native_value": 71,
+          "token": "FAKE-EXTRA"
+        }
+      },
+      {
+        "state": {
+          "entity_id": "sensor.other",
+          "state": "FAKE-STATE",
+          "attributes": {},
+          "context": {
+            "user_id": "FAKE-USER"
+          }
+        }
+      }
+    ]
+  },
+  "mxz_coordinator.testQuartz9876.room_state": {
+    "key": "mxz_coordinator.testQuartz9876.room_state",
+    "version": 1,
+    "data": {
+      "mode": {
+        "mode": "heat",
+        "finish_wait_for": [
+          "primary"
+        ],
+        "unknown": "FAKE-MODE"
+      },
+      "fan": {
+        "climate.quartz_hvac": {
+          "held": true,
+          "fan_queue": [
+            "low"
+          ],
+          "unknown": 5
+        }
+      },
+      "head_write_state": {
+        "climate.quartz_hvac": {
+          "v": 1,
+          "confirmed": {
+            "temperature": 70,
+            "secret": "FAKE-WRITE"
+          }
+        }
+      },
+      "openings": {
+        "rooms": {
+          "climate.quartz_hvac": {
+            "state": "paused",
+            "unknown": "FAKE-OPEN"
+          }
+        }
+      }
+    }
+  },
+  "mxz_coordinator.testQuartz9876.mode_change": {
+    "key": "mxz_coordinator.testQuartz9876.mode_change",
+    "version": 1,
+    "data": {
+      "mode": "heat",
+      "finish_wait_for": [
+        "primary"
+      ],
+      "unknown": "FAKE-MODE"
+    }
+  },
+  "mxz_coordinator.testQuartz9876.openings": {
+    "key": "mxz_coordinator.testQuartz9876.openings",
+    "version": 1,
+    "data": {
+      "rooms": {
+        "climate.quartz_hvac": {
+          "state": "paused",
+          "unknown": "FAKE-OPEN"
+        }
+      }
+    }
+  }
+}

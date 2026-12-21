@@ -1,12 +1,22 @@
 """Permanent room keys and the portable registry fixtures used to test migration."""
 
+import json
+import re
+import subprocess
+import sys
 from copy import deepcopy
+from pathlib import Path
 from types import MappingProxyType
 from unittest.mock import Mock
 
 import pytest
+from homeassistant.const import EntityCategory
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator import room_ids
+from tests.ha_test import MockConfigEntry, common
 
 
 def test_mint_skips_active_retired_and_registry_ids(monkeypatch):
@@ -87,3 +97,376 @@ def test_invalid_order_retains_rooms_in_insertion_order(order, caplog):
                                    "priority_order": order}) == [{"id": "secondary"}, {"id": "primary"}]
     assert caplog.records
     assert room_ids.ordered_rooms({"rooms": 42}) == []
+
+
+MIGRATION = Path(__file__).parent / "fixtures" / "migration"
+FIXTURES = MIGRATION / "room_ids"
+RAW = FIXTURES / "synthetic_storage.json"
+DOMAIN = "mxz_coordinator"
+
+
+def run_cli(tmp_path, files):
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    for key, value in files.items():
+        (storage / key).write_text(json.dumps(value))
+    out = tmp_path / "fixture.json"
+    result = subprocess.run(
+        [sys.executable, "tools/sanitize_registry_fixture.py", "--in", tmp_path, "--out", out],
+        capture_output=True, text=True, check=False,
+    )
+    assert "FAKE" not in result.stdout + result.stderr
+    return result, out
+
+
+@pytest.fixture
+def scrubbed(tmp_path):
+    result, out = run_cli(tmp_path, json.loads(RAW.read_text()))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "1 entry, 1 device, 16 entities, 0 leaks"
+    text = out.read_text()
+    assert not re.search("quartz|FAKE|context|serial_number|categories|user_id", text, re.IGNORECASE)
+    return json.loads(text)
+
+
+def test_registry_scrub(scrubbed):
+    entry = scrubbed["entry"]
+    assert entry["unique_id"] == "climate.head_1"
+    assert entry["options"] == {"inhibit_entity": "binary_sensor.outdoor_inhibit",
+                                "changeover_entity": "select.outdoor_changeover"}
+    assert entry["data"]["notify_service"] == "notify.phone"
+    zone, = entry["data"]["zones"]
+    assert zone == {
+        "name": "Room A", "climate": "climate.head_1", "sensor": "sensor.room_a_temp",
+        "vane_vertical": "select.head_1_vane_v", "vane_horizontal": "select.head_1_vane_h",
+        "stage_sensor": "sensor.head_1_stage", "dual_setpoint": True,
+        "safety_priority_entity": "binary_sensor.room_a_safety",
+        "comfort_priority_entity": "binary_sensor.room_a_comfort",
+        "opening_entity": "binary_sensor.room_a_window", "opening_pause_enable": True,
+        "opening_notify_service": "notify.room_a_phone",
+    }
+    device = scrubbed["device"]
+    assert device["identifiers"] == [[DOMAIN, entry["entry_id"]]]
+    assert device["area_id"] == "area_1"
+    assert device["model"] == "Multi-zone mini-split coordinator"
+    assert device["configuration_url"] == "https://github.com/dkpnw/ha-mxz-coordinator#removing"
+    target = next(e for e in scrubbed["entities"] if e["translation_key"] == "zone_target")
+    assert target["name"] == target["compat_name"] == "Custom Room A target"
+    assert target["aliases"] == ["Room A alias 1"]
+    assert target["compat_aliases"] == ["Room A compat alias 1"]
+    assert target["previous_unique_id"] == entry["entry_id"] + "_secondary_target"
+    assert target["area_id"] == device["area_id"]
+    assert target["labels"] == ["label_1"]
+    assert target["entity_id"] == "number.my_custom_target"
+    assert target["original_name"] == target["object_id_base"] == "Room A target"
+    assert target["original_name_unprefixed"] is None
+    assert target["options"] == {"number": {"display_precision": 1}}
+    external = {e["entity_id"]: e for e in scrubbed["external_entities"]}
+    assert external["climate.head_1"]["attributes"] == {
+        "hvac_modes": ["off", "heat", "cool"], "fan_modes": ["auto", "low", "medium", "high"],
+        "min_temp": 60, "max_temp": 86, "target_temp_step": 1, "supported_features": 9,
+        "unit_of_measurement": "°F",
+    }
+    assert external["sensor.room_a_temp"]["state"] == "70"
+    assert external["binary_sensor.room_a_window"]["state"] == "off"
+    stores = scrubbed["stores"]
+    assert stores["mode_change"]["finish_wait_for"] == ["primary"]
+    assert stores["openings"]["rooms"]["climate.head_1"]["state"] == "paused"
+    state = stores["room_state"]
+    assert state["fan"]["climate.head_1"] == {"held": True, "fan_queue": ["low"]}
+    assert state["head_write_state"]["climate.head_1"]["confirmed"] == {"temperature": 70}
+    record, = stores["core.restore_state"]
+    assert record["state"]["entity_id"] == target["entity_id"]
+    assert record["entity_registry_id"] == target["id"]
+    assert record["state"]["attributes"] == {"friendly_name": "Room A target"}
+    assert record["extra_data"] == {"native_value": 71}
+
+
+@pytest.mark.parametrize("failure", ["leak", "ambiguous", "bad_id"])
+def test_refuses_unsafe_output(tmp_path, failure):
+    files = json.loads(RAW.read_text())
+    entries = files["core.config_entries"]["data"]["entries"]
+    entry = next(e for e in entries if e["domain"] == DOMAIN)
+    if failure == "leak":
+        # A source name token also occurs in a generated value, in another case.
+        entry["data"]["zones"][0]["name"] = "Quartz pRiMaRy"
+    elif failure == "ambiguous":
+        entries.append(entry)
+    else:
+        files["core.entity_registry"]["data"]["entities"][0]["unique_id"] += "_FAKE"
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode != 0
+    assert not out.exists()
+
+
+def seed_registry(hass, fixture):
+    entry = MockConfigEntry(**fixture["entry"])
+    entry.add_to_hass(hass)
+    d = fixture["device"]
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={tuple(pair) for pair in d["identifiers"]},
+        name=d["name"], manufacturer=d["manufacturer"], model=d["model"],
+        configuration_url=d["configuration_url"],
+    )
+    if d.get("name_by_user") or d.get("area_id"):
+        dr.async_get(hass).async_update_device(
+            device.id, name_by_user=d["name_by_user"], area_id=d["area_id"])
+    registry = er.async_get(hass)
+    for row in fixture["entities"]:
+        fields = {key: row[key] for key in (
+            "capabilities", "entity_category", "has_entity_name", "original_device_class",
+            "original_icon", "original_name", "supported_features", "translation_key",
+            "unit_of_measurement", "suggested_object_id",
+        )}
+        if fields["entity_category"]:
+            fields["entity_category"] = EntityCategory(fields["entity_category"])
+        if hasattr(er.RegistryEntry, "object_id_base"):
+            fields["object_id_base"] = row["object_id_base"]
+        entity = registry.async_get_or_create(
+            row["domain"], row["platform"], row["unique_id"], config_entry=entry,
+            device_id=device.id, **fields,
+        )
+        if entity.entity_id != row["entity_id"] or row["name"]:
+            registry.async_update_entity(
+                entity.entity_id, new_entity_id=row["entity_id"], name=row["name"],
+                aliases=row["aliases"] if hasattr(er, "COMPUTED_NAME") else set(row["aliases"]),
+                area_id=row["area_id"], labels=set(row["labels"]),
+            )
+        for domain, options in row["options"].items():
+            registry.async_update_entity_options(row["entity_id"], domain, options)
+        if row["compat_name"] and hasattr(entity, "compat_name"):
+            registry._async_update_entity(row["entity_id"], compat_name=row["compat_name"])
+    return entry
+
+
+@pytest.mark.parametrize("case", [
+    "scrubbed", "eight_rooms", "reordered_before", "dual_and_opening", "cloud", "generic",
+])
+async def test_setup_keeps_scrubbed_registries(hass, scrubbed, case):
+    if case in ("cloud", "generic"):
+        scrubbed = scenario("cloud_and_generic")[int(case == "generic")]
+    elif case != "scrubbed":
+        scrubbed = scenario(case)
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    for state in scrubbed["external_entities"]:
+        hass.states.async_set(state["entity_id"], state["state"], state["attributes"])
+    entry = seed_registry(hass, scrubbed)
+    await hass.async_block_till_done()
+    devices = dr.async_get(hass)
+    before = dr.async_entries_for_config_entry(devices, entry.entry_id)
+    assert len(before) == 1
+    entries = er.async_get(hass)
+    saved = {row["entity_id"]: entries.async_get(row["entity_id"]) for row in scrubbed["entities"]}
+    events = []
+    for event in (er.EVENT_ENTITY_REGISTRY_UPDATED, dr.EVENT_DEVICE_REGISTRY_UPDATED):
+        hass.bus.async_listen(event, events.append)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert events == []
+    assert {eid: entries.async_get(eid) for eid in saved} == saved
+    assert dr.async_entries_for_config_entry(devices, entry.entry_id) == before
+    assert all(hass.states.get(e["entity_id"]) for e in scrubbed["entities"])
+
+
+async def test_native_registry_round_trip(hass, hass_storage, scrubbed):
+    from homeassistant.helpers.json import json_dumps
+
+    seed_registry(hass, scrubbed)
+    await hass.async_block_till_done()
+    for module in (er, dr):
+        registry = module.async_get(hass)
+        store = registry._store
+        hass_storage[store.key] = {
+            "key": store.key, "version": store.version, "minor_version": store.minor_version,
+            "data": json.loads(json_dumps(registry._data_to_save())),
+        }
+    async with common.async_test_home_assistant(load_registries=False) as fresh:
+        try:
+            if hasattr(dr, "async_setup"):
+                dr.async_setup(fresh)
+            await dr.async_load(fresh)
+            await er.async_load(fresh)
+            for row in scrubbed["entities"]:
+                loaded = er.async_get(fresh).async_get(row["entity_id"])
+                assert loaded.unique_id == row["unique_id"]
+                assert loaded.id == er.async_get(hass).async_get(row["entity_id"]).id
+                assert dr.async_get(fresh).async_get(loaded.device_id).model == scrubbed["device"]["model"]
+        finally:
+            await fresh.async_stop(force=True)
+
+
+def scenario(name):
+    return json.loads((FIXTURES / f"{name}_v2_3.json").read_text())
+
+
+def test_synthetic_scenarios():
+    eight = scenario("eight_rooms")
+    assert len(eight["entry"]["data"]["zones"]) == 8
+    assert {e["unique_id"].split("_thermostat")[0] for e in eight["entities"]
+            if e["domain"] == "climate"} == {
+        eight["entry"]["entry_id"] + "_" + key
+        for key in ("primary", "secondary", "zone_3", "zone_4", "zone_5", "zone_6", "zone_7", "zone_8")
+    }
+    moved = scenario("reordered_before")
+    assert len(moved["entry"]["data"]["zones"]) == 3
+    assert any(e["entity_id"] == "climate.mxz_coordinator_room_b_thermostat"
+               and e["unique_id"].endswith("_primary_thermostat") for e in moved["entities"])
+    custom = scenario("renamed_disabled_custom")
+    assert any(e["entity_id"] == "number.my_custom_target" and e["compat_name"] and e["name"]
+               and e["area_id"] and e["aliases"] for e in custom["entities"])
+    assert any(e.get("disabled_by") == e.get("hidden_by") == "user" for e in custom["entities"])
+    assert any(e["unique_id"].endswith("_reordering_0_target") for e in custom["entities"])
+    assert any(e["platform"] != DOMAIN for e in custom["entities"])
+    dual = scenario("dual_and_opening")
+    for suffix in ("target_low", "target_high", "window_override", "paused_open"):
+        assert any(e["unique_id"].endswith("_primary_" + suffix) for e in dual["entities"])
+    state = dual["stores"]["room_state"]
+    assert state["mode"]["finish_wait_for"] == ["primary"]
+    assert state["openings"]["rooms"]["climate.head_1"]["state"] == "paused"
+    assert state["floor"]["climate.head_2"]["floor_run"]["direction"] == "heat"
+    assert state["fan"]["climate.head_1"]["held"]
+    cloud, generic = scenario("cloud_and_generic")
+    head, = cloud["entry"]["data"]["zones"]
+    assert head["head_type"] == "cloud" and head["drive_offset"] and head["write_interval"]
+    assert cloud["external_entities"][0]["platform"] == "melcloud"
+    other, = generic["entry"]["data"]["zones"]
+    assert other["head_type"] == "generic" and other["climate"] != head["climate"]
+
+
+# The historical snapshots predate the portable format and use fixed example names.
+LEGACY = {
+    "Living", "Bedroom", "Office", "Primary", "Secondary", "weather.home", "binary_sensor.grid",
+    "binary_sensor.living_window", "select.living_vane_vertical", "select.bedroom_vane_horizontal",
+    "sensor.bedroom_stage", "climate.living", "climate.bedroom", "climate.office",
+    "sensor.living_temp", "sensor.bedroom_temp", "sensor.office_temp",
+}
+REFERENCE = re.compile(
+    r"climate\.head_\d+|sensor\.(?:room_[a-z]_temp|head_\d+_stage)|area_\d+|Room [A-Z]"
+    r"|select\.(?:head_\d+_vane_[hv]|outdoor_changeover)|notify\.(?:room_[a-z]_)?phone"
+    r"|binary_sensor\.(?:outdoor_inhibit|room_[a-z]_(?:window|safety|comfort))"
+    r"|(?:number|button|switch|climate|sensor|select|binary_sensor)\."
+    r"(?:(?:mxz_coordinator|mxz_unit_[12])_(?:room_[a-z]_)?|my_custom_(?:room_[a-z]_)?|unrelated_)"
+    r"(?:target|drift|follow_global_drift|enable|fan_auto|thermostat|heat_to|cool_to|"
+    r"window_override|paused_open|coordinator_enable|eco_idle|heat_lockout|cool_lockout|shared_mode|plan)"
+)
+
+
+NAMES = {
+    "title": r"MXZ (?:Coordinator|Unit 1)",
+    "name_by_user": r"Custom MXZ Unit",
+    "aliases": r"(?:Room [A-Z]|MXZ Coordinator) alias 1",
+    "compat_aliases": r"(?:Room [A-Z]|MXZ Coordinator) compat alias 1",
+    "compat_name": r"Custom (?:Room [A-Z]|MXZ Coordinator) [a-z_]{1,24}",
+    "labels": r"label_[0-9]+",
+    "device_id": r"mxz_device_0[12]",
+    "id": r"mxz_(?:device|ent)_[0-9]+",
+    "entity_registry_id": r"mxz_ent_[0-9]+",
+    "entry_id": r"mxz_entry_0[12]",
+    "config_entry_id": r"mxz_entry_0[12]",
+    "config_entries": r"mxz_entry_0[12]",
+    "identifiers": r"mxz_entry_0[12]|mxz_coordinator",
+    "configuration_url": r"https://github\.com/dkpnw/ha-mxz-coordinator#removing",
+}
+ORIGINAL_NAME = re.compile(
+    "Room [A-Z] (?:thermostat|enable|fan auto|target|drift|follow global drift|window override|"
+    "paused open|heat to|cool to)|Coordinator enable|Eco idle|Heat lockout|Cool lockout|Shared mode|Plan"
+)
+
+
+def check_privacy(value, legacy=False, key=""):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if "." in k and k != "core.restore_state":
+                assert REFERENCE.fullmatch(k)
+            check_privacy(v, legacy, k)
+    elif isinstance(value, list):
+        for item in value:
+            check_privacy(item, legacy, key)
+    elif isinstance(value, str):
+        if key == "entity_id":
+            assert REFERENCE.fullmatch(value)
+            return
+        if key in ("unique_id", "previous_unique_id") and "." not in value:
+            assert re.fullmatch(
+                r"mxz_entry_0[12]_(?:(?:primary|secondary|zone_[3-8]|reordering_0)_"
+                r"(?:target(?:_low|_high)?|drift(?:_follow_global)?|enable|fan_auto|thermostat|"
+                r"window_override|paused_open)|coordinator_enable|eco_idle|heat_lockout|cool_lockout|"
+                r"shared_mode|plan)|unrelated_target", value)
+            return
+        assert not re.search(r"(?:\d{1,3}\.){3}\d{1,3}|(?:[a-f\d]{2}:){5}[a-f\d]{2}|"
+                             r"FAKE-|token|secret|password|[a-z\d]{32,}|[a-z\d_-]{40,}", value, re.IGNORECASE)
+        if key in NAMES:
+            assert (legacy and key == "title" and value == "Upstairs") or re.fullmatch(NAMES[key], value)
+        elif key in ("original_name", "original_name_unprefixed", "object_id_base", "friendly_name"):
+            assert ORIGINAL_NAME.fullmatch(value)
+        elif key == "name":
+            assert (legacy and value in LEGACY) or re.fullmatch(
+                r"MXZ Coordinator|(?:Custom )?Room [A-Z](?: target)?", value)
+        elif key in ("area_id", "waiting_for", "paused_rooms", "sensor", "climate") or key.endswith(
+            ("_service", "_entity", "_sensor", "_climate", "vane_vertical", "vane_horizontal")
+        ) or (
+            "." in value and not value.startswith("https://") and not value[0].isdigit()
+        ):
+            for part in value.split("|"):
+                assert (legacy and part in LEGACY) or REFERENCE.fullmatch(part)
+
+
+def test_migration_fixture_privacy(scrubbed):
+    check_privacy(scrubbed)
+    for path in MIGRATION.rglob("*.json"):
+        if path != RAW:  # Deliberately tainted input. Its output is checked above.
+            check_privacy(json.loads(path.read_text()), legacy=path.parent != FIXTURES)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("name", "Nonstandard"), ("entity_id", "sensor.unknown"), ("notify_service", "notify.unknown"),
+    ("area_id", "unknown"), ("comment", "FAKE-SECRET"), ("aliases", ["Nonstandard"]),
+    ("compat_name", "Nonstandard"), ("sensor", "Nonstandard"), ("device_id", "unknown"),
+    ("comment", "a" * 32), ("original_name", "Nonstandard"),
+])
+def test_privacy_rejects_unmapped_references(key, value):
+    with pytest.raises(AssertionError):
+        check_privacy([{key: value}])
+
+
+def test_older_storage_and_flat_config(tmp_path):
+    files = json.loads(RAW.read_text())
+    entry = files["core.config_entries"]["data"]["entries"][1]
+    entry.update(version=1, minor_version=1, data={
+        "primary_climate": "climate.quartz_hvac", "primary_sensor": "sensor.quartz_degrees",
+        "primary_stage": "sensor.quartz_stage", "primary_vane_vertical": "select.quartz_vert",
+        "secondary_climate": "climate.synthetic_second", "secondary_sensor": "sensor.synthetic_other",
+    }, options={"idle_action": "off_after_dry", "inhibit_action": "eco"})
+    device = files["core.device_registry"]["data"]["devices"][0]
+    device["config_entries"] = [device.pop("config_entry_id")]
+    target = files["core.entity_registry"]["data"]["entities"][0]
+    del target["aliases_v2"]
+    target["has_entity_name"] = False
+    del files["core.restore_state"]
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode == 0
+    fixture = json.loads(out.read_text())
+    assert fixture["entry"]["unique_id"] == "climate.head_1|climate.head_2"
+    assert fixture["entry"]["data"]["primary_stage"] == "sensor.head_1_stage"
+    assert fixture["entry"]["options"] == entry["options"]
+    assert fixture["entities"][0]["original_name_unprefixed"] == "Room A target"
+    assert fixture["entities"][0]["aliases"] == ["Room A alias 1"]
+    assert "core.restore_state" not in fixture["stores"]
+
+
+def test_unsafe_nested_values_never_pass_through(tmp_path):
+    files = json.loads(RAW.read_text())
+    target = files["core.entity_registry"]["data"]["entities"][0]
+    target["options"]["number"]["display_precision"] = "FAKE-OPTION"
+    target["icon"] = "mdi:FAKE-ICON"
+    target["capabilities"]["options"] = [{"nested": "FAKE-OPTION"}]
+    state = files["core.restore_state"]["data"][3]["state"]
+    state["attributes"].update(zones=[{"name": "Quartz", "text": "FAKE"}],
+                               waiting_for=["Quartz"], paused_rooms=["Quartz"])
+    state["state"] = "FAKE-STATE"
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode == 0
+    assert "FAKE" not in out.read_text()
+    saved = json.loads(out.read_text())["stores"]["core.restore_state"][0]["state"]
+    assert saved["attributes"]["zones"] == [{"name": "Room A"}]
+    assert saved["attributes"]["waiting_for"] == saved["attributes"]["paused_rooms"] == ["Room A"]
