@@ -435,7 +435,7 @@ while the head waits. A decision that calls for a different speed defers it
 ### A change made at the head becomes the room's target
 
 [`charts/adopt.cfg`](charts/adopt.cfg) uses `adopt.ts` and two setpoints.
-TLC visited 196 states with no reload or restart. `AtMostOneWriteInFlight`,
+TLC visited 172 states with no reload or restart. `AtMostOneWriteInFlight`,
 `OwnWriteNeverAdopted`, `HoldBlocksWrite`, `StartWriteNeverAdopted` and
 `QueuedWriteKept` held. Awaiting confirmation describes MXZ's pending field.
 A press matching that field looks like confirmation, so the display can still
@@ -475,7 +475,7 @@ a write is pending must preserve that write.
 ### A pre-restart write after startup quiet
 
 [`charts/adopt-restart.cfg`](charts/adopt-restart.cfg) adds process starts and
-startup quiet to the same two-value view. TLC visited 1,042 states and all five
+startup quiet to the same two-value view. TLC visited 874 states and all five
 CI rules above held. A restart cancels a hold and preserves an unconfirmed write.
 
 ```mermaid
@@ -521,4 +521,5 @@ For example, MXZ sends 2 and restarts. A person edits the target back to 1.
 Startup quiet ends while the head still shows 1. When 2 arrives, MXZ recognizes
 the pending write and leaves the target at 1. This assumes the report arrives
 before the local deadline. `ci-adopt-giveup` also checks expiry and a write
-landing during downtime.
+landing during downtime. If the head last showed 1 and went blank before
+MXZ sent 1, seeing 1 at startup still leaves the write pending.

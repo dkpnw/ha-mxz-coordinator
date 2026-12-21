@@ -54,8 +54,8 @@ model doesn't repeat them.
 | A setpoint call an ESPHome head refused leaves no copy in MXZ's write memory, at no time and across every start: main's store rule. | `RefusedLeavesNoCopy`, in `ci-adopt-giveup` | `test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_later_press_of_it_is_adopted`, `test_a_head_that_refuses_every_running_setpoint_counts_no_copy_of_it`, `test_a_refused_parked_value_is_not_in_the_store_after_a_reload_with_no_park` |
 | A press of a value whose only write an ESPHome head refused is a person's at once: the call never went out, so the press is never read as that write landing. | `RefusedPressIsAPerson`, in `ci-adopt-giveup` | `test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued`, `test_a_press_at_a_refused_value_inside_its_echo_wait_is_a_persons`, `test_a_running_setpoint_refused_and_left_before_a_reload_is_forgotten_and_a_press_of_it_adopted` |
 | Expiry clears the pending value even if it equals the confirmed value. | `LookForgetsEveryDueValue` | `test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_take_a_press_after_a_reload` |
-| A write alone cannot establish what a blank display last showed. | `UnshownWriteNotKeptAsShown` | `test_a_refused_first_write_while_the_head_shows_no_setpoint_leaves_no_entry`, `test_a_lost_first_write_while_the_head_shows_no_setpoint_is_forgotten_after_its_echo_wait` |
-| Refusal and expiry preserve the last confirmed value. A start recognizes a matching write that landed during downtime. | `ShownValueNeverForgotten` | `test_a_start_confirms_a_write_the_head_took_while_ha_was_down`, `test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_heat_at_it_ends_after`, `test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_it_showed` |
+| Neither a send nor a restart can confirm a value the head has never shown. | `UnshownWriteNotKeptAsShown` | `test_a_refused_first_write_while_the_head_shows_no_setpoint_leaves_no_entry`, `test_a_lost_first_write_while_the_head_shows_no_setpoint_is_forgotten_after_its_echo_wait` |
+| MXZ records the display before a send. Refusal and expiry preserve that baseline. A start confirms a match only if the previous confirmation cannot explain it. | `ShownValueNeverForgotten` | `test_a_start_confirms_a_write_the_head_took_while_ha_was_down`, `test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_heat_at_it_ends_after`, `test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_it_showed` |
 
 ## Documented exceptions
 
@@ -110,8 +110,14 @@ different speed through and reproduces the false hold that would follow.
 **Setpoint.** In `ci-adopt`, `SetTarget` can change the target repeatedly while
 `WriteSp` waits. A later send uses the current target. `Report` matches a live
 `spPending` or `spConfirmed`. An unrelated press can arm the adoption hold.
-Only `AdoptFires` commits that change, and the pending write survives it.
+Only `AdoptFires` adopts the change as the room target. The pending write survives it.
 A5 clears that write during adoption. A24 removes the pending check from the send.
+
+If a target edit cancels the hold, the next send records what the head shows.
+For example, a person changes 70 to 74 and then edits the room target to 72.
+When MXZ sends 72, it records 74. A press back to 70 now counts as external.
+A25 keeps the stale 70 instead. If the display is blank, MXZ keeps the last
+confirmation.
 
 `spWire` records a packet's value, whether it predates a process start and
 how MXZ lost track of it, if it did. The head can report a packet after a press
@@ -122,12 +128,22 @@ another accepted send replaces it. The stricter chart rule catches this ambiguit
 
 **Refusal, loss and blank displays.** In `ci-adopt-giveup`, an unsent refusal
 leaves no pending value. A silently lost write stays pending until a matching
-report or expiry. `LateEnds` represents the local 60-second deadline and assumes
-a packet that can still land has already arrived by then. `Look` applies expiry
-before a report, a send or a timeout wakeup. A13 leaves an expired value pending
-when it matches the confirmed one. The two blank-display covers exercise a send
-with no confirmed value and a send of the last confirmed value. A start can also
-find a matching packet that landed during downtime. A23 misses that confirmation.
+report or expiry. The model records each accepted send in `spOwed`, even if
+the packet never reaches the head. Only the checks use this record. They
+compare it with `spPending` across reports, reloads and restarts. A29 forgets
+a lost write at startup.
+
+`LateEnds` ends the wait at the local 60-second deadline. The model assumes
+that any packet that will arrive has arrived by then. TLC checks both the
+value `Look` returns and what MXZ actually keeps after processing expiry.
+A13 returns an expired copy of the confirmed value. A27 clears the deadline
+but leaves the expired write pending.
+
+The blank-display covers reach a first send and a repeat of the last confirmed
+value. At startup, MXZ confirms a matching write that landed during downtime
+only when the previous confirmation cannot explain the display. A23 misses
+a new confirmation. A26 accepts the old value as proof of delivery. A28
+confirms a write while the display is still blank.
 
 `NoSp` is zero, outside the three numeric setpoints. It marks an empty slot or
 a blank display. A missing fan token uses `None`. The chart slices use two
@@ -367,10 +383,10 @@ zero states left to explore. The smaller chart runs use different bounds.
 | `ci-arbitration-rest-heat` | 377,024 | The same with Resting mode set to heat |
 | `ci-arbitration-window` | 1,292,548 | Two rooms, one with a door/window |
 | `ci-apply` | 3,806,768 | Two rooms, the apply as steps with refused commands, picks, readings, reloads and restarts between them |
-| `ci-adopt` | 2,575 | One pending setpoint, presses at the head, target edits and reloads |
-| `ci-adopt-restart` | 5,368 | The same with process starts and startup quiet |
+| `ci-adopt` | 2,275 | One pending setpoint, presses at the head, target edits and reloads |
+| `ci-adopt-restart` | 4,600 | The same with process starts and startup quiet |
 | `ci-leave` | 3,360,576 | `ci-arbitration-window` with Leave the head on at target in both rooms |
-| `ci-adopt-giveup` | 47,460 | Refused and lost writes, expiry, blank displays and a packet landing during a start |
+| `ci-adopt-giveup` | 45,244 | Refused and lost writes, expiry, blank displays and a packet landing during a start |
 
 ## Run the property tests
 
