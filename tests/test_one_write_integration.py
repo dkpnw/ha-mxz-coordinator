@@ -1425,3 +1425,58 @@ async def test_lagging_cloud_fan_echo_more_than_two_writes_behind_does_not_hold(
         assert not coord.fan.auto_is_on(cid)
     finally:
         await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def _three_delayed_fan_writes(hass: HomeAssistant, entry: Any, head: ComfortHead) -> None:
+    await past_startup(hass, entry)
+    for _ in range(3):
+        past_window(entry, head.entity_id, 301)
+        await recompute(hass, entry)
+    assert [p["fan_mode"] for service, p in head.received if service == "set_fan_mode"] == [
+        "low", "medium", "high",
+    ]
+
+
+async def test_thermostat_auto_keeps_delayed_cloud_fan_writes(hass: HomeAssistant) -> None:
+    head, entry = await delayed_cloud(hass)
+    cid = head.entity_id
+    try:
+        await _three_delayed_fan_writes(hass, entry, head)
+        await hass.services.async_call("climate", "set_fan_mode", {
+            "entity_id": _eid(hass, entry, "_primary_thermostat"), "fan_mode": "auto",
+        }, blocking=True)
+        await hass.async_block_till_done()
+        assert [p["fan_mode"] for service, p in head.received if service == "set_fan_mode"] == [
+            "low", "medium", "high", "auto",
+        ]
+        assert entry.runtime_data.fan.auto_is_on(cid)
+        past_window(entry, cid, 91)
+        head.report(fan="low")
+        await hass.async_block_till_done()
+        await recompute(hass, entry)
+        assert entry.runtime_data.fan.auto_is_on(cid)
+    finally:
+        await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_rollback_reader_can_recognize_each_delayed_cloud_speed(hass: HomeAssistant) -> None:
+    """3.23.0 reads only the pair and older_fan_commands to recognize its writes."""
+    head, entry = await delayed_cloud(hass)
+    cid = head.entity_id
+    try:
+        await _three_delayed_fan_writes(hass, entry, head)
+        coord = entry.runtime_data
+        saved = coord.room_state.record()["fan"][cid]
+        assert saved == coord.fan.record(cid).as_dict()
+        assert saved["held"] is False
+        attrs = hass.states.get(_eid(hass, entry, "_primary_fan_auto")).attributes
+        for data in (saved, attrs):
+            assert data["last_fan_command"] == "high"
+            assert data["prior_fan_command"] == "medium"
+            assert data.get("older_fan_commands") == ["low"]
+            assert "fan_upgrade_pending" not in data
+        head.report(fan="high")
+        await hass.async_block_till_done()
+        assert "older_fan_commands" not in coord.room_state.record()["fan"][cid]
+    finally:
+        await hass.config_entries.async_remove(entry.entry_id)

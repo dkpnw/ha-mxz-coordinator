@@ -1961,3 +1961,45 @@ def test_auto_at_the_remote_always_hands_back_when_the_head_was_sent_no_auto(
     history.remote(FAN_AUTO)
     assert (history.latch.holds, history.latch.picked) == (False, None)
     assert len(history.states) > sent + 1 and history.states[-1] in SPEEDS
+
+
+async def test_remote_reselects_the_held_speed_after_cancelling_a_pick(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Both remote reports arrive before boost can run again."""
+    rig = await open_rig(hass, freezer, temps=(AUTOMATIC["high"], TARGET))
+    head = rig.heads[0]
+    try:
+        await rig.person_fan("low")
+        assert _held(rig)
+        head.lags = True
+        await _ask(rig, "medium")
+        assert _held(rig) and head.fan == "low"
+        before = list(head.fan_writes)
+        assert before[-1] == "medium"
+        head.lags = False
+        head.person_fan("auto")
+        head.person_fan("low")
+        await hass.async_block_till_done()
+        await rig.settle()
+        assert head.fan_writes == before
+        assert _held(rig) and head.fan == "low"
+    finally:
+        await rig.close()
+
+
+async def test_waiting_pick_uses_the_existing_restore_keys(hass: HomeAssistant, freezer: Any) -> None:
+    rig = await _running_at(hass, freezer, "high")
+    head = rig.heads[0]
+    try:
+        head.lags = True
+        await _ask(rig, "medium")
+        saved = rig.coord.room_state.record()["fan"][head.entity_id]
+        assert saved["fan_picked"] == "medium"
+        assert saved["fan_queue"] == ["high", "medium"]
+        assert saved.keys() <= EARLIER_FAN_RECORD_KEYS | {"fan_picked", "fan_queue", "fan_upgrade_writes_left"}
+        attrs = hass.states.get(rig.eid("_primary_fan_auto")).attributes
+        assert "fan_before_pick" not in attrs
+        assert rig.coord.fan.record(head.entity_id).as_dict() == saved
+    finally:
+        await rig.close()
