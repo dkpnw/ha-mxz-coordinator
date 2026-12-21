@@ -165,6 +165,7 @@ VARIABLES
     spConfirmed,        \* last confirmed setpoint, or NoSp
     spPending,          \* setpoint MXZ is waiting for, or NoSp
     spWire,             \* ghost: what the head can still show, independent of MXZ's memory
+    spOwed,             \* ghost: last accepted send still awaiting evidence or expiry, even if lost
     spOverlap,          \* ghost: a second write went out before the first was resolved
     holding,            \* the adopt hold is armed (the clock's heal wait, kind "adopt")
     quiet,              \* coordinator._startup_quiet
@@ -202,7 +203,7 @@ lateVars == <<spExpired, stolen, unshown, shownLost, refusedVars>>
 \* right after the press or write.
 pulses == <<pressedUnqueued, pressedRefused, blankWrite>>
 leaveVars == <<alone, resumed, parked, aloneWoke, offLeftOn>>
-adoptVars == <<target, spShown, spConfirmed, spPending, spWire, spOverlap, holding, quiet, shownKind, adopted, writeInHold,
+adoptVars == <<target, spShown, spConfirmed, spPending, spWire, spOwed, spOverlap, holding, quiet, shownKind, adopted, writeInHold,
                pressedQueued, lateVars>>
 fanVars == <<fanShown, fanWire, fanCmd, fanPrev, fanPending, fanDeferred, fanIdx, fanLatched, fanRestore, saved>>
 winVars == <<winRead, winChanged, winState, winOverride, storedWin, storedOverride>>
@@ -359,6 +360,12 @@ Orphan(w, cause) ==
     IF w.v # NoSp /\ w.kind = "mxz" /\ w.v \notin {spConfirmed', spPending'}
     THEN [w EXCEPT !.kind = cause] ELSE w
 
+\* Check the resulting memory against what the head showed. A blank
+\* display cannot establish a new value or erase a previous confirmation.
+CheckConfirmation(expected) ==
+    /\ unshown' = (unshown \/ spConfirmed' \notin {NoSp, spConfirmed, spShown'})
+    /\ shownLost' = (shownLost \/ (expected # NoSp /\ spConfirmed' # expected))
+
 TypeOK ==
     /\ real \in 0..MaxReal /\ boot \in 0..MaxReal
     /\ pos \in [RoomIds -> Readings]
@@ -381,7 +388,7 @@ TypeOK ==
     /\ target \in Setpoints /\ spShown \in Setpoints \cup {NoSp}
     /\ spConfirmed \in Setpoints \cup {NoSp} /\ spPending \in Setpoints \cup {NoSp}
     /\ spWire \in [v : Setpoints \cup {NoSp}, kind : WriteKinds, pre : BOOLEAN]
-    /\ spOverlap \in BOOLEAN
+    /\ spOwed \in Setpoints \cup {NoSp} /\ spOverlap \in BOOLEAN
     /\ shownKind \in WriteKinds \cup {"person"} /\ adopted \subseteq WriteKinds
     /\ pressedQueued \in BOOLEAN
     /\ spExpired \in BOOLEAN /\ stolen \in BOOLEAN
@@ -414,7 +421,7 @@ Init ==
     /\ picked = FALSE /\ trailing = FALSE /\ cutShort = FALSE
     \* With WithGiveUp the head may show no setpoint until its first report.
     /\ target = 1 /\ spShown \in IF WithGiveUp THEN {1, NoSp} ELSE {1}
-    /\ spWire = NoWire /\ spOverlap = FALSE
+    /\ spWire = NoWire /\ spOwed = NoSp /\ spOverlap = FALSE
     /\ spConfirmed = spShown /\ spPending = NoSp /\ holding = FALSE
     /\ quiet = FALSE /\ shownKind = "person" /\ adopted = {} /\ writeInHold = FALSE
     /\ pressedQueued = FALSE
@@ -843,11 +850,11 @@ Start(process, crash, outage) ==
     /\ phase' = "idle" /\ left' = {} /\ refused' = {} /\ fresh' = TRUE /\ picked' = FALSE
     /\ cutShort' = (cutShort \/ phase = "applying")
     /\ UNCHANGED <<want, trailing>>
-    \* The store preserves the pending field. A start reconciles a matching
-    \* display, including a send that landed during downtime without a report.
+    \* reconcile_startup needs new evidence. A matching display can
+    \* still be the old confirmation after a write to a blank head.
     /\ \E landed \in IF WithGiveUp /\ spWire.v # NoSp THEN BOOLEAN ELSE {FALSE} :
          LET shown == IF landed THEN spWire.v ELSE spShown
-             matches == shown # NoSp /\ shown = Look
+             matches == shown # NoSp /\ shown = Look /\ shown # spConfirmed
              restored == IF matches THEN NoSp ELSE Look
              wire == IF landed \/ spWire = NoWire THEN NoWire
                      ELSE IF process THEN [spWire EXCEPT !.pre = TRUE] ELSE spWire
@@ -855,13 +862,15 @@ Start(process, crash, outage) ==
             /\ spConfirmed' = IF matches THEN shown ELSE spConfirmed
             /\ spPending' = restored
             /\ spWire' = Orphan(wire, "start")
-            /\ shownLost' = (shownLost \/ (landed /\ spWire.v = spPending /\ spConfirmed' # shown))
+            \* Judge the observation independently of the restored record.
+            /\ spOwed' = IF shown = spOwed /\ shown # spConfirmed THEN NoSp ELSE spOwed
+            /\ CheckConfirmation(IF landed /\ spWire.v = spOwed THEN shown ELSE spConfirmed)
             /\ onlyRefused' = onlyRefused \ {shown}
     /\ holding' = FALSE /\ shownKind' = "person"
     /\ quiet' = (WithAdopt /\ process)
     /\ spExpired' = FALSE
     /\ UNCHANGED <<target, adopted, writeInHold, pressedQueued, stolen, spOverlap,
-                   unshown, refusedKept, refusedStolen>>
+                   refusedKept, refusedStolen>>
     /\ UNCHANGED <<real, pos, head, storedMode, storedStamp, winRead, winChanged, storedWin, storedOverride>>
     /\ UNCHANGED <<lastChange, flipInDwell, flipLate, fanOverwritten, exceptionLost, falseHold, twoBehind, falseHoldTwoBehind,
                    pauseBroken, overrideBroken>>
@@ -885,6 +894,7 @@ Report(v, by) ==
     IN /\ spShown' = v /\ shownKind' = IF holds THEN by ELSE "person"
        /\ spConfirmed' = IF own THEN v ELSE spConfirmed
        /\ spPending' = IF v = Look THEN NoSp ELSE Look
+       /\ spOwed' = IF v = spOwed THEN NoSp ELSE spOwed
        /\ spExpired' = FALSE
        /\ holding' = holds
        /\ onlyRefused' = onlyRefused \ {v}
@@ -895,38 +905,38 @@ Report(v, by) ==
 \* A later target edit cancels the hold. The next send uses the latest target.
 SetTarget == WithAdopt /\ \E v \in Targets :
     /\ v # target /\ target' = v /\ holding' = FALSE /\ shownKind' = "person"
-    /\ UNCHANGED <<spShown, spConfirmed, spPending, spWire, spOverlap, quiet, adopted,
+    /\ UNCHANGED <<spShown, spConfirmed, spPending, spWire, spOwed, spOverlap, quiet, adopted,
                    writeInHold, pressedQueued, lateVars, others>>
 
 \* One ordinary delivery. A refused call never went out. A lost call went
 \* out but will never land. Only MXZ's memory gates the send. A matching
 \* press counts as confirmation even if the original packet arrives later.
 WriteSp == WithAdopt /\ \E outcome \in IF WithGiveUp THEN {"taken", "refused", "lost"} ELSE {"taken"} :
-    LET baseline == IF spConfirmed = NoSp THEN spShown ELSE spConfirmed
+    LET baseline == IF spShown = NoSp THEN spConfirmed ELSE spShown
         never == outcome = "refused"
     IN
     /\ ~holding /\ spShown # target /\ Look = NoSp
     /\ spConfirmed' = baseline
     /\ spPending' = IF never THEN NoSp ELSE target
     /\ spWire' = IF outcome = "taken" THEN [v |-> target, kind |-> "mxz", pre |-> FALSE] ELSE spWire
-    /\ spOverlap' = (spOverlap \/ (~never /\ ((spWire.v # NoSp /\ spWire.kind # "echo")
-                                              \/ (spPending # NoSp /\ ~spExpired))))
+    \* Observe what went out, even if no packet will ever land.
+    /\ spOwed' = IF outcome = "refused" THEN spOwed ELSE target
+    /\ spOverlap' = (spOverlap \/ (~never /\ (spOwed # NoSp \/ (spWire.v # NoSp /\ spWire.kind # "echo"))))
     /\ blankWrite' = IF spShown = NoSp /\ ~never THEN target ELSE NoSp
     /\ spExpired' = FALSE /\ writeInHold' = (writeInHold \/ holding)
     /\ refusedKept' = (refusedKept \/ (never /\ spPending' # NoSp))
     /\ onlyRefused' = IF never /\ target # baseline THEN onlyRefused \cup {target}
                       ELSE onlyRefused \ {target}
-    /\ unshown' = (unshown \/ (spConfirmed' # NoSp /\ spConfirmed' \notin {spConfirmed, spShown}))
-    /\ shownLost' = (shownLost \/ (spConfirmed # NoSp /\ spConfirmed' # spConfirmed))
     /\ UNCHANGED <<target, spShown, holding, quiet, shownKind, adopted, pressedQueued,
                    stolen, refusedStolen, others>>
+    /\ CheckConfirmation(IF spShown # NoSp THEN spShown ELSE spConfirmed)
 
 HeadShows ==
     /\ WithAdopt /\ spWire.v # NoSp
     /\ spWire' = NoWire
     /\ IF spWire.v = spShown
        THEN UNCHANGED <<spShown, spConfirmed, spPending, holding, shownKind, lateVars,
-                        target, quiet, writeInHold, spOverlap, others>>
+                        target, quiet, writeInHold, spOwed, spOverlap, others>>
        ELSE Report(spWire.v, spWire.kind)
     /\ UNCHANGED <<adopted, pressedQueued>>
 
@@ -936,21 +946,20 @@ ParkLook ==
     /\ spPending' = Look /\ spExpired' = FALSE
     /\ spConfirmed' = spConfirmed
     /\ spWire' = Orphan(spWire, "forgot")
-    /\ shownLost' = (shownLost \/ spConfirmed' # spConfirmed)
-    /\ unshown' = (unshown \/ (spConfirmed' # NoSp /\ spConfirmed' \notin {spConfirmed, spShown}))
     /\ UNCHANGED <<target, spShown, holding, quiet, shownKind, adopted, writeInHold,
-                   pressedQueued, spOverlap, stolen, refusedVars, others>>
+                   pressedQueued, spOwed, spOverlap, stolen, refusedVars, others>>
+    /\ CheckConfirmation(spConfirmed)
 
 HeadBlanks ==
     /\ WithGiveUp /\ WithAdopt /\ spShown # NoSp /\ spWire = NoWire /\ ~holding
     /\ spShown' = NoSp /\ spPending' = Look /\ spExpired' = FALSE
-    /\ UNCHANGED <<target, spWire, spConfirmed, spOverlap, holding, quiet, shownKind, adopted,
+    /\ UNCHANGED <<target, spWire, spConfirmed, spOwed, spOverlap, holding, quiet, shownKind, adopted,
                    writeInHold, pressedQueued, stolen, unshown, shownLost, refusedVars, others>>
 
 \* Environment assumption: a packet that will land does so before its deadline.
 LateEnds == WithGiveUp /\ WithAdopt /\ spPending # NoSp /\ ~spExpired
     /\ spWire.v # spPending
-    /\ spExpired' = TRUE
+    /\ spExpired' = TRUE /\ spOwed' = NoSp
     /\ UNCHANGED <<target, spShown, spWire, spConfirmed, spPending, spOverlap, holding, quiet,
                    shownKind, adopted, writeInHold, pressedQueued, stolen, unshown, shownLost, refusedVars, others>>
 
@@ -976,12 +985,12 @@ AdoptFires ==
        ELSE UNCHANGED <<target, spConfirmed, adopted>>
     /\ spWire' = Orphan(spWire, "seen")
     /\ shownKind' = "person"
-    /\ UNCHANGED <<spShown, quiet, writeInHold, pressedQueued, spOverlap, lateVars, others>>
+    /\ UNCHANGED <<spShown, quiet, writeInHold, pressedQueued, spOwed, spOverlap, lateVars, others>>
 
 QuietEnds ==
     /\ WithAdopt /\ quiet
     /\ quiet' = FALSE
-    /\ UNCHANGED <<target, spShown, spConfirmed, spPending, spWire, spOverlap, holding,
+    /\ UNCHANGED <<target, spShown, spConfirmed, spPending, spWire, spOwed, spOverlap, holding,
                    shownKind, adopted, writeInHold, pressedQueued, lateVars, others>>
 
 \* Each cover pulse lasts just one step.
@@ -1058,14 +1067,20 @@ StartWriteNeverAdopted == "start" \notin adopted
 \* adoption must preserve any other write that can still land.
 QueuedWriteNeverAdopted == adopted \cap {"echo", "seen"} = {}
 QueuedWriteKept == "seen" \notin adopted /\ (pressedQueued \/ QueuedWriteNeverAdopted)
-AtMostOneWriteInFlight == ~spOverlap /\ (spWire.v # NoSp => QueueMax = 1)
+AtMostOneWriteInFlight ==
+    /\ ~spOverlap /\ (spWire.v # NoSp => QueueMax = 1)
+    /\ (spOwed # NoSp => spPending = spOwed /\ ~spExpired)
 HoldBlocksWrite == ~writeInHold
 
 \* A refused call went nowhere. A lost call can explain a report only
 \* until its deadline. Neither can erase what the head already showed.
 RefusedLeavesNoCopy == ~refusedKept
 RefusedPressIsAPerson == ~refusedStolen
-LookForgetsEveryDueValue == spExpired => Look = NoSp
+\* The deadline ends the obligation. The first look must also remove
+\* the pending field, unless a new send has started another wait.
+LookForgetsEveryDueValue ==
+    /\ (spExpired => Look = NoSp)
+    /\ (~spExpired /\ spOwed = NoSp => spPending = NoSp)
 UnshownWriteNotKeptAsShown == ~unshown
 ShownValueNeverForgotten == ~shownLost
 ForgottenWriteNeverAdopted == "forgot" \notin adopted
