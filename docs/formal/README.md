@@ -27,12 +27,13 @@ model doesn't repeat them.
 
 ## The rules
 
-| Rule | TLC invariant | Hypothesis properties on the real code |
+| Rule | TLC invariant | Tests on the integration and its components |
 | --- | --- | --- |
 | A manual fan choice is never written over, apart from the exceptions below. | `ManualFanKept` | `test_a_pick_is_never_written_over_until_it_is_handed_back`, `test_a_cloud_heads_pick_is_never_written_over`, `test_a_lagging_heads_pick_of_a_speed_mxz_never_wrote_is_held`, `test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over` |
 | A manual fan choice shows as a hold, across every start. | `ManualFanShown` | `test_a_pick_is_never_written_over_until_it_is_handed_back`, `test_a_start_changes_nothing_anyone_can_see` |
 | MXZ doesn't hold a speed nobody touched, with a head up to one write behind. | `NoFalseHold` | `test_a_slow_heads_own_echo_is_not_a_hold_one_write_behind`, `test_a_pick_on_a_head_with_its_own_speeds_is_never_written_over` (a head that lists fewer or numbered speeds, across starts) |
-| Nor with a head further behind, including at a start's first read, whether it jumps to the latest write or shows each in order (F1). [The limits](PARKED-FINDINGS.md#f1-limits) are out of order, past the memory's bound, and one moment for a start. | `NoFalseHoldTwoBehind`, in `ci-fan-lag`, for a head that jumps only | `test_no_person_no_hold_however_far_a_head_lags`, `test_no_person_no_hold_when_a_head_jumps_to_its_latest_write`, `test_no_person_no_hold_when_a_head_reports_every_write_in_order` |
+| A second fan command would put the head two writes behind. MXZ must still avoid a false hold on a live read or the first read after a restart. | `NoFalseHoldTwoBehind` | `test_no_person_no_hold_however_far_a_head_lags`, `test_no_person_no_hold_when_a_head_jumps_to_its_latest_write`, `test_no_person_no_hold_when_a_head_reports_every_write_in_order` |
+| A new speed waits until the head reports the previous command, including across restart. | `AtMostOneFanInFlight` in `ci-fan-lag` | `test_a_stop_passes_a_lagging_boost_but_handback_waits`, `test_a_start_dropping_a_speed_keeps_the_fan_gate`, `test_a_fan_echo_keeps_the_speed_before_it` |
 | No mode flip inside the hold, across any start. | `NoFlipInDwell` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_arbitrate_never_changes_the_mode_while_the_hold_holds` |
 | With the hold over and only the other mode calling, the mode changes, unless a room's run in the mode is under way (finish-first). | `NoExtraWait` | `test_no_flip_inside_the_hold_and_no_wait_after_it` |
 | A start neither restarts the hold nor forgets it. | `HoldClockKept` | `test_no_flip_inside_the_hold_and_no_wait_after_it`, `test_a_start_keeps_what_is_left_of_the_hold_and_never_more`, `test_no_stored_change_holds_nothing` |
@@ -43,18 +44,18 @@ model doesn't repeat them.
 | A window pause stops the head, writes it no fan, and its call counts for nothing. | `PauseStopsHead` | `test_a_pause_stops_the_head_and_a_takeover_holds_until_the_window_closes`, `test_a_paused_room_never_keeps_or_turns_the_shared_mode`, `test_the_delays_decide_a_pause_and_a_resume`, `test_only_a_running_delay_has_a_wakeup`, `test_only_on_and_off_are_readings`, `test_no_reading_never_starts_a_pause_and_never_ends_one` |
 | A person's override holds until the window reads closed. | `OverrideHolds` | `test_a_pause_stops_the_head_and_a_takeover_holds_until_the_window_closes`, `test_an_override_is_never_paused_and_a_closed_reading_ends_it` |
 | A head is never sent a direction the record doesn't hold, so a head's error, a new input or a reload can't leave the record behind. | `RecordLeadsHeads`, in `ci-apply` | `test_a_head_is_sent_a_new_mode_only_once_it_is_the_recorded_mode`, `test_a_head_that_raises_during_a_mode_change_doesnt_undo_the_change` in `tests/test_head_fault.py` |
-| A change made at a head is never MXZ's own write: the target never takes a value only MXZ put on the head, apart from the open findings below. | `OwnWriteNeverAdopted`, in `ci-adopt` and `ci-adopt-restart` | `test_no_person_no_adoption_however_a_head_lags`, `test_every_report_of_a_head_showing_writes_in_order_reads_as_own` in `tests/test_accept_head_changes.py` |
-| A reload or a restart keeps MXZ's record of its writes (the room state store), so a write from before it is never adopted, inside startup quiet or after it (SM-1). | `StartWriteNeverAdopted`, in `ci-adopt` and `ci-adopt-restart` | `test_the_memory_rides_a_reload_with_the_head_still_behind`, `test_a_late_own_write_inside_startup_quiet_is_not_adopted`, `test_a_pre_restart_write_shown_late_is_not_adopted` |
+| MXZ waits for the previous ordinary setpoint write to resolve before sending another. | `AtMostOneWriteInFlight` in all three adopt configs | `test_the_wire_carries_only_one_target_at_a_time`, `test_a_confirmed_write_wakes_a_deferred_plan`, `test_active_calls_still_on_the_wire` |
+| A report explained by MXZ's write cannot set the target. | `OwnWriteNeverAdopted` | `test_no_person_no_adoption_however_a_head_lags`, `test_a_slow_head_that_shows_every_write_late_never_looks_like_a_person` |
+| A pending write survives reload and restart. Its report can arrive after startup quiet but must arrive before expiry (SM-1). | `StartWriteNeverAdopted` | `test_the_memory_rides_a_reload_with_the_head_still_behind`, `test_a_late_own_write_inside_startup_quiet_is_not_adopted`, `test_a_pre_restart_write_shown_late_is_not_adopted` |
 | MXZ doesn't write a head's setpoint while a change made there holds. | `HoldBlocksWrite`, in `ci-adopt` | `test_a_change_must_hold_and_isnt_overwritten_while_it_does`, `test_a_press_while_mxzs_command_waits_for_the_head_is_adopted` |
-| A write still queued at a head stays in the memory, each copy of a rewrite too, so it is never adopted when it lands, unless a person has pressed a value MXZ still had queued (SM-10, the part a report can tell apart). On main a call the head refused counts no copy. In `ci-adopt-giveup`, an ESPHome head, a write that went out keeps its copy until its value's echo wait ends, a parked write's the guard stopped waiting for included (SM-11 path (i)), and no report passes it before then, so a press of a value whose write was refused or lost passes no write still queued (SM-11 path (ii), [PARKED-FINDINGS.md](PARKED-FINDINGS.md#sm-11-a-write-mxz-took-back-or-a-press-of-a-value-it-no-longer-has-queued)). | `QueuedWriteKept`, in `ci-adopt`, `ci-adopt-restart` and `ci-adopt-giveup`; `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, the same rule under SM-11 path (ii)'s name, in `ci-adopt-giveup` | `test_a_rewrite_still_queued_is_not_adopted_over_a_later_press`, `test_no_write_still_queued_is_forgotten_but_by_a_press_of_its_value`; a refused call: `test_a_refused_write_leaves_no_copy_to_take_a_later_press`; on an ESPHome head: `test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_is_not_adopted_later`, `test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_no_longer_land`, `test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued`, `test_a_press_of_a_lost_value_within_its_echo_wait_passes_no_write_still_queued` |
-| A setpoint MXZ forgot is never adopted when a write of it lands. On a head MXZ parks with a setpoint, MXZ takes back a value's copies and forgets it only once its echo wait has ended, `ECHO_TIMEOUT` after MXZ last sent it (after the start, for one sent before it): by then a write the head will still show has shown, the guard's own assumption for an ignored write. | `ForgottenWriteNeverAdopted`, in `ci-adopt-giveup` | `test_a_value_written_again_inside_its_window_is_given_a_new_window` in `tests/test_parked_setpoint.py`; `test_a_value_is_due_echo_timeout_after_mxz_last_sent_it`, `test_a_value_written_again_is_timed_from_the_later_write` in `tests/test_parked_setpoint_logic.py` |
-| Once a value's echo wait has ended, a person's press of it is a press, across reloads and restarts: MXZ's memory no longer reads it as MXZ's own, whatever later look comes first (the guard has a wakeup for it). The value the head last showed (the memory's first entry) is never forgotten, and a press back to it is no change, as on main; a write MXZ made into an empty memory while the head showed no setpoint is no such value, and is forgotten. A value kept from before a reload or restart is timed from the start; a press inside the echo wait still reads as MXZ's write, as a press of any write still on its way does (SM-10 (b)). | `GivenUpPressIsAPerson`, in `ci-adopt-giveup` | `test_a_press_at_the_value_a_head_never_showed_is_adopted`, `test_a_press_at_the_value_a_head_woke_before_showing_is_adopted`, `test_a_press_at_a_refused_value_after_a_reload_inside_its_late_window_is_adopted`, `test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too`, `test_a_setpoint_a_running_head_refused_is_forgotten_a_minute_after_it_was_sent`, `test_an_ignored_parked_write_is_given_up_when_the_target_comes_back_to_what_the_head_shows`, `test_a_refused_parked_value_from_before_a_reload_is_forgotten_with_no_park_since`, `test_a_lost_parked_value_kept_across_a_reload_leaves_the_store_a_minute_after_the_start` |
+| Adopting another value preserves the pending write. A press that matches the write can count as confirmation (SM-10). | `QueuedWriteKept` | `test_the_lagging_write_after_an_adopted_press_is_still_mxz_s`, `test_a_rewrite_still_queued_is_not_adopted_over_a_later_press`, `test_a_press_back_to_a_rewritten_value_is_adopted_at_once` |
+| A timeout cannot make MXZ adopt its own write. The model assumes any packet that will arrive does so before its deadline. | `ForgottenWriteNeverAdopted` | `test_a_value_written_again_inside_its_window_is_given_a_new_window`, `test_a_lost_write_expires_and_what_the_head_showed_stays` |
+| When the deadline passes, a press of the expired value counts as a person's change unless it matches the confirmed value. | `GivenUpPressIsAPerson` | `test_a_report_at_the_deadline_reads_after_the_write_expired`, `test_a_press_read_before_the_wakeup_after_a_lost_first_write_is_adopted` |
 | A setpoint call an ESPHome head refused leaves no copy in MXZ's write memory, at no time and across every start: main's store rule. | `RefusedLeavesNoCopy`, in `ci-adopt-giveup` | `test_a_running_setpoint_refused_before_a_reload_leaves_no_copy_and_a_later_press_of_it_is_adopted`, `test_a_head_that_refuses_every_running_setpoint_counts_no_copy_of_it`, `test_a_refused_parked_value_is_not_in_the_store_after_a_reload_with_no_park` |
 | A press of a value whose only write an ESPHome head refused is a person's at once: the call never went out, so the press is never read as that write landing. | `RefusedPressIsAPerson`, in `ci-adopt-giveup` | `test_a_press_of_a_refused_value_is_a_persons_and_passes_no_write_still_queued`, `test_a_press_at_a_refused_value_inside_its_echo_wait_is_a_persons`, `test_a_running_setpoint_refused_and_left_before_a_reload_is_forgotten_and_a_press_of_it_adopted` |
-| A look forgets every value whose echo wait has ended, every entry of it but the one the head last showed, so none is left to take a press after a reload or to pile up. | `LookForgetsEveryDueValue`, in `ci-adopt-giveup` | `test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_take_a_press_after_a_reload`, `test_ignored_writes_followed_by_a_run_at_the_shown_value_leave_one_entry_however_often`; `test_a_forgotten_value_leaves_no_entry_but_the_first_even_when_the_head_shows_it` in `tests/test_head_writes.py` |
-| A write MXZ made into an empty memory while the head showed no setpoint is never kept as what the head showed: refused, it leaves nothing, and once its echo wait has ended it is forgotten, unless the head, as MXZ had read it, shows it. | `UnshownWriteNotKeptAsShown`, in `ci-adopt-giveup` | `test_a_refused_first_write_while_the_head_shows_no_setpoint_leaves_no_entry`, `test_a_lost_first_write_while_the_head_shows_no_setpoint_is_forgotten_after_its_echo_wait`, `test_a_lost_first_write_kept_across_a_reload_is_forgotten_a_minute_after_the_start`, `test_a_press_read_before_the_wakeup_after_a_lost_first_write_is_adopted`; `test_a_withdrawn_first_write_the_head_never_showed_leaves_nothing`, `test_an_expired_first_write_the_head_never_showed_is_forgotten` in `tests/test_head_writes.py` |
-| The value the head showed is first in the parked setpoint's memory with no copy, and MXZ's writes of it follow it, so a first entry that counts a copy is always a write the head never showed: a write of the shown value while the head shows none, and a report of a value with copies still to come, keep the two apart. | `CopiedFirstIsUnshown`, in `ci-adopt-giveup` | `test_a_report_on_the_head_grid_counts_off_a_write_of_the_shown_value_after_it`, `test_a_write_into_an_empty_memory_while_the_head_shows_nothing_is_recorded_behind_a_blank_entry`, `test_a_write_of_the_shown_value_while_the_head_shows_none_follows_the_shown_entry`, `test_a_report_of_the_shown_value_counts_off_one_copy_of_the_write_after_it`, `test_a_value_the_head_shows_goes_first_with_no_copy_and_its_writes_still_to_come_after_it`, `test_any_other_memory_merges_a_write_of_the_shown_value_as_on_main` in `tests/test_head_writes.py` |
-| A refusal or an echo wait's end never forgets the value the head showed, also while the head shows no setpoint (a head parked off that blanks it, or one gone unknown) and across a reload: a plain turn-on at the head's old setpoint is no change, as on main. | `ShownValueNeverForgotten`, in `ci-adopt-giveup` | `test_a_write_that_landed_while_mxz_reloaded_is_kept_as_shown_after_its_echo_wait`, `test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_come_is_read_as_main_wrote_it`, `test_a_setpoint_the_head_showed_is_kept_when_a_heat_call_at_it_fails_while_it_shows_none`, `test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_heat_at_it_ends_after`, `test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept`, `test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_it_showed` |
+| Expiry clears the pending value even if it equals the confirmed value. | `LookForgetsEveryDueValue` | `test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_take_a_press_after_a_reload` |
+| A write alone cannot establish what a blank display last showed. | `UnshownWriteNotKeptAsShown` | `test_a_refused_first_write_while_the_head_shows_no_setpoint_leaves_no_entry`, `test_a_lost_first_write_while_the_head_shows_no_setpoint_is_forgotten_after_its_echo_wait` |
+| Refusal and expiry preserve the last confirmed value. A start recognizes a matching write that landed during downtime. | `ShownValueNeverForgotten` | `test_a_start_confirms_a_write_the_head_took_while_ha_was_down`, `test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_heat_at_it_ends_after`, `test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_it_showed` |
 
 ## Documented exceptions
 
@@ -66,7 +67,7 @@ pinned by a passing test that fails if the behavior changes. They aren't xfails 
 
 | Exception | Spec | Pinned by |
 | --- | --- | --- |
-| **A pick at the head's remote of a remembered speed reads as MXZ's echo**, and boost writes over it. This is a change with no known sender: the head's report is all MXZ has, and a wall remote can produce the same report as a late write of MXZ's. A speed asked for on the room's thermostat (`climate.set_fan_mode`) is not covered by this exception: the request says who chose it, so it is held whatever MXZ remembers writing (`fan_latch.fan_pick`, `tests/test_explicit_fan_pick.py`). It's found on cloud heads and shared with local ones. The memory is the last two distinct speeds in `FanEcho.last` and `FanEcho.prior`, which also takes in a speed that was held or handed back: hold low, hand it back from the remote, pick low again with nothing written between, and it isn't held. The same goes for the older writes in `FanEcho.older` that a head's reports haven't passed yet (F1's cost): a pick of one of those reads as an echo too. That can outlast the lag by one such pick, when a head jumps to the last of two writes of a speed. The first write after a start can also read the speed before the last write that way. | `pickKind = "echo"`; reachable by `NeverKnownExceptionLosesAPick` | `test_the_exception_is_exactly_the_last_two`, `test_the_exception_can_lose_the_pick`, `test_the_exception_on_a_cloud_head`, `test_a_head_caught_up_reads_an_older_write_as_a_pick`, `test_a_prompt_heads_passed_speed_holds_during_the_next_writes_window`, `test_a_head_that_only_reports_the_repeat_costs_one_pick_at_most` and `test_known_cost_the_first_write_after_a_start_can_read_one_speed_more` in `tests/test_fan_lag_memory.py` |
+| **A remote pick of a remembered speed can look like an echo.** The two tokens are the last speed and its predecessor. An explicit thermostat request identifies the sender and sets a hold. | `pickKind = "echo"`, reachable by `NeverKnownExceptionLosesAPick` | `test_the_exception_is_exactly_the_last_two`, `test_the_exception_can_lose_the_pick`, `test_the_exception_on_a_cloud_head`, `test_the_exception_is_still_the_last_two_with_a_write_in_flight` |
 | **On a cloud head, a re-pick at the head of the speed MXZ just wrote can't be told from its own write**, and boost's next step writes over it. A speed asked for on the room's thermostat is held (the row above). Accepted: see [PARKED-FINDINGS.md](PARKED-FINDINGS.md). | Not a step of the machine | `test_a_cloud_re_pick_of_the_speed_just_written_is_overwritten` in `tests/test_cloud_heads.py` |
 | **Picking the speed already showing, at the head's remote, can't be read.** Nothing changes for MXZ to see. Asked for on the room's thermostat, it is held (`test_a_speed_asked_for_on_the_thermostat_holds_from_any_automatic_speed` in `tests/test_explicit_fan_pick.py`). | Not a step of the machine | `test_picking_the_speed_already_showing_is_invisible` in `tests/test_drive.py` |
 | **A pick MXZ hasn't read before a stop, or made while it is down**, can read as its own speed where the token could be ours. `fan_latch.reconcile_restored_hold` documents it. | `pickKind = "outage"` | `test_s6_gesture_during_outage_not_held_before` in `tests/test_fan_hold_restore.py` |
@@ -74,8 +75,7 @@ pinned by a passing test that fails if the behavior changes. They aren't xfails 
 | **A hold seeded with no memory can be adopted** if it is a rung the ladder would stay on. `fan_latch.seed_matches_boost` accepts this. | `pickKind = "seed"` | `test_restart_adopts_a_rung_held_by_hysteresis` in `tests/test_drive.py` |
 | **A start can hold a speed nobody touched**: `fan_latch.reconcile_restored_hold`'s conservative false hold. A speed boost could never have written holds, even right after a hand-back. | `NoFalseHold` counts live reads only | `test_s11b_not_held_seed_above_boost_ceiling` in `tests/test_fan_hold_restore.py` |
 | **A write already sent can land after a Fan auto gesture.** MXZ writes nothing after the gesture, but a head still applying the earlier write can report it next. | `pickKind = "inflight"`; `gesture` | The spec's `ci-fan-lag` |
-| **A press back to a setpoint MXZ wrote again while its head lagged reads as MXZ's write once.** The memory keeps each copy of a rewrite until a report shows it, and a copy that lands while the head already shows the value shows nothing. After a person's press of another value is adopted, a press back to the rewritten one reads as that copy: the head goes back to the room's target, and once it shows that write, a press of the value is a press. A rewrite of the value the head shows counts a copy too when a value remembered before it still counts one, that is, another write of MXZ's still to come before it (the shape-B fix). If the head showed that value from the write before, a person's later press of it reads as MXZ's once (accepted under the overnight release mandate, Nov 17, 2026; shown on `HeadWriteMemory` alone). After a restart the copy before it can also be a write the head took while MXZ was down, since nothing reconciles the restored memory with what the head shows. A rewrite of the shown value counts no copy when that value is the last one remembered and nothing before it counts a copy, so an older shown value that a restart keeps in the memory adds none (review 6 of smfix1111). Two copies of the mode queued across a restart take a press back once the same way. | Each memory entry's copies, `n` | `test_a_press_back_to_a_rewritten_value_reads_as_mxzs_once`, `test_known_cost_a_rewrite_of_the_shown_value_behind_another_write_takes_a_press_back_once`, `test_known_cost_after_a_restart_a_rewrite_behind_a_write_shown_while_mxz_was_down_counts_a_copy` and `test_known_cost_two_copies_of_the_mode_across_a_restart_take_a_press_back_once` in `tests/test_accept_head_changes.py`; the restart case that counts none: `test_after_a_restart_a_rewrite_of_the_shown_mode_takes_no_later_press` |
-| **A press, at the remote, of a value MXZ still has queued at a head that shows writes late** can drop that write from the memory, and when it lands after the person's next press it is adopted over it (SM-10 paths (b) and (c); an accepted known cost, the owner's decision of Nov 17, 2026). The reports are the same as in `test_up_and_back_are_both_adopted` and `test_a_press_of_a_write_the_head_has_passed_is_adopted`, where the press must be adopted, so no rule that reads only reports can give both answers. A write of the value the head already shows, still queued and landing after a press, is adopted the same way, and can pass the writes queued after it or use up a later queued write's copy (shape A, accepted under the overnight release mandate, Nov 17, 2026). Whether a real head queues commands like this is unknown; a hardware check on Mitsubishi heads is needed before a stable release. | `QueuedWriteNeverAdopted` breaks; it is not checked, and `QueuedWriteKept` is | `test_known_cost_a_press_of_the_queued_value_at_a_lagging_head_reads_as_mxzs`, `test_known_cost_a_press_of_an_older_queued_value_reads_as_mxzs`, `test_known_cost_a_write_of_the_shown_value_landing_after_a_press_is_adopted`, `test_known_cost_a_late_write_of_the_shown_value_passes_the_writes_queued_after_it` and `test_known_cost_a_late_write_of_the_shown_value_uses_up_the_later_writes_copy` in `tests/test_accept_head_changes.py` |
+| **A press matching a pending setpoint can look like confirmation.** If the person then changes the setpoint again, the original packet can arrive late and look like a new press (SM-10). | `QueuedWriteKept` allows this case. The chart also tests the stricter `QueuedWriteNeverAdopted`. | `test_known_cost_a_press_of_the_queued_value_at_a_lagging_head_reads_as_mxzs`, `test_up_and_back_are_both_adopted` |
 | **A change on the head during the close delay** lasts one compute: the window has already closed, so the room goes on closing. It's chart transition W8. | Reachable in `ci-window` | `OverrideHolds` binds only while the window isn't closed |
 | **A head that refuses its command keeps its old mode** while the others run the new one, until it takes a retry at a later update (SM-5). Sending parks before runs would be a change to the delivery queue. | `refused`; `HeadsFollowMode` and `PauseStopsHead` leave a refused head out; reachable by `NeverRefused` in `ci-apply` | `test_a_head_that_raises_during_a_mode_change_doesnt_undo_the_change` |
 | **A fixed standby park sends every head to the park mode**, a paused one included. `PauseStopsHead` holds because standby is outside the model. | Not a step of the machine | `docs/FEATURES.md`, standby hold |
@@ -87,81 +87,51 @@ repository for a product decision, with two more that have since been fixed: sto
 across a unit switch, and a live unit switch. `test_a_target_is_converted_on_a_unit_switch`
 and `test_a_live_unit_switch_reloads_with_a_held_fan_and_the_hold_kept` hold those now.
 
-F1, a slow head read as a person's pick, is fixed for a head that shows its writes in order or
-jumps to the latest, and is described in [PARKED-FINDINGS.md](PARKED-FINDINGS.md). SM-11, which
-`ci-adopt-giveup` found once it had refused calls and given-up writes, replays through the
-integration on invented heads. Path (i) is fixed since fix round 8, path (ii) since fix round 9,
-and both are checked. Nothing else is open beyond the limits listed there.
+[PARKED-FINDINGS.md](PARKED-FINDINGS.md) records the earlier fan lag (F1), restart
+(SM-1), matching press (SM-10) and refusal and expiry (SM-11) cases.
 
 ## What is modeled, and what isn't
 
-**A second writer, in `ci-adopt` and `ci-adopt-restart` for room 1's setpoint.** A person's
-change at a head adopted by its room (`coordinator.py` `_head_adoption`, Accept changes made at
-the head) writes the room's target. Its rule, that a report MXZ's own writes can explain is never
-a person, is the fan memory's rule for a head's mode and setpoints (`logic.py`
-`HeadWriteMemory`). The model has room 1's target, the setpoint its head shows, the writes a
-lagging head hasn't shown yet in order, the memory as `HeadWriteMemory` keeps it, the hold, startup
-quiet, a reload and a process start. Each queued write carries a ghost kind saying how it left the
-memory, if it did, so the strict rule is checked and each way past it is a rule of its own:
-SM-1 (a process start, fixed: the room state store keeps the memory) and SM-10 (a person's press of a value MXZ still has queued, after which
-`HeadWriteMemory.caught_up` or `HeadWriteMemory.seen` can drop a queued write: an accepted known
-cost, so its strict rule `QueuedWriteNeverAdopted` is not checked). The memory counts
-each value's copies, so a rewrite is not a way past it (`QueuedWriteKept`). The enable (on and off at the head), the heat/cool choice and every gate
-but startup quiet are not in it; the tests in `tests/test_accept_head_changes.py` hold those.
-[STATECHART.md](STATECHART.md#changes-made-at-a-head) charts it.
+**One ordinary local write.** TLC checks the fan and setpoint separately. Each run
+distinguishes what MXZ is waiting for from what the head can still report. The send
+decision reads the pending field. The checks also inspect the previous command on
+the wire, so overwriting a single slot cannot hide a second send. These are safety
+checks. The model places no time limit on when a decision or report must occur.
 
-**An ESPHome head, which MXZ parks with a setpoint, in `ci-adopt-giveup`.** The same machine with
-process starts and reloads, plus `WithGiveUp` (a definition the config overrides, so `ci-adopt`
-and `ci-adopt-restart` are the machine they were). A setpoint write is taken, refused or lost. A
-refused call never went out (Home Assistant's ESPHome integration raises only before it writes
-the command to the device), so its setpoint leaves nothing in the memory (`HeadDrivers.unsent`,
-`HeadWriteMemory.withdrawn`). A lost write went out with no error and the head never shows it
-(a write it ignores, or one cancelled before it was sent): its copy stays. A parked write the
-guard stops waiting for changes nothing in the memory either, so it has no step of its own. Each
-value has an echo wait, from MXZ's last write of it (from the start, for one kept from before
-it) to `ECHO_TIMEOUT` later. Its end is a step (`LateEnds`) that TLC takes only once no write of
-the value is still queued: that is the timing assumption, the same one the guard makes for an
-ignored write. A look at the head then takes back each such value's copies and forgets it unless
-the head shows it (`heads._look`, `ParkedSetpointGuard.lapsed`, `head_writes.writes_expired`). A
-report is looked at before it is read and a write before it is remembered, and the guard has a
-wakeup of its own at each echo wait's end (`ParkLook` in the model, `heads._on_parked_due` in the
-code). A report never passes a write that still counts a copy and whose echo wait has not ended:
-it may be a person's press of a value whose write was lost, with that write still on its way.
-The reported value goes first, its copy uncounted, and the writes from that one on stay in their
-order (`HeadWriteMemory.caught_up` with `ParkedSetpointGuard.landing`). A start clears every echo
-wait the model has ended, and the guard looks at the head at once (`HeadDrivers.start`), so the
-waits run from the start whatever the head shows or its room does. A refused call leaves its
-value's echo wait as it was (`ParkedSetpointGuard.unsent`); how long a wait lasts is timing, so
-that a refused retry never makes an earlier lost write of the value wait longer is checked by
-`test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of_its_value` and the unit
-tests beside it, not by TLC. The head may also show no setpoint until its first report
-(`NoSp`: an ESPHome head before its first climate state, or one that blanks it while off). A
-write into an empty memory then sits first, where it stands for no value the head showed:
-refused, it is withdrawn, and once its echo wait has ended it is forgotten, unless the head, as
-MXZ has read it, shows it. For the look a report makes, that is the state before the report,
-which may itself be a person's press of the value. The head can also go blank after it has
-shown a setpoint (`HeadBlanks`, with nothing of MXZ's still on its way). The parked setpoint's
-memory keeps the value the head showed first with no copy and MXZ's writes of it after it
-(`HeadWriteMemory` `apart`), so a refusal or an echo wait's end that takes such a write back
-never takes what the head showed (`ShownValueNeverForgotten`, `CopiedFirstIsUnshown`). The
-oldest write still queued may also land while MXZ is reloading or restarting, with no report
-read (`Start`'s `landed`); the start then looks at the head (`StartLook`: a report that moved
-nothing, with no echo wait ended, as the code's `MXZCoordinator._head_writes_started`), so a
-write the head shows is what it showed, not a write it never showed (mutant A23, a start that
-does not look, breaks `ShownValueNeverForgotten`). The model's setpoints are whole numbers on
-one grid, so a write a head shows as another number on its own grid (70 °F as 69.8) is checked
-by the tests, not by TLC, and so is how the code stores a first write the head never showed
-(behind a blank entry) and reads a record main saved; the model starts from this version's
-records. The
-model keeps no ghost value that no rule can read: `shownKind` is "person" while no hold counts
-(only a firing hold reads it, and only a report arms one), `adopted` drops "echo" and "seen"
-once `pressedQueued` holds (only `QueuedWriteKept` reads them), and the two press goals'
-ghosts are pulses, cleared by every other step. The model writes only while the memory
-holds at most `QueueMax + 1` entries. Without `WithGiveUp` no write is ever enabled with more,
-so the bound cuts nothing there, and the code's bound of 26 entries is never near. The checks
-cover the memory rule, not which heads the code parks: in the code this runs on every local
-ESPHome head, from MXZ's start (`ParkedSetpointGuard.watch`), and a refused setpoint leaves
-nothing only on such a head (a refused mode or Heat to / Cool to pair keeps main's rule).
+**Fan.** In `ci-fan-lag`, `Decide` can compute a different speed while `fanPending`
+is set. `NeverDefersFanMidFlight` reaches a decision that withholds that command.
+`HeadReports` delivers `fanWire` and clears the wait. MXZ keeps both `fanCmd` and
+`fanPrev` so a delayed report of the previous speed need not cause a hold.
+A remote change replaces the outstanding fan command in this model. A clean
+restart saves the pending speed alongside the two tokens. F9 drops the saved
+speed. F10 bypasses the send check. Both allow overlapping sends. F7 allows a
+different speed through and reproduces the false hold that would follow.
+
+**Setpoint.** In `ci-adopt`, `SetTarget` can change the target repeatedly while
+`WriteSp` waits. A later send uses the current target. `Report` matches a live
+`spPending` or `spConfirmed`. An unrelated press can arm the adoption hold.
+Only `AdoptFires` commits that change, and the pending write survives it.
+A5 clears that write during adoption. A24 removes the pending check from the send.
+
+`spWire` records a packet's value, whether it predates a process start and
+how MXZ lost track of it, if it did. The head can report a packet after a press
+of its exact value. The model tracks that possible late echo until it lands or
+another accepted send replaces it. The stricter chart rule catches this ambiguity.
+`ci-adopt-restart` adds a process start and startup quiet. The
+`NeverLatePreStartWrite` trace reaches the end of quiet with a packet still due.
+
+**Refusal, loss and blank displays.** In `ci-adopt-giveup`, an unsent refusal
+leaves no pending value. A silently lost write stays pending until a matching
+report or expiry. `LateEnds` represents the local 60-second deadline and assumes
+a packet that can still land has already arrived by then. `Look` applies expiry
+before a report, a send or a timeout wakeup. A13 leaves an expired value pending
+when it matches the confirmed one. The two blank-display covers exercise a send
+with no confirmed value and a send of the last confirmed value. A start can also
+find a matching packet that landed during downtime. A23 misses that confirmation.
+
+`NoSp` is zero, outside the three numeric setpoints. It marks an empty slot or
+a blank display. A missing fan token uses `None`. The chart slices use two
+setpoints. The three CI configs also let a person press a third value at the head.
 
 **The apply as steps, in `ci-apply`.** With `WithSplit`, a Decide is the compute and the mode's
 record (`_write_back_mode` runs with the heads' commands queued and none run yet), and each head's
@@ -181,7 +151,7 @@ action here is fan_only, so a person's fan_only that the plan keeps is the park 
 **In the spec.** Rooms in priority order, enabled, with the default drift and threshold.
 Each room's reading as one of six positions, its engage latch, and its head's mode. The
 shared mode, Resting mode, the hold and its record. Room 1's door/window state, delays,
-override and store. Room 1's fan: reported speed, command memory with its older writes, ladder index, latch,
+override and store. Room 1's fan: reported speed, two command tokens, a pending speed, ladder index, latch,
 pending restore, restore data, and a head that reports late. A person's pick of the mode,
 the fan and the head's mode. The Fan auto and Window Override switches. Reload, restart with
 the fan touched during the outage, and crash. Finish-first: a room whose run held the shared
@@ -210,7 +180,7 @@ unless the decision's `cut` lets the call in.
   heads, sensor freshness: `tests/test_modehold_properties.py` covers the arbitration ones for one decision.
 - Cloud heads' batching, write interval and confirm wait. Their latch is the same
   `fan_latch.observe_fan`, so the rule is in the model, and the properties run on a cloud head.
-- Idle actions other than fan_only, the coil-dry wait, vanes, setpoints, notices, `fan_on_pending`.
+- Idle actions other than fan_only, the coil-dry wait, vanes, notices, `fan_on_pending`.
 - A fan speed asked for on the room's thermostat. The model's person picks at the head's remote,
   where MXZ has only the head's report to go on. The thermostat's request names the speed, so the
   code holds it with nothing inferred (`fan_latch.fan_pick`) and saves it across a start. Until
@@ -221,17 +191,15 @@ unless the decision's `cut` lets the call in.
   past a write so that its report of the speed reads as an earlier one.
   Which writes are still on their way is kept apart from the echo memory, which a hold, an
   adopted speed, a Fan auto gesture, a stamp of auto and a standby release each start again:
-  `FanEcho.shown` is the speed the head was last seen at and `FanEcho.unshown` every write MXZ
+  `FanReports.shown` is the speed the head was last seen at and `FanReports.unshown` every write MXZ
   sent it since that its reports have not passed, and both go through each of those unchanged
-  (`FanEcho.rebased`, read by `fan_latch._still_to_show`). Every record a start reads keeps
+  (`FanReports.at`, read by `fan_latch._still_to_show`). Every record a start reads keeps
   them while a write is unshown, with a request on the thermostat or with none, for a hold
   and for a fan boost drives (`FanRecord.queue`, `fan_queue` on the Fan auto switch): the
   request can come after the start. A report that passes one of those writes changes the
   record, so `FanHold.head_reported` publishes it also where the echo memory did not change.
   Once the head has shown everything the record is the one it was before these were kept
   (`test_with_no_request_on_the_thermostat_the_record_keeps_what_the_head_has_yet_to_show`).
-  The recordings in `tests/fixtures/fanhold_parity/` gained the key and the publishes of it,
-  and nothing else in them changed.
   `tests/test_explicit_fan_pick.py` covers it: five automatic speeds by five asked-for speeds, a
   slow head, a head that skips a write, a refused call, a dropped call, a restart and a crash,
   and on a head that is behind on an auto MXZ sent: Fan auto turned on, a restart, a speed set
@@ -249,7 +217,7 @@ unless the decision's `cut` lets the call in.
   remote always hands the fan back.
   Two costs are documented. While the memory still holds an auto from before the request (one
   the head has not passed, or has passed in a report MXZ's memory could not place: a report
-  that reads as an earlier write of the same speed, `FanEcho.caught_up`), auto at that head's
+  that reads as an earlier write of the same speed, `FanLatch.caught_up`), auto at that head's
   remote cannot be told from it and does not hand the fan back; Auto on the thermostat and
   the Fan auto switch do
   (`test_known_cost_auto_at_the_remote_is_not_read_while_an_earlier_auto_can_be_the_report`).
@@ -274,7 +242,7 @@ unless the decision's `cut` lets the call in.
   earlier release kept the speed in that history by holding it again when the head showed
   it. The place rides every record until the head shows a write sent since the start; that
   report may be of the write not known, so it passes that place and no other write
-  (`FanEcho.unshown_at`).
+  (`FanReports.unshown_at`).
   `test_a_speed_asked_for_after_the_upgrade_start_is_held_as_the_earlier_release_held_it`
   runs the review's history with no start, a start, and an upgrade start read from the store
   and the switch, the switch alone, and no store, with a speed set at the remote and without;
@@ -287,11 +255,10 @@ unless the decision's `cut` lets the call in.
   A head can be further behind than that at the upgrade stop, and the earlier release's
   record does not say how far: its echo memory forgets writes at a hold or a Fan auto on,
   and any report can be an earlier write of the same speed, so no report proves that
-  nothing from before the upgrade is still to come. What bounds it is the lag every other
-  echo rule already assumes: a head is never more writes behind than MXZ remembers
-  (`FAN_OLDER_WRITES + 2`, 22 writes, F1's bound), so once MXZ has sent the head those 22
+  nothing from before the upgrade is still to come. The upgrade code uses the previous release's
+  limit of 22 writes (`UPGRADE_WRITES`). Once MXZ has sent the head those 22
   writes since the upgrade start, every write from before it is behind the head. Until then
-  (`FanEcho.legacy`, a count of `UPGRADE_WRITES`, 22, less each write sent), an `auto` that
+  (`FanReports.legacy`, a count of `UPGRADE_WRITES`, 22, less each write sent), an `auto` that
   releases a speed waiting on the thermostat starts the echo memory again at `auto`
   (`_read_pick`), so the head's later report of the asked speed is held as the earlier
   release held it. A person's `auto` there cannot be told from the earlier release's, and is
@@ -311,7 +278,7 @@ unless the decision's `cut` lets the call in.
   Two costs are measured, not closed; both can happen only inside that upgrade window, which
   ends for good after 22 fan writes sent to that head since the upgrade start. Both were
   measured in random upgrade histories run through the earlier release's latch (`main` at
-  `f0984f5`) and this one side by side. First, the reading starts the whole echo memory again,
+  `f0984f5`) and the latch at the time of that comparison side by side. First, the reading starts the whole echo memory again,
   where the earlier release kept its own: a person's `auto` at the remote is followed by a
   hold on a speed the earlier release still read as its own in 148 of 200,000 histories with
   restarts after the upgrade and the head at most 4 writes behind at the upgrade stop (165 of
@@ -327,14 +294,12 @@ unless the decision's `cut` lets the call in.
   been sent since the upgrade start, that window is over for good and neither cost applies.
   Reading every such release the same way closes the second cost and multiplies the first
   about fivefold.
-- A head working through a queue of older fan writes. The model's head reports only the latest,
-  and its older writes are a set, so where the code keeps them after a report of a speed written
-  twice, the model has forgotten them. And where the code's memory stays as the last write once
-  a head has caught up, the model's next write puts back the speed before it, so the model's echo
-  is wider there. `tests/test_fan_lag_memory.py`,
-  `test_no_person_no_hold_when_a_head_reports_every_write_in_order`,
-  `test_no_person_no_hold_when_a_head_jumps_to_its_latest_write` and
-  `test_the_exception_is_still_the_last_two_with_a_write_in_flight` cover this.
+- Combined deliveries, multiple physical copies of a retry, the same-speed retry
+  after restart, safety and stop commands that can preempt a delivery, and writes
+  displaced by an active run. The Python tests cover those paths in
+  `tests/test_head_write_state.py`, `tests/test_head_write_state_properties.py`
+  and `tests/test_one_write_integration.py`. The model assumes one setpoint grid
+  and does not model a packet arriving after the local deadline.
 - The delivery queue itself (`DeliveryQueue` in `delivery.py`): one apply at a time, every command of an apply
   goes before the next decision, and a later plan never supersedes a queued command. A head's
   lock, a vane cleanup, a manual gesture waiting its turn, and a head whose handler never returns
@@ -387,21 +352,25 @@ hold, which `verification/modehold/` covers in depth, and `formal_tlc.py all` ru
 
 By hand, from `docs/formal/tla/`: `java -cp "$TLA2TOOLS" tlc2.TLC -workers auto -config ci-fan.cfg MXZCoordinator.tla`.
 
-| Config | What varies |
-| --- | --- |
-| `ci-fan` | One room's fan, outage picks and restarts, no passing time |
-| `ci-fan-crash` | The same, with crashes and the periodic restore-data dump |
-| `ci-fan-lag` | The same, with a head that reports late, however many writes behind |
-| `ci-window` | One room's door/window, with delays, reloads and restarts |
-| `ci-window-fan` | The door/window and the fan together, reloads, delays at 0, one reading |
-| `ci-arbitration` | Two rooms, picks, reloads, restarts, crashes, a hold of 2 ticks |
-| `ci-arbitration-rest-heat` | The same with Resting mode set to heat |
-| `ci-arbitration-window` | Two rooms, one with a door/window |
-| `ci-apply` | Two rooms, the apply as steps with refused commands, picks, readings, reloads and restarts between them |
-| `ci-adopt` | Room 1's setpoint: a head up to two writes behind, presses at the head, targets set in Home Assistant, reloads |
-| `ci-adopt-restart` | The same with process starts and startup quiet instead of only reloads |
-| `ci-leave` | `ci-arbitration-window` with Leave the head on at target in both rooms |
-| `ci-adopt-giveup` | `ci-adopt-restart` with reloads too, for a head MXZ parks with a setpoint: setpoint calls taken, refused (never sent) or lost, each value's echo wait, the step that then takes back its copies and forgets it, the parked setpoint's memory keeping the value the head showed apart from MXZ's writes of it, and a head that shows no setpoint until its first report or goes blank after showing one, and a write that lands while MXZ reloads or restarts. 4,094,046 distinct states: 5 to 8 minutes with 4 TLC workers here, with the test suite running beside it (3,971,952 at fix round 11, before a write could land during a start; 47,935,944 at fix round 10, before the model stopped keeping ghost values no rule reads) |
+TLC with `tla2tools.jar` 1.7.4 and four workers visited these distinct states
+in the one-write model. Each count comes from a completed invariant run with
+zero states left to explore. The smaller chart runs use different bounds.
+
+| Config | Distinct states | What varies |
+| --- | ---: | --- |
+| `ci-fan` | 145,949 | One room's fan, outage picks and restarts, no passing time |
+| `ci-fan-crash` | 287,947 | The same, with crashes and the periodic restore-data dump |
+| `ci-fan-lag` | 395,664 | A delayed fan report, a change of speed while waiting and a restart |
+| `ci-window` | 467,272 | One room's door/window, with delays, reloads and restarts |
+| `ci-window-fan` | 4,130,301 | The door/window and the fan together, reloads, delays at 0, one reading |
+| `ci-arbitration` | 393,420 | Two rooms, picks, reloads, restarts, crashes, a hold of 2 ticks |
+| `ci-arbitration-rest-heat` | 377,024 | The same with Resting mode set to heat |
+| `ci-arbitration-window` | 1,292,548 | Two rooms, one with a door/window |
+| `ci-apply` | 3,806,768 | Two rooms, the apply as steps with refused commands, picks, readings, reloads and restarts between them |
+| `ci-adopt` | 2,575 | One pending setpoint, presses at the head, target edits and reloads |
+| `ci-adopt-restart` | 5,368 | The same with process starts and startup quiet |
+| `ci-leave` | 3,360,576 | `ci-arbitration-window` with Leave the head on at target in both rooms |
+| `ci-adopt-giveup` | 47,460 | Refused and lost writes, expiry, blank displays and a packet landing during a start |
 
 ## Run the property tests
 
@@ -433,5 +402,5 @@ take none of these mutants, so their runs mean the same on every lane.
 C58 is the only such mutant. It breaks `DeliveryQueue.request_for_report`'s branch for Home
 Assistant before 2025.11, so it runs and is caught on the py312-ha2024.12.5 lane and shows
 `N/A` on 2025.11 and later. CI's py3.12-ha2024.12.5 job runs its test,
-`test_one_target_change_takes_no_later_press_back_to_it`, in the full suite of every pull
+`test_a_report_during_a_plan_gets_its_refresh_once_the_cooldown_ends`, in the full suite of every pull
 request and every push to main.

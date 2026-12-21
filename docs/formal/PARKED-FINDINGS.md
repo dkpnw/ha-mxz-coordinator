@@ -1,18 +1,45 @@
 # Findings from the formal checks
 
-No finding is open for a head that shows MXZ's fan writes in the order it got them, or jumps
-to the latest, apart from one narrow case at a start. A head that does anything else isn't
-covered. [F1's limits](#f1-limits) has both.
-This page keeps what F1 was and how it was fixed, the one accepted exception on cloud heads,
-and three findings on changes made at a head: one fixed; one fixed in part, with the rest an
-accepted known cost apart from one narrow case still open in the tests only; and SM-11, found by
-the model, with both its paths fixed and checked.
+## Current checks for one ordinary local write
+
+The formal model now follows `HeadWriteState`. The [rules and bounds](README.md)
+apply to ordinary fan and setpoint writes in separate runs. The earlier investigations
+below document the code, tests, mutant IDs and state counts at the time of each
+finding. Some involved several outstanding writes and cannot occur in these runs.
+
+- **F1.** MXZ waits before sending a different fan speed. `AtMostOneFanInFlight`
+  catches a missing gate (F10) or a restart that loses the wait (F9). Allowing
+  different speeds through (F7) reproduces the false hold. F5 checks recognition
+  of the prior speed. `NeverDefersFanMidFlight` exercises a decision that waits.
+- **SM-1.** The store preserves the pending setpoint across a start. An echo can
+  arrive after startup quiet and still count as MXZ's. After the 60-second local
+  deadline the same report can count as a person's change. The integration test
+  `test_a_pre_restart_write_shown_late_is_not_adopted` checks both outcomes.
+- **SM-10.** `AtMostOneWriteInFlight` catches a second send (A24). A5 checks
+  that adoption preserves a pending write. A matching remote press can still
+  look like the echo. The [adopt chart](STATECHART.md#a-change-made-at-the-head-becomes-the-rooms-target)
+  includes the counterexample to the stricter rule.
+- **SM-11.** A lost write can still match a press before expiry
+  (`NeverPressesUnqueued`), but there is no earlier pending write for the
+  report to pass. Confirmed and pending values occupy separate fields.
+  `NeverWritesConfirmedWhileBlank` reaches a write of the confirmed value on
+  a blank display. A13 keeps that pending value past expiry and violates
+  `LookForgetsEveryDueValue`. A23 misses a landing during downtime.
+
+### Retired cases
+
+| Earlier check | Reason for retirement |
+| --- | --- |
+| `NeverTwoBehindEcho`, F6 and F8 | A second ordinary fan write cannot overtake the first. The model keeps two tokens and has no older-speed collection. |
+| A4 | A second apply while waiting cannot queue a duplicate setpoint. |
+| `CopiedFirstIsUnshown`, `NeverKeepsAShownValueApart` and A22 | The model no longer encodes confirmation as a position in a sequence of copies. |
+| `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, A15 and A16 | SM-11 path (ii) required two writes in the same history at once. |
 
 ## Changes made at a head that adopted MXZ's own write
 
-These broke the rule that a report MXZ's own writes can explain is never a person, with Accept
-changes made at the head on (the default). Each was found or confirmed by TLC and run on the real
-code on invented heads; nothing ran on a real head.
+This section records the earlier queue model. With Accept changes made at the head
+on, MXZ could mistake its own report for a person's change. TLC and tests with
+invented heads reproduced these cases.
 [STATE-MACHINES.md](../STATE-MACHINES.md#4-invalid-states-and-transitions-the-code-can-reach) has
 the evidence.
 
@@ -26,7 +53,7 @@ the evidence.
 - **SM-10 (fixed for a rewrite; the rest an accepted known cost).** A write a lagging head
   hasn't shown yet could drop out of the memory and be adopted over a person's later press when
   it landed. Path (a), a rewrite kept once, is fixed: each copy is counted, and `QueuedWriteKept`
-  holds in `ci-adopt` and `ci-adopt-restart` (A4 and A5 break it).
+  held in both adopt configs. A4 and A5 broke that version of the rule.
   Paths (b) and (c) are an accepted known cost (the owner's decision, Nov 17, 2026), like the
   fan's F1 costs. Each needs a person to press, at the remote, exactly the value MXZ has queued at
   a head that shows writes late: the press reads as MXZ's write landing, so the memory catches up
@@ -37,8 +64,8 @@ the evidence.
   adopted, so no rule that reads only reports can give both answers.
   `test_known_cost_a_press_of_the_queued_value_at_a_lagging_head_reads_as_mxzs` and
   `test_known_cost_a_press_of_an_older_queued_value_reads_as_mxzs` pin them.
-  `QueuedWriteNeverAdopted`, the strict rule they break, stays in the spec only as the form
-  `QueuedWriteKept` is built from; it is no longer a finding TLC must see break.
+  The strict rule, `QueuedWriteNeverAdopted`, remains in the adopt chart.
+  CI checks `QueuedWriteKept`.
   A write of the value the head already shows adds no copy when that value is the last one
   the memory remembers and no value before it counts a copy, since no report can count it off.
   One still queued that lands after a person's press of another value is adopted, as before this
@@ -97,18 +124,17 @@ that passes (SM-1 before its fix): SM-10 on the path the `/statechart` chart dra
 the person's 70, and SM-1 on its probe in [STATE-MACHINES.md](../STATE-MACHINES.md#sm-1-a-late-report-of-mxzs-own-pre-restart-write-is-adopted-as-a-persons-press) (target 72 then 74 at a
 lagging head, a restart, the reports after startup quiet), where it ends at 72 where the person
 left 74.
-The model's own shortest path to SM-1 does not happen on the real code: it has a person set the
-target between a start and MXZ's first write after it.
-[STATECHART.md](STATECHART.md#a-pre-restart-write-after-startup-quiet) has both paths.
+In the model's original shortest path, a person edited the target between a
+start and the first write. The [restart chart](STATECHART.md#a-pre-restart-write-after-startup-quiet)
+now tracks the pending write across that edit.
 
 ## SM-11: a write MXZ took back, or a press of a value it no longer has queued
 
-Found on Nov 29, 2026 (fix round 7 of the parked-setpoint lane, Discussion #166 Ask 2), when
-`ci-adopt-giveup` gave the model refused setpoint calls and writes the parked setpoint guard
-gives up. Until then the model had no refused call. Both paths are QueuedWriteKept's: a write
-still queued at the head leaves the memory and is adopted when it lands, with no press of a
-value MXZ has queued. Reviews 8 and 9 of that lane replayed both through the integration on
-invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix round 9 path (ii).
+On Nov 29, 2026 the earlier `ci-adopt-giveup` model added refusals and writes
+the parked setpoint guard gave up (Discussion #166, Ask 2). In both failures
+MXZ forgot a queued write and adopted it when it landed. Reviews 8 and 9
+replayed both paths on invented heads. The account below uses the names and
+rules from those revisions.
 
 - **Path (i), fixed in fix round 8.** MXZ took back the copy of a write the head may still show,
   for a parked write the guard gave up before it could no longer land (the head woke, left off or
@@ -150,11 +176,10 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
     writes from that one on stay in their order until they show or their wait ends
     (`HeadWriteMemory.caught_up` with `ParkedSetpointGuard.landing`). Whichever happened, the
     earlier write is MXZ's own when it lands, and after the waits the memory holds only what the
-    head shows. `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`, the same formula as
-    `QueuedWriteKept` now, holds in `ci-adopt-giveup`, and the cover `NeverPressesUnqueued`
-    breaks, so such presses are in the model. Mutant A15 (the report passes the write)
-    breaks it. Mutant A16 reads such a report as a person's press instead, the other way to
-    decide; `OwnWriteNeverAdopted` breaks (MXZ's lost-looking write lands, the target has moved,
+    head shows. The earlier `ci-adopt-giveup` checked this with
+    `QueuedWriteKeptOnAPressOfAnUnqueuedWrite`. A15 allowed the report to pass a
+    live write and broke that rule. A16 treated the report as a person's press and
+    broke `OwnWriteNeverAdopted` (MXZ's lost-looking write lands, the target has moved,
     and the write is adopted), so a report-only rule cannot give the person that press without
     adopting MXZ's own write in the twin case. Inside that write's echo wait a press of exactly
     its value is read as the write, which is SM-10 (b) as the owner accepted it on Nov 17, 2026:
@@ -210,7 +235,7 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
     forget steps take. The store keeps the two entries, so it holds across a reload. Every other
     memory merges, as on main, so the head-change parity recordings are unchanged. In the
     model, `WithGiveUp` makes the memory the parked setpoint's, the head can go blank after
-    showing a setpoint (`HeadBlanks`), and two rules hold in `ci-adopt-giveup`:
+    showing a setpoint (`HeadBlanks`). Two rules held in that version of `ci-adopt-giveup`.
     `ShownValueNeverForgotten` (mutant A21, the merging write, breaks it) and
     `CopiedFirstIsUnshown` (mutant A22, the report leaving copies on the shown value, breaks
     it); the cover `NeverKeepsAShownValueApart` breaks, so the path is in the model.
@@ -226,9 +251,9 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
     minutes on 3 workers). Most of it was ghost values no rule can read: `shownKind` kept after a
     hold ended (only a firing hold reads it, and only a report arms one), "echo" and "seen" kept
     in `adopted` after `pressedQueued` made `QueuedWriteKept` true for good, and the two press
-    goals' flags kept once set. The model now resets each where it is dead, which merges states
+    goals' flags kept once set. That version reset each where it was dead, which merges states
     that differ only there and checks every rule as before: every cover still breaks and every
-    mutant is still caught. With round 11's additions `ci-adopt-giveup` has 3,971,952 distinct
+    mutant is still caught. With round 11's additions `ci-adopt-giveup` had 3,971,952 distinct
     states (under 4 minutes on 4 workers), `ci-adopt` 10,429 and `ci-adopt-restart` 28,558.
 
 - **Review 12 of that lane, fixed in fix round 12.** Four gaps, each replayed through the
@@ -273,8 +298,8 @@ invented lagging heads (no hardware check). Fix round 8 fixed path (i), and fix 
     record with a blank entry (it is not one main can read) and keeps the head's other fields.
     The model starts from this version's records; the tests check the reading:
     `test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_come_is_read_as_main_wrote_it`
-    and the unit tests beside it. With round 12's start, `ci-adopt-giveup` has 4,094,046 distinct
-    states; `ci-adopt` and `ci-adopt-restart` are unchanged.
+    and the unit tests beside it. With round 12's start, `ci-adopt-giveup` had 4,094,046 distinct
+    states. The other two counts stayed the same.
 
 ## Accepted: a re-pick of the same speed on a cloud head
 
@@ -294,12 +319,14 @@ A speed MXZ didn't just write is held.
 
 ## F1-fan-two-writes-behind: a slow head could read as a person's pick (fixed)
 
+The evidence below concerns the former fan queue. The [current checks](#current-checks-for-one-ordinary-local-write) cover the gate that replaced it.
+
 **What happened.** No person touched anything, yet a room's fan went on hold. Boost stopped
 driving it, and Fan auto read off until someone handed it back, across restarts too.
 
 **When.** A local head reported its fan late, and MXZ sent it a second, different speed
-before it had reported the first. The latch (now `FanHold._observe_latch`) allowed only for the
-two speeds in `_fan_cmd` and `_fan_prev` (now `FanEcho.last` and `FanEcho.prior`), so a head still showing the speed before those read as a
+before it had reported the first. The latch allowed only for the
+two speeds in `_fan_cmd` and `_fan_prev`, so a head still showing the speed before those read as a
 departure.
 
 **How likely.** Not measured: nothing here ran on hardware. It took two different ladder
@@ -310,11 +337,11 @@ low and high inside one lag, and a head applying them one at a time shows the fi
 the rest are still coming. The first version of this fix read that as caught up, forgot
 medium, and held medium when it was reported. An independent review reproduced that.
 
-**The fix.** The coordinator keeps its writes per head (`_fan_older`, now `FanEcho.older`), in the order written, a
+**The original fix.** The coordinator kept its writes per head (`_fan_older`, later `FanEcho.older`), in the order written, a
 speed written twice appearing twice. A report that matches one is MXZ's own write, not a pick.
 A report drops the writes before it, since a head can't show those again, and a repeated speed
 counts as its earliest write left. When the last write is all that's left, the head has caught
-up, and that write stays as the memory (`_fan_caught_up`, now `FanEcho.caught_up`), so the next write can't bring back a
+up, and that write stays as the memory (`_fan_caught_up`, later `FanEcho.caught_up`), so the next write can't bring back a
 speed the head has passed. A hold or a hand-back empties the memory. A report of `_fan_prev` drops
 nothing, which is wider than it has to be, and lasts only while the head is one write behind. The
 memory rides a reload or restart in the room state store (and the Fan auto switch's restore
@@ -355,7 +382,7 @@ touching the fan:
 
 - A head that shows a write after one that came later, once MXZ has dropped it. Nothing here
   says whether a real head ever does this: nothing ran on hardware.
-- A lag of more than `FAN_OLDER_WRITES` writes, 20 today. The oldest goes first.
+- A lag of more than `FAN_OLDER_WRITES` writes, then 20. The oldest goes first.
 - A reload or restart at one moment in a queue. The head shows the first of two writes of a
   speed, say the first low of low, medium, low. That looks just like a prompt head that went
   back to low, whose stored record can't change, so the first low's place is lost. If two more
@@ -388,13 +415,5 @@ And with every write shown in order, from a head showing auto:
 `test_no_person_no_hold_when_a_head_reports_every_write_in_order` and
 `tests/test_fan_lag_memory.py` hold it on the real code in the suite, on every lane.
 `verification/findings/test_f1_fan_two_writes_behind.py` is the original replay, with its
-strict xfail lifted. In the model, `NoFalseHoldTwoBehind` is now a rule of
-`docs/formal/tla/ci-fan-lag.cfg` that must pass. `tools/formal_tlc.py mutants F7 F8 F9` shows
-it and `ManualFanKept` break if the memory is dropped, if it outlives the lag, or if a start forgets it.
-
-The model's head only ever reports the latest write, and its memory is a set emptied by that
-report. So the in-order stream and the repeat rule aren't in the model: only the tests above
-hold them, and `tools/code_mutants.py` shows those tests break without them (C34 to C41).
-The model's next write also puts back the speed before the last, so its echo is wider than the
-code's. That doesn't hide a false hold for its head: the code's memory keeps the speed that head
-shows, and `test_no_person_no_hold_when_a_head_jumps_to_its_latest_write` holds that on the real code.
+strict xfail lifted. The original checks used F7, F8 and F9 to exercise the older
+speed collection. The current model checks the send gate and restart behavior instead.
