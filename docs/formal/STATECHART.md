@@ -171,12 +171,12 @@ stateDiagram-v2
 | Id | What happens | Code |
 | --- | --- | --- |
 | F1, F2 | With no memory, `auto` sets the baseline. A speed the ladder would stay on is adopted (a hold placed there is lost: documented), a fan_only idle on an established entry reads as ours (#25), and anything else seeds a hold. | `fan_step`, `cloud_fan_step`, `observe_fan`, `seed_matches_boost`, `seed_is_own_idle` |
-| F3 | Boost picks a rung and writes it once. A rewrite of the commanded token doesn't roll the memory (#14). | `FanHold.async_apply`, `fan_boost`, `fan_step`, `fan_for_delta`, `FanHold._wrote`, `fan_command` |
+| F3 | Boost waits for the pending speed before it sends a different one. A retry of the same speed preserves the previous token. | `FanHold.async_apply`, `fan_boost`, `fan_step`, `fan_for_delta`, `FanHold._wrote`, `fan_command`, `HeadWriteState.blocks_fan` |
 | F4 | A local speed outside the command pair reads as a manual choice. MXZ makes no fan write while held. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanLatch.own`, `hold_at` |
 | F5 | A report of the last or prior command lets boost keep driving. A pending thermostat pick waits for reports of earlier sends. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanLatch.own`, `fan_command`, `FanLatch.caught_up` |
 | F6 | A hold's memory is the held speed, so any other speed moves it. | `hold_at` |
 | F7, F8 | Fan auto on adopts the showing speed and hands it back. Fan auto off holds it. At `auto`, off does nothing. | `FanHold.async_set_auto`, `fan_auto`, `adopt` |
-| F9 | The switch restores the hold, command pair and any outstanding request. The first read checks the speeds against the limits that applied when MXZ sent them. | `MXZZoneFanAutoSwitch.async_added_to_hass`, `FanHold.restore`, `restored`, `read_saved` |
+| F9 | The switch restores the hold, command pair and any outstanding request. MXZ restores the pending delivery from the room state store. The first read checks the speeds against the limits that applied when MXZ sent them. | `MXZZoneFanAutoSwitch.async_added_to_hass`, `FanHold.restore`, `restored`, `read_saved`, `write_state_restored`, `reconcile_startup` |
 | F10, F11 | The first speed read settles it. Held stays held at that speed. Not held: a speed boost could never write holds; one in memory, or any speed of the head's ladder with no memory or in a fan_only idle, is ours; otherwise it conservatively holds. | `reconcile_restored_hold` |
 
 ## An apply's commands
@@ -220,11 +220,11 @@ stateDiagram-v2
 
 ## User flows, drawn from the model
 
-The charts above were drawn by hand from the code. These five were drawn by the pstack
-`/statechart` skill from `tla/MXZCoordinator.tla` itself, cut down so the whole graph fits,
-with labels in the words of a person in the house. So each is what TLC checked, not a
-reading of it, and the hand-drawn chart beside it can be held against it. Each was replayed
-on the real code wherever it shows a bug.
+The charts above trace the code by hand. The five flows below group states from
+TLC by what a person can see and what MXZ is waiting for. The shared mode and
+window charts use the original graphs at `ca78324`. The fan and setpoint charts
+use the one-write model. Their counts include every distinct TLC state before
+grouping. An arrow can represent several actions with the same visible result.
 
 The files are in [`charts/`](charts): a config per chart, a view per flow (its labels), and
 `Charts.tla`, which extends the spec with the cuts a config can't write and adds no step and
@@ -232,8 +232,9 @@ no rule. To draw one again, copy `Charts.tla`, `tla/MXZCoordinator.tla`, the cha
 and its view into one scratch folder outside the repository, and run `/statechart` on
 `Charts.tla` with that config and view (`adopt-restart.cfg` uses `adopt.ts`).
 `tests/test_formal_contract.py` checks that each config sets every constant, names only
-rules and cuts that exist, and has its view. Each chart counts TLC states at the bounds in
-its config, at commit `ca78324`; a busier model makes `/statechart` draw only the bug paths.
+rules and cuts that exist, and has its view. For the complete graph, run TLC with
+`-continue -dump dot,actionlabels graph.dot` and check the invariant messages too.
+The adopt chart deliberately includes a stricter rule than CI checks.
 
 A chart draws no arrow for a step that stays inside one of its states: time passing that
 changes nothing a person sees, say, or a restart that brings back everything.
@@ -372,212 +373,153 @@ room, the fan (`ci-window-fan`), notices, vanes and standby.
 
 ### A person's fan pick and Fan auto
 
-[`charts/fan.cfg`](charts/fan.cfg), view `fan.ts`. One room that always reads hot, so MXZ
-only ever writes medium; a person picks medium, high or auto at the remote (`NoLow` leaves
-out low, a second speed MXZ never writes); Fan auto on and off; no start: 250 states. Rules
-that hold: `ManualFanKept`, `ManualFanShown`, `NoFalseHold`.
+[`charts/fan.cfg`](charts/fan.cfg) uses `fan.ts`. The room always reads hot, so MXZ
+commands medium. A person can pick medium, high or auto and turn Fan auto on or off.
+TLC visited 308 states. `ManualFanKept`, `ManualFanShown`, `NoFalseHold`,
+`NoFalseHoldTwoBehind` and `AtMostOneFanInFlight` held.
 
 ```mermaid
----
-title: "A person's fan pick and Fan auto"
----
 stateDiagram-v2
-  state "Legend" as legend {
-    lg0: driving
-    lg1: held
-  }
-  class lg0 blue
-  class lg1 orange
-  s0: No fan written yet
-  s1: Fan auto on: MXZ drives the fan, head shows medium
-  s2: Fan auto on: MXZ drives the fan, head shows auto
-  s3: Fan auto on: MXZ drives the fan, head shows high
-  s4: Held at high: Fan auto off
-  s5: Held at medium: Fan auto off
-  s6: Fan auto off, head shows auto: the hold ends at MXZ's next update
+  s0: No fan command yet
+  s1: Fan auto on, head shows auto, awaiting medium
+  s2: Fan auto on, head shows auto
+  s3: Fan auto on, head shows medium
+  s4: Fan auto on, head shows high
+  s5: Fan auto off, head shows medium
+  s6: Fan auto off, head shows high
+  s7: Fan auto off, head shows auto
+  s8: Fan auto on, head shows high, awaiting medium
+  s9: Fan auto off, head shows high, awaiting medium
   [*] --> s0
-  s0 --> s1: MXZ writes medium or MXZ's update takes the speed as its own or a person turns Fan auto on
-  s0 --> s2: a person turns Fan auto on
-  s1 --> s2: a person picks auto at the remote
-  s1 --> s3: a person picks high at the remote
-  s1 --> s5: a person turns Fan auto off or MXZ's update reads a speed it didn't write: held
-  s0 --> s5: a person turns Fan auto off
-  s0 --> s4: MXZ's update reads a speed it didn't write: held or a person turns Fan auto off
-  s0 --> s3: a person turns Fan auto on
-  s2 --> s1: MXZ writes medium or a person picks medium at the remote
-  s2 --> s3: a person picks high at the remote
-  s3 --> s2: a person picks auto at the remote
-  s3 --> s1: a person picks medium at the remote or MXZ writes medium
-  s3 --> s4: a person turns Fan auto off or MXZ's update reads a speed it didn't write: held
-  s4 --> s6: a person picks auto at the remote
-  s4 --> s5: a person picks medium at the remote
-  s4 --> s3: a person turns Fan auto on
-  s5 --> s1: a person turns Fan auto on
-  s5 --> s6: a person picks auto at the remote
-  s5 --> s4: a person picks high at the remote
-  s6 --> s5: a person picks medium at the remote
-  s6 --> s1: MXZ's update reads auto: the hold ends
-  s6 --> s4: a person picks high at the remote
-  s6 --> s2: a person turns Fan auto on
-  class s0 blue
-  class s1 blue
-  class s2 blue
-  class s3 blue
-  class s4 orange
-  class s5 orange
-  class s6 orange
+  s0 --> s1: MXZ sends medium
+  s0 --> s2: Fan auto on
+  s1 --> s3: a person picks medium or the command lands
+  s1 --> s4: a person picks high
+  s0 --> s3: MXZ recognizes the speed or Fan auto on
+  s0 --> s5: Fan auto off
+  s0 --> s6: MXZ holds the pick or Fan auto off
+  s0 --> s4: Fan auto on
+  s2 --> s1: MXZ sends medium
+  s2 --> s3: a person picks medium
+  s2 --> s4: a person picks high
+  s3 --> s4: a person picks high
+  s3 --> s2: a person picks auto
+  s3 --> s5: Fan auto off or MXZ holds the pick
+  s4 --> s6: MXZ holds the pick or Fan auto off
+  s4 --> s3: a person picks medium
+  s4 --> s2: a person picks auto
+  s5 --> s6: a person picks high
+  s5 --> s7: a person picks auto
+  s5 --> s3: Fan auto on
+  s6 --> s5: a person picks medium
+  s6 --> s7: a person picks auto
+  s6 --> s4: Fan auto on
+  s4 --> s8: MXZ sends medium
+  s7 --> s1: MXZ sends medium
+  s7 --> s5: a person picks medium
+  s7 --> s6: a person picks high
+  s7 --> s2: Fan auto on
+  s8 --> s3: a person picks medium or the command lands
+  s8 --> s2: a person picks auto
+  s8 --> s9: Fan auto off or MXZ holds the pick
+  s9 --> s5: a person picks medium or the command lands
+  s9 --> s7: a person picks auto
+  s9 --> s8: Fan auto on
 ```
 
-What it shows: a speed MXZ didn't write is held at its next update, and the hold ends only on
-Fan auto or a reading of auto (F4, F7, F8). The arrow from "head shows high" to "MXZ writes
-medium" is the documented exception (F5): a pick of a speed MXZ remembers writing, here high
-adopted by Fan auto on and then written over by medium, reads as MXZ's echo
-(`NeverKnownExceptionLosesAPick` reaches it in `ci-fan`). What it leaves out: starts and
-crashes (`ci-fan`, `ci-fan-crash`), a head that reports late (`ci-fan-lag`), and the ladder's
-other rungs.
+MXZ can hold a pick before a command it already sent arrives. Turning Fan auto off
+does not recall that command. In `ci-fan-lag` the temperature can also change
+while the head waits. A decision that calls for a different speed defers it
+(`NeverDefersFanMidFlight`). A restart keeps the pending speed.
 
 ### A change made at the head becomes the room's target
 
-[`charts/adopt.cfg`](charts/adopt.cfg), view `adopt.ts`. Room 1's setpoint with a head one
-write behind, targets set in Home Assistant, presses at the head of the same two values
-(`TwoValues`), no reload or restart: 280 states. Rules that hold: `OwnWriteNeverAdopted`,
-`HoldBlocksWrite`, `StartWriteNeverAdopted`. Rule that breaks: `QueuedWriteNeverAdopted`,
-SM-10's strict rule. It is no longer checked: since Nov 17, 2026 the path below is an accepted
-known cost, and `QueuedWriteKept` is the checked rule. Drawn before the memory counted each copy
-of a rewrite; not redrawn since. With a head one write behind there is no second copy to count,
-and the path below, a press of the value on its way, is SM-10's path (b).
+[`charts/adopt.cfg`](charts/adopt.cfg) uses `adopt.ts` and two setpoints.
+TLC visited 172 states with no reload or restart. `AtMostOneWriteInFlight`,
+`OwnWriteNeverAdopted`, `HoldBlocksWrite`, `StartWriteNeverAdopted` and
+`QueuedWriteKept` held. Awaiting confirmation describes MXZ's pending field.
+A press matching that field looks like confirmation, so the display can still
+change later when the packet arrives.
 
 ```mermaid
----
-title: "A change made at the head becomes the room's target"
----
 stateDiagram-v2
-  state "Legend" as legend {
-    lg0: Breaks QueuedWriteNeverAdopted in some cases
-    lg1: Path to the QueuedWriteNeverAdopted bug
-  }
-  class lg0 mayBreak
-  class lg1 bugPath
   s0: Head shows the target
-  s1: A change at the head is holding
+  s1: Waiting to adopt a change
   s2: Head shows another value
-  s3: Head shows another value, MXZ's write on its way
-  s4: Head shows the target, MXZ's write on its way
-  s5: A change at the head is holding, MXZ's write on its way
+  s3: Head shows another value, awaiting confirmation
+  s4: Head shows the target, awaiting confirmation
   [*] --> s0
-  s0 --> s1: a person presses a value at the head
-  s0 --> s2: a person sets a new target in Home Assistant or a person presses a value at the head
-  s1 --> s0: a person presses a value at the head or the hold ends: the room takes the head's value or a person sets a new target in Home Assistant
-  s2 --> s0: a person sets a new target in Home Assistant or a person presses a value at the head
-  s2 --> s3: MXZ writes the target to the head
-  s3 --> s4: a person sets a new target in Home Assistant or a person presses a value at the head
-  s3 --> s0: the head shows MXZ's write
-  s4 --> s3: a person sets a new target in Home Assistant or a person presses a value at the head
-  s4 --> s2: the head shows MXZ's write
-  s4 --> s0: the head shows MXZ's write
-  s4 --> s5: a person presses a value at the head
-  s3 --> s2: the head shows MXZ's write
-  s5 --> s0: the head shows MXZ's write
-  s5 --> s4: a person presses a value at the head or a person sets a new target in Home Assistant or the hold ends: the room takes the head's value
-  s4 --> s1: the head shows MXZ's write
-  s5 --> s1: the head shows MXZ's write
-  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
-  class s0 mayBreak
-  class s0 bugPath
-  class s1 mayBreak
-  class s1 bugPath
-  class s2 mayBreak
-  class s2 bugPath
-  class s3 mayBreak
-  class s3 bugPath
-  class s4 mayBreak
-  class s4 bugPath
-  class s5 mayBreak
-  class s5 bugPath
+  s0 --> s1: a person changes the setpoint or the write lands
+  s0 --> s2: target edit or a person changes the setpoint or the write lands
+  s1 --> s0: a person changes the setpoint or target edit or the room takes the new target or the write lands
+  s2 --> s0: a person changes the setpoint or target edit or the write lands
+  s2 --> s3: MXZ sends the target
+  s3 --> s0: a press matches the write or the write lands
+  s3 --> s4: target edit
+  s4 --> s2: a press matches the write or the write lands
+  s4 --> s3: target edit
 ```
 
-Every state is marked because the model goes on past the bug and the bug's mark stays on.
-SM-10's shortest path, in the report's words, with the target starting at 70:
+The chart also checks `QueuedWriteNeverAdopted`. TLC found this counterexample
+to that stricter rule (SM-10).
 
-0. Head shows the target.
-1. A person sets a new target in Home Assistant (72).
-2. MXZ writes the target to the head; the head lags.
-3. A person presses a value at the head: 72, the value on its way, read as MXZ's own.
-4. A person presses a value at the head: 70. A change at the head is holding.
-5. The hold ends: the room takes the head's value, 70.
-6. The head shows MXZ's write, 72, which the press in step 3 dropped from the memory.
-7. The hold ends: the room takes 72, over the person's 70.
+1. The head shows 1. A person sets the target to 2 and MXZ sends 2.
+2. The person presses 2 at the head. MXZ counts that report as confirmation.
+3. The person presses 1 and the room adopts 1 after the hold.
+4. The original 2 arrives. It looks like a new press, so the room takes 2 again.
 
-Replayed on the real code at `ca78324`, one step per action, on invented heads: the target
-ends at 72 where the person left 70. The control, the same steps without step 3, keeps the
-person's value. What it leaves out: a head two writes behind (`ci-adopt`), the enable, the
-heat/cool choice, and every gate but startup quiet.
+The same reports can come from a person moving the setpoint back and forth.
+`QueuedWriteKept` allows the matching press. Adopting a different value while
+a write is pending must preserve that write.
 
 ### A pre-restart write after startup quiet
 
-[`charts/adopt-restart.cfg`](charts/adopt-restart.cfg), view `adopt.ts`. The same, with
-process starts and startup quiet instead of `QueuedWriteNeverAdopted`: 2,776 states, past
-the chart budget, so it draws only the path to the bug. Rule that broke:
-`StartWriteNeverAdopted`, finding SM-1, now fixed. Drawn before the fix and not redrawn: the
-room state store now keeps the memory across a start, and TLC finds no path to this break in
-`ci-adopt-restart` or here.
+[`charts/adopt-restart.cfg`](charts/adopt-restart.cfg) adds process starts and
+startup quiet to the same two-value view. TLC visited 874 states and all five
+CI rules above held. A restart cancels a hold and preserves an unconfirmed write.
 
 ```mermaid
----
-title: "A change made at the head becomes the room's target"
----
 stateDiagram-v2
-  state "Legend" as legend {
-    lg0: watching
-    lg1: holding
-    lg2: starting
-    lg3: Breaks StartWriteNeverAdopted in some cases
-    lg4: Path to the StartWriteNeverAdopted bug
-  }
-  class lg0 blue
-  class lg1 orange
-  class lg2 purple
-  class lg3 mayBreak
-  class lg4 bugPath
   s0: Head shows the target
-  s1: Head shows another value
-  s2: Head shows another value, MXZ's write on its way
-  s3: Head shows another value, MXZ's write on its way, starting up
-  s4: Head shows the target, MXZ's write on its way, starting up
-  s5: Head shows the target, MXZ's write on its way
-  s6: A change at the head is holding
+  s1: Waiting to adopt a change
+  s2: Head shows the target, starting up
+  s3: Head shows another value
+  s4: Head shows another value, starting up
+  s5: Head shows another value, awaiting confirmation
+  s6: Head shows another value, awaiting confirmation, starting up
+  s7: Head shows the target, awaiting confirmation
+  s8: Head shows the target, awaiting confirmation, starting up
   [*] --> s0
-  s0 --> s1: a person sets a new target in Home Assistant
-  s1 --> s2: MXZ writes the target to the head
-  s2 --> s3: Home Assistant restarts
-  s3 --> s4: a person sets a new target in Home Assistant
-  s4 --> s5: startup quiet ends
-  s5 --> s6: the head shows MXZ's write
-  s6 --> s0: the hold ends: the room takes the head's value
-  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
-  class s0 mayBreak
-  class s0 bugPath
-  class s1 blue
-  class s1 bugPath
-  class s2 blue
-  class s2 bugPath
-  class s3 purple
-  class s3 bugPath
-  class s4 purple
-  class s4 bugPath
-  class s5 blue
-  class s5 bugPath
-  class s6 orange
-  class s6 bugPath
+  s0 --> s1: a person changes the setpoint or the write lands
+  s0 --> s2: Home Assistant restarts
+  s0 --> s3: target edit or a person changes the setpoint or the write lands
+  s1 --> s0: a person changes the setpoint or target edit or the room takes the new target or the write lands
+  s1 --> s4: Home Assistant restarts
+  s2 --> s4: a person changes the setpoint or target edit or the write lands
+  s2 --> s0: startup quiet ends
+  s3 --> s0: a person changes the setpoint or target edit or the write lands
+  s3 --> s5: MXZ sends the target
+  s3 --> s4: Home Assistant restarts
+  s4 --> s2: a person changes the setpoint or target edit or the write lands
+  s4 --> s6: MXZ sends the target
+  s4 --> s3: startup quiet ends
+  s5 --> s0: a press matches the write or the write lands
+  s5 --> s6: Home Assistant restarts
+  s5 --> s7: target edit
+  s6 --> s2: a press matches the write or the write lands
+  s6 --> s8: target edit
+  s6 --> s5: startup quiet ends
+  s7 --> s3: a press matches the write or the write lands
+  s7 --> s8: Home Assistant restarts
+  s7 --> s5: target edit
+  s8 --> s4: a press matches the write or the write lands
+  s8 --> s6: target edit
+  s8 --> s7: startup quiet ends
 ```
 
-This path does not happen on the real code, so here the model is wrong. Step 4 has a
-person set the target back in Home Assistant between the restart and MXZ's first write after
-it. In the integration, MXZ's first update after a start writes the target again at once
-(replayed at `ca78324`: the head's queue holds MXZ's new writes of 72 before the person's
-change), so the late 72 reads as MXZ's own and nothing is adopted. SM-1 itself is real: on
-its probe in [STATE-MACHINES.md](../STATE-MACHINES.md#sm-1-a-late-report-of-mxzs-own-pre-restart-write-is-adopted-as-a-persons-press) (target 72 then 74 at a lagging head, a
-restart, the reports after startup quiet) the replay at `ca78324` ends at 72 where the person
-left 74. The
-model doesn't make MXZ write first after a start. With SM-1 fixed, the memory the store keeps
-reads the late 72 as MXZ's own on either path.
+For example, MXZ sends 2 and restarts. A person edits the target back to 1.
+Startup quiet ends while the head still shows 1. When 2 arrives, MXZ recognizes
+the pending write and leaves the target at 1. This assumes the report arrives
+before the local deadline. `ci-adopt-giveup` also checks expiry and a write
+landing during downtime. If the head last showed 1 and went blank before
+MXZ sent 1, seeing 1 at startup still leaves the write pending.
