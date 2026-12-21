@@ -698,10 +698,6 @@ class FanHold:
         finally:
             await host.async_request_refresh()
 
-    def picked(self, climate_id: str) -> str | None:
-        """A speed asked for on the room's thermostat that the head hasn't shown yet."""
-        return self._picked.get(climate_id)
-
     def diagnostics(self, climate_id: str) -> dict[str, Any]:
         """The hold and echo memory of one head, as the diagnostics download shows them."""
         latch = self._latch(climate_id)

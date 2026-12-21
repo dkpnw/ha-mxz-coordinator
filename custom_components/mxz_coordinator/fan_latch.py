@@ -55,8 +55,9 @@ from .logic import fan_for_delta
 # Neither channel is a delivery journal or an arbitrary-crash guarantee.
 ATTR_LAST_FAN_COMMAND = "last_fan_command"
 ATTR_PRIOR_FAN_COMMAND = "prior_fan_command"
-ATTR_FAN_BEFORE_PICK = "fan_before_pick"
-ATTR_FAN_UPGRADE_PENDING = "fan_upgrade_pending"
+# Only sequences outside the ordinary local one-write gate can outgrow
+# the pair. A downgrade reads those speeds from this version 1 field.
+ATTR_PRECEDING = "older_fan_commands"
 ATTR_FAN_ON_PENDING = "fan_on_pending"
 ATTR_OWN_FAN_SPEEDS = "own_fan_speeds"
 ATTR_FAN_PICKED = "fan_picked"
@@ -71,8 +72,7 @@ def stored_token(value: Any) -> str | None:
 
 def preceding_tokens(data: Any) -> tuple[str, ...]:
     """Read a pending pick or the remainder of an overlapping cloud or pre-upgrade sequence."""
-    key = ATTR_FAN_BEFORE_PICK if data.get(ATTR_FAN_PICKED) else ATTR_FAN_UPGRADE_PENDING
-    value = data.get(key, data.get("older_fan_commands"))
+    value = data.get(ATTR_PRECEDING)
     if not isinstance(value, list) or not all(isinstance(token, str) for token in value):
         return ()
     return tuple(value)
@@ -213,8 +213,7 @@ class FanRecord:
         if self.on_pending is True and self.held is False:
             data[ATTR_FAN_ON_PENDING] = True
         if self.preceding:
-            key = ATTR_FAN_BEFORE_PICK if self.picked else ATTR_FAN_UPGRADE_PENDING
-            data[key] = list(self.preceding)
+            data[ATTR_PRECEDING] = list(self.preceding)
         if self.own_speeds is not None:
             data[ATTR_OWN_FAN_SPEEDS] = list(self.own_speeds)
         if self.picked is not None and self.held is True:
@@ -544,10 +543,16 @@ def fan_pick(
     )
     reports = latch.reports.at(observed)
     if token == FAN_AUTO:
+        # Auto is another send. The head can still report earlier cloud batches.
+        if latch.cloud:
+            reports.preceding = latch.reports.preceding
         return replace(latch, held=False, reports=reports, rung=ladder.top if was_held else latch.rung).sent(token)
     reports.preceding = (*_still_to_show(latch.reports, observed), token)[-UPGRADE_WRITES:]
     reports.sending(token)
-    return replace(latch, held=True, picked=token, echo=FanEchoState(token, token), reports=reports)
+    # A speed boost was driving can echo after a handback. A manual hold
+    # belongs only to the reports we wait through while the pick is pending.
+    prior = observed if not was_held and observed is not None and observed == latch.echo.last else token
+    return replace(latch, held=True, picked=token, echo=FanEchoState(token, prior), reports=reports)
 
 
 def _still_to_show(echo: FanReports, observed: str | None) -> tuple[str, ...]:
@@ -584,8 +589,8 @@ def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
       standing hold (``hold_at``), read from then on as any hold is.
     * Auto, when no auto is still to come: the head was sent none and showed none when the
       speed was asked for, so a person set it at the remote. It hands the fan back, as the
-      head's auto does for any hold. The memory stays, so the writes the head had yet to show,
-      the speed asked for among them, are not read as picks when they arrive.
+      head's auto does for any hold. Only actual sends can still arrive. The speed the
+      head showed before the request may itself have been a person's choice.
 
       Until MXZ has sent the head ``UPGRADE_WRITES`` writes since the first start on this
       release from an earlier release's record (``FanReports.legacy``), that auto can instead be
@@ -612,6 +617,11 @@ def _read_pick(latch: FanLatch, observed: str) -> FanLatch:
     if observed == FAN_AUTO and FAN_AUTO not in to_come:
         if latch.reports.legacy:
             latch = latch.rebased(FAN_AUTO)
+        else:
+            reports = latch.reports.at(FAN_AUTO)
+            if len(reports.unshown) > 1:
+                reports.preceding = tuple(speed for speed in reports.unshown if speed is not None)
+            latch = replace(latch, reports=reports)
         return replace(latch, held=False, picked=None, restored=None)
     return replace(latch, held=True, restored=None)
 
@@ -1111,7 +1121,7 @@ def restored(
     legacy = upgrade or (UPGRADE_WRITES if None in unshown else 0)
     if held and picked is not None:
         return replace(
-            latch, echo=FanEchoState(picked, picked),
+            latch, echo=FanEchoState(picked, prior if prior is not None else picked),
             reports=FanReports(seen, unshown, legacy, (*preceding, picked)),
             unread=False, restored=None, held=True, on_pending=False, picked=picked,
         )

@@ -537,7 +537,9 @@ async def test_a_speed_passed_before_a_start_holds_during_the_first_write(
 
 
 def test_a_restored_repeat_comes_back_in_its_place() -> None:
-    assert "older_fan_commands" not in FanHoldRestoreData(False, "high", "low", preceding=("high", "medium")).as_dict()
+    saved = FanHoldRestoreData(False, "high", "low", preceding=("high", "medium")).as_dict()
+    assert saved["older_fan_commands"] == ["high", "medium"]
+    assert "fan_upgrade_pending" not in saved
     record = FanHoldRestoreData.from_dict({"held": False, "last_fan_command": "high", "older_fan_commands": ["high", "medium"]})
     assert record is not None
     assert record.preceding == ("high", "medium")
@@ -564,4 +566,6 @@ def test_a_record_with_no_older_writes_keeps_its_old_shape() -> None:
     assert FanHoldRestoreData(False, "low", "medium").as_dict() == {
         "held": False, "last_fan_command": "low", "prior_fan_command": "medium",
     }
-    assert "older_fan_commands" not in FanHoldRestoreData(False, "low", "medium", preceding=("high",)).as_dict()
+    assert FanHoldRestoreData(False, "low", "medium", preceding=("high",)).as_dict() == {
+        "held": False, "last_fan_command": "low", "prior_fan_command": "medium", "older_fan_commands": ["high"],
+    }

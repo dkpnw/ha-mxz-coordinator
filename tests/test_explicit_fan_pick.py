@@ -1135,7 +1135,8 @@ def test_the_record_keeps_a_waiting_speed_and_a_start_takes_it_back() -> None:
     assert (record.held, record.picked, record.preceding) == (True, "low", ("high", "low", FAN_AUTO))
     saved = record.as_dict()
     assert saved["fan_picked"] == "low"
-    assert "older_fan_commands" not in saved
+    assert saved["older_fan_commands"] == ["high", "low", FAN_AUTO]
+    assert "fan_before_pick" not in saved
     back = FanRecord.from_dict(saved)
     assert back == record
     latch = restored(
@@ -1294,8 +1295,6 @@ class _History:
             self.shows(1)
             assert self.at > before
         saved = fan_record(self.latch, self.shown, LADDER).as_dict()
-        if "fan_upgrade_pending" in saved:
-            saved["older_fan_commands"] = saved.pop("fan_upgrade_pending")
         record = FanRecord.from_dict({key: saved[key] for key in saved if key in EARLIER_FAN_RECORD_KEYS})
         assert record is not None and record.queue == ()
         kept = {field.name: getattr(record, field.name) for field in fields(record)}
@@ -2003,3 +2002,12 @@ async def test_waiting_pick_uses_the_existing_restore_keys(hass: HomeAssistant, 
         assert rig.coord.fan.record(head.entity_id).as_dict() == saved
     finally:
         await rig.close()
+
+
+def test_local_thermostat_auto_does_not_claim_the_previous_manual_speed() -> None:
+    held = hold_at(FanLatch(), "low")
+    waiting = fan_pick(held, "medium", "low", LADDER)
+    released = fan_pick(waiting, FAN_AUTO, "low", LADDER)
+    released = _reports(released, FAN_AUTO)
+    assert not released.holds
+    assert _reports(released, "low").holds
