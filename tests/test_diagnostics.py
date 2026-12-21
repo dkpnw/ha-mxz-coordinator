@@ -329,7 +329,6 @@ async def test_each_room_part_reads_its_own_key(hass: HomeAssistant, freezer) ->
         write_states_of,
     )
 
-    coord.fan._echo[head].last = "low"
     write_states_of(coord)[head].fan = FanEchoState("low")
     coord._last_active[head] = ("cool", time.monotonic())
 

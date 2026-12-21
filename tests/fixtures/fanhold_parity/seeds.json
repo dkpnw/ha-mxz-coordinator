@@ -93,9 +93,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [
-     "medium"
-    ],
+    "command": {
+     "last": "medium",
+     "prior": "auto",
+     "own_speeds": null
+    },
     "keys": [
      "latched",
      "rung"
@@ -135,7 +137,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": "auto",
+     "prior": "auto",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],
@@ -251,7 +257,11 @@
      "restored_latch": null,
      "restore_problem": "Previous fan hold belongs to an older entry."
     },
-    "older": [],
+    "command": {
+     "last": "high",
+     "prior": "high",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],
@@ -291,9 +301,11 @@
      "restored_latch": null,
      "restore_problem": "Previous fan hold belongs to an older entry."
     },
-    "older": [
-     "auto"
-    ],
+    "command": {
+     "last": "auto",
+     "prior": "low",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],
@@ -428,9 +440,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [
-     "medium"
-    ],
+    "command": {
+     "last": "medium",
+     "prior": "high",
+     "own_speeds": null
+    },
     "keys": [
      "latched",
      "rung"
@@ -472,9 +486,11 @@
      "restored_latch": null,
      "restore_problem": "Previous fan hold belongs to an older entry."
     },
-    "older": [
-     "auto"
-    ],
+    "command": {
+     "last": "auto",
+     "prior": "low",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],
@@ -587,7 +603,11 @@
      "restored_latch": null,
      "restore_problem": "Previous fan hold belongs to an older entry."
     },
-    "older": [],
+    "command": {
+     "last": "medium",
+     "prior": "medium",
+     "own_speeds": null
+    },
     "keys": [
      "latched",
      "rung"
@@ -631,9 +651,11 @@
      "restored_latch": null,
      "restore_problem": "Previous fan hold belongs to an older entry."
     },
-    "older": [
-     "auto"
-    ],
+    "command": {
+     "last": "auto",
+     "prior": "middle",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],
@@ -705,7 +727,11 @@
      "restored_latch": null,
      "restore_problem": "Previous fan hold belongs to an older entry."
     },
-    "older": [],
+    "command": {
+     "last": "quiet",
+     "prior": "quiet",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],
@@ -741,7 +767,11 @@
      "restored_latch": null,
      "restore_problem": "Previous fan hold belongs to an older entry."
     },
-    "older": [],
+    "command": {
+     "last": "auto",
+     "prior": "auto",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],

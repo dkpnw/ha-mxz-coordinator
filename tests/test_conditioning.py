@@ -35,12 +35,12 @@ from custom_components.mxz_coordinator.const import (
 from custom_components.mxz_coordinator.delivery import DeliveryQueue
 from custom_components.mxz_coordinator.fan_ladder import FanLadder
 from custom_components.mxz_coordinator.fan_latch import (
-    FanEcho,
     FanLatch,
     FanLimits,
     fan_step,
 )
 from custom_components.mxz_coordinator.floor import FloorGuard
+from custom_components.mxz_coordinator.head_writes import FanEchoState
 from custom_components.mxz_coordinator.logic import head_action
 from custom_components.mxz_coordinator.plan import Plan, RoomPlan
 from custom_components.mxz_coordinator.planner import (
@@ -240,7 +240,7 @@ def test_a_satisfied_head_left_in_heat_gets_auto_not_a_ladder_rung() -> None:
     """The fan step a driver runs with ``fan_act``: a head MXZ boosted to low, its room now
     0.2 °F off target and satisfied, goes back to auto and drops its rung. Read as a run, as the
     old test read it, the same head would be stepped down to quiet."""
-    boosted = FanLatch(echo=FanEcho("low"), held=False, rung=LOW)
+    boosted = FanLatch(echo=FanEchoState("low"), held=False, rung=LOW)
     latch, token = fan_step(
         boosted, "low", fan_act(MODE_HEAT, ENGAGE_SATISFIED), 0.2, limits=LIMITS,
     )
@@ -251,7 +251,7 @@ def test_a_satisfied_head_left_in_heat_gets_auto_not_a_ladder_rung() -> None:
 
 def test_a_held_fan_is_not_written_by_the_hand_back() -> None:
     """A speed a person holds is kept through the hand-back as through a run."""
-    held = replace(FanLatch(echo=FanEcho("low")), held=True)
+    held = replace(FanLatch(echo=FanEchoState("low")), held=True)
     latch, token = fan_step(
         held, "high", fan_act(MODE_COOL, ENGAGE_SATISFIED), 0.2, limits=LIMITS,
     )

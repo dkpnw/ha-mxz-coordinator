@@ -57,7 +57,6 @@ from custom_components.mxz_coordinator.const import (
     CONF_MODE_HYSTERESIS,
     HEAD_TYPE_CLOUD,
     HEAD_TYPE_GENERIC,
-    HEAD_WRITES_REMEMBERED,
     IDLE_ACTION_FAN_ONLY,
     IDLE_ACTION_OFF,
     INHIBIT_ACTION_ECO,
@@ -71,9 +70,15 @@ from custom_components.mxz_coordinator.const import (
     ZONE_OPENING_PAUSE,
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
-from custom_components.mxz_coordinator.logic import HeadWriteMemory
+from custom_components.mxz_coordinator.head_writes import (
+    write_state_record,
+    write_states_of,
+)
 from custom_components.mxz_coordinator.parked_setpoint import ECHO_TIMEOUT, WAKE_WINDOW
-from custom_components.mxz_coordinator.resume import SECTION_HEAD_WRITES
+from custom_components.mxz_coordinator.resume import (
+    SECTION_HEAD_WRITE_STATE,
+    SECTION_HEAD_WRITES,
+)
 from tests.cloud_heads import (
     COMFORT,
     ESPHOME,
@@ -503,7 +508,7 @@ async def test_the_write_memory_catches_up_and_a_press_at_the_head_is_still_adop
 ) -> None:
     """MXZ's own parked write is never a person's; a person's press after it is."""
     house = await _house(hass, freezer)
-    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    memory = _memory(house)
     assert all(copies == 0 for _value, copies in memory), memory
     assert house.row()["target"] == TARGET
     # A while later, the wall controller is turned on in heat and the old setpoint (23.5 °C)
@@ -600,7 +605,7 @@ async def test_a_head_that_refuses_a_parked_write_is_asked_once(
     assert _degraded(caplog) == []
     assert len(_notes(caplog)) == 1
     # The refused write left no copy waiting in MXZ's write memory.
-    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    memory = _memory(house)
     assert all(copies == 0 for _value, copies in memory), memory
     # The next start asks once more, and only once.
     await house.reload()
@@ -682,7 +687,7 @@ async def test_a_head_that_never_shows_a_parked_write_is_asked_once(
     assert len(_notes(caplog)) == 1
     # The one unshown write's copy is taken back from MXZ's write memory when the head is
     # stopped, and no more build up.
-    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    memory = _memory(house)
     assert sum(copies for _value, copies in memory) == 0, memory
 
 
@@ -896,7 +901,7 @@ async def test_a_head_that_shows_a_parked_write_then_drops_it_is_asked_twice(
     assert len(notes) == 1 and "went back" in notes[0], notes
     # The head going back is not a person's change: the room's target is still 70.
     assert float(hass.states.get(house.eid("_primary_target")).state) == TARGET
-    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    memory = _memory(house)
     assert all(copies == 0 for _value, copies in memory), memory
     # A new target is not sent either: the head is stopped until the next start.
     await house.target(66.0, temp=66.0)
@@ -1173,7 +1178,7 @@ async def test_a_wall_press_during_eco_a_standby_hold_or_a_pause_is_not_left_on_
         await set_room(hass, SENSORS[0], TARGET + (0.1 if minute % 2 else 0.0))
         await house.recompute()
     assert house.head.received[received:] == []
-    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    memory = _memory(house)
     assert all(copies == 0 for _value, copies in memory), memory
     assert _notes(caplog) == []
     assert _degraded(caplog) == []
@@ -1210,7 +1215,7 @@ async def test_an_ignoring_head_is_still_stopped_once_however_often_the_state_co
     assert house.parked_writes() == [_bare(TARGET)]
     assert len(_notes(caplog)) == 1
     assert _degraded(caplog) == []
-    memory = house.coord._head_writes_record()[house.head.entity_id]["temperature"]
+    memory = _memory(house)
     assert sum(copies for _value, copies in memory) == 0, memory
     _honest(house)
 
@@ -1281,7 +1286,7 @@ def _resynced_and_quiet(house: House, caplog: pytest.LogCaptureFixture) -> None:
     assert house.shows() == ("off", 69.8), (house.shows(), house.parked_writes())
     assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
     assert [mode for _data, mode in house._bare if mode != "off"] == []
-    memory = house.coord._head_writes_record().get(house.head.entity_id, {}).get("temperature", [])
+    memory = _memory(house)
     assert all(copies == 0 for _value, copies in memory), memory
     assert _notes(caplog) == []
     assert _degraded(caplog) == []
@@ -1762,8 +1767,7 @@ async def test_a_head_that_turns_on_at_its_old_setpoint_soon_after_each_shown_wr
 
 def _copies(house: House) -> int:
     """The copies MXZ's write memory still counts for the parked head's setpoint."""
-    memory = house.coord._head_writes_record().get(house.head.entity_id, {}).get("temperature", [])
-    return sum(copies for _value, copies in memory)
+    return sum(copies for _value, copies in _memory(house))
 
 
 def _only_off_bare(house: House) -> None:
@@ -2308,8 +2312,8 @@ async def test_an_ignoring_head_that_drops_out_twice_before_the_echo_wait_ends_l
     assert house.parked_writes() == [_bare(TARGET), _bare(TARGET)]
     notes = _notes(caplog)
     assert len(notes) == 1 and "went back" in notes[0], notes
-    # The second write went out 55 s ago and can still land.
-    assert _copies(house) == 2
+    # Only the second write can still land. The first went out over a minute ago.
+    assert _copies(house) == 1
     await house.later(ECHO_TIMEOUT)
     assert _copies(house) == 0
     assert len(_notes(caplog)) == 1
@@ -2338,7 +2342,7 @@ async def test_an_ignoring_head_that_mxz_runs_before_the_echo_wait_ends_hands_ba
         await house.later(120)
         await house.recompute()
     assert house.shows()[0] == "off"
-    assert _copies(house) == 0, house.coord._head_writes_record().get(house.head.entity_id)
+    assert _copies(house) == 0, _memory(house)
     assert _degraded(caplog) == []
 
 
@@ -2878,9 +2882,7 @@ async def test_a_wake_reported_in_two_steps_is_not_adopted(
 
 
 # ---------------------------------------------------------------------------
-# A person's press at the value of a parked write the head never showed is the person's
-# (review 6, finding 1a). MXZ's write memory forgets a write it gave up on
-# (``HeadWriteMemory.abandoned``, fix round 7, under Owner amendment 2).
+# A press at the value of a parked write belongs to the person once the write expires.
 # ---------------------------------------------------------------------------
 
 
@@ -2921,7 +2923,7 @@ async def test_a_press_at_the_value_a_head_never_showed_is_adopted(
     assert _copies(house) == 0
     await _press_at_the_given_up_value(house)
     assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
+        _memory(house)
     )
 
 
@@ -2970,7 +2972,7 @@ async def test_a_press_at_a_refused_value_after_a_reload_inside_its_late_window_
     await house.reload()
     await _press_at_the_given_up_value(house)
     assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
+        _memory(house)
     )
 
 
@@ -3050,7 +3052,7 @@ async def test_a_refused_run_setpoint_on_a_head_mxz_parks_is_forgotten_too(
     house = await _house(hass, freezer, head=RefusesRunsHead("a"))
     await _refused_run_then_parked(house)
     assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
+        _memory(house)
     )
 
 
@@ -3091,7 +3093,7 @@ async def test_a_value_given_up_before_a_reload_is_forgotten_at_a_park_that_send
     await house.later(HELD)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
+        _memory(house)
     )
 
 
@@ -3117,7 +3119,7 @@ async def test_a_refused_parked_value_is_forgotten_at_the_turn_on_that_enables_i
     await house.recompute()
     assert hass.states.get(house.eid("_primary_enable")).state == "on"
     assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
+        _memory(house)
     )
 
 
@@ -3181,7 +3183,7 @@ async def test_a_value_written_again_inside_its_window_is_given_a_new_window(
     await pass_time(hass, freezer, HELD)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (68, "home_assistant"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
+        _memory(house)
     )
 
 
@@ -3268,7 +3270,7 @@ async def test_a_parked_write_still_queued_when_mxz_runs_the_head_at_its_value_i
     await house.later(HELD)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
-        house.coord._head_writes_record().get(head.entity_id)
+        _memory(house)
     )
 
 
@@ -3424,7 +3426,7 @@ async def test_a_setpoint_a_running_head_refused_is_forgotten_a_minute_after_it_
     await house.later(HELD)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
-        house.coord._head_writes_record().get(house.head.entity_id)
+        _memory(house)
     )
 
 
@@ -3463,7 +3465,7 @@ async def test_a_refused_run_setpoint_is_forgotten_at_the_turn_on_that_enables_i
     await house.recompute()
     assert hass.states.get(house.eid("_primary_enable")).state == "on"
     assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
-        house.coord._head_writes_record().get(head.entity_id)
+        _memory(house)
     )
 
 
@@ -3523,7 +3525,7 @@ async def test_an_ignored_parked_write_is_given_up_while_its_room_is_disabled(
     await house.recompute()
     assert hass.states.get(house.eid("_primary_enable")).state == "on"
     assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
-        house.coord._head_writes_record().get(head.entity_id)
+        _memory(house)
     )
 
 
@@ -3554,7 +3556,7 @@ async def test_a_head_that_shows_no_setpoint_after_a_parked_write_is_stopped_onc
     assert house.shows() == ("off", None)
     notes = _notes(caplog)
     assert len(notes) == 1 and "never showed" in notes[0], notes
-    assert _copies(house) == 0, house.coord._head_writes_record().get(head.entity_id)
+    assert _copies(house) == 0, _memory(house)
     assert house.parked_writes() == [_bare(TARGET)]
 
 
@@ -3660,7 +3662,7 @@ async def test_an_esphome_head_that_shows_no_setpoint_while_off_forgets_a_setpoi
     await house.later(HELD)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
-        house.coord._head_writes_record().get(head.entity_id)
+        _memory(house)
     )
 
 
@@ -3687,7 +3689,7 @@ async def test_a_refused_parked_value_from_before_a_reload_is_forgotten_with_no_
     await house.recompute()
     assert hass.states.get(house.eid("_primary_enable")).state == "on"
     assert (house.row()["target"], house.row()["target_source"]) == (70, "head"), (
-        house.coord._head_writes_record().get(head.entity_id)
+        _memory(house)
     )
 
 
@@ -3720,7 +3722,7 @@ async def test_a_parked_write_given_up_at_a_dropout_keeps_its_copy_until_it_can_
     await house.later(HELD)
     await house.recompute()
     assert (house.row()["target"], house.row()["target_source"]) == (71.5, "head"), (
-        house.coord._head_writes_record().get(head.entity_id)
+        _memory(house)
     )
 
 
@@ -3787,10 +3789,10 @@ async def test_a_value_kept_from_before_a_reload_leaves_the_store_a_minute_after
     await house.recompute()
     await house.reload()
     sent = len(house.parked_writes())
-    memory = house.coord._head_writes_record()[head.entity_id]["temperature"]
+    memory = _memory(house)
     assert any(value == 70.0 for value, _copies in memory), memory
     await house.later(ECHO_TIMEOUT + 1)
-    memory = house.coord._head_writes_record()[head.entity_id]["temperature"]
+    memory = _memory(house)
     assert not any(value == 70.0 for value, _copies in memory), memory
     assert len(house.parked_writes()) == sent
     assert house.shows() == ("off", 74.3)
@@ -3811,15 +3813,30 @@ async def test_a_value_kept_from_before_a_reload_leaves_the_store_a_minute_after
 # ---------------------------------------------------------------------------
 
 
+def _temperatures(record: dict[str, Any]) -> list[list[Any]]:
+    """Compare shown temperatures and copy counts in live and saved records."""
+    shown = record["confirmed"]["temperature"]
+    pending = record.get("pending", {})
+    waiting = list(record.get("preempted", {}).get("temperature", ()))
+    if "temperature" in pending.get("unconfirmed", ()):
+        waiting.extend([pending["written"]["temperature"]] * pending.get("copies", {}).get("temperature", 1))
+    refused = record.get("refused", {}).get("temperature", ())
+    entries = [[shown, 0]] if shown is not None or waiting or refused else []
+    for value in waiting:
+        if entries and entries[-1][1] and entries[-1][0] == value:
+            entries[-1][1] += 1
+        else:
+            entries.append([value, 1])
+    return entries + [[value, 0] for value in refused]
+
+
 def _memory(house: House) -> list[list[Any]]:
-    """MXZ's write memory of the parked head's setpoint, as the store keeps it."""
-    return house.coord._head_writes_record().get(house.head.entity_id, {}).get("temperature", [])
+    return _temperatures(write_state_record(write_states_of(house.coord)[house.head.entity_id]))
 
 
 async def _stored(house: House) -> list[list[Any]]:
-    """The parked head's setpoint memory in the room state store."""
-    saved = await saved_section(house.hass, house.entry, SECTION_HEAD_WRITES)
-    return saved.get(house.head.entity_id, {}).get("temperature", [])
+    saved = await saved_section(house.hass, house.entry, SECTION_HEAD_WRITE_STATE)
+    return _temperatures(saved[house.head.entity_id])
 
 
 async def _wall(house: House, *setpoints: float) -> None:
@@ -4056,13 +4073,13 @@ async def test_an_expired_write_of_the_shown_value_leaves_no_second_entry_to_tak
     second [70, 0] was left, which the reload gave a new wait, and it took the press of 70.)"""
     head = ParkedHead("a")
     house = await _house(hass, freezer, head=head)
-    assert _memory(house) == [[70.0, 0]]
+    assert _memory(house) == [[69.8, 0]]
     await _ignored_then_run_at_the_shown_value(house)
     await house.later(600)
     await set_room(hass, SENSORS[0], TARGET)
     await house.recompute()
     assert house.shows() == ("off", 69.8)
-    assert _memory(house) == [[70.0, 0]]
+    assert _memory(house) == [[69.8, 0]]
     await house.reload()
     await house.later(5)
     await _wall(house, 23.5)
@@ -4077,7 +4094,7 @@ async def test_a_clean_memory_after_a_reload_adopts_a_press_back_to_its_value(
     """Review 9's control for finding 2a: from [70, 0] alone, after the same wait and reload, a
     person's 22.0 °C (71.5) and then 21.0 °C (70) are both adopted."""
     house = await _house(hass, freezer, head=ParkedHead("a"))
-    assert _memory(house) == [[70.0, 0]]
+    assert _memory(house) == [[69.8, 0]]
     await house.later(600)
     await house.reload()
     await house.later(5)
@@ -4101,8 +4118,8 @@ async def test_ignored_writes_followed_by_a_run_at_the_shown_value_leave_one_ent
         await set_room(hass, SENSORS[0], TARGET)
         await house.recompute()
         assert house.shows() == ("off", 69.8)
-    assert _memory(house) == [[70.0, 0]]
-    assert await _stored(house) == [[70.0, 0]]
+    assert _memory(house) == [[69.8, 0]]
+    assert await _stored(house) == [[69.8, 0]]
 
 
 async def _unavailable(house: House) -> None:
@@ -4311,10 +4328,10 @@ async def _a_lost_71_5_then(house: House, head: LosesOneThenRefusesRunsHead) -> 
     head.lose_next = True
     await house.target(71.5)
     assert head.lost_count == 1
-    assert _memory(house) == [[70.0, 0], [71.5, 1]]
+    assert _memory(house) == [[69.8, 0], [71.5, 1]]
     await _set_target(house.hass, house.eid("_primary_target"), TARGET)
     await house.recompute()
-    assert _memory(house) == [[70.0, 0], [71.5, 1]]
+    assert _memory(house) == [[69.8, 0], [71.5, 1]]
 
 
 async def test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of_its_value(
@@ -4331,14 +4348,14 @@ async def test_a_refused_retry_does_not_restart_the_echo_wait_of_a_lost_write_of
     head.refuse_runs = True
     await house.target(71.5)
     assert head.refused_count == 0
-    assert _memory(house) == [[70.0, 0], [71.5, 1]]
+    assert _memory(house) == [[69.8, 0], [71.5, 1]]
     await house.later(5)
     head.refuse_runs = False
     await house.target(TARGET)
     await house.later(20)
     at_65 = _memory(house)
     await _wall(house, 22.0)
-    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (71.5, "head")), _memory(house)
+    assert (at_65, _target_and_source(house)) == ([[69.8, 0]], (71.5, "head")), _memory(house)
 
 
 async def test_a_lost_write_leaves_the_memory_at_the_end_of_its_echo_wait_with_no_retry(
@@ -4352,7 +4369,7 @@ async def test_a_lost_write_leaves_the_memory_at_the_end_of_its_echo_wait_with_n
     await house.later(65)
     at_65 = _memory(house)
     await _wall(house, 22.0)
-    assert (at_65, _target_and_source(house)) == ([[70.0, 0]], (71.5, "head")), _memory(house)
+    assert (at_65, _target_and_source(house)) == ([[69.8, 0]], (71.5, "head")), _memory(house)
 
 
 async def test_a_refused_call_with_no_setpoint_leaves_the_echo_wait_of_a_lost_write(
@@ -4376,7 +4393,7 @@ async def test_a_refused_call_with_no_setpoint_leaves_the_echo_wait_of_a_lost_wr
     head.lose_runs = False
     assert head.lost_count >= 1
     lost = _memory(house)
-    assert lost[0] == [70.0, 0] and lost[-1][0] == 71.5 and lost[-1][1] >= 1, lost
+    assert lost[0] == [69.8, 0] and lost[-1][0] == 71.5 and lost[-1][1] >= 1, lost
     await _set_target(hass, house.eid("_primary_target"), TARGET)
     await house.recompute()
     await house.later(20)
@@ -4390,7 +4407,7 @@ async def test_a_refused_call_with_no_setpoint_leaves_the_echo_wait_of_a_lost_wr
     await house.later(10)
     head.person(mode="heat", setpoint=22.0)
     await hass.async_block_till_done()
-    assert any(value == 71.5 for value, _ in _memory(house)), _memory(house)
+    assert _memory(house) == [[71.6, 0]]  # 22 °C confirms the 71.5 °F call on this grid.
     await house.later(ECHO_TIMEOUT - 30)
     assert not any(value == 71.5 and copies for value, copies in _memory(house)), _memory(house)
 
@@ -4598,7 +4615,7 @@ async def test_a_first_write_the_head_shows_stays_as_what_it_shows(
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
     await house.later(ECHO_TIMEOUT + 1)
-    assert _memory(house) == [[70.0, 0]]
+    assert _memory(house) == [[69.8, 0]]
 
 
 def _guard_notes(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -4811,10 +4828,10 @@ async def _shown_then_parked_blank(house: House) -> None:
     await set_room(house.hass, SENSORS[0], COLD)
     await house.recompute()
     assert house.shows() == ("heat", 69.8)
-    assert _memory(house) == [[70.0, 0]]
+    assert _memory(house) == [[69.8, 0]]
     await set_room(house.hass, SENSORS[0], 72.0)
     await house.recompute()
-    assert (house.shows(), _memory(house)) == (("off", None), [[70.0, 0]])
+    assert (house.shows(), _memory(house)) == (("off", None), [[69.8, 0]])
 
 
 async def _a_failed_heat_at_the_shown_value(house: House, outcome: str) -> None:
@@ -4848,7 +4865,7 @@ async def test_a_setpoint_the_head_showed_is_kept_when_a_heat_call_at_it_fails_w
     kept = (_memory(house), await _stored(house))
     await _wall(house, 21.0)
     assert (kept, _target_and_source(house)) == (
-        ([[70.0, 0]], [[70.0, 0]]), (64.5, "home_assistant"),
+        ([[69.8, 0]], [[69.8, 0]]), (64.5, "home_assistant"),
     )
 
 
@@ -4868,7 +4885,7 @@ async def test_a_setpoint_the_head_showed_is_kept_across_a_reload_when_a_lost_he
     kept = _memory(house)
     await _wall(house, 21.0)
     assert (stored, kept, _target_and_source(house)) == (
-        [[70.0, 0], [70.0, 1]], [[70.0, 0]], (64.5, "home_assistant"),
+        [[69.8, 0], [70.0, 1]], [[69.8, 0]], (64.5, "home_assistant"),
     )
 
 
@@ -4901,7 +4918,7 @@ async def test_a_setpoint_the_head_showed_after_a_lost_then_landed_heat_is_kept(
     for _ in range(10):
         await house.later(60)
         await house.recompute()
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.5, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[69.8, 0]], (64.5, "home_assistant"))
 
 
 class RefusesRunsWhileUnknownHead(ParkedHead):
@@ -4936,7 +4953,7 @@ async def test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_
     old 21.0 °C is no change."""
     head = RefusesRunsWhileUnknownHead("a")
     house = await _house(hass, freezer, head=head)
-    assert (house.shows(), _memory(house)) == (("off", 69.8), [[70.0, 0]])
+    assert (house.shows(), _memory(house)) == (("off", 69.8), [[69.8, 0]])
     await house.later(ECHO_TIMEOUT + 5)
     head._attr_hvac_mode = None
     head.async_write_ha_state()
@@ -4953,7 +4970,7 @@ async def test_a_heat_call_refused_while_the_head_is_unknown_keeps_the_setpoint_
     await hass.async_block_till_done()
     await house.later(HELD)
     await house.recompute()
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.5, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[69.8, 0]], (64.5, "home_assistant"))
 
 
 class RefusesHeatHead(ParkedHead):
@@ -5108,7 +5125,7 @@ async def test_a_refused_parked_write_leaves_no_guard_wakeup_armed(
     head = ParkedHead("a")
     head.parked = "refuse"
     house = await _house(hass, freezer, head=head)
-    assert house.coord.head_setpoints(head.entity_id) == ()
+    assert _copies(house) == 0 and not write_states_of(house.coord)[head.entity_id].refused.get("temperature")
     assert house.coord.clock.waiting("parked_setpoint", head.entity_id) is False
 
 
@@ -5379,7 +5396,7 @@ async def test_a_write_that_landed_while_mxz_reloaded_is_kept_as_shown_after_its
     await house.later(ECHO_TIMEOUT + 5)
     kept = _memory(house)
     await _wall(house, 21.0)
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (69.0, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[69.8, 0]], (69.0, "home_assistant"))
 
 
 async def test_a_write_that_landed_while_mxz_reloaded_is_kept_as_shown_while_the_head_shows_it(
@@ -5408,7 +5425,7 @@ async def test_a_write_that_landed_while_mxz_reloaded_is_kept_as_shown_while_the
     assert house.shows() == ("off", None)
     kept = _memory(house)
     await _wall(house, 21.0)
-    assert (kept, _target_and_source(house)) == ([[70.0, 0]], (64.5, "home_assistant"))
+    assert (kept, _target_and_source(house)) == ([[69.8, 0]], (64.5, "home_assistant"))
 
 
 async def test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_come_is_read_as_main_wrote_it(
@@ -5420,17 +5437,15 @@ async def test_a_record_main_saved_of_a_shown_setpoint_with_a_write_of_it_to_com
     change to the lowered target."""
     head = BlankWhileOffHead("a")
     house = await _house(hass, freezer, head=head)
-    main = HeadWriteMemory.restored(HEAD_WRITES_REMEMBERED, [[70.0, 1]])
-    assert main is not None
-    house.coord._head_writes[head.entity_id] = {"temperature": main}
-    house.coord.room_state.track("head_write_state", lambda: None)
+    house.coord.room_state.track(SECTION_HEAD_WRITES, lambda: {head.entity_id: {"temperature": [[70.0, 1]]}})
+    house.coord.room_state.track(SECTION_HEAD_WRITE_STATE, lambda: None)
     house.coord.room_state.changed()
     await hass.async_block_till_done()
     await set_room(hass, SENSORS[0], 65.0)
     await _set_target(hass, house.eid("_primary_target"), 64.0)
     await house.recompute()
     assert house.shows() == ("off", None)
-    assert await _stored(house) == [[70.0, 1]]
+    assert (await saved_section(hass, house.entry, SECTION_HEAD_WRITES))[head.entity_id]["temperature"] == [[70.0, 1]]
     await house.reload()
     assert _memory(house) == [[70.0, 0], [70.0, 1]]
     await house.later(ECHO_TIMEOUT + 5)

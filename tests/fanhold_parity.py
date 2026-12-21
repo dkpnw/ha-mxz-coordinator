@@ -15,7 +15,7 @@ window, a restart or a crash, time), and after each step records:
   stop or a timer makes differs between Home Assistant releases (before 2025.11 the delivery
   queue's follow-up refresh waits for a timer). The order between two heads is not kept either: their deliveries run
   side by side. The switches' own state events are not recorded, for the same reason;
-- ``FanHold``'s state of each head: ``diagnostics``, the raw older writes, which of the latch,
+- ``FanHold``'s state of each head: ``diagnostics``, the command pair, which of the latch,
   the restored truth, the ladder rung and the waiting Fan auto on hold the head, and
   ``record().as_dict()``, what the room state store saves.
 
@@ -46,6 +46,7 @@ import json
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,7 @@ from custom_components.mxz_coordinator.const import (
     STARTUP_RECOVER_DELAY,
 )
 from custom_components.mxz_coordinator.fan_hold import FanHold
+from custom_components.mxz_coordinator.head_writes import write_states_of
 from tests.property_rig import OPEN_DELAY, TARGET, Rig, open_rig
 from tests.restart import restart, stopped
 from tests.restore_store import replace_stored_state
@@ -139,7 +141,7 @@ class Fans:
             "fan_hold": rows[room].get("fan_hold") if rows else None,
             "switch": None if switch is None else [switch.state, dict(switch.attributes)],
             "hold": fan.diagnostics(cid),
-            "older": list(fan._echo[cid].older),
+            "command": asdict(write_states_of(rig.coord)[cid].fan),
             "keys": [
                 name for name, held in (
                     ("latched", fan._latched), ("restore", fan._restore),

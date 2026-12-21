@@ -16,15 +16,16 @@ import pytest
 from custom_components.mxz_coordinator.const import FAN_AUTO, MODE_COOL, MODE_FAN_ONLY
 from custom_components.mxz_coordinator.fan_latch import (
     EchoCaughtUp,
-    FanEcho,
     FanLatch,
     FanLimits,
+    FanReports,
     KeepLatch,
     SendFan,
     WroteFan,
     fan_boost,
     fan_step,
 )
+from custom_components.mxz_coordinator.head_writes import FanEchoState
 from tests.test_fan_latch import LIMITS, MEDIUM
 
 
@@ -33,7 +34,7 @@ def _never(*_args: object) -> Any:
 
 
 def _driving() -> FanLatch:
-    return FanLatch(echo=FanEcho("medium", "low"), held=False, rung=MEDIUM)
+    return FanLatch(echo=FanEchoState("medium", "low"), held=False, rung=MEDIUM)
 
 
 @pytest.mark.parametrize(
@@ -59,7 +60,7 @@ def test_a_room_far_off_target_climbs_a_rung_kept_then_remembered_then_sent() ->
 
 
 def test_a_held_head_keeps_its_hold_and_is_sent_nothing() -> None:
-    held = FanLatch(echo=FanEcho("medium", "low"), held=True)
+    held = FanLatch(echo=FanEchoState("medium", "low"), held=True)
     steps = fan_boost(lambda: held, "quiet", MODE_COOL, 4.0, boost=True, auto=FAN_AUTO, limits=lambda: LIMITS)
     assert [type(step) for step in steps if not isinstance(step, EchoCaughtUp)] == [KeepLatch]
     (kept,) = [step for step in steps if isinstance(step, KeepLatch)]
@@ -67,18 +68,18 @@ def test_a_held_head_keeps_its_hold_and_is_sent_nothing() -> None:
 
 
 def test_a_speed_the_head_already_shows_is_not_sent_again() -> None:
-    latch = FanLatch(echo=FanEcho(FAN_AUTO, FAN_AUTO), held=False)
+    latch = FanLatch(echo=FanEchoState(FAN_AUTO, FAN_AUTO), held=False)
     steps = fan_boost(lambda: latch, FAN_AUTO, MODE_FAN_ONLY, 0.0, boost=True, auto=FAN_AUTO, limits=lambda: LIMITS)
     assert not any(isinstance(step, (WroteFan, SendFan)) for step in steps)
 
 
 def test_the_report_reaches_the_echo_before_the_settings_are_read() -> None:
-    echo = FanEcho("high", "medium", ("low", "medium", "high"))
-    latch = FanLatch(echo=echo, held=False, rung=MEDIUM)
+    echo = FanEchoState("high", "medium")
+    latch = FanLatch(echo=echo, reports=FanReports(preceding=("low", "medium", "high")), held=False, rung=MEDIUM)
     order: list[str] = []
 
     def limits() -> FanLimits:
-        order.append(f"limits after echo at {echo.last}/{echo.prior}/{list(echo.older)}")
+        order.append(f"limits after echo at {echo.last}/{echo.prior}/{list(latch.reports.preceding)}")
         return LIMITS
 
     # The head shows "high", MXZ's last write: the writes before it are behind it for good.

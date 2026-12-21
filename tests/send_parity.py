@@ -23,7 +23,6 @@ Every room, head, sensor and value is invented; nothing here is a hardware resul
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -34,6 +33,8 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 
 from custom_components.mxz_coordinator.const import CONF_MODE_HYSTERESIS
+from custom_components.mxz_coordinator.head_writes import write_states_of
+from custom_components.mxz_coordinator.resume import write_state_section
 from tests import planner_parity
 from tests.cloud_heads import register
 from tests.planner_parity import SLUGS, House
@@ -107,7 +108,7 @@ class Sends(House):
 
     def snap(self, step: str) -> None:
         super().snap(step)
-        self.steps[-1]["memory"] = json.loads(json.dumps(self.coord._head_writes_record()))
+        self.steps[-1]["memory"] = write_state_section(write_states_of(self.coord))
 
 
 Scenario = Callable[[Sends], Awaitable[None]]

@@ -126,10 +126,10 @@ async def _deliver(
     })
     host = Host(hass)
     host.fan.sent(HEAD, "low")
-    record = CloudHead(write_interval=60.0, confirm_wait=60.0, window_until=0.0, startup=False)
+    record = CloudHead(write_interval=60.0, confirm_wait=60.0)
     zone = SimpleNamespace(climate_id=HEAD, drive_offset=drive_offset)
     driver = CloudDriver(
-        zone, host, Heads(), record, "invented_issue", 0.0, lambda: None,  # type: ignore[arg-type]
+        zone, host, Heads(), record, "invented_issue", 0.0, lambda: None, startup=False,  # type: ignore[arg-type]
     )
     await driver.async_deliver(object(), act, TARGET, TARGET, delta, engage)  # type: ignore[arg-type]
     return host.log, record

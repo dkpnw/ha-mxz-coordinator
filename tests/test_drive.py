@@ -2056,7 +2056,7 @@ def _cloud_driver(offset: float) -> CloudDriver:
     host = SimpleNamespace(temp_unit=UnitOfTemperature.FAHRENHEIT, celsius=False)
     return CloudDriver(
         zone, host, _Grid(),  # type: ignore[arg-type]
-        CloudHead(write_interval=60.0, confirm_wait=60.0, window_until=0.0),
+        CloudHead(write_interval=60.0, confirm_wait=60.0),
         "invented_issue", 0.0, lambda: None,
     )
 

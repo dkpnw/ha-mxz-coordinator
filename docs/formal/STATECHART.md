@@ -74,10 +74,10 @@ stateDiagram-v2
 
 | Id | What happens | Code |
 | --- | --- | --- |
-| A1 | Every report passes MXZ's older writes, then is read against what is left. A write is remembered as it goes out. | `_on_head_change`, `report_steps`, `head_moved`, `DeliveryQueue._async_issue`, `issue_steps`, `MXZCoordinator.remember_head_write`, `remember_writes`, `_head_writes_caught_up`, `writes_caught_up`, `wrote`, `caught_up` |
+| A1 | MXZ registers a write before sending it. Each report confirms fields or identifies a change on the head. | `_on_head_change`, `report_steps`, `head_moved`, `DeliveryQueue._async_issue`, `MXZCoordinator.issue_head_call`, `issue_or_extend_pending`, `classify_report` |
 | A2 | While the hold runs, `_apply` writes nothing to that head, and a command of MXZ's still waiting for the head is disowned. | `_head_change_settling`, `holds_change`, `_apply`, `apply_plan`, `report_steps`, `_perform_head_report`, `head_report`, `DeliveryQueue.disown` |
 | A3 | Eco, a standby hold, Coordinator off, a start, a pause, a floor run, a hands-off room's disablement or a stale cloud report: the change counts for nothing. A head report that ends the hold this way, the head put back by hand say, asks for a compute, because the apply skipped that head and A2 disowned its waiting command. | `_head_adoption`, `_adoption`, `head_change`, `adopt_head_change`, `target_written`, `enable_written`, `_perform_room_steps`, `head_dropped`, `report_steps`, `head_report`, `_on_head_change` |
-| A4 | The room's own number and switch take the change, held to the room's bounds. What the head shows then replaces what it last showed in the memory. | `_on_heal_timer`, `_async_adopt_head_change`, `hold_end`, `adopt_end`, `_perform_adopt_step`, `off_heal_recheck`, `_head_change_seen`, `writes_pressed`, `pressed`, `seen` |
+| A4 | The room's own number and switch take the change, held to the room's bounds. What the head shows then replaces what it last showed in the memory. | `_on_heal_timer`, `_async_adopt_head_change`, `hold_end`, `adopt_end`, `_perform_adopt_step`, `off_heal_recheck`, `_head_change_seen`, `mark_pressed` |
 | A5 | The next compute and apply. The head's heat or cool never reaches the shared mode. | `_apply` |
 
 ## A room's run
@@ -171,12 +171,12 @@ stateDiagram-v2
 | Id | What happens | Code |
 | --- | --- | --- |
 | F1, F2 | With no memory, `auto` sets the baseline. A speed the ladder would stay on is adopted (a hold placed there is lost: documented), a fan_only idle on an established entry reads as ours (#25), and anything else seeds a hold. | `fan_step`, `cloud_fan_step`, `observe_fan`, `seed_matches_boost`, `seed_is_own_idle` |
-| F3 | Boost picks a rung and writes it once. A rewrite of the commanded token doesn't roll the memory (#14). | `FanHold.async_apply`, `fan_boost`, `fan_step`, `fan_for_delta`, `FanHold._wrote` |
-| F4 | A speed that is neither of the last two writes (`FanEcho.last`, `FanEcho.prior`), and not in `FanEcho.older` either, is a person's. MXZ makes no fan write while held. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanEcho.own`, `hold_at` |
-| F5 | One of the two remembered speeds reads as MXZ's echo: not held, and boost writes over it. So does an older write, until the head's reports pass it (F1). A pick of the speed showing can't be read at all. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanEcho.own`, `FanEcho.wrote`, `FanEcho.caught_up` |
+| F3 | Boost picks a rung and writes it once. A rewrite of the commanded token doesn't roll the memory (#14). | `FanHold.async_apply`, `fan_boost`, `fan_step`, `fan_for_delta`, `FanHold._wrote`, `fan_command` |
+| F4 | A local speed outside the command pair reads as a manual choice. MXZ makes no fan write while held. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanLatch.own`, `hold_at` |
+| F5 | A report of the last or prior command lets boost keep driving. A pending thermostat pick waits for reports of earlier sends. | `fan_step`, `cloud_fan_step`, `observe_fan`, `FanLatch.own`, `fan_command`, `FanLatch.caught_up` |
 | F6 | A hold's memory is the held speed, so any other speed moves it. | `hold_at` |
 | F7, F8 | Fan auto on adopts the showing speed and hands it back. Fan auto off holds it. At `auto`, off does nothing. | `FanHold.async_set_auto`, `fan_auto`, `adopt` |
-| F9 | The switch restores the held or not-held truth and, if not held, the remembered speeds with any older writes. They are limited to what boost could write to the head when the first speed is read, since the head may not list its speeds yet at the restore. The memory read is the one the head's reports have left by then: a write a report put behind the head stays behind it. | `MXZZoneFanAutoSwitch.async_added_to_hass`, `FanHold.restore`, `restored`, `read_saved` |
+| F9 | The switch restores the hold, command pair and any outstanding request. The first read checks the speeds against the limits that applied when MXZ sent them. | `MXZZoneFanAutoSwitch.async_added_to_hass`, `FanHold.restore`, `restored`, `read_saved` |
 | F10, F11 | The first speed read settles it. Held stays held at that speed. Not held: a speed boost could never write holds; one in memory, or any speed of the head's ladder with no memory or in a fan_only idle, is ours; otherwise it conservatively holds. | `reconcile_restored_hold` |
 
 ## An apply's commands
@@ -214,7 +214,7 @@ stateDiagram-v2
 
 | Id | What happens | Code |
 | --- | --- | --- |
-| L1, L2 | The Fan auto switch's state goes to restore data at a reload or a stop, and every 15 minutes by Home Assistant. | `extra_restore_state_data`, `FanHold.command_memory` |
+| L1, L2 | The Fan auto switch's state goes to restore data at a reload or a stop, and every 15 minutes by Home Assistant. | `extra_restore_state_data`, `FanHold.record`, `fan_record` |
 | L3 | The mode record and the door/window store were written at every change, so they survive. The Fan auto truth is as last dumped. | `_record_mode`, `OpeningPause._store_write` |
 | L4 | The record gives the mode, whether votes set it, and what is left of the hold; the store gives each room's door/window state and override; each room resumes from its head. | `async_load_mode_record`, `mode_record`, `mode_change_stamp`, `restore_shared_mode`, `resumed_mode`, `resumed_enable`, `async_load_openings`, `OpeningRecord.restored` |
 

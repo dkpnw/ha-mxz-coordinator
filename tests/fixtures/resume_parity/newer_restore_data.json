@@ -96,7 +96,26 @@
       "problem": null
      }
     },
-    "head_writes": {},
+    "head_write_state": {
+     "climate.property_head_a": {
+      "v": 1,
+      "confirmed": {
+       "hvac_mode": null,
+       "temperature": null,
+       "target_temp_low": null,
+       "target_temp_high": null
+      }
+     },
+     "climate.property_head_b": {
+      "v": 1,
+      "confirmed": {
+       "hvac_mode": null,
+       "temperature": null,
+       "target_temp_low": null,
+       "target_temp_high": null
+      }
+     }
+    },
     "saved": {
      "saved_at": null,
      "unit": null,
@@ -338,34 +357,26 @@
      "problem": null
     }
    },
-   "head_writes": {
+   "head_write_state": {
     "climate.property_head_a": {
-     "hvac_mode": [
-      [
-       "cool",
-       0
-      ]
-     ],
-     "target_temp_low": [
-      [
-       68.0,
-       0
-      ]
-     ],
-     "target_temp_high": [
-      [
-       70.0,
-       0
-      ]
-     ]
+     "v": 1,
+     "confirmed": {
+      "hvac_mode": "cool",
+      "temperature": null,
+      "target_temp_low": 68.0,
+      "target_temp_high": 70.0
+     },
+     "confirmed_wall": 1795003201.0
     },
     "climate.property_head_b": {
-     "hvac_mode": [
-      [
-       "fan_only",
-       0
-      ]
-     ]
+     "v": 1,
+     "confirmed": {
+      "hvac_mode": "fan_only",
+      "temperature": null,
+      "target_temp_low": null,
+      "target_temp_high": null
+     },
+     "confirmed_wall": 1795003201.0
     }
    },
    "saved": {
@@ -744,34 +755,26 @@
       "problem": null
      }
     },
-    "head_writes": {
+    "head_write_state": {
      "climate.property_head_a": {
-      "hvac_mode": [
-       [
-        "cool",
-        0
-       ]
-      ],
-      "target_temp_low": [
-       [
-        68.0,
-        0
-       ]
-      ],
-      "target_temp_high": [
-       [
-        70.0,
-        0
-       ]
-      ]
+      "v": 1,
+      "confirmed": {
+       "hvac_mode": "cool",
+       "temperature": null,
+       "target_temp_low": 68.0,
+       "target_temp_high": 70.0
+      },
+      "confirmed_wall": 1795003201.0
      },
      "climate.property_head_b": {
-      "hvac_mode": [
-       [
-        "fan_only",
-        0
-       ]
-      ]
+      "v": 1,
+      "confirmed": {
+       "hvac_mode": "fan_only",
+       "temperature": null,
+       "target_temp_low": null,
+       "target_temp_high": null
+      },
+      "confirmed_wall": 1795003201.0
      }
     },
     "saved": {
@@ -782,7 +785,6 @@
       "fan",
       "floor",
       "head_write_state",
-      "head_writes",
       "openings",
       "rooms",
       "switches"
@@ -1059,34 +1061,26 @@
      "problem": null
     }
    },
-   "head_writes": {
+   "head_write_state": {
     "climate.property_head_a": {
-     "hvac_mode": [
-      [
-       "off",
-       0
-      ]
-     ],
-     "target_temp_low": [
-      [
-       68.0,
-       0
-      ]
-     ],
-     "target_temp_high": [
-      [
-       70.0,
-       0
-      ]
-     ]
+     "v": 1,
+     "confirmed": {
+      "hvac_mode": "off",
+      "temperature": null,
+      "target_temp_low": 68.0,
+      "target_temp_high": 70.0
+     },
+     "confirmed_wall": 1795003837.0
     },
     "climate.property_head_b": {
-     "hvac_mode": [
-      [
-       "off",
-       0
-      ]
-     ]
+     "v": 1,
+     "confirmed": {
+      "hvac_mode": "off",
+      "temperature": null,
+      "target_temp_low": null,
+      "target_temp_high": null
+     },
+     "confirmed_wall": 1795003837.0
     }
    },
    "saved": {
@@ -1097,7 +1091,6 @@
      "fan",
      "floor",
      "head_write_state",
-     "head_writes",
      "openings",
      "rooms",
      "switches"
@@ -1466,34 +1459,26 @@
       "problem": null
      }
     },
-    "head_writes": {
+    "head_write_state": {
      "climate.property_head_a": {
-      "hvac_mode": [
-       [
-        "off",
-        0
-       ]
-      ],
-      "target_temp_low": [
-       [
-        68.0,
-        0
-       ]
-      ],
-      "target_temp_high": [
-       [
-        70.0,
-        0
-       ]
-      ]
+      "v": 1,
+      "confirmed": {
+       "hvac_mode": "off",
+       "temperature": null,
+       "target_temp_low": 68.0,
+       "target_temp_high": 70.0
+      },
+      "confirmed_wall": 1795003837.0
      },
      "climate.property_head_b": {
-      "hvac_mode": [
-       [
-        "off",
-        0
-       ]
-      ]
+      "v": 1,
+      "confirmed": {
+       "hvac_mode": "off",
+       "temperature": null,
+       "target_temp_low": null,
+       "target_temp_high": null
+      },
+      "confirmed_wall": 1795003837.0
      }
     },
     "saved": {
@@ -1504,7 +1489,6 @@
       "fan",
       "floor",
       "head_write_state",
-      "head_writes",
       "openings",
       "rooms",
       "switches"
@@ -1766,34 +1750,26 @@
      "problem": null
     }
    },
-   "head_writes": {
+   "head_write_state": {
     "climate.property_head_a": {
-     "hvac_mode": [
-      [
-       "off",
-       0
-      ]
-     ],
-     "target_temp_low": [
-      [
-       68.0,
-       0
-      ]
-     ],
-     "target_temp_high": [
-      [
-       70.0,
-       0
-      ]
-     ]
+     "v": 1,
+     "confirmed": {
+      "hvac_mode": "off",
+      "temperature": null,
+      "target_temp_low": 68.0,
+      "target_temp_high": 70.0
+     },
+     "confirmed_wall": 1795003837.0
     },
     "climate.property_head_b": {
-     "hvac_mode": [
-      [
-       "off",
-       0
-      ]
-     ]
+     "v": 1,
+     "confirmed": {
+      "hvac_mode": "off",
+      "temperature": null,
+      "target_temp_low": null,
+      "target_temp_high": null
+     },
+     "confirmed_wall": 1795003837.0
     }
    },
    "saved": {
@@ -1804,7 +1780,6 @@
      "fan",
      "floor",
      "head_write_state",
-     "head_writes",
      "openings",
      "rooms",
      "switches"

@@ -479,7 +479,7 @@ SCRIPTS: dict[str, dict[str, Any]] = {
 # ``openings`` section, for features the invented house does not have; ``modeled`` checks
 # they are empty. ``saved_at`` is when the store last changed, which the page does not track:
 # a start reads it only against restore data, and the page has none.
-MODELED_SECTIONS = ("rooms", "switches", "fan", "mode", "head_writes", "head_write_state")
+MODELED_SECTIONS = ("rooms", "switches", "fan", "mode", "head_write_state")
 
 
 def modeled(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -781,9 +781,9 @@ def _standoff_fan_call(real: list[dict[str, Any]]) -> None:
 
 def _restart_head_writes(real: list[dict[str, Any]]) -> None:
     first, second = (snapshot for snapshot in real if snapshot["do"] == "restart")
-    remembered = first["saved"]["head_writes"][climate_id("studio")]
+    remembered = first["saved"]["head_write_state"][climate_id("studio")]["confirmed"]
     assert remembered["hvac_mode"] and remembered["target_temp_high"]
-    assert second["saved"]["head_writes"] == first["saved"]["head_writes"]
+    assert second["saved"]["head_write_state"] == first["saved"]["head_write_state"]
     assert _calls(real, "studio", after="restart") == []
 
 
@@ -886,7 +886,7 @@ BREAKS = {
         "restart_fan_record",
         (
             "                room.latch = fl.restored(\n"
-            "                    room.latch, fan.held, last=fan.last, prior=fan.prior, older=fan.older,\n"
+            "                    room.latch, fan.held, last=fan.last, prior=fan.prior, preceding=fan.preceding,\n"
             "                    on_pending=fan.on_pending, own_speeds=fan.own_speeds,\n"
             "                )\n"
         ),
@@ -1937,7 +1937,7 @@ def test_picking_the_speed_the_mxz_head_shows_holds_it(tree: Path) -> None:
 # A fan pick of the speed MXZ set one step earlier, in "fan_hold": at 5:00 while Studio
 # cools (the head shows low and MXZ set medium before it), and at 7:00 while it dries the coil
 # (the head shows auto and MXZ set quiet before it). The product reads that pick as its own
-# write (``fan_latch.FanEcho.own``), so the simulator does too. Each moment also gets a pick of a
+# write (``fan_latch.FanLatch.own``), so the simulator does too. Each moment also gets a pick of a
 # speed MXZ has not just set, which is held.
 ECHO_PICK = """
 import json, sys

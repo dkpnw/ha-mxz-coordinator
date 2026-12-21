@@ -26,7 +26,7 @@ from homeassistant.helpers.debounce import Debouncer
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .head_writes import CallWrites, RememberWrites, SendCall, issue_steps
+from .head_writes import Issued
 from .host import ControllerHost
 
 if TYPE_CHECKING:
@@ -78,12 +78,12 @@ class DeliveryHost(ControllerHost, Protocol):
     def async_update_listeners(self) -> None: ...
     async def async_refresh(self) -> None: ...
     def publish_delivery(self, climate_id: str | None = None) -> None: ...
-    def remember_head_write(
+    def issue_head_call(
         self, climate_id: str, payload: Mapping[str, Any], *,
         kind: str, manual: bool, delivery: int | None,
-    ) -> CallWrites: ...
+    ) -> Issued | None: ...
     def arm_write_expiry(self, climate_id: str) -> None: ...
-    def take_back_head_write(self, climate_id: str, counted: CallWrites) -> None: ...
+    def refuse_head_call(self, climate_id: str, issued: Issued | None) -> None: ...
 
 
 # Each delivery's number, for the write record: a delivery's calls extend one write.
@@ -554,9 +554,7 @@ class DeliveryQueue:
         *, observation: dict[str, Any] | None = None, kind: str = "delivery", manual: bool = False,
         delivery: int | None = None,
     ) -> bool:
-        """One call to a head, step by step (``head_writes.issue_steps``): its writes are
-        remembered, then it is sent. ``kind``, ``manual`` and ``delivery`` (the number of the
-        delivery whose step it is, None for a call of its own) are for the write record.
+        """Register and send a call under the head lock.
 
         Every call passes the never-off guard first (``never_off.NeverOff.allows``), here, where
         each call to a head leaves MXZ. A refused call is not sent and nothing of it is
@@ -566,25 +564,18 @@ class DeliveryQueue:
             observed.update(command_status="refused", command_error="refused by the never-off guard")
             self._host.publish_delivery(climate_id)
             return False
-        counted = CallWrites({})
-        for step in issue_steps(payload):
-            match step:
-                case RememberWrites(written):
-                    counted = self._host.remember_head_write(
-                        climate_id, written, kind=kind, manual=manual, delivery=delivery,
-                    )
-                case SendCall():
-                    await self._async_call(
-                        climate_id, service, payload, counted, observation=observation,
-                    )
+        issued = self._host.issue_head_call(
+            climate_id, payload, kind=kind, manual=manual, delivery=delivery,
+        )
+        await self._async_call(climate_id, service, payload, issued, observation=observation)
         return True
 
     async def _async_call(
-        self, climate_id: str, service: str, payload: dict[str, Any], counted: CallWrites,
+        self, climate_id: str, service: str, payload: dict[str, Any], issued: Issued | None,
         *, observation: dict[str, Any] | None = None,
     ) -> None:
         """Observe one software call, never claim physical receipt. A call the head refuses
-        takes back the copies its writes ``counted``."""
+        takes back the copies its writes ``issued``."""
         observed = observation if observation is not None else self._observations.setdefault(climate_id, {})
         if observation is None:
             # Ordinary issuance has waited for both the old handler and its
@@ -603,7 +594,7 @@ class DeliveryQueue:
         except Exception as err:
             # A refused call is never shown, so its copies must not wait for a
             # report. A cancelled one may have gone out: its copies stay.
-            self._host.take_back_head_write(climate_id, counted)
+            self._host.refuse_head_call(climate_id, issued)
             observed.update(
                 command_status="rejected", command_failed_at=dt_util.utcnow().isoformat(),
                 command_error=str(err),

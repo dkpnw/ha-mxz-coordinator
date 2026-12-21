@@ -241,7 +241,35 @@
     "fan_mode": "auto"
    }
   ],
-  "memory": {}
+  "memory": {
+   "climate.mock_head_parity_0": {
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": null,
+     "temperature": null,
+     "target_temp_low": null,
+     "target_temp_high": null
+    }
+   },
+   "climate.mock_head_parity_1": {
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": null,
+     "temperature": null,
+     "target_temp_low": null,
+     "target_temp_high": null
+    }
+   },
+   "climate.mock_head_parity_2": {
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": null,
+     "temperature": null,
+     "target_temp_low": null,
+     "target_temp_high": null
+    }
+   }
+  }
  },
  {
   "step": "cool_at_the_bottom",
@@ -620,58 +648,34 @@
   ],
   "memory": {
    "climate.mock_head_parity_0": {
-    "hvac_mode": [
-     [
-      "cool",
-      0
-     ]
-    ],
-    "target_temp_low": [
-     [
-      61.0,
-      0
-     ]
-    ],
-    "target_temp_high": [
-     [
-      61.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "cool",
+     "temperature": null,
+     "target_temp_low": 61.0,
+     "target_temp_high": 61.0
+    },
+    "confirmed_wall": 1795003200.0
    },
    "climate.mock_head_parity_1": {
-    "hvac_mode": [
-     [
-      "cool",
-      0
-     ]
-    ],
-    "target_temp_low": [
-     [
-      62.0,
-      0
-     ]
-    ],
-    "target_temp_high": [
-     [
-      62.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "cool",
+     "temperature": null,
+     "target_temp_low": 62.0,
+     "target_temp_high": 62.0
+    },
+    "confirmed_wall": 1795003200.0
    },
    "climate.mock_head_parity_2": {
-    "hvac_mode": [
-     [
-      "cool",
-      0
-     ]
-    ],
-    "temperature": [
-     [
-      61.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "cool",
+     "temperature": 61.0,
+     "target_temp_low": null,
+     "target_temp_high": null
+    },
+    "confirmed_wall": 1795003200.0
    }
   }
  },
@@ -1054,58 +1058,34 @@
   ],
   "memory": {
    "climate.mock_head_parity_0": {
-    "hvac_mode": [
-     [
-      "heat",
-      0
-     ]
-    ],
-    "target_temp_low": [
-     [
-      86.0,
-      0
-     ]
-    ],
-    "target_temp_high": [
-     [
-      86.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "heat",
+     "temperature": null,
+     "target_temp_low": 86.0,
+     "target_temp_high": 86.0
+    },
+    "confirmed_wall": 1795003200.0
    },
    "climate.mock_head_parity_1": {
-    "hvac_mode": [
-     [
-      "heat",
-      0
-     ]
-    ],
-    "target_temp_low": [
-     [
-      84.0,
-      0
-     ]
-    ],
-    "target_temp_high": [
-     [
-      84.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "heat",
+     "temperature": null,
+     "target_temp_low": 84.0,
+     "target_temp_high": 84.0
+    },
+    "confirmed_wall": 1795003200.0
    },
    "climate.mock_head_parity_2": {
-    "hvac_mode": [
-     [
-      "heat",
-      0
-     ]
-    ],
-    "temperature": [
-     [
-      85.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "heat",
+     "temperature": 85.0,
+     "target_temp_low": null,
+     "target_temp_high": null
+    },
+    "confirmed_wall": 1795003200.0
    }
   }
  },
@@ -1452,58 +1432,34 @@
   ],
   "memory": {
    "climate.mock_head_parity_0": {
-    "hvac_mode": [
-     [
-      "heat",
-      0
-     ]
-    ],
-    "target_temp_low": [
-     [
-      61.0,
-      0
-     ]
-    ],
-    "target_temp_high": [
-     [
-      61.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "heat",
+     "temperature": null,
+     "target_temp_low": 61.0,
+     "target_temp_high": 61.0
+    },
+    "confirmed_wall": 1795003200.0
    },
    "climate.mock_head_parity_1": {
-    "hvac_mode": [
-     [
-      "heat",
-      0
-     ]
-    ],
-    "target_temp_low": [
-     [
-      62.0,
-      0
-     ]
-    ],
-    "target_temp_high": [
-     [
-      62.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "heat",
+     "temperature": null,
+     "target_temp_low": 62.0,
+     "target_temp_high": 62.0
+    },
+    "confirmed_wall": 1795003200.0
    },
    "climate.mock_head_parity_2": {
-    "hvac_mode": [
-     [
-      "heat",
-      0
-     ]
-    ],
-    "temperature": [
-     [
-      61.0,
-      0
-     ]
-    ]
+    "v": 1,
+    "confirmed": {
+     "hvac_mode": "heat",
+     "temperature": 61.0,
+     "target_temp_low": null,
+     "target_temp_high": null
+    },
+    "confirmed_wall": 1795003200.0
    }
   }
  }

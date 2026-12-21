@@ -33,21 +33,28 @@ from .entity import MXZEntity
 from .fan_hold import FanHoldRestoreData
 from .fan_latch import (
     ATTR_FAN_ON_PENDING,
-    ATTR_FAN_PICKED,
     ATTR_FAN_QUEUE,
-    ATTR_FAN_UPGRADE,
     ATTR_LAST_FAN_COMMAND,
-    ATTR_OLDER_FAN_COMMANDS,
     ATTR_OWN_FAN_SPEEDS,
     ATTR_PRIOR_FAN_COMMAND,
-    older_tokens,
-    own_tokens,
-    pending_handback,
-    queue_tokens,
-    stored_token,
-    upgrade_writes,
 )
 from .room_request import RoomRequest
+
+__all__ = [
+    "ATTR_FAN_ON_PENDING",
+    "ATTR_FAN_QUEUE",
+    "ATTR_LAST_FAN_COMMAND",
+    "ATTR_OWN_FAN_SPEEDS",
+    "ATTR_PRIOR_FAN_COMMAND",
+    "FanHoldRestoreData",
+    "MXZBaseSwitch",
+    "MXZSwitch",
+    "MXZWindowOverrideSwitch",
+    "MXZZoneEnableSwitch",
+    "MXZZoneFanAutoSwitch",
+    "ZoneEnableRestoreData",
+    "async_setup_entry",
+]
 
 _GLOBAL_ICONS = {
     KEY_COORDINATOR_ENABLE: "mdi:hvac",
@@ -341,17 +348,7 @@ class MXZZoneFanAutoSwitch(
         stored: FanHoldRestoreData | None = None
         if last is not None and not self._restored_state_is_stale(last):
             if last.state in ("on", "off"):
-                stored = FanHoldRestoreData(
-                    last.state == "off",
-                    stored_token(last.attributes.get(ATTR_LAST_FAN_COMMAND)),
-                    stored_token(last.attributes.get(ATTR_PRIOR_FAN_COMMAND)),
-                    pending_handback(last.attributes, last.state == "off"),
-                    older_tokens(last.attributes.get(ATTR_OLDER_FAN_COMMANDS)),
-                    own_tokens(last.attributes.get(ATTR_OWN_FAN_SPEEDS)),
-                    stored_token(last.attributes.get(ATTR_FAN_PICKED)) if last.state == "off" else None,
-                    queue_tokens(last.attributes.get(ATTR_FAN_QUEUE)),
-                    upgrade_writes(last.attributes.get(ATTR_FAN_UPGRADE)),
-                )
+                stored = FanHoldRestoreData.from_dict({**last.attributes, "held": last.state == "off"})
             elif (extra := await self.async_get_last_extra_data()) is not None:
                 stored = FanHoldRestoreData.from_dict(extra.as_dict())
         recorded_at = last.last_updated if stored is not None and last is not None else None
@@ -384,7 +381,6 @@ class MXZZoneFanAutoSwitch(
         these attributes are not a command log. An unavailable state has no
         attributes; extra restore data covers its ownership snapshot.
         """
-        last, prior = self.coordinator.fan.command_memory(self._zone.climate_id)
         head = self.hass.states.get(self._zone.climate_id)
         reason = None
         if head is not None and head.attributes.get("fan_mode") is None:
@@ -392,27 +388,13 @@ class MXZZoneFanAutoSwitch(
                 "Current fan speed unavailable; waiting for a head report. "
                 "Fan auto intent is retained; no fan command is sent until speed returns."
             )
-        attributes: dict[str, Any] = {
-            ATTR_LAST_FAN_COMMAND: last, ATTR_PRIOR_FAN_COMMAND: prior,
-            "fan_control_reason": reason,
-        }
-        if self.coordinator.fan.on_pending(self._zone.climate_id):
-            attributes[ATTR_FAN_ON_PENDING] = True
-        if older := self.coordinator.fan.older_record(self._zone.climate_id):
-            attributes[ATTR_OLDER_FAN_COMMANDS] = older
-        if (own := self.coordinator.fan.record(self._zone.climate_id).own_speeds) is not None:
-            attributes[ATTR_OWN_FAN_SPEEDS] = list(own)
-        if (picked := self.coordinator.fan.picked(self._zone.climate_id)) is not None:
-            # A speed asked for on the room's thermostat that the head hasn't shown yet.
-            attributes[ATTR_FAN_PICKED] = picked
         record = self.coordinator.fan.record(self._zone.climate_id)
-        if record.queue:
-            # The speed the head was last seen at, then MXZ's writes it has yet to show.
-            attributes[ATTR_FAN_QUEUE] = list(record.queue)
-        if record.upgrade:
-            # Writes still to send before an earlier release's are behind the head.
-            attributes[ATTR_FAN_UPGRADE] = record.upgrade
-        return attributes
+        return {
+            ATTR_LAST_FAN_COMMAND: record.last,
+            ATTR_PRIOR_FAN_COMMAND: record.prior,
+            "fan_control_reason": reason,
+            **record.optional_attributes(),
+        }
 
     @property
     def extra_restore_state_data(self) -> FanHoldRestoreData:

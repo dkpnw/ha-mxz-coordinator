@@ -254,12 +254,19 @@ def test_a_fan_records_waiting_on_and_older_writes_are_read_as_the_switch_reads_
 
 def test_the_head_write_memory_comes_back_only_in_the_unit_it_was_kept_in() -> None:
     writes = {A: {"hvac_mode": [["cool", 0], ["heat", 1]], "temperature": "junk"}}
-    same = resume(saved(**{SECTION_HEAD_WRITES: writes}), SLOTS, **SYSTEM)
-    assert list(same.rooms[0].head_writes) == ["hvac_mode"]
-    assert same.rooms[0].head_writes["hvac_mode"].record() == [["cool", 0], ["heat", 1]]
-    assert same.rooms[1].head_writes == {}
-    assert resume(saved("°C", **{SECTION_HEAD_WRITES: writes}), SLOTS, **SYSTEM).rooms[0].head_writes == {}
-    assert resume(saved(None, **{SECTION_HEAD_WRITES: writes}), SLOTS, **SYSTEM).rooms[0].head_writes == {}
+    from custom_components.mxz_coordinator.head_writes import HeadWriteState
+    from custom_components.mxz_coordinator.resume import resumed_write_state
+
+    def start(cid, unit):
+        store = saved(unit, **{SECTION_HEAD_WRITES: writes})
+        return resumed_write_state(store, cid, unit="°F", now=0, now_wall=0, fan=None)
+
+    same = start(A, "°F")
+    assert same.confirmed.hvac_mode == "cool"
+    assert same.pending.written == {"hvac_mode": "heat"}
+    assert start(B, "°F") == HeadWriteState()
+    assert start(A, "°C") == HeadWriteState()
+    assert start(A, None) == HeadWriteState()
 
 
 def test_a_head_is_read_by_its_climate_id_whatever_its_place() -> None:

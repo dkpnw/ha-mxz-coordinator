@@ -46,7 +46,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [],
     "record": {
      "held": false,
@@ -79,7 +83,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [],
     "record": {
      "held": false,
@@ -127,7 +135,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": "quiet",
+     "prior": "quiet",
+     "own_speeds": null
+    },
     "keys": [
      "latched"
     ],
@@ -162,7 +174,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [],
     "record": {
      "held": false,
@@ -202,7 +218,11 @@
      "restored_latch": true,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],
@@ -237,7 +257,11 @@
      "restored_latch": false,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],
@@ -279,7 +303,11 @@
      "restored_latch": true,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],
@@ -314,7 +342,11 @@
      "restored_latch": false,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],
@@ -356,7 +388,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [],
     "record": {
      "held": false,
@@ -389,7 +425,11 @@
      "restored_latch": false,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],
@@ -439,7 +479,11 @@
      "restored_latch": true,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],
@@ -474,7 +518,11 @@
      "restored_latch": false,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],
@@ -530,7 +578,11 @@
      "restored_latch": null,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": "low",
+     "prior": "low",
+     "own_speeds": null
+    },
     "keys": [
      "latched",
      "rung"
@@ -569,7 +621,11 @@
      "restored_latch": false,
      "restore_problem": null
     },
-    "older": [],
+    "command": {
+     "last": null,
+     "prior": null,
+     "own_speeds": null
+    },
     "keys": [
      "restore"
     ],

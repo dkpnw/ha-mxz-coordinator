@@ -7,7 +7,7 @@ at the head, the mark that a person's turn-on waits in its adopt hold, and last 
 switches (``switches``), each head's fan hold and echo memory (``fan``), a disabled room's
 floor run (``floor``), the shared mode and its last change (``mode``), each door/window
 pause (``openings``) and each head's memory of MXZ's mode and setpoint writes, which a head
-can still show after a restart (``head_writes``). Each section is its owner's record, by head where it is per room: a
+can still show after a restart (``head_write_state``). Each section is its owner's record, by head where it is per room: a
 reorder moves a room's slot, never its head. The file also holds when it was taken
 (``saved_at``, wall clock), the unit its temperatures are in (``unit``), and that its fan records
 keep the writes a head has yet to show (``fan_queues``, below). A start reads it as a

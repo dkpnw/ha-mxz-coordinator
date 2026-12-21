@@ -2223,7 +2223,7 @@ class AdoptEnd:
     """What the end of an adopt hold writes.
 
     ``seen``: the head-write fields whose memory takes what the head shows now
-    (``head_writes.writes_pressed``): ``HEAD_WRITE_MODE`` when the mode moved, the setpoint field when
+    (``head_writes.mark_pressed``): ``HEAD_WRITE_MODE`` when the mode moved, the setpoint field when
     the setpoint did. ``number``: the room's number the target goes to (``target``, or a dual
     room's ``target_high`` in cool and ``target_low`` otherwise), None for no target.
     ``target`` and ``enable``: the room's new target and enable (None: unchanged).
@@ -2654,7 +2654,7 @@ _HVAC_ACTION = "hvac_action"
 
 @dataclass(frozen=True, slots=True)
 class FanShown:
-    """The head shows ``fan``: the fan writes before it are behind it (``FanEcho.caught_up``)."""
+    """The head shows ``fan``: the fan writes before it are behind it (``FanHold.head_reported``)."""
 
     fan: Any
 
@@ -2662,7 +2662,7 @@ class FanShown:
 @dataclass(frozen=True, slots=True)
 class WritesShown:
     """MXZ's mode and setpoint writes before this report are behind the head for good
-    (``head_writes.writes_caught_up``)."""
+    (``head_writes.classify_report``)."""
 
 
 @dataclass(frozen=True, slots=True)

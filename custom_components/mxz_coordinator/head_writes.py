@@ -1,40 +1,23 @@
-"""MXZ's memory of its own mode and setpoint writes to one head, field by field. No Home Assistant.
-
-Each field MXZ writes (``HEAD_WRITE_FIELDS``) has its own ``logic.HeadWriteMemory``. A write is
-remembered just before it goes out (:func:`issue_steps`, :func:`remember_writes`), a call the head
-refuses takes back what it counted (:func:`writes_refused`; one that never went out leaves
-nothing of its own: :func:`writes_withdrawn`), a head's report passes the writes before it
-(:func:`writes_caught_up`) but one that can still land, a person's change the adopt hold took
-replaces what the head last showed (:func:`writes_pressed`), and a value MXZ gave up on
-(:func:`writes_given_up`) is forgotten once its write can no longer land
-(:func:`writes_abandoned`). On an ESPHome head, a value no write of which can land any more
-(:func:`writes_outstanding`, timed by the parked setpoint guard) has its copies taken back as well
-(:func:`writes_expired`). Either forgets the first entry too when it was itself a write the
-head does not show (:func:`field_shows`): one into an empty memory while the head showed no
-setpoint. Such a field's memory keeps what the head showed apart from MXZ's writes of it, so
-neither ever forgets a value the head showed. A report of a setpoint compares with a write on the head's own grid
-(``grid.Grid.already_at``); the mode compares as it is.
-
-HeadWriteState decides which calls can go out and which reports belong to MXZ.
-The legacy memories above still read every report for comparison during the cutover.
-"""
+"""One write per head, report classification and restart records. No Home Assistant."""
 
 from __future__ import annotations
 
-import logging
 import operator
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping
-from contextlib import contextmanager
-from copy import deepcopy
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field, replace
-from functools import partial
 from itertools import pairwise
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
-from .const import HEAD_WRITES_REMEMBERED, MODE_FAN_ONLY, MODE_OFF, UNAVAILABLE_STATES
+from .cloud import (
+    CLOUD_CONFIRMED,
+    CLOUD_NOT_CONTROLLABLE,
+    CLOUD_PENDING,
+    CLOUD_UNCONFIRMED,
+)
+from .const import MODE_FAN_ONLY, MODE_OFF, UNAVAILABLE_STATES
 from .grid import Grid
-from .logic import HeadWriteMemory, as_float, finite_number
+from .logic import as_float, finite_number
 from .parked_setpoint import ECHO_TIMEOUT
 
 HEAD_WRITE_MODE = "hvac_mode"
@@ -59,193 +42,9 @@ def same_as(name: str, grid: Grid) -> Callable[[Any, Any], bool]:
     return lambda shown, sent: shown == sent or grid.already_at(shown, sent)
 
 
-def field_shows(
-    mode: str | None, attributes: Mapping[str, Any] | None, grid: Grid, name: str, value: Any,
-) -> bool:
-    """Whether a head showing ``mode`` and ``attributes`` shows ``value`` for this field
-    (:func:`field_shown`, compared as :func:`same_as` does); never when it shows nothing."""
-    shown = field_shown(mode, attributes, name)
-    return shown is not None and same_as(name, grid)(shown, value)
-
-
-def remember_writes(
-    memories: MutableMapping[str, HeadWriteMemory],
-    payload: Mapping[str, Any],
-    *,
-    mode: str | None,
-    attributes: Mapping[str, Any] | None,
-    grid: Grid,
-    size: int,
-    apart: Collection[str] = (),
-) -> dict[str, Any]:
-    """Keep each field a call's ``payload`` writes, while the head shows ``mode`` and
-    ``attributes``; return the fields that counted a copy (``HeadWriteMemory.wrote``), which a
-    refusal takes back. A field in ``apart`` is one whose writes a refusal or an echo wait's
-    end takes back (:func:`writes_withdrawn`, :func:`writes_expired`): its new memory keeps what
-    the head showed apart from MXZ's writes of it (``HeadWriteMemory`` ``apart``)."""
-    counted: dict[str, Any] = {}
-    for name in HEAD_WRITE_FIELDS:
-        if name in payload:
-            remembered = memories.setdefault(name, HeadWriteMemory(size, apart=name in apart))
-            if remembered.wrote(
-                payload[name], field_shown(mode, attributes, name), same_as(name, grid),
-            ):
-                counted[name] = payload[name]
-    return counted
-
-
-def writes_refused(memories: Mapping[str, HeadWriteMemory], counted: Mapping[str, Any]) -> None:
-    """The head refused a call: the copies it counted (:func:`remember_writes`) will never
-    show (``HeadWriteMemory.refused``)."""
-    for name, value in counted.items():
-        if name in memories:
-            memories[name].refused(value)
-
-
-def writes_withdrawn(
-    memories: Mapping[str, HeadWriteMemory], counted: Mapping[str, Any],
-    *, shows: Callable[[str, Any], bool] | None = None,
-) -> None:
-    """The head refused a call that never went out: the copies it counted, and the entries
-    they made, are gone (``HeadWriteMemory.withdrawn``). ``shows(name, value)``: whether the
-    head shows that value of the field now (:func:`field_shows`)."""
-    for name, value in counted.items():
-        if name in memories:
-            memories[name].withdrawn(value, None if shows is None else partial(shows, name))
-
-
-@dataclass(frozen=True, slots=True)
-class RememberWrites:
-    """MXZ's write memory keeps each mode and setpoint field ``payload`` writes
-    (:func:`remember_writes`), and what it counted, for a refusal."""
-
-    payload: Mapping[str, Any]
-
-
-@dataclass(frozen=True, slots=True)
-class SendCall:
-    """The call goes to the head. One the head refuses never shows: the copies
-    :class:`RememberWrites` counted are taken back (:func:`writes_refused`)."""
-
-
-class CallWrites(NamedTuple):
-    """What one call put in MXZ's memory of its writes, for a refusal to take back: the fields
-    the legacy memories counted a copy of (:func:`remember_writes`), and what the one-write
-    record put in flight (:class:`Issued`; None before the call is remembered)."""
-
-    counted: dict[str, Any]
-    issued: Issued | None = None
-
-
-def issue_steps(payload: Mapping[str, Any]) -> tuple[RememberWrites, SendCall]:
-    """One call to a head with ``payload``, in order: its writes are remembered first, because
-    the head's report can arrive while the call runs, then it is sent."""
-    return (RememberWrites(payload), SendCall())
-
-
-def writes_caught_up(
-    memories: Mapping[str, HeadWriteMemory],
-    *,
-    old_mode: str | None,
-    old_attributes: Mapping[str, Any] | None,
-    mode: str | None,
-    attributes: Mapping[str, Any] | None,
-    grid: Grid,
-    landing: Callable[[str, Any], bool] | None = None,
-) -> None:
-    """A head's report: the writes before what it shows now are behind it for good
-    (``HeadWriteMemory.caught_up``), for each field it shows; ``moved`` is whether the field
-    changed since the report before. ``landing(name, value)``: a write of that field's value
-    can still land, so the report does not pass it."""
-    for name, memory in memories.items():
-        shown = field_shown(mode, attributes, name)
-        if shown is not None:
-            memory.caught_up(
-                shown, same_as(name, grid),
-                moved=shown != field_shown(old_mode, old_attributes, name),
-                landing=None if landing is None else partial(landing, name),
-            )
-
-
-def writes_pressed(
-    memories: Mapping[str, HeadWriteMemory],
-    names: Collection[str],
-    *,
-    mode: str | None,
-    attributes: Mapping[str, Any] | None,
-    grid: Grid,
-) -> None:
-    """A person's change the adopt hold took (``planner.AdoptEnd.seen``): for each of these
-    fields, what the head shows replaces what it last showed (``HeadWriteMemory.pressed``)."""
-    for name in names:
-        if name in memories:
-            memories[name].pressed(field_shown(mode, attributes, name), same_as(name, grid))
-
-
-def writes_given_up(memories: Mapping[str, HeadWriteMemory], name: str) -> tuple[Any, ...]:
-    """The values of this field MXZ gave up on (``HeadWriteMemory.given_up``)."""
-    memory = memories.get(name)
-    return memory.given_up() if memory is not None else ()
-
-
-def writes_abandoned(memories: Mapping[str, HeadWriteMemory], name: str, value: Any) -> bool:
-    """Forget a value of this field MXZ gave up on, now that its write can no longer land
-    (``HeadWriteMemory.abandoned``); whether it was forgotten."""
-    memory = memories.get(name)
-    return memory is not None and memory.abandoned(value)
-
-
-def writes_outstanding(memories: Mapping[str, HeadWriteMemory], name: str) -> tuple[Any, ...]:
-    """The values of this field the memory still waits on or holds as MXZ's, each once, oldest
-    first: every one after what the head last showed, and that one while it counts a copy."""
-    memory = memories.get(name)
-    if memory is None:
-        return ()
-    found: list[Any] = []
-    for index, (value, copies) in enumerate(memory.record()):
-        if (index or copies) and value not in found:
-            found.append(value)
-    return tuple(found)
-
-
-def writes_expired(
-    memories: Mapping[str, HeadWriteMemory], name: str, value: Any,
-    *, shows: Callable[[str, Any], bool] | None = None,
-) -> bool:
-    """No write of this value can land any more: every copy the memory still counts for it is
-    taken back, and it is forgotten unless the head shows it (``HeadWriteMemory.expired``).
-    ``shows(name, value)``: whether the head shows that value of the field now
-    (:func:`field_shows`). Whether anything changed."""
-    memory = memories.get(name)
-    return memory is not None and memory.expired(value, None if shows is None else partial(shows, name))
-
-
-def write_is_own(
-    memories: Mapping[str, HeadWriteMemory], name: str, shown: Any, grid: Grid
-) -> bool:
-    """Whether MXZ's own writes of this field explain what the head shows."""
-    memory = memories.get(name)
-    return memory is not None and (
-        (memory.offline_park and shown == MODE_OFF) or memory.own(shown, same_as(name, grid))
-    )
-
-
-def write_is_held(
-    memories: Mapping[str, HeadWriteMemory], name: str, shown: Any, grid: Grid
-) -> bool:
-    """Whether MXZ's own writes of this field hold a write of what the head shows
-    (``HeadWriteMemory.held``): an entry of that value that counts a copy, or any but the one of
-    what the head was last seen to show (a write still to show, or a refused one, which counts
-    no copy, also a refused write into a memory of nothing shown). A value MXZ's writes explain
-    only as what the head last showed is not held."""
-    memory = memories.get(name)
-    return memory is not None and (
-        (memory.offline_park and shown == MODE_OFF) or memory.held(shown, same_as(name, grid))
-    )
-
-
-# The one-write record ------------------------------------------------------------------------
-
+# Cloud writes can arrive after the confirm window. Preserve the existing
+# per-field limit across restarts, independently of the fan ladder.
+CLOUD_HISTORY_LIMIT = 22
 HEAD_WRITE_FAN = "fan"
 # Every field the record keeps: the mode and setpoints, and the fan speed.
 WRITE_STATE_FIELDS = (*HEAD_WRITE_FIELDS, HEAD_WRITE_FAN)
@@ -310,8 +109,7 @@ class HeadSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class FanEchoState:
-    """The last fan speed MXZ commanded or adopted and the one before it (``fan_latch.FanEcho``'s
-    last two). A head can still show the one before: a speed is a person's only if it is
+    """The last fan speed MXZ commanded or adopted and the one before it. A head can still show the one before: a speed is a person's only if it is
     neither. Kept across an echo, so a provisional ``auto`` and then a late report of the speed
     before it is no hold. ``own_speeds``: which of them a start's fan record said can be MXZ's
     own (``fan_latch.FanRecord.own_speeds``); it goes with the memory as it rolls."""
@@ -415,7 +213,7 @@ class PendingWrite:
 
 @dataclass(slots=True)
 class CloudWindowState:
-    """A cloud or generic head's confirm wait (``cloud.CloudHead``'s window): until
+    """A cloud or generic head's confirm wait: until
     ``window_until`` a report of a state from before MXZ's last batch is a stale poll, even after
     the integration's own cache showed the batch at once. A start opens one of its own
     (``startup``), in which any report can be stale. In memory only."""
@@ -434,6 +232,14 @@ class CloudWindowState:
     last_setpoint: float | None = None
     confirmed: bool = False
     confirmed_at: str | None = None
+
+    def status(self, now: float, *, unresponsive: bool = False) -> str:
+        """A head outside control takes precedence over an open wait."""
+        if unresponsive:
+            return CLOUD_NOT_CONTROLLABLE
+        if self.pending(now) and (self.startup or self.intent is not None):
+            return CLOUD_PENDING
+        return CLOUD_CONFIRMED if self.confirmed else CLOUD_UNCONFIRMED
 
     def pending(self, now: float) -> bool:
         return now < self.window_until
@@ -519,13 +325,8 @@ class HeadWriteState:
     dropped_fan: tuple[str, float] | None = None
     # Unshown cloud writes outlive their confirm window. A later echo passes them.
     late: dict[str, list[Any]] = field(default_factory=dict)
-    # Expiry timers can run before comparison. Keep evidence for the legacy
-    # comparator only, so it can identify the same expiry on either path.
-    expired_local: dict[str, list[tuple[Any, float]]] = field(default_factory=dict, compare=False)
-    # When a local send preserves ``fan.prior`` past an expired command, the unmodified
-    # legacy FanEcho still rolls ``prior`` to that expired speed and drops this baseline
-    # once the new speed lands. Keep it for reverse-shadow until ``fan`` rolls or rebases.
-    preserved_fan_prior: str | None = field(default=None, compare=False)
+    # A lost fan step must not replace the speed the head is still showing.
+    expired_fans: tuple[str, ...] = ()
 
     def blocks_delivery(self) -> bool:
         """After expiry, does a local delivery still have to wait?"""
@@ -542,18 +343,13 @@ class HeadWriteState:
             return
         prev_last = self.fan.last
         is_fresh = (self.cloud is None and not self.fan_in_flight()) if fresh is None else fresh
-        expired = self.expired_local.get(HEAD_WRITE_FAN, ())
         keep_prior = (
             is_fresh and shown is not None and shown == self.fan.prior and shown != token
-            and any(value == prev_last for value, _until in expired)
+            and prev_last in self.expired_fans
         )
-        self.fan = _fan_wrote(self.fan, token, shown=shown if is_fresh else None, keep_prior=keep_prior)
-        if keep_prior:
-            self.preserved_fan_prior = self.fan.prior
-        else:
-            self.preserved_fan_prior = None
-            if is_fresh and shown is not None and shown == prev_last:
-                self.expired_local.pop(HEAD_WRITE_FAN, None)
+        self.fan = fan_command(self.fan, token, shown=shown if is_fresh else None, keep_prior=keep_prior)
+        if not keep_prior and is_fresh and shown == prev_last:
+            self.expired_fans = ()
 
     def blocks_fan(self, token: str) -> bool:
         """Only a restored speed can be retried once while it is still on the wire."""
@@ -728,7 +524,7 @@ def _copies(deadline: float, copies: Mapping[str, tuple[Copy, ...]]) -> dict[str
 
 def _remember_late(state: HeadWriteState, name: str, values: list[Any]) -> None:
     """Cloud writes leave the send gate before the head necessarily shows them."""
-    state.late[name] = [*state.late.get(name, ()), *values][-HEAD_WRITES_REMEMBERED:]
+    state.late[name] = [*state.late.get(name, ()), *values][-CLOUD_HISTORY_LIMIT:]
 
 
 def _pass_late(state: HeadWriteState, name: str, value: Any, same: Callable[[Any, Any], bool]) -> bool:
@@ -758,10 +554,9 @@ def _expire(state: HeadWriteState, now: float) -> tuple[bool, PendingWrite | Non
             state.pending = _without(replace(pending, copies=_copies(pending.deadline, live)), ended)
             dropped = pending if state.pending is None else None
     if state.cloud is None:
-        for name in WRITE_STATE_FIELDS:
-            elapsed = [(value, end) for value, end in _kept_writes(state, name, pending) if end <= now]
-            if elapsed:
-                state.expired_local[name] = [*state.expired_local.get(name, ()), *elapsed][-DISPLACED_KEPT:]
+        elapsed = [speed for speed, end in _fan_deadlines(state, pending) if end <= now]
+        if elapsed:
+            state.expired_fans = (*state.expired_fans, *elapsed)[-DISPLACED_KEPT:]
     else:
         for name in HEAD_WRITE_FIELDS:
             expired = [
@@ -852,10 +647,10 @@ def _call_deadline(state: HeadWriteState, now: float) -> float:
     return deadline
 
 
-def _fan_wrote(
+def fan_command(
     fan: FanEchoState, token: str, *, shown: str | None = None, keep_prior: bool = False,
 ) -> FanEchoState:
-    """The fan memory rolled for a speed MXZ sends (``fan_latch.FanEcho.wrote``'s last two): a
+    """The fan memory rolled for a speed MXZ sends: a
     rewrite of the speed already commanded rolls nothing, and with no memory yet it starts from
     this one. On a fresh local send after the previous command expired unshown, keep ``prior``
     while the head still shows it instead of the expired command."""
@@ -1154,8 +949,7 @@ def _fan_actor(state: HeadWriteState, value: str, owed: set[str], *, moved: bool
     ):
         owed.discard(HEAD_WRITE_FAN)
         state.refused.pop(HEAD_WRITE_FAN, None)
-        if state.preserved_fan_prior is None:
-            state.expired_local.pop(HEAD_WRITE_FAN, None)
+        state.expired_fans = ()
         return MXZ_ECHO
     if moved and state.dropped_fan is not None and value == state.dropped_fan[0]:
         state.dropped_fan = None
@@ -1262,7 +1056,6 @@ def classify_report(
             state.refused.pop(name, None)
             if not late:
                 state.late.pop(name, None)
-            state.expired_local.pop(name, None)
             confirmed = confirmed.with_value(name, value)
         actors[name] = actor
     state.confirmed = confirmed
@@ -1288,190 +1081,13 @@ def classify_report(
     return ReportClassification(actors, dropped is not None, confirmed_now, _settle(state, dropped), changed)
 
 
-# Why the legacy ledgers and the record read a field of a report differently (compare_shadow).
-# The legacy ledgers send a lagging head several writes and keep each; the record keeps one in
-# flight and the ones it displaced, so two in flight can be read apart.
-SHADOW_MULTI_WRITE = "expected_multi_write_shadow"
-# A local head's write past ECHO_TIMEOUT: the record drops it, the legacy ledger times only an
-# ESPHome head's setpoint and keeps the rest until a report passes them, so it still holds that
-# write (LegacyVerdict.holds).
-SHADOW_LOCAL_EXPIRY = "expected_local_expiry_shadow"
-# A cloud or generic head's batch the head shows only after the record's deadline for it (its
-# confirm wait, or ECHO_TIMEOUT if longer): the record drops it, the legacy write memory keeps
-# a cloud head's write until a report passes it, so it still holds that write.
-# Named apart from a local head's expiry: the approved plan expects that one and not this, so
-# the cutover has to decide it.
-SHADOW_CLOUD_EXPIRY = "expected_cloud_expiry_shadow"
-# One of the two keeps something of the field and the other nothing, or a cloud head's legacy
-# confirm window is not the record's: a legacy ledger was written or cleared without a call to
-# the head (a test's setup). Every call, batch, refusal and confirmation reaches both.
-SHADOW_DIRECT_MUTATION = "expected_direct_mutation_shadow"
-SHADOW_UNEXPECTED = "unexpected_shadow_mismatch"
-
-
-@dataclass(frozen=True, slots=True)
-class LegacyVerdict:
-    """What the legacy ledgers say of one field of a head's report, read before the report
-    passes them: whether they take it for a person's change (a value no write of MXZ's, and no
-    stale cloud poll, explains), how many writes of MXZ's of the field they still wait on,
-    whether they keep anything of the field at all, and whether they hold a write of MXZ's of
-    the value reported (:func:`write_is_held`), not only that value as what the head last
-    showed."""
-
-    person: bool
-    waiting: int = 0
-    known: bool = True
-    holds: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class ShadowMismatch:
-    """A field of a report the legacy ledgers and the record read differently: its value,
-    whether the legacy ledgers took it for a person's, what the record took it for
-    (:func:`classify_report`), and why the two differ (``SHADOW_*``)."""
-
-    field: str
-    value: Any
-    legacy_person: bool
-    actor: str
-    tag: str
-
-
-def _kept_writes(state: HeadWriteState, name: str, pending: PendingWrite | None) -> list[tuple[Any, float]]:
-    """Each value of this field of a write of MXZ's the record keeps, with when it can no longer
-    land, whether or not that time has come: the write in flight (each copy), the displaced
-    ones and the refused ones."""
-    kept = [(entry[0], entry[1]) for entries in (state.preempted, state.refused) for entry in entries.get(name, ())]
-    if name == HEAD_WRITE_MODE and state.offline_park_until is not None:
-        kept.append((MODE_OFF, state.offline_park_until))
-    if name == HEAD_WRITE_FAN and state.dropped_fan is not None:
-        kept.append(state.dropped_fan)
-    if pending is not None and name in pending.unconfirmed:
-        kept.extend((pending.written[name], copy.until) for copy in pending.field_copies(name))
-    return kept
-
-
-def _in_flight(state: HeadWriteState, name: str, now: float) -> int:
-    """How many copies of MXZ's writes of this field can still land at ``now``: the write in
-    flight's and the displaced ones. A refused call counts no copy, as in the legacy ledgers."""
-    pending = state.pending
-    copies = [copy.until for copy in pending.field_copies(name)] if (
-        pending is not None and name in pending.unconfirmed
-    ) else []
-    copies.extend(entry[1] for entry in state.preempted.get(name, ()))
-    return sum(1 for until in copies if now < until)
-
-
-def _shadow_tag(
-    state: HeadWriteState, name: str, value: Any, legacy: LegacyVerdict, grid: Grid, now: float,
-    window: CloudWindowState | None,
-) -> str:
-    """Why the two read this field differently, from the record before the report, the legacy
-    verdict and the legacy confirm window: a test's direct write of a legacy ledger, a local
-    or a cloud head's write of the value reported that the record let expire and the legacy
-    ledger still holds, more than one write of the field that can still land, on either side,
-    or none of these."""
-    kept = _kept_writes(state, name, state.pending) + state.expired_local.get(name, [])
-    known = bool(kept) or bool(state.late.get(name)) or (
-        state.fan.last is not None if name == HEAD_WRITE_FAN else state.confirmed.get(name) is not None
-    )
-    if legacy.known != known or window != state.cloud:
-        return SHADOW_DIRECT_MUTATION
-    same = _same(name, grid)
-    if legacy.holds and any(same(value, kept_value) and now >= until for kept_value, until in kept):
-        return SHADOW_LOCAL_EXPIRY if state.cloud is None else SHADOW_CLOUD_EXPIRY
-    if (
-        state.cloud is None and name == HEAD_WRITE_FAN and legacy.person
-        and state.preserved_fan_prior is not None and value == state.preserved_fan_prior
-        and value == state.fan.prior
-        and any(now >= until for _kept_value, until in state.expired_local.get(HEAD_WRITE_FAN, ()))
-    ):
-        return SHADOW_LOCAL_EXPIRY
-    pending = state.pending
-    landed_behind = (
-        pending is not None and name in pending.unconfirmed and name != HEAD_WRITE_FAN
-        and any(now < copy.until for copy in pending.field_copies(name))
-        and name not in pending.baseline_cleared
-        and (before := pending.baseline.get(name)) is not None
-        and (last := state.confirmed.get(name)) is not None and not same(before, last)
-    )
-    if legacy.waiting >= 2 or _in_flight(state, name, now) >= 2 or landed_behind:
-        return SHADOW_MULTI_WRITE
-    return SHADOW_UNEXPECTED
-
-
-def compare_shadow(
-    state: HeadWriteState,
-    reading: Mapping[str, Any],
-    legacy: Mapping[str, LegacyVerdict],
-    *,
-    previous: Mapping[str, Any] | None = None,
-    grid: Grid,
-    now: float,
-    now_wall: float,
-    window: CloudWindowState | None = None,
-    classification: ReportClassification | None = None,
-) -> tuple[ReportClassification, tuple[ShadowMismatch, ...]]:
-    """A head's report read by the record (:func:`classify_report`, which moves the record as it
-    always does) and compared, field by field, with what the legacy ledgers read (``legacy``,
-    for the fields they read). A field the record takes for a person's change (``EXTERNAL``)
-    and the legacy ledgers do not, or the other way round, is a :class:`ShadowMismatch`, with
-    the reason read off the record as it stood before the report. A field the head does not
-    show is not compared. ``window``: a cloud or generic head's legacy confirm window, as the
-    record keeps one (None for a local head)."""
-    compared = [name for name in legacy if reading.get(name) is not None]
-    before = state
-    if classification is None:
-        before = deepcopy(state) if compared else state
-        classification = classify_report(state, reading, previous=previous, grid=grid, now=now, now_wall=now_wall)
-    mismatches = []
-    for name in compared:
-        actor = classification.field_actors.get(name)
-        verdict = legacy[name]
-        if actor is not None and (actor == EXTERNAL) != verdict.person:
-            tag = _shadow_tag(before, name, reading[name], verdict, grid, now, window)
-            mismatches.append(ShadowMismatch(name, reading[name], verdict.person, actor, tag))
-    return classification, tuple(mismatches)
-
-
-# A shadow step that raised (shadow_step): counted with the mismatches, by head.
-SHADOW_ERROR = "shadow_error"
-SHADOW_LOGGER = logging.getLogger(f"{__name__}.shadow")
-
-
-def shadow_tally_of(host: Any) -> defaultdict[str, Counter[str]]:
-    """``host``'s count of each head's shadow mismatches by reason (``SHADOW_*``) and of its
-    shadow steps that raised (``SHADOW_ERROR``), by climate entity id, made on first use."""
-    tally: defaultdict[str, Counter[str]] | None = getattr(host, "_shadow_tally", None)
-    if tally is None:
-        tally = defaultdict(Counter)
-        host._shadow_tally = tally
-    return tally
-
-
-def shadow_mismatch(host: Any, climate_id: str, mismatch: ShadowMismatch) -> None:
-    """Count a report field the record read apart from the legacy ledgers, and log it at debug
-    level with the mismatch attached (``mxz_shadow``)."""
-    shadow_tally_of(host)[climate_id][mismatch.tag] += 1
-    SHADOW_LOGGER.debug(
-        "MXZ: %s reported %s %r: the write record reads %s, the legacy ledgers %s (%s)",
-        climate_id, mismatch.field, mismatch.value, mismatch.actor,
-        "a person's change" if mismatch.legacy_person else "no person's change", mismatch.tag,
-        extra={"mxz_shadow": mismatch, "mxz_climate_id": climate_id},
-    )
-
-
-@contextmanager
-def shadow_step(host: Any, climate_id: str, step: str) -> Iterator[None]:
-    """Count and log a failure of the legacy comparison without stopping the live call."""
-    try:
-        yield
-    except Exception:
-        shadow_tally_of(host)[climate_id][SHADOW_ERROR] += 1
-        SHADOW_LOGGER.debug(
-            "MXZ: legacy comparison step %s raised for %s", step, climate_id,
-            exc_info=True, extra={"mxz_shadow_error": step, "mxz_climate_id": climate_id},
-        )
+def _fan_deadlines(state: HeadWriteState, pending: PendingWrite | None) -> Iterator[tuple[str, float]]:
+    yield from state.refused.get(HEAD_WRITE_FAN, ())
+    if state.dropped_fan is not None:
+        yield state.dropped_fan
+    if pending is not None and HEAD_WRITE_FAN in pending.unconfirmed:
+        for copy in pending.field_copies(HEAD_WRITE_FAN):
+            yield pending.written[HEAD_WRITE_FAN], copy.until
 
 
 def _mxz_value(state: HeadWriteState, name: str, value: Any, grid: Grid) -> bool:
@@ -1509,7 +1125,6 @@ def mark_pressed(
             changed = True
         if state.refused.pop(name, None) is not None:
             changed = True
-        state.expired_local.pop(name, None)
         if pending is not None and name not in pending.baseline_cleared:
             state.pending = replace(pending, baseline_cleared=pending.baseline_cleared | {name})
             changed = True
@@ -1575,7 +1190,7 @@ def cloud_batch_sent(
     shown: Mapping[str, Any],
 ) -> None:
     """A cloud head's batch went out while it showed ``shown`` (:func:`head_reading`): a new
-    confirm wait, and the states the batch supersedes (``cloud.CloudHead.sent``). A batch with no
+    confirm wait, and the states the batch supersedes. A batch with no
     fan supersedes no fan: the fan the head shows then, and the last one MXZ sent even if
     unconfirmed, is the one it should keep showing. The same for a batch with no setpoint."""
     if window.confirmed:
@@ -1655,8 +1270,8 @@ def write_state_record(state: HeadWriteState) -> dict[str, Any]:
         record["parked"] = parked
     if state.dropped_fan is not None:
         record["dropped_fan"] = state.dropped_fan[0]
-    if state.expired_local:
-        record["expired"] = {name: [value for value, _ in kept] for name, kept in state.expired_local.items()}
+    if state.expired_fans:
+        record["expired"] = {HEAD_WRITE_FAN: list(state.expired_fans)}
     if state.late:
         record["late"] = {name: list(values) for name, values in state.late.items()}
     return record
@@ -1751,7 +1366,7 @@ def write_state_restored(
         if not isinstance(record, dict) or record.get("v") != WRITE_STATE_VERSION:
             raise _NotARecord("version")
         confirmed = _snapshot(record.get("confirmed"))
-        late = _values(record.get("late", {}), HEAD_WRITE_FIELDS, HEAD_WRITES_REMEMBERED)
+        late = _values(record.get("late", {}), HEAD_WRITE_FIELDS, CLOUD_HISTORY_LIMIT)
         expired = _values(record.get("expired", {}), WRITE_STATE_FIELDS)
         speed = _value(HEAD_WRITE_FAN, record["dropped_fan"]) if "dropped_fan" in record else None
         parked = record.get("parked", [])
@@ -1781,7 +1396,7 @@ def write_state_restored(
     state = _numbered(HeadWriteState(
         confirmed=confirmed, pending=pending, preempted=preempted, refused=refused, last_confirmed_wall=wall,
         dropped_fan=None if speed is None else (speed, deadline), late=late if same_unit else {},
-        expired_local={name: [(value, now) for value in values] for name, values in expired.items()} if same_unit else {},
+        expired_fans=tuple(expired.get(HEAD_WRITE_FAN, ())) if same_unit else (),
     ))
     for i, (value, until, group, _) in enumerate(preempted.get("temperature", ())):
         if i in parked:
@@ -1789,6 +1404,24 @@ def write_state_restored(
             state.parked_calls.add(state.last_group)
             preempted["temperature"][i] = value, until, group, state.last_group
     return state
+
+
+def _legacy_entries(record: Any) -> TypeGuard[list[list[Any]]]:
+    """Validate a nonempty list of value/count pairs, including the old blank sentinel."""
+    if not isinstance(record, list) or not record:
+        return False
+    for index, entry in enumerate(record):
+        if not isinstance(entry, list) or len(entry) != 2:
+            return False
+        value, count = entry
+        if type(count) is not int or count < 0:
+            return False
+        if value is None:
+            if index or count or len(record) == 1:
+                return False
+        elif not (isinstance(value, str) or finite_number(value)):
+            return False
+    return record[0][0] is not None or record[1][1] > 0
 
 
 def write_state_from_legacy(
@@ -1801,7 +1434,7 @@ def write_state_from_legacy(
     fan: FanEchoState | None = None,
     fan_behind: bool = False,
 ) -> HeadWriteState:
-    """A head's record built from what a store kept before it (each field's ``HeadWriteMemory``
+    """A head's record built from what a store kept before it (each field's legacy
     record, by field), at a start at ``now``. The value the head showed first in a record (none
     behind a blank entry) is what MXZ last saw. Every copy the record still counts is a write
     that can still land until ``deadline``: the last one in flight, the ones before it
@@ -1813,7 +1446,7 @@ def write_state_from_legacy(
     written: dict[str, Any] = {}
     for name in HEAD_WRITE_FIELDS:
         record = records.get(name)
-        if not isinstance(record, list) or HeadWriteMemory.restored(len(record), record) is None:
+        if not _legacy_entries(record):
             continue
         blank = record[0][0] is None
         entries = record[1:] if blank else record
