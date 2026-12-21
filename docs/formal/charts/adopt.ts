@@ -1,33 +1,29 @@
-// Labels for reading MXZCoordinator's changes made at a head (WithAdopt) with the
-// pstack /statechart skill (docs/formal/STATECHART.md, "User flows"). Words are what a
-// person sees: the room's target in Home Assistant, the setpoint the head shows, and
-// whether MXZ has a write on its way to the head.
-const onTheWay = (v: any) => Object.keys(v.spQueue ?? {}).length > 0;
-
+// The display and the target are visible. Pending describes what MXZ still
+// expects, even when a matching press could have been the echo.
 export const title = "A change made at the head becomes the room's target";
 
 export const state = (v: any) =>
-  (v.holding ? "A change at the head is holding" : v.spShown === v.target ? "Head shows the target" : "Head shows another value") +
-  (onTheWay(v) ? ", MXZ's write on its way" : "") +
+  (v.holding ? "Waiting to adopt a change" : v.spShown === v.target ? "Head shows the target" : "Head shows another value") +
+  (v.spPending !== 0 ? ", awaiting confirmation" : "") +
   (v.quiet ? ", starting up" : "");
 
 export const group = (v: any) =>
-  v.adopted.length || v.writeInHold ? "broken" : v.holding ? "holding" : v.quiet ? "starting" : "watching";
+  v.spOverlap || v.writeInHold || v.adopted.length ? "broken" : v.holding ? "holding" : v.quiet ? "starting" : "watching";
 
 export const colors = { watching: "blue", holding: "orange", starting: "purple", broken: "pink" };
 
 export const step = (action: string, from: any, to: any) => {
   switch (action) {
     case "SetTarget":
-      return "a person sets a new target in Home Assistant";
+      return "target edit";
     case "WriteSp":
-      return "MXZ writes the target to the head";
+      return "MXZ sends the target";
     case "HeadShows":
-      return "the head shows MXZ's write";
+      return "the write lands";
     case "PersonPress":
-      return "a person presses a value at the head";
+      return from.spPending === to.spShown ? "a press matches the write" : "a person changes the setpoint";
     case "AdoptFires":
-      return to.target !== from.target ? "the hold ends: the room takes the head's value" : "the hold ends: nothing to take";
+      return to.target !== from.target ? "the room takes the new target" : "the hold ends";
     case "QuietEnds":
       return "startup quiet ends";
     case "Reload":
