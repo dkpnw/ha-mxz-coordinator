@@ -126,8 +126,8 @@ purpose, change the rule, the docs and the tests together, and say so in the PR.
 ## Findings
 
 F1 reproduced a false hold when a slow head reported an earlier command.
-Ordinary local boost now waits for the pending speed. MXZ keeps the last
-and previous speeds even after confirmation, so a remote pick matching
+Ordinary local boost now waits for the pending speed. MXZ keeps both
+echo baselines even after confirmation, so a remote pick matching
 either can look like an echo. Check the exceptions in `docs/formal/README.md`.
 
 ## Scope and bounds
@@ -137,8 +137,10 @@ rung and no passing time. The recorded TLC counts in `docs/formal/README.md`
 are 145,949 distinct states for `ci-fan`, 287,947 for `ci-fan-crash` and
 395,664 for `ci-fan-lag`. Use the integration tests for cloud pacing and
 the real timeout. For explicit thermostat requests also run
-`tests/test_explicit_fan_pick.py`. A thermostat pick sets the hold before the
-call. `FanReports` keeps the speeds that may arrive first. These checks use
-simulated heads.
+`tests/test_explicit_fan_pick.py`. On a head with Auto, check that MXZ sets
+the hold before it sends a fixed speed and releases it when you choose Auto.
+`FanReports` keeps the speeds that may arrive first. On a head without Auto,
+check that MXZ sends the speed without setting a hold and that the Fan auto
+switch stays unavailable. These checks use simulated heads.
 
 Keep this in step with the code with `/maintain-formal-verification-skill`.

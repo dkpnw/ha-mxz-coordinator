@@ -479,9 +479,14 @@ adoption holds but preserves the saved turn-on exception above.
 
 ### 3.12 A head's fan hold and the fan echo ledger
 
-Chart F1–F11 covers the hold. `HeadWriteState.fan` keeps the last and previous
-speeds MXZ commanded or adopted. A reply to the latest command leaves the previous
-speed recognizable. `blocks_fan` prevents another automatic speed while the first
+Chart F1–F11 covers the hold. MXZ uses `HeadWriteState.fan.last` and `prior` as
+echo baselines. A new speed normally moves `last` to `prior`. Suppose a local
+command for `medium` expires unseen. If the head still shows `high` when MXZ
+sends `low`, MXZ sets `last` to `low` and keeps `prior` at `high`. Even after
+the head reports `low`, MXZ can recognize a delayed `high` as an echo and a
+switch to `medium` as a manual pick.
+
+`blocks_fan` prevents another automatic speed while the first
 is outstanding. After a start MXZ can retry the same restored speed once.
 `FanHold.observe_report` can recognize a remote pick while a write is pending.
 The hold takes precedence over boost. `AtMostOneFanInFlight` checks the send rule
@@ -494,13 +499,16 @@ The implementation also handles these cases.
 - **A paused head and a dry head** are read for a pick and never written (6174–6194, 6526–6549; now one method, `FanHold.read`).
 - **A cloud head** moves one rung per 300 seconds (4085–4108; now `fan_latch.cloud_fan_step`, one speed of the head's own ladder at a time, #184).
 - **A head left alone at its target** (3.6) is sent heat or cool with a satisfied engage, so its fan step is the hand-back to auto (`fan_act`), never a ladder rung, and nothing while a person's pick is held.
-- **A thermostat fan pick** takes effect in `FanHold.async_pick` before the call,
-  even if the person chooses the current boost speed. A refusal leaves the hold
-  in place. Auto on the thermostat hands control back. While a pick is pending,
-  an earlier Auto report can look just like Auto chosen at the remote. MXZ keeps
-  the hold if that report can still be from before the pick.
+- **A thermostat fan pick** depends on whether the head supports Auto.
+  Without Auto, MXZ sends the speed without setting a hold and the Fan auto
+  switch stays unavailable. With Auto, `FanHold.async_pick` sets a hold
+  before MXZ sends a fixed speed, even if it matches the current boost speed.
+  A refusal leaves the hold in place. Choosing Auto on the thermostat hands
+  control back. While a pick is pending, an earlier Auto report can look just
+  like Auto chosen at the remote. MXZ keeps the hold if that report can still
+  be from before the pick.
 - **Fan restore.** The `fan` record or newer Fan auto restore data supplies the
-  hold, command pair and speeds allowed when MXZ sent them. `FanReports` tracks
+  hold, echo baselines and speeds allowed when MXZ sent them. `FanReports` tracks
   reports still due across manual picks. `fan_queue` and `fan_picked` preserve
   that history and the pending choice across a start. Ordinary local boost no
   longer builds a list of older commands. `older_fan_commands` can still carry
