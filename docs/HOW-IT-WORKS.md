@@ -270,11 +270,15 @@ report 70 °F as 21.0 °C (69.8 °F). That counts as an answer. If the head goes
 while off, MXZ remembers the last setpoint it actually showed. A lost command can't
 replace it. Simply turning the head back on at that old setting leaves the target alone.
 
-If a call fails, MXZ can retry without waiting for an echo. For a single setpoint
-that ESPHome refused before sending, MXZ forgets the attempt immediately. For a mode,
-a Heat to / Cool to pair or a setpoint sent through another local integration, the
-call may have gone through before the error. MXZ can still recognize a late report
-of that value for up to the same 60 seconds.
+A failed call adds no echo wait of its own. Another setting on the same head can
+still delay a retry. For example, if the mode call succeeds but the setpoint call
+fails, MXZ waits for the head to report the new mode or for the 60 seconds to
+expire before retrying the setpoint.
+
+If ESPHome refuses a single setpoint before sending it, MXZ forgets the attempt
+immediately. For a mode, a Heat to / Cool to pair or a setpoint sent through another
+local integration, the call may have gone through before the error. MXZ can still
+recognize a late report of that value for up to 60 seconds from the send.
 
 ## More scenarios
 

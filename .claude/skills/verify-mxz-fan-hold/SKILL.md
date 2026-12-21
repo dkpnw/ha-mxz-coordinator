@@ -32,8 +32,10 @@ Model rules (`docs/formal/tla/MXZCoordinator.tla` with `WithFan`, room 1's fan):
   hold if a broken implementation does let a second speed through.
 - Require counterexamples to the four reachability goals.
   `NeverStrictHoldAcrossAStart` and `NeverKnownExceptionLosesAPick` exercise a
-  saved hold and a documented exception. `NeverLagEcho` and
-  `NeverDefersFanMidFlight` reach a late reply and a decision to wait.
+  saved hold and a documented exception. In the `NeverLagEcho` trace, the head
+  still shows the previous speed while the new command is outstanding.
+  In `NeverDefersFanMidFlight`, MXZ decides on a different speed and waits
+  to send it.
 
 The fan check runs five files under `tests/`. `test_properties_fan.py` and
 `test_properties_restart.py` exercise choices and restarts. `test_fan_lag_memory.py`
