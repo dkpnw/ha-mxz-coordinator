@@ -415,6 +415,18 @@ def _assert_refused(result: dict[str, Any], named: list[str], others: list[str])
     assert not any(repr(rid) in shown for rid in others), shown
 
 
+def _home_assistant_refused(result: dict[str, Any]) -> bool:
+    """Whether Home Assistant itself stopped the flow because the entry is not migrated.
+
+    From 2027.1 it lets no flow write an entry whose migration has not run, and aborts
+    with its own ``entry_not_migrated``. Up to 2026.11 it opens the flow on such an entry,
+    so there the refusal has to be this integration's.
+    """
+    return (result["type"], result.get("reason"), result.get("translation_domain")) == (
+        FlowResultType.ABORT, "entry_not_migrated", "homeassistant",
+    )
+
+
 @pytest.mark.parametrize(
     ("damage", "value", "named"), RECORD_DAMAGE + ROOMS_DAMAGE, ids=RECORD_IDS + ROOMS_IDS
 )
@@ -554,7 +566,8 @@ async def test_reconfigure_refuses_an_older_entry_whose_rooms_are_no_list_and_wr
 
     result, shown = await _ask_reconfigure_to_save(hass, entry, rooms)
 
-    _assert_refused(result, [], ["primary", "secondary", "zone_3"])
+    if not _home_assistant_refused(result):
+        _assert_refused(result, [], ["primary", "secondary", "zone_3"])
     assert shown == []
     assert (dict(entry.data), dict(entry.options), entry.title, entry.unique_id) == stored
     assert not await _restart(hass, entry)
@@ -675,7 +688,8 @@ async def test_configure_offers_nothing_to_save_on_an_older_entry_whose_rooms_ar
     hass: HomeAssistant, hass_storage: dict[str, Any], value: Any
 ) -> None:
     """The same control on the entry the migration refused: a save from Configure would
-    write the entry without the value, and it is not offered one."""
+    write the entry without the value, and it is not offered one. Home Assistant 2027.1
+    does not open Configure on such an entry at all."""
     saved = _case("reordered_before", reconfigurable=True)
     saved["entry"]["data"]["zones"] = value
     entry = _install(hass, hass_storage, saved)
@@ -688,7 +702,7 @@ async def test_configure_offers_nothing_to_save_on_an_older_entry_whose_rooms_ar
 
     manager = hass.config_entries.options
     result = await manager.async_init(entry.entry_id)
-    for _ in range(2):
+    for _ in range(0 if _home_assistant_refused(result) else 2):
         assert result["type"] is FlowResultType.FORM, result
         assert result["errors"] and not result["data_schema"].schema, result
         result = await manager.async_configure(result["flow_id"], {})
