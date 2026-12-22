@@ -26,6 +26,7 @@ from custom_components.mxz_coordinator.const import DOMAIN
 from custom_components.mxz_coordinator.coordinator import _parse_zones
 from tests.ha_test import MockConfigEntry
 from tests.test_drive import _set_temp
+from tests.test_one_home_migration import _household, _saved
 from tests.test_room_id_decoupling import SENSORS, _register_heads
 from tests.test_room_id_migration import (
     _case,
@@ -184,16 +185,16 @@ async def test_a_v2_3_entry_with_a_room_it_cannot_read_is_migrated_whole_and_doe
 
 
 @pytest.mark.parametrize("value", [
-    "not rooms", 42, {"primary": {"name": "Room A", "climate": "climate.head_1"}},
-], ids=["text", "number", "mapping"])
+    "not rooms", 42, {"primary": {"name": "Room A", "climate": "climate.head_1"}}, "", {}, 0, False,
+], ids=["text", "number", "mapping", "empty-text", "empty-mapping", "zero", "false"])
 @pytest.mark.parametrize("version", [(2, 3), (2, 2), (2, 1)], ids=["v2.3", "v2.2", "v2.1"])
 async def test_an_older_entry_whose_rooms_are_no_list_is_not_migrated_and_keeps_every_record(
     hass: HomeAssistant, hass_storage: dict[str, Any], value: Any, version: tuple[int, int]
 ) -> None:
-    """Up to entry v2.3 the rooms were one list. Something else stored there has no reading
-    as rooms, and a migration that wrote the entry without it would leave no room and no
-    way back. The entry is refused where it stands: not one key of it is rewritten, no
-    step of the migration runs, and every record stays."""
+    """Up to entry v2.3 the rooms were one list. Anything else stored there, empty or not,
+    has no reading as rooms, and a migration that wrote the entry without it would leave
+    no room and no way back. The entry is refused where it stands: not one key of it is
+    rewritten, no step of the migration runs, and every record stays."""
     saved = _case("reordered_before")
     saved["entry"]["data"]["zones"] = value
     saved["entry"]["version"], saved["entry"]["minor_version"] = version
@@ -215,6 +216,60 @@ async def test_an_older_entry_whose_rooms_are_no_list_is_not_migrated_and_keeps_
     assert events == []
     assert _records(hass, entry) == records
     assert _devices(hass, entry) == devices
+
+
+@pytest.mark.parametrize("data", [
+    {},
+    {"zones": None},
+    {"zones": []},
+    # Rooms saved while the entry was disabled are the rooms: a value left under the old
+    # key beside them is not read, so it stops nothing.
+    {"rooms": {}, "priority_order": [], "zones": "left behind"},
+], ids=["no-key", "none", "empty-list", "rooms-beside"])
+async def test_an_older_entry_that_stores_no_room_is_migrated_and_loads_with_none(
+    hass: HomeAssistant, data: dict[str, Any]
+) -> None:
+    """The control. No key, nothing under it and an empty list all say the entry has no
+    room, which is not damage: there is nothing the migration could leave out."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, minor_version=3, data=deepcopy(data),
+        options={"idle_action": "fan_only"},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert "zones" not in entry.data
+    assert entry.runtime_data.zones == []
+
+
+@pytest.mark.parametrize("value", ["", {}, 0, False], ids=["text", "mapping", "zero", "false"])
+async def test_a_v1_entry_with_an_empty_value_beside_its_flat_rooms_is_read_from_the_flat_keys(
+    hass: HomeAssistant, value: Any
+) -> None:
+    """The control for the oldest layout. Its rooms are the flat keys, and every release
+    has read them past an empty value under the newer key. Nothing is left out, so the
+    entry migrates and loads with both rooms."""
+    saved = _saved("saved_by_2_20_0")
+    _household(hass, saved)
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=saved["version"], minor_version=saved["minor_version"],
+        data={**deepcopy(saved["data"]), "zones": value}, options=deepcopy(saved["options"]),
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert [(zone.room_id, zone.climate_id) for zone in entry.runtime_data.zones] == [
+        ("primary", saved["data"]["primary_climate"]),
+        ("secondary", saved["data"]["secondary_climate"]),
+    ]
 
 
 @pytest.mark.parametrize(("order", "loads_as"), [

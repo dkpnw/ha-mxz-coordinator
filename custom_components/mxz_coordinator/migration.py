@@ -34,7 +34,7 @@ from .const import (
     ZONE_VANE_HORIZONTAL,
     ZONE_VANE_VERTICAL,
 )
-from .settings import one_home, one_home_v2
+from .settings import one_home, one_home_v2, rooms_unreadable
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,16 +70,14 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     and the entry is left as it is.
 
     So is an entry below v3 that stores, where its zones list belongs, something
-    that is no list. That has no reading as rooms. Written out as v3.1 the
-    entry would hold no room, and setup would remove every room's entities.
-    Nothing stored (no key, or an empty value) reads as no rooms, as it always
-    has.
+    that is no list (``settings.rooms_unreadable``). That has no reading as
+    rooms. Written out as v3.1 the entry would hold no room, and setup would
+    remove every room's entities. No key, or nothing under it, is an entry
+    with no rooms and migrates as one.
     """
     if entry.version > 3:
         return False  # downgrade from a future version: bail
-    stored = {**entry.data, **entry.options}
-    zones = stored.get(CONF_ZONES)
-    if entry.version < 3 and CONF_ROOMS not in stored and zones and not isinstance(zones, list):
+    if entry.version < 3 and rooms_unreadable(entry.data, entry.options):
         _LOGGER.error(
             "The rooms this MXZ Coordinator entry stores are not a list and cannot be "
             "read. The entry was left as it is and no entity was removed."

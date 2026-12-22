@@ -858,6 +858,16 @@ def _room_layout(merged: Mapping[str, Any]) -> dict[str, Any]:
     return migrate_v2_to_v3(layout)
 
 
+def rooms_unreadable(data: Mapping[str, Any], options: Mapping[str, Any]) -> bool:
+    """Whether an entry older than v3.1 stores, as its rooms, something that is no list.
+
+    That has no reading as rooms, so ``one_home`` leaves it out. Read on the fly, that
+    costs nothing. Written back, the entry would hold no room.
+    """
+    merged = {**data, **options}
+    return CONF_ROOMS not in merged and not isinstance(_zones(merged), list | None)
+
+
 def one_home(
     data: Mapping[str, Any], options: Mapping[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
