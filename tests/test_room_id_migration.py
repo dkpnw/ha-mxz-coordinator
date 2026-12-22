@@ -40,6 +40,7 @@ from custom_components.mxz_coordinator.settings import (
     one_home,
     one_home_v2,
 )
+from tests.clocks import pass_time, time_approx
 from tests.flow_pages import open_options_page, prefilled, save_options, submit
 from tests.ha_test import MockConfigEntry, async_fire_time_changed
 from tests.one_home import assert_one_home, room_list, rooms_data, slot_id
@@ -218,10 +219,17 @@ def _kept_values(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, Any]:
 async def test_saved_room_values_survive_the_migration_a_reload_and_a_restart(
     hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any
 ) -> None:
-    """Every value the room state store held resumes on the room it was saved for.
+    """The values this install's store held resume on the room they were saved for: a paused
+    dual-setpoint room with a manual fan hold, and a disabled room on a freeze-floor run.
 
     The store's per-room sections are keyed by head and are not rewritten: what this
     checks is that each room, found by its new id, is still handed its own head's record.
+
+    The store also holds a finish wait and Room B's hands-off release, and this install keeps
+    neither, on entry v2.3 as on v3.1. No room calls for the other mode against a run, so the
+    first decision ends the wait; and Room B's freeze-floor run is MXZ's own, after which the
+    room parks again. The next test follows those two values from a store whose install
+    keeps them.
     """
     saved = _case("dual_and_opening")
     record = saved["stores"]["room_state"]
@@ -266,6 +274,13 @@ async def test_saved_room_values_survive_the_migration_a_reload_and_a_restart(
     assert first["floor"]["climate.head_2"]["floor_run"]["direction"] == "heat"
     assert first["fan"]["climate.head_1"]["held"] is True
     assert first["openings"]["rooms"]["climate.head_1"]["state"] == "paused"
+    # The two values this install ends (the docstring says why).
+    assert record["mode"]["finish_wait_for"] == ["primary"]
+    assert not [key for key in first["mode"] if key.startswith("finish_wait")]
+    assert coordinator._waited_for() == frozenset()
+    assert rooms["climate.head_2"]["hands_off_released"] is True
+    assert first["rooms"]["climate.head_2"]["hands_off_released"] is False
+    assert coordinator.hands_off_phase(coordinator.zones[1]) == "floor"
 
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
@@ -281,6 +296,280 @@ async def test_saved_room_values_survive_the_migration_a_reload_and_a_restart(
     assert last["floor"]["climate.head_2"]["floor_run"]["direction"] == "heat"
     assert last["fan"]["climate.head_1"]["held"] is True
     assert last["openings"]["rooms"]["climate.head_1"]["state"] == "paused"
+
+
+# --- a finish wait and a hands-off release the store held -----------------------------
+
+WAIT_CAP = 30 * 60  # the default cap on a finish wait, seconds
+WAITED = 10 * 60  # how long the stored wait had run when the store was saved
+ROOMS_BY_ID = [("primary", "Room A"), ("secondary", "Room B"), ("zone_3", "Room C")]
+
+
+def _wait_and_release_stores(
+    heads: list[str], saved_at: float, since: float, *, wait: bool = True, released: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """The two stores entry v2.3's release wrote for three rooms at one moment.
+
+    Room B, second in the order, is cooling. Room A, first, calls heat and has waited for
+    that run since ``since``: the wait names Room B by the id its place gave it. Room C is
+    hands-off and disabled, MXZ's off has landed there (released), and a person has since
+    put its head on fan only.
+
+    These are that release's own writes: its code (main at 5995d66) was run to this moment
+    on the same heads and both stores were read back. Here the head ids are filled in and
+    the one instant of that run is spread over ``since`` and ``saved_at``. For the control,
+    ``wait`` False leaves the wait out and ``released`` False records no release.
+    """
+    def room(reading: float, *, enable: bool = True, hands_off_released: bool = False) -> dict[str, Any]:
+        return {
+            "target": 70.0, "target_low": None, "target_high": None, "target_source": None,
+            "target_set_at": None, "drift": None, "enable": enable,
+            "hands_off_released": hands_off_released, "reading": reading,
+        }
+
+    def confirmed(mode: str | None = None, low: float | None = None, high: float | None = None) -> dict[str, Any]:
+        return {"v": 1, "confirmed": {
+            "hvac_mode": mode, "temperature": None, "target_temp_low": low, "target_temp_high": high,
+        }}
+
+    mode: dict[str, Any] = {"mode": "cool", "mode_at": since, "mode_by_votes": False}
+    if wait:
+        mode |= {"finish_wait_since": since, "finish_wait_mode": "cool", "finish_wait_for": ["secondary"]}
+    room_state = {
+        "saved_at": saved_at, "unit": "°F", "fan_queues": True,
+        "rooms": {
+            heads[0]: room(66.0),
+            heads[1]: room(72.0),
+            heads[2]: room(70.0, enable=False, hands_off_released=released),
+        },
+        "switches": {
+            "coordinator_enable": True, "eco_idle": False, "heat_lockout": False, "cool_lockout": False,
+        },
+        "fan": {
+            heads[0]: {"held": False, "last_fan_command": "auto", "prior_fan_command": "auto",
+                       "own_fan_speeds": []},
+            heads[1]: {"held": False, "last_fan_command": "medium", "prior_fan_command": "high",
+                       "own_fan_speeds": ["high", "medium"]},
+            heads[2]: {"held": False, "last_fan_command": None, "prior_fan_command": None},
+        },
+        "floor": {},
+        "head_write_state": {
+            heads[0]: confirmed(),
+            heads[1]: {**confirmed("cool", 68.0, 70.0), "confirmed_wall": since},
+            heads[2]: confirmed(),
+        },
+        "mode": mode,
+        "openings": {"rooms": {}},
+    }
+    return {"room_state": room_state, "mode_change": deepcopy(mode)}
+
+
+async def _install_a_wait_and_a_release(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any, **left_out: bool,
+) -> tuple[MockConfigEntry, list[str], float]:
+    """Three rooms as entry v2.3's release left them mid-wait, before the upgrade first starts.
+
+    The entry, its heads in room order, and when the stored wait began.
+    """
+    saved_at = 1_800_000_000.0
+    since = saved_at - WAITED
+    freezer.move_to(dt_util.utc_from_timestamp(saved_at + 5))
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    heads = await _register_heads(hass, count=3)
+    for sensor, reads in zip(SENSORS, (66.0, 72.0, 70.0), strict=True):
+        await _set_temp(hass, sensor, reads)
+    # The heads as they stand: Room B's cooling on MXZ's setpoints, Room C's on fan only.
+    for service, data in (
+        ("set_temperature", {"hvac_mode": "cool", "target_temp_low": 68, "target_temp_high": 70}),
+        ("set_fan_mode", {"fan_mode": "medium"}),
+    ):
+        await hass.services.async_call("climate", service, {"entity_id": heads[1], **data}, blocking=True)
+    await hass.services.async_call(
+        "climate", "set_hvac_mode", {"entity_id": heads[2], "hvac_mode": "fan_only"}, blocking=True
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, minor_version=3, unique_id="|".join(heads),
+        data={"zones": [
+            {"name": "Room A", "climate": heads[0], "sensor": SENSORS[0]},
+            {"name": "Room B", "climate": heads[1], "sensor": SENSORS[1]},
+            {"name": "Room C", "climate": heads[2], "sensor": SENSORS[2], "hands_off": True},
+        ]},
+    )
+    entry.add_to_hass(hass)
+    for name, data in _wait_and_release_stores(heads, saved_at, since, **left_out).items():
+        key = f"mxz_coordinator.{entry.entry_id}.{name}"
+        hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": data}
+    return entry, heads, since
+
+
+def _wait_and_release_shown(
+    hass: HomeAssistant, entry: MockConfigEntry, heads: list[str]
+) -> dict[str, Any]:
+    """What the running entry shows of the wait and of the release, and each head's mode."""
+    plan = hass.states.get(_eid(hass, entry, "plan"))
+    rows = {row["name"]: row for row in plan.attributes["zones"]}
+    thermostat = hass.states.get(_eid(hass, entry, "primary_thermostat"))
+    return {
+        "shared mode": plan.state,
+        "Room A waits for": rows["Room A"].get("waiting_for"),
+        "Room A's thermostat says it waits for": thermostat.attributes.get("waiting_for"),
+        "Room B waits for": rows["Room B"].get("waiting_for"),
+        "Room C": rows["Room C"]["hands_off"],
+        "heads": [hass.states.get(head).state for head in heads],
+    }
+
+
+async def _wait_and_release_stored(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any, entry: MockConfigEntry,
+    heads: list[str],
+) -> dict[str, Any]:
+    """What both stores hold of the wait and of each room's release, once pending writes land."""
+    freezer.tick(30)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    room_state, mode_change = (
+        hass_storage[f"mxz_coordinator.{entry.entry_id}.{name}"]["data"]
+        for name in ("room_state", "mode_change")
+    )
+
+    def wait(record: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in record.items() if key.startswith("finish_wait")}
+
+    return {
+        "wait in the room state store": wait(room_state["mode"]),
+        "wait in the mode record": wait(mode_change),
+        "released": [room_state["rooms"][head]["hands_off_released"] for head in heads],
+    }
+
+
+@pytest.mark.parametrize("running_head", ["reporting", "late"])
+async def test_a_stored_finish_wait_and_hands_off_release_survive_the_migration_a_reload_and_a_restart(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any, running_head: str
+) -> None:
+    """A wait and a release a v2.3 store holds go on through the migration, a reload and a restart.
+
+    ``mode.finish_wait_for`` is the one stored value that names rooms by id. The store says
+    Room A has waited ten minutes for ``secondary``, and the migration gives Room B that id,
+    so the upgraded release's first start keeps cool for Room B's run and sends Room A's head
+    no heat. With Room B's head ``late`` (not reporting yet at that start) the stored id is
+    all that says a run was under way. The wait keeps its start: the cap lets Room A in thirty
+    minutes after the stored start, twenty after the upgrade.
+
+    Room C's release is kept with it: its head stays on the fan only a person chose and is
+    never written to. The control below shows what each value is kept from.
+    """
+    entry, heads, since = await _install_a_wait_and_a_release(hass, hass_storage, freezer)
+    to_room_c: list[str] = []
+    hass.bus.async_listen(
+        "state_changed",
+        lambda event: to_room_c.append(event.data["new_state"].state)
+        if event.data["entity_id"] == heads[2] else None,
+    )
+    running = hass.states.get(heads[1])
+    if running_head == "late":
+        hass.states.async_set(heads[1], "unavailable", running.attributes)
+        await hass.async_block_till_done()
+
+    await _set_up(hass, entry)
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert [(zone.room_id, zone.name) for zone in entry.runtime_data.zones] == ROOMS_BY_ID
+
+    shown = {
+        "shared mode": "cool",
+        "Room A waits for": ["Room B"],
+        "Room A's thermostat says it waits for": ["Room B"],
+        "Room B waits for": None,
+        "Room C": "released",
+        "heads": ["off", "cool", "fan_only"],
+    }
+    wait = {
+        "finish_wait_since": time_approx(since), "finish_wait_mode": "cool",
+        "finish_wait_for": ["secondary"],
+    }
+    kept = {
+        "wait in the room state store": wait,
+        "wait in the mode record": wait,
+        "released": [False, False, True],
+    }
+
+    async def stored() -> dict[str, Any]:
+        return await _wait_and_release_stored(hass, hass_storage, freezer, entry, heads)
+
+    if running_head == "late":
+        assert _wait_and_release_shown(hass, entry, heads) == {
+            **shown, "heads": ["off", "unavailable", "fan_only"],
+        }
+        assert await stored() == kept
+        hass.states.async_set(heads[1], running.state, running.attributes)
+        await hass.async_block_till_done()
+        await _recompute(hass, entry)
+    assert _wait_and_release_shown(hass, entry, heads) == shown
+    assert await stored() == kept
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _wait_and_release_shown(hass, entry, heads) == shown
+    assert await stored() == kept
+
+    await restart(hass, entry)
+    await hass.async_block_till_done()
+    assert _wait_and_release_shown(hass, entry, heads) == shown
+    assert await stored() == kept
+
+    # The cap counts from the stored start, so the time left is what the store's wait had left.
+    coordinator = entry.runtime_data
+    left = WAIT_CAP - (dt_util.utcnow().timestamp() - since)
+    assert 60 < left < WAIT_CAP - WAITED
+    pass_time(coordinator, left - 60)
+    await _recompute(hass, entry)
+    assert _wait_and_release_shown(hass, entry, heads) == shown
+    pass_time(coordinator, 60)
+    await _recompute(hass, entry)
+    after = _wait_and_release_shown(hass, entry, heads)
+    assert (after["shared mode"], after["Room A waits for"], after["heads"][0]) == ("heat", None, "heat")
+    assert (after["Room C"], after["heads"][2]) == ("released", "fan_only")
+    assert to_room_c == []
+    assert await stored() == {
+        "wait in the room state store": {}, "wait in the mode record": {},
+        "released": [False, False, True],
+    }
+
+
+async def test_with_neither_in_the_store_the_wait_starts_over_and_room_cs_head_is_parked(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any
+) -> None:
+    """The control for the test above: the same install, with neither value in its store.
+
+    Room A's call still waits for Room B's run, but from this start: when the stored wait
+    would have reached its cap, the call is still kept out. Room C is hands-off and disabled
+    with no release on record, so MXZ parks it, and the fan only a person chose is turned off.
+    """
+    entry, heads, since = await _install_a_wait_and_a_release(
+        hass, hass_storage, freezer, wait=False, released=False
+    )
+    started = dt_util.utcnow().timestamp()
+    await _set_up(hass, entry)
+
+    waiting = {
+        "shared mode": "cool",
+        "Room A waits for": ["Room B"],
+        "Room A's thermostat says it waits for": ["Room B"],
+        "Room B waits for": None,
+        "Room C": "released",  # once its off has landed
+        "heads": ["off", "cool", "off"],
+    }
+    await _recompute(hass, entry)
+    assert _wait_and_release_shown(hass, entry, heads) == waiting
+    stored = await _wait_and_release_stored(hass, hass_storage, freezer, entry, heads)
+    assert stored["wait in the room state store"] == {
+        "finish_wait_since": time_approx(started), "finish_wait_mode": "cool",
+        "finish_wait_for": ["secondary"],
+    }
+    assert started - since == pytest.approx(WAITED + 5)
+
+    pass_time(entry.runtime_data, WAIT_CAP - (dt_util.utcnow().timestamp() - since))
+    await _recompute(hass, entry)
+    assert _wait_and_release_shown(hass, entry, heads) == waiting
 
 
 # --- what the migration is, step by step ---------------------------------------------
