@@ -226,17 +226,59 @@ def seed_registry(hass, fixture):
             row["domain"], row["platform"], row["unique_id"], config_entry=entry,
             device_id=device.id, **fields,
         )
-        if entity.entity_id != row["entity_id"] or row["name"]:
-            registry.async_update_entity(
-                entity.entity_id, new_entity_id=row["entity_id"], name=row["name"],
-                aliases=row["aliases"] if hasattr(er, "COMPUTED_NAME") else set(row["aliases"]),
-                area_id=row["area_id"], labels=set(row["labels"]),
-            )
+        updates = {}
+        if entity.entity_id != row["entity_id"]:
+            updates["new_entity_id"] = row["entity_id"]
+        if row["name"] is not None:
+            updates["name"] = row["name"]
+        if row["aliases"]:
+            updates["aliases"] = row["aliases"] if hasattr(er, "COMPUTED_NAME") else set(row["aliases"])
+        if row["area_id"] is not None:
+            updates["area_id"] = row["area_id"]
+        if row["labels"]:
+            updates["labels"] = set(row["labels"])
+        if row["icon"] is not None:
+            updates["icon"] = row["icon"]
+        if row["disabled_by"] is not None:
+            updates["disabled_by"] = er.RegistryEntryDisabler(row["disabled_by"])
+        if row["hidden_by"] is not None:
+            updates["hidden_by"] = er.RegistryEntryHider(row["hidden_by"])
+        if updates:
+            registry.async_update_entity(entity.entity_id, **updates)
         for domain, options in row["options"].items():
             registry.async_update_entity_options(row["entity_id"], domain, options)
         if row["compat_name"] and hasattr(entity, "compat_name"):
             registry._async_update_entity(row["entity_id"], compat_name=row["compat_name"])
     return entry
+
+
+async def test_setup_renamed_disabled_custom_prunes_only_orphan(hass):
+    fixture = scenario("renamed_disabled_custom")
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    for state in fixture["external_entities"]:
+        hass.states.async_set(state["entity_id"], state["state"], state["attributes"])
+    mxz_rows = [row for row in fixture["entities"] if row["platform"] == DOMAIN]
+    other_rows = [row for row in fixture["entities"] if row["platform"] != DOMAIN]
+    entry = seed_registry(hass, {**fixture, "entities": mxz_rows})
+    entries = er.async_get(hass)
+    for row in other_rows:
+        entries.async_get_or_create(row["domain"], row["platform"], row["unique_id"])
+    await hass.async_block_till_done()
+    orphan_eid = next(r["entity_id"] for r in mxz_rows if "_reordering_" in r["unique_id"])
+    retained = {
+        r["entity_id"]: entries.async_get(r["entity_id"])
+        for r in mxz_rows
+        if "_reordering_" not in r["unique_id"]
+    }
+    unrelated = {r["entity_id"]: entries.async_get(r["entity_id"]) for r in other_rows}
+    events = []
+    hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, events.append)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert [(e.data["action"], e.data["entity_id"]) for e in events] == [("remove", orphan_eid)]
+    assert entries.async_get(orphan_eid) is None
+    assert {eid: entries.async_get(eid) for eid in retained} == retained
+    assert {eid: entries.async_get(eid) for eid in unrelated} == unrelated
 
 
 @pytest.mark.parametrize("case", [
@@ -470,3 +512,30 @@ def test_unsafe_nested_values_never_pass_through(tmp_path):
     saved = json.loads(out.read_text())["stores"]["core.restore_state"][0]["state"]
     assert saved["attributes"]["zones"] == [{"name": "Room A"}]
     assert saved["attributes"]["waiting_for"] == saved["attributes"]["paused_rooms"] == ["Room A"]
+
+
+def test_sanitizer_handles_common_room_word_subentries_and_manual_dry(tmp_path):
+    files = json.loads(RAW.read_text())
+    entry = files["core.config_entries"]["data"]["entries"][1]
+    entry["data"]["zones"][0]["name"] = "Quartz Room"
+    device = files["core.device_registry"]["data"]["devices"][0]
+    source_id = device.pop("config_entry_id")
+    device["config_entries_subentries"] = {source_id: [None]}
+    target = files["core.entity_registry"]["data"]["entities"][0]
+    target["original_name"] = None
+    target["aliases"] = None
+    target["aliases_v2"] = None
+    target["labels"] = None
+    files[f"{DOMAIN}.{source_id}.room_state"]["data"]["head_write_state"]["climate.quartz_hvac"][
+        "pending"
+    ] = {"unconfirmed": ["hvac_mode"], "sent_wall": 100.0, "kind": "manual_dry", "written": {"hvac_mode": "dry"}}
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode == 0
+    fixture = json.loads(out.read_text())
+    assert "quartz" not in out.read_text().casefold()
+    assert fixture["entry"]["data"]["zones"][0]["name"] == "Room A"
+    assert (
+        fixture["stores"]["room_state"]["head_write_state"]["climate.head_1"]["pending"]["kind"]
+        == "manual_dry"
+    )
+    check_privacy(fixture)

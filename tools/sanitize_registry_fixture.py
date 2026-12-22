@@ -59,7 +59,7 @@ MODE = "mode mode_at mode_by_votes last_mode_change finish_wait_since finish_wai
 WRITE = "hvac_mode temperature target_temp_low target_temp_high fan"
 ENUMS = {
     "eco", "off_after_dry", "delivery", "cloud_batch", "parked_setpoint", "floor_safety",
-    "floor_handback", "vane_kick", "switch", "home_assistant", "°f", "°c", "heat", "cool",
+    "floor_handback", "manual_dry", "vane_kick", "switch", "home_assistant", "°f", "°c", "heat", "cool",
     "heat_cool", "dry", "fan_only", "off", "on", "auto", "low", "medium", "middle", "high",
     "quiet", "silent", "max", "min", "highest", "lowest", "powerful", "strong", "very_low",
     "very_high", "diffused", "natural", "full", "normal", "low_mid", "mid", "medium_low",
@@ -169,7 +169,8 @@ class Fixture:
         name = "Room " + chr(65 + index)
         if original := zone.get("name"):
             self.names[original] = name
-            self.remember(original, *re.findall(r"[^\W_]{3,}", original))
+            tokens = (t for t in re.findall(r"[^\W_]{3,}", original) if t.casefold() != "room")
+            self.remember(original, *tokens)
         result = {**fields(zone, ZONE), "name": name}
         for key, template in ROOM.items():
             if key in zone:
@@ -244,7 +245,7 @@ class Fixture:
         original = template.format(zone=room)
         suffix = match["field"] or match[0]
         custom = f"Custom {room} {suffix}"
-        default = slug(TITLE + " " + row["original_name"])
+        default = slug(TITLE + " " + (row.get("original_name") or ""))
         if obj == default:
             new_obj = slug(TITLE + " " + original)
             # Global names often have no personal component and match verbatim.
@@ -257,9 +258,12 @@ class Fixture:
         if (domain, new_obj) in self.object_ids:
             raise ValueError
         self.object_ids.add((domain, new_obj))
-        aliases = row.get("aliases_v2", row.get("aliases", []))
-        compat = row.get("compat_aliases", row.get("aliases", []) if "aliases_v2" in row else [])
-        self.remember(row.get("suggested_object_id"), row.get("device_id"), *row.get("labels", []))
+        aliases = row.get("aliases_v2") if "aliases_v2" in row else row.get("aliases")
+        aliases = aliases or []
+        compat = (row.get("compat_aliases") if "compat_aliases" in row
+                  else row.get("aliases") if "aliases_v2" in row else []) or []
+        labels = row.get("labels") or []
+        self.remember(row.get("suggested_object_id"), row.get("device_id"), *labels)
         self.remember(eid, obj, row["id"], row.get("name"), row.get("compat_name"), *aliases, *compat)
         has_name = row.get("has_entity_name", True) is True
         options = row.get("options", {})
@@ -378,7 +382,8 @@ def sanitize(storage):
     fixture = Fixture(entry)
     device, = (d for d in read("core.device_registry")["devices"]
                if d.get("config_entry_id") == fixture.source
-               or fixture.source in d.get("config_entries", []))
+               or fixture.source in (d.get("config_entries") or [])
+               or fixture.source in (d.get("config_entries_subentries") or {}))
     registry = read("core.entity_registry")["entities"]
     data = {"entry": fixture.config_entry(entry), "device": fixture.device(device),
             "entities": [fixture.entity(e) for e in registry if e.get("config_entry_id") == fixture.source]}
