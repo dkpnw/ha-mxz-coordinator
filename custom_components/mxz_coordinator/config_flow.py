@@ -91,6 +91,7 @@ from .coordinator import read_room_temp
 from .fan_ladder import boost_speeds
 from .leave_alone import ineligible
 from .logic import evidence_contract, freshness_window, snapped_midpoint
+from .migration import async_migrate_entry
 from .room_ids import UnreadableRooms, mint_room_id, ordered_rooms
 from .settings import (
     BY_KEY,
@@ -2289,12 +2290,16 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
                 },
             )
 
+        stored = {zone[ZONE_ID]: zone for zone in self._stored_rooms(entry)}
+        # The save writes this release's layout, so the entry is brought to it
+        # first (see MXZOptionsFlow._save).
+        if not await async_migrate_entry(self.hass, entry):
+            return self.async_abort(reason="entry_not_current")
         # Notify is always written (None included), so clearing the field in
         # the form stores an explicit None and turns the alerts off. Both
         # stores are written in their one-home layout, so no older copy of
         # the rooms in options can shadow this save.
         data, options = one_home(entry.data, entry.options)
-        stored = {zone[ZONE_ID]: zone for zone in self._stored_rooms(entry)}
         retired: list[str] = list(data.get(CONF_RETIRED_ROOM_IDS, ()))
         # An id is never given out twice: not a room's that is still here, not
         # a removed room's, and not one a registry record is still filed under.
@@ -2495,7 +2500,7 @@ class MXZOptionsFlow(OptionsFlow):
                 )
                 for key in cleared:
                     tunables.pop(key, None)
-                return self._save(tunables, cleared=cleared)
+                return await self._save(tunables, cleared=cleared)
         schema, page_errors = _page_form(
             self.hass, page, {**conf, **values}, idle_options, errors
         )
@@ -2624,7 +2629,7 @@ class MXZOptionsFlow(OptionsFlow):
         if (zone.get(ZONE_DUAL_SETPOINT) is True) != was_dual:
             self._hand_off_dual(zone, now_dual=not was_dual)
         _store_head_type(self.hass, zone, values, unit, head_type_shown=show_head_type)
-        return self._save({}, room=zone)
+        return await self._save({}, room=zone)
 
     def _hand_off_dual(self, zone: dict[str, Any], *, now_dual: bool) -> None:
         """Leave the reload this save may trigger a one-shot note for this room.
@@ -2659,7 +2664,7 @@ class MXZOptionsFlow(OptionsFlow):
             )
         }
 
-    def _save(
+    async def _save(
         self,
         tunables: dict[str, Any],
         *,
@@ -2674,8 +2679,17 @@ class MXZOptionsFlow(OptionsFlow):
         settings in options, the rooms in data. A room page writes its own
         room's record and no other. The ``cleared`` keys the page's user
         emptied are removed.
+
+        That layout is this release's, and the entry's version is what tells
+        an older release not to read it: one that took rooms stored under
+        their ids for a v2.3 entry would find no room and remove every room's
+        entities. An entry no start has migrated yet (a disabled one) is
+        therefore migrated before it is saved, as its first start would have.
+        One the migration refuses is not saved.
         """
         entry = self.config_entry
+        if not await async_migrate_entry(self.hass, entry):
+            return self.async_abort(reason="entry_not_current")
         data, options = one_home(entry.data, entry.options)
         options = {
             k: v for k, v in {**options, **tunables}.items() if k not in cleared

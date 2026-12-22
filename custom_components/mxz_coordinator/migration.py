@@ -19,7 +19,6 @@ from .const import (
     CONF_PRIMARY_STAGE,
     CONF_PRIMARY_VANE_HORIZONTAL,
     CONF_PRIMARY_VANE_VERTICAL,
-    CONF_ROOMS,
     CONF_SECONDARY_CLIMATE,
     CONF_SECONDARY_SENSOR,
     CONF_SECONDARY_STAGE,
@@ -61,10 +60,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     older release from loading the entry: it would read a room's identity from
     its position again.
 
-    An entry can reach here below v3 and already hold rooms: one saved from
-    Configure or Reconfigure while it was disabled. Those rooms are kept as
-    saved: the v1 step builds no zones list beside them, and the v2.3 step
-    leaves keys it does not know where they are.
+    Setup runs this before it reads the entry. Configure and Reconfigure run it
+    before they save an entry no start has migrated yet (a disabled one), so
+    no release stores rooms under their ids in an entry below v3.
 
     A major version above 3 is a downgrade from a future release: refused,
     and the entry is left as it is.
@@ -85,7 +83,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
     if entry.version == 1:
         data = dict(entry.data)
-        if CONF_ZONES not in data and CONF_ROOMS not in data:
+        if CONF_ZONES not in data:
             data[CONF_ZONES] = [
                 {
                     ZONE_NAME: "Primary",

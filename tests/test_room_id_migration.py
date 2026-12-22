@@ -41,12 +41,19 @@ from custom_components.mxz_coordinator.settings import (
     one_home_v2,
 )
 from tests.clocks import pass_time, time_approx
-from tests.flow_pages import open_options_page, prefilled, save_options, submit
+from tests.flow_pages import (
+    PAGE_FIELDS,
+    open_options_page,
+    prefilled,
+    save_options,
+    submit,
+)
 from tests.ha_test import MockConfigEntry, async_fire_time_changed
 from tests.one_home import assert_one_home, room_list, rooms_data, slot_id
 from tests.restart import restart
 from tests.test_drive import _recompute, _set_temp
-from tests.test_one_home_migration import _household, _saved
+from tests.test_one_home_migration import SAVED, _household, _saved
+from tests.test_one_home_migration import _entry as _saved_entry
 from tests.test_one_home_migration import _meant as _meant_v2
 from tests.test_room_id_decoupling import SENSORS, _register_heads
 from tests.test_room_ids import scenario, seed_registry
@@ -730,11 +737,11 @@ def test_the_accessor_reads_either_layout_in_the_new_one() -> None:
 # --- Reconfigure after the migration --------------------------------------------------
 
 
-async def _reconfigure(
+async def _reconfigure_to_review(
     hass: HomeAssistant, entry: MockConfigEntry, heads: list[str], sensors: list[str],
     notify: str | None = None,
-) -> None:
-    """Drive the real Reconfigure flow to its save, then let any reload land."""
+) -> dict[str, Any]:
+    """Drive the real Reconfigure flow to its review, the last step before the save."""
     flow = hass.config_entries.flow
     result = await flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
@@ -750,7 +757,18 @@ async def _reconfigure(
         result["flow_id"], {f"sensor_{i + 1}": sensor for i, sensor in enumerate(sensors)}
     )
     assert result["type"] is FlowResultType.MENU and result["step_id"] == "reconfigure_review", result
-    result = await flow.async_configure(result["flow_id"], {"next_step_id": "reconfigure_finish"})
+    return result
+
+
+async def _reconfigure(
+    hass: HomeAssistant, entry: MockConfigEntry, heads: list[str], sensors: list[str],
+    notify: str | None = None,
+) -> None:
+    """Drive the real Reconfigure flow to its save, then let any reload land."""
+    result = await _reconfigure_to_review(hass, entry, heads, sensors, notify)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_finish"}
+    )
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful", result
     await hass.async_block_till_done()
 
@@ -990,9 +1008,10 @@ async def test_a_disabled_v2_3_entry_saved_from_both_flows_keeps_its_rooms_when_
 ) -> None:
     """Configure and Reconfigure can save an entry Home Assistant has not migrated yet.
 
-    The save writes the rooms in the new layout while the version stays where it was.
-    The migration that runs when the entry is enabled must keep those rooms, and the
-    order a Reconfigure gave them, and find every registry record where it was.
+    The save writes the rooms in the new layout, so it migrates the entry first: the
+    rooms and the v3.1 that tells an older release to leave them alone are stored
+    together. Enabling the entry then finds nothing left to migrate, the rooms in the
+    order Reconfigure gave them, and every registry record where it was.
     """
     saved = _case("reordered_before", reconfigurable=True)
     saved["entry"]["disabled_by"] = config_entries.ConfigEntryDisabler.USER
@@ -1026,11 +1045,12 @@ async def test_a_disabled_v2_3_entry_saved_from_both_flows_keeps_its_rooms_when_
 
     if await _configure_refuses_a_disabled_entry(hass, entry):
         hass.config_entries.async_update_entry(
-            entry, data=deepcopy(written), options=deepcopy(options)
+            entry, data=deepcopy(written), options=deepcopy(options), version=3, minor_version=1
         )
     else:
         result = await save_options(hass, entry, {"finish_wait": 45})
         assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        assert (entry.version, entry.minor_version) == (3, 1)
         page = await open_options_page(hass, entry, "room_2")
         result = await submit(
             hass.config_entries.options, page, {**prefilled(page), "floor_low": 52}
@@ -1042,9 +1062,12 @@ async def test_a_disabled_v2_3_entry_saved_from_both_flows_keeps_its_rooms_when_
         )
 
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert (entry.version, entry.minor_version) == (2, 3)
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert dict(entry.data) == written
     assert dict(entry.options) == options
+    # The saves wrote the config entry and nothing else.
+    assert events == []
+    assert _records(hass, entry) == records and _devices(hass, entry) == devices
 
     await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
     await hass.async_block_till_done()
@@ -1072,10 +1095,11 @@ async def _configure_refuses_a_disabled_entry(hass: HomeAssistant, entry: MockCo
     """Whether this Home Assistant refuses to open Configure on a disabled entry.
 
     Up to 2026.11 it opens the flow, so a disabled entry can be saved by a release that
-    has not migrated it. Home Assistant 2027.1 aborts first, with its own
-    ``entry_disabled``. An entry saved that way under an older Home Assistant still
-    reaches this migration, so where the flow is refused the test stores what the flow
-    writes, which the same test holds the flow to wherever it does open.
+    has not migrated it, and the save migrates it. Home Assistant 2027.1 aborts first,
+    with its own ``entry_disabled``. An entry saved under an older Home Assistant can
+    still be enabled under a newer one, so where the flow is refused the test stores
+    what the save leaves, version included, which the same test holds the flow to
+    wherever it does open.
     """
     result = await hass.config_entries.options.async_init(entry.entry_id)
     if result["type"] is FlowResultType.MENU:
@@ -1120,18 +1144,18 @@ async def test_a_disabled_v1_entry_saved_from_configure_keeps_its_rooms_when_ena
         "primary": {**was["zones"][0], "id": "primary"},
         "secondary": {**edited, "id": "secondary", "floor_low": 52.0},
     }
-    # The save leaves each key in its home. The idle action is not among them: the entry
-    # never stored one, and the v2.2 step has not run yet.
+    # The save migrates the entry first, so it leaves each key in its home with the idle
+    # action the v2.2 step pins: the entry never stored one, and was running fan_only.
     written = (
         {"rooms": rooms, "priority_order": ["primary", "secondary"],
          "notify_service": was["notify_service"]},
-        {key: value for key, value in was.items()
-         if key not in ("zones", "notify_service", "idle_action")},
+        {key: value for key, value in was.items() if key not in ("zones", "notify_service")},
     )
 
     if await _configure_refuses_a_disabled_entry(hass, entry):
         hass.config_entries.async_update_entry(
-            entry, data=deepcopy(written[0]), options=deepcopy(written[1])
+            entry, data=deepcopy(written[0]), options=deepcopy(written[1]),
+            version=3, minor_version=1,
         )
     else:
         page = await open_options_page(hass, entry, "room_2")
@@ -1140,9 +1164,10 @@ async def test_a_disabled_v1_entry_saved_from_configure_keeps_its_rooms_when_ena
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY, result
 
-    assert entry.version == 1
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert (dict(entry.data), dict(entry.options)) == written
-    assert "idle_action" not in written[1] and "primary_climate" not in written[1]
+    assert written[1]["idle_action"] == "fan_only" and "primary_climate" not in written[1]
 
     await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
     await hass.async_block_till_done()
@@ -1164,10 +1189,11 @@ async def test_a_disabled_v1_entry_saved_from_both_flows_keeps_its_rooms_and_the
 ) -> None:
     """The oldest layout, saved from a room page and then reordered in Reconfigure.
 
-    Both saves land before any step of the migration has run: the entry is still v1, and
-    it now holds its rooms under their ids in the order Reconfigure gave them. Each step
-    that then runs when the entry is enabled must leave those rooms and that order as
-    saved, and each room must still be found by the id its entities carry.
+    No start has migrated the entry when the first save lands, so that save runs every
+    step of the migration and then stores its page. The entry is v3.1 from there on, and
+    holds its rooms under their ids in the order Reconfigure gave them. Enabling it must
+    leave those rooms and that order as saved, and find each room by the id its entities
+    carry.
     """
     saved = _saved("saved_by_2_20_0")
     _household(hass, saved)
@@ -1202,13 +1228,13 @@ async def test_a_disabled_v1_entry_saved_from_both_flows_keeps_its_rooms_and_the
     written = (
         {"rooms": rooms, "priority_order": ["secondary", "primary"],
          "notify_service": was["notify_service"]},
-        {key: value for key, value in was.items()
-         if key not in ("zones", "notify_service", "idle_action")},
+        {key: value for key, value in was.items() if key not in ("zones", "notify_service")},
     )
 
     if await _configure_refuses_a_disabled_entry(hass, entry):
         hass.config_entries.async_update_entry(
-            entry, data=deepcopy(written[0]), options=deepcopy(written[1])
+            entry, data=deepcopy(written[0]), options=deepcopy(written[1]),
+            version=3, minor_version=1,
         )
     else:
         page = await open_options_page(hass, entry, "room_2")
@@ -1217,13 +1243,14 @@ async def test_a_disabled_v1_entry_saved_from_both_flows_keeps_its_rooms_and_the
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY, result
         assert entry.data["priority_order"] == ["primary", "secondary"]
+        assert (entry.version, entry.minor_version) == (3, 1)
         await _reconfigure(
             hass, entry, [bedroom["climate"], living["climate"]],
             [bedroom["sensor"], living["sensor"]], notify=was["notify_service"],
         )
 
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert (entry.version, entry.minor_version) == (1, 1)
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert (dict(entry.data), dict(entry.options)) == written
 
     await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
@@ -1249,6 +1276,199 @@ async def test_a_disabled_v1_entry_saved_from_both_flows_keeps_its_rooms_and_the
     assert sorted(
         record.entity_id for record in _records(hass, entry).values() if record.domain == "climate"
     ) == sorted(record.entity_id for record in thermostats.values())
+
+
+# --- a flow's save and the entry's version ----------------------------------------------
+#
+# An older release accepts any entry below v3 and reads its rooms from the zones list
+# alone. Given rooms stored under their ids at v2.3 it finds no room, and its setup removes
+# every room's entities. So a save never leaves the new layout below v3.
+
+SAVES = ("a settings page", "a room page", "Reconfigure")
+
+
+def _stored(entry: MockConfigEntry) -> tuple[Any, ...]:
+    """Everything a config entry stores that a flow or a migration can write."""
+    return (
+        entry.version, entry.minor_version, deepcopy(dict(entry.data)),
+        deepcopy(dict(entry.options)), entry.title, entry.unique_id,
+    )
+
+
+def _a_disabled_install(hass: HomeAssistant, saved: dict[str, Any]) -> MockConfigEntry:
+    """A saved entry with its household, disabled before this release ever started it."""
+    _household(hass, saved)
+    hass.services.async_register("notify", "phone", lambda call: None)
+    return _saved_entry(hass, saved, disabled_by=config_entries.ConfigEntryDisabler.USER)
+
+
+@pytest.mark.parametrize("save", SAVES)
+@pytest.mark.parametrize("left_by", ["", "migrated/"], ids=["as its release saved it", "at v2.3"])
+@pytest.mark.parametrize("name", SAVED)
+async def test_one_flow_save_on_an_entry_no_start_has_migrated_leaves_it_at_v3_1(
+    hass: HomeAssistant, name: str, left_by: str, save: str
+) -> None:
+    """One save, from any page of either flow, on an entry of every older layout.
+
+    The entry must end exactly as its migration leaves it (the committed ``migrated_v3``
+    entry, made without this integration) plus the one change the page made: at v3.1,
+    with no zones list. Enabling it then has nothing left to write.
+    """
+    saved, meant = _saved(left_by + name), _saved("migrated_v3/" + name)
+    assert saved["version"] < 3 and (meant["version"], meant["minor_version"]) == (3, 1)
+    entry = _a_disabled_install(hass, saved)
+    before = _stored(entry)
+    order = meant["data"]["priority_order"]
+    rooms = [meant["data"]["rooms"][rid] for rid in order]
+    notify = meant["data"]["notify_service"]
+    if await _configure_refuses_a_disabled_entry(hass, entry):
+        assert _stored(entry) == before
+        return
+
+    if save == "a settings page":
+        result = await save_options(hass, entry, {"finish_wait": 45})
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        shown = PAGE_FIELDS["comfort"]
+        assert dict(entry.data) == meant["data"]
+        assert entry.options["finish_wait"] == 45
+        assert {k: v for k, v in entry.options.items() if k not in shown} == {
+            k: v for k, v in meant["options"].items() if k not in shown
+        }
+    elif save == "a room page":
+        page = await open_options_page(hass, entry, "room_2")
+        floor = rooms[1].get("floor_low", 50.0) + 1
+        result = await submit(
+            hass.config_entries.options, page, {**prefilled(page), "floor_low": floor}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        assert dict(entry.options) == meant["options"]
+        edited = entry.data["rooms"][order[1]]
+        assert edited["floor_low"] == floor
+        assert {k: edited[k] for k in ("id", "name", "climate", "sensor")} == {
+            k: rooms[1][k] for k in ("id", "name", "climate", "sensor")
+        }
+        untouched = deepcopy(meant["data"])
+        del untouched["rooms"][order[1]]
+        assert {
+            **entry.data, "rooms": {r: v for r, v in entry.data["rooms"].items() if r != order[1]}
+        } == untouched
+    else:
+        await _reconfigure(
+            hass, entry, [room["climate"] for room in rooms], [room["sensor"] for room in rooms],
+            notify=notify,
+        )
+        assert dict(entry.data) == meant["data"]
+        assert dict(entry.options) == meant["options"]
+
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert "zones" not in entry.data and "zones" not in entry.options
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert (entry.title, entry.unique_id) == (saved["title"], saved["unique_id"])
+
+    left = _stored(entry)
+    await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert _stored(entry) == left
+    assert [zone.room_id for zone in entry.runtime_data.zones] == order
+
+
+@pytest.mark.parametrize("left_by", ["", "migrated/"], ids=["as its release saved it", "at v2.3"])
+@pytest.mark.parametrize("name", SAVED)
+async def test_a_flow_that_saves_nothing_leaves_an_entry_no_start_has_migrated_as_it_was(
+    hass: HomeAssistant, name: str, left_by: str
+) -> None:
+    """Looking is not saving: the migration belongs to the save and to the start.
+
+    Configure is opened on a settings page, given values the page refuses, and closed;
+    a room page is opened and closed; Reconfigure is taken to its review and closed. The
+    entry is as it was stored, version included.
+    """
+    saved, meant = _saved(left_by + name), _saved("migrated_v3/" + name)
+    entry = _a_disabled_install(hass, saved)
+    before = _stored(entry)
+    rooms = [meant["data"]["rooms"][rid] for rid in meant["data"]["priority_order"]]
+    if await _configure_refuses_a_disabled_entry(hass, entry):
+        assert _stored(entry) == before
+        return
+
+    page = await open_options_page(hass, entry, "limits")
+    shown = prefilled(page)
+    result = await submit(
+        hass.config_entries.options, page,
+        {**shown, "clamp_min": shown["clamp_max"], "clamp_max": shown["clamp_min"]},
+    )
+    assert result["type"] is FlowResultType.FORM, result
+    assert result["errors"] == {"setpoint_range": "clamp_inverted"}, result
+    hass.config_entries.options.async_abort(result["flow_id"])
+    page = await open_options_page(hass, entry, "room_2")
+    hass.config_entries.options.async_abort(page["flow_id"])
+    review = await _reconfigure_to_review(
+        hass, entry, [room["climate"] for room in reversed(rooms)],
+        [room["sensor"] for room in reversed(rooms)],
+    )
+    hass.config_entries.flow.async_abort(review["flow_id"])
+    await hass.async_block_till_done()
+
+    assert _stored(entry) == before
+    assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+@pytest.mark.parametrize("save", SAVES)
+async def test_a_flow_save_on_an_entry_of_a_later_major_version_is_refused_and_writes_nothing(
+    hass: HomeAssistant, save: str
+) -> None:
+    """An entry a newer release saved, met after a downgrade to this one.
+
+    Its migration is refused, so the start leaves it alone. A save from a flow would
+    store this release's layout under the newer version, so it is refused as well.
+    """
+    saved = {**_saved("migrated_v3/saved_by_3_22_0_fahrenheit"), "version": 4}
+    saved["data"]["from_the_future"] = True
+    _household(hass, _saved("saved_by_3_22_0_fahrenheit"))
+    hass.services.async_register("notify", "phone", lambda call: None)
+    entry = _saved_entry(hass, saved)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    before = _stored(entry)
+    assert before[:2] == (4, 1)
+    rooms = [saved["data"]["rooms"][rid] for rid in saved["data"]["priority_order"]]
+
+    options = hass.config_entries.options
+    if save == "Reconfigure":
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        )
+        if result["type"] is not FlowResultType.ABORT:
+            hass.config_entries.flow.async_abort(result["flow_id"])
+            result = await _reconfigure_to_review(
+                hass, entry, [room["climate"] for room in reversed(rooms)],
+                [room["sensor"] for room in reversed(rooms)],
+            )
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {"next_step_id": "reconfigure_finish"}
+            )
+    else:
+        result = await options.async_init(entry.entry_id)
+        if result["type"] is not FlowResultType.ABORT:
+            options.async_abort(result["flow_id"])
+            page = await open_options_page(
+                hass, entry, "comfort" if save == "a settings page" else "room_2"
+            )
+            change = {"finish_wait": 45} if save == "a settings page" else {"floor_low": 52}
+            result = await submit(options, page, {**prefilled(page), **change})
+    await hass.async_block_till_done()
+
+    # Home Assistant 2027.1 refuses any flow on an entry that is not migrated, with its
+    # own reason, before the integration is asked. Up to 2026.11 the refusal is the
+    # integration's, at the save.
+    assert result["type"] is FlowResultType.ABORT, result
+    assert (result["reason"], result.get("translation_domain")) in (
+        ("entry_not_current", None), ("entry_not_migrated", "homeassistant"),
+    ), result
+    assert _stored(entry) == before
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
 
 
 # --- the one stored value that was keyed by a room's place ------------------------------

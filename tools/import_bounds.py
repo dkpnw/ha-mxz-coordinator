@@ -31,6 +31,9 @@ LAYERS = (
     # Which of a head's own fan speeds boost may write, in order, and where it steps.
     ("fan ladder", {"fan_ladder"}),
     ("helpers", {"logic", "cloud", "capabilities", "host", "settings"}),
+    # What an entry saved by an older release is rewritten as, before setup reads it or a
+    # flow saves it.
+    ("migration", {"migration"}),
     # What a head accepts, and what a local head is sent for a command.
     ("grid", {"grid"}),
     # One request to change a room, checked whole: the target it takes, or why it is refused.
@@ -74,8 +77,6 @@ LAYERS = (
     ("entity base", {"entity"}),
     ("surfaces", {"binary_sensor", "button", "climate", "config_flow", "diagnostics",
                   "issues", "number", "select", "sensor", "switch"}),
-    # What an entry saved by an older release is rewritten as, before setup reads it.
-    ("migration", {"migration"}),
     ("setup", {"__init__"}),
 )
 

@@ -306,6 +306,7 @@
     },
     "abort": {
       "already_configured": "These heads are already configured.",
+      "entry_not_current": "MXZ Coordinator could not bring this entry up to the layout this release stores, so nothing was saved. An entry saved by a newer release needs that release: update MXZ Coordinator, then try again.",
       "reconfigure_successful": "Reconfiguration was successful.",
       "room_record_unreadable": "The stored record of room {rooms} cannot be read. Reconfigure saves the whole room list, so it changed nothing and removed no entity. Put the room's record back, then reconfigure.",
       "rooms_unreadable": "The rooms this entry stores cannot be read. Reconfigure saves the whole room list, so it changed nothing and removed no entity. Put the stored rooms back, then reconfigure."
@@ -338,7 +339,8 @@
       "fan_boost_inverted": "The slowest boost speed is faster than the fastest. Pick a slowest speed at or below the fastest, or leave one blank."
     },
     "abort": {
-      "empty_options": "Nothing changed."
+      "empty_options": "Nothing changed.",
+      "entry_not_current": "MXZ Coordinator could not bring this entry up to the layout this release stores, so nothing was saved. An entry saved by a newer release needs that release: update MXZ Coordinator, then try again."
     },
     "step": {
       "init": {
