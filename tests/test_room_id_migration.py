@@ -1159,6 +1159,98 @@ async def test_a_disabled_v1_entry_saved_from_configure_keeps_its_rooms_when_ena
     assert room_list(entry) == [was["zones"][0], {**edited, "floor_low": 52.0}]
 
 
+async def test_a_disabled_v1_entry_saved_from_both_flows_keeps_its_rooms_and_their_order_when_enabled(
+    hass: HomeAssistant,
+) -> None:
+    """The oldest layout, saved from a room page and then reordered in Reconfigure.
+
+    Both saves land before any step of the migration has run: the entry is still v1, and
+    it now holds its rooms under their ids in the order Reconfigure gave them. Each step
+    that then runs when the entry is enabled must leave those rooms and that order as
+    saved, and each room must still be found by the id its entities carry.
+    """
+    saved = _saved("saved_by_2_20_0")
+    _household(hass, saved)
+    hass.services.async_register("notify", "phone", lambda call: None)
+    entry = MockConfigEntry(
+        domain=DOMAIN, title=saved["title"], unique_id=saved["unique_id"],
+        version=saved["version"], minor_version=saved["minor_version"],
+        data=deepcopy(saved["data"]), options=deepcopy(saved["options"]),
+        disabled_by=config_entries.ConfigEntryDisabler.USER,
+    )
+    entry.add_to_hass(hass)
+    assert entry.version == 1
+    was = _meant_v2(saved)
+    living, bedroom = was["zones"]
+    assert (living["climate"], bedroom["climate"]) == ("climate.living", "climate.bedroom")
+    # The thermostats 2.20.0 registered, one per place: the living room's under primary.
+    registry = er.async_get(hass)
+    thermostats = {
+        rid: registry.async_get_or_create(
+            "climate", DOMAIN, f"{entry.entry_id}_{rid}_thermostat", config_entry=entry,
+            suggested_object_id=f"{name}_thermostat",
+        )
+        for rid, name in (("primary", "living"), ("secondary", "bedroom"))
+    }
+    # A room page stores no key for wiring its room does not have; the other room is not touched.
+    edited = {key: value for key, value in bedroom.items() if value is not None}
+    rooms = {
+        "primary": {**living, "id": "primary"},
+        "secondary": {**edited, "id": "secondary", "floor_low": 52.0},
+    }
+    # The bedroom goes first. Its id stays secondary, and so does the key of its record.
+    written = (
+        {"rooms": rooms, "priority_order": ["secondary", "primary"],
+         "notify_service": was["notify_service"]},
+        {key: value for key, value in was.items()
+         if key not in ("zones", "notify_service", "idle_action")},
+    )
+
+    if await _configure_refuses_a_disabled_entry(hass, entry):
+        hass.config_entries.async_update_entry(
+            entry, data=deepcopy(written[0]), options=deepcopy(written[1])
+        )
+    else:
+        page = await open_options_page(hass, entry, "room_2")
+        result = await submit(
+            hass.config_entries.options, page, {**prefilled(page), "floor_low": 52}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        assert entry.data["priority_order"] == ["primary", "secondary"]
+        await _reconfigure(
+            hass, entry, [bedroom["climate"], living["climate"]],
+            [bedroom["sensor"], living["sensor"]], notify=was["notify_service"],
+        )
+
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert (entry.version, entry.minor_version) == (1, 1)
+    assert (dict(entry.data), dict(entry.options)) == written
+
+    await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert dict(entry.data) == written[0]
+    assert_one_home(entry)
+    # Every setting still means what 3.22.0 ran it as (the v2.2 step's idle action included).
+    settings = {k: v for k, v in was.items() if k != "zones"}
+    assert {k: v for k, v in entry_config(entry).items() if k not in ("rooms", "priority_order")} == settings
+    assert room_list(entry) == [{**edited, "floor_low": 52.0}, living]
+    assert [(z.room_id, z.index, z.climate_id, z.floor_low) for z in entry.runtime_data.zones] == [
+        ("secondary", 0, bedroom["climate"], 52.0),
+        ("primary", 1, living["climate"], None),
+    ]
+    # Each thermostat is the record it was, under the unique_id it had, and no room got a second one.
+    for rid, record in thermostats.items():
+        now = registry.async_get(record.entity_id)
+        assert now is not None and (now.id, now.unique_id) == (record.id, record.unique_id), rid
+        assert hass.states.get(record.entity_id) is not None, rid
+    assert sorted(
+        record.entity_id for record in _records(hass, entry).values() if record.domain == "climate"
+    ) == sorted(record.entity_id for record in thermostats.values())
+
+
 # --- the one stored value that was keyed by a room's place ------------------------------
 
 
