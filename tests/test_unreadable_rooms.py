@@ -6,24 +6,36 @@ entities carry entity ids, names, areas and disabled flags a person set. So an e
 stores a room it cannot read does not load, says which room, and keeps every record, and
 it loads again as it was once the record is put back.
 
+Reconfigure saves the whole room list, and the start after it removes the records of a room
+that is no longer in it. So Reconfigure refuses the same entries by the same rule, and
+writes nothing.
+
 What is damaged, and what the registry must still hold, is written here on the stored
 entry and the registry records themselves. Every head, sensor and room is invented.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import DOMAIN
 from custom_components.mxz_coordinator.coordinator import _parse_zones
+from custom_components.mxz_coordinator.room_ids import UnreadableRooms
+from custom_components.mxz_coordinator.settings import stored_rooms
+from tests.flow_pages import prefilled
 from tests.ha_test import MockConfigEntry
 from tests.test_drive import _set_temp
 from tests.test_one_home_migration import _household, _saved
@@ -323,3 +335,334 @@ def test_the_coordinators_rooms_are_every_stored_room_or_none_are_built(rooms: A
 def test_an_entry_that_stores_no_room_has_none(conf: dict[str, Any]) -> None:
     """No room is not a damaged room: there is nothing a start could lose."""
     assert _parse_zones(conf, target_default=70.0, engage_bounds=(0.5, 4.0)) == []
+
+
+# --- Reconfigure and Configure on an entry with a room that cannot be read ---
+
+STRINGS = Path(__file__).parents[1] / "custom_components" / "mxz_coordinator" / "strings.json"
+
+RECORD_DAMAGE = [
+    (_damage_the_record, "not a room", DAMAGED),
+    (_damage_the_record, None, DAMAGED),
+    (_damage_the_record, ["climate.head", "sensor.temp"], DAMAGED),
+    (_damage_the_record, 42, DAMAGED),
+]
+ROOMS_DAMAGE = [
+    (_damage_the_rooms, "not rooms", None),
+    (_damage_the_rooms, None, None),
+    (_damage_the_rooms, [{"name": "Room A"}], None),
+]
+RECORD_IDS = ["text", "none", "list", "number"]
+ROOMS_IDS = ["rooms-text", "rooms-none", "rooms-list"]
+
+
+async def _restart(hass: HomeAssistant, entry: MockConfigEntry) -> bool:
+    """A Home Assistant restart as the entry sees it: it starts not loaded and is set up."""
+    if entry.state is ConfigEntryState.LOADED:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    loaded = await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return loaded
+
+
+async def _ask_reconfigure_to_save(
+    hass: HomeAssistant, entry: MockConfigEntry, rooms: list[dict[str, Any]],
+    at_the_review: Callable[[], Awaitable[None]] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Take Reconfigure as far as it goes, answering each page with ``rooms`` as they are.
+
+    Returns what the flow answered last and the pages it showed before that. A flow that
+    refuses stops early; one that does not is taken through Save and finish, which is what
+    a person who sees only the rooms on the screen would press.
+    """
+    flow = hass.config_entries.flow
+    result = await flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    answers = [
+        {"heads": [room["climate"] for room in rooms]},
+        {},
+        {f"sensor_{place + 1}": room["sensor"] for place, room in enumerate(rooms)},
+        {"next_step_id": "reconfigure_finish"},
+    ]
+    shown: list[str] = []
+    for answer in answers:
+        if result["type"] is FlowResultType.ABORT:
+            break
+        shown.append(result["step_id"])
+        if result["step_id"] == "reconfigure_review" and at_the_review is not None:
+            await at_the_review()
+        result = await flow.async_configure(result["flow_id"], answer)
+    await hass.async_block_till_done()
+    return result, shown
+
+
+def _assert_refused(result: dict[str, Any], named: list[str], others: list[str]) -> None:
+    """The flow stopped, saying the rooms cannot be read and naming exactly the damaged ones.
+
+    The text a person reads is the strings file's, with the flow's own placeholders.
+    """
+    assert result["type"] is FlowResultType.ABORT, result
+    reason = "room_record_unreadable" if named else "rooms_unreadable"
+    assert result["reason"] == reason, result
+    text = json.loads(STRINGS.read_text(encoding="utf-8"))["config"]["abort"][reason]
+    shown = text.format(**(result["description_placeholders"] or {}))
+    assert "cannot be read" in shown, shown
+    assert "nothing" in shown and "no entity" in shown, shown
+    assert all(repr(rid) in shown for rid in named), shown
+    assert not any(repr(rid) in shown for rid in others), shown
+
+
+@pytest.mark.parametrize(
+    ("damage", "value", "named"), RECORD_DAMAGE + ROOMS_DAMAGE, ids=RECORD_IDS + ROOMS_IDS
+)
+@pytest.mark.parametrize("dialog", ["opened-after", "open-at-the-review"])
+async def test_reconfigure_refuses_an_entry_with_a_room_it_cannot_read_and_writes_nothing(
+    hass: HomeAssistant, damage: Any, value: Any, named: str | None, dialog: str
+) -> None:
+    """Reconfigure saved on an entry the start refused, with the rooms it shows left as they are.
+
+    Saved, the entry would hold only the rooms that could be read, and the next start would
+    remove the records of the one that could not. Reconfigure stops instead: when it is
+    opened on such an entry, and at Save and finish when the damage arrived while the
+    dialog was open at the review.
+    """
+    entry = await _loaded(hass)
+    _personalize(hass, entry, DAMAGED)
+    intact = deepcopy(dict(entry.data))
+    damaged = damage(intact, value)
+    readable = [
+        room for rid, room in intact["rooms"].items()
+        if isinstance(damaged["rooms"], dict) and isinstance(damaged["rooms"][rid], dict)
+    ]
+
+    async def _damage() -> None:
+        hass.config_entries.async_update_entry(entry, data=deepcopy(damaged))
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+
+    records, devices = _records(hass, entry), _devices(hass, entry)
+    assert len(_of_room(records, entry, DAMAGED)) == ROOM_RECORDS
+    if dialog == "opened-after":
+        await _damage()
+        events = _registry_events(hass)
+        # What the screen offers: the rooms that can be read, or none, and then a person
+        # picks the heads they know the entry has.
+        result, shown = await _ask_reconfigure_to_save(
+            hass, entry, readable or list(intact["rooms"].values())
+        )
+        assert shown == [], "Reconfigure opened on an entry whose rooms it cannot read"
+    else:
+        events = _registry_events(hass)
+        result, shown = await _ask_reconfigure_to_save(
+            hass, entry, list(intact["rooms"].values()), at_the_review=_damage
+        )
+        assert shown[-1] == "reconfigure_review", shown
+    stored = (deepcopy(dict(entry.data)), deepcopy(dict(entry.options)), entry.title, entry.unique_id)
+
+    _assert_refused(
+        result, [named] if named else [], [rid for rid, _ in ROOMS if rid != named]
+    )
+    assert stored[0] == damaged
+    assert "retired_room_ids" not in entry.data
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+
+    # The next start finds the entry as the damage left it and removes nothing.
+    assert not await _restart(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert (dict(entry.data), dict(entry.options), entry.title, entry.unique_id) == stored
+    assert events == []
+    assert _records(hass, entry) == records
+    assert _devices(hass, entry) == devices
+
+    # The record put back, the entry is what it was, and Reconfigure opens on it again.
+    hass.config_entries.async_update_entry(entry, data=deepcopy(intact))
+    assert await _restart(hass, entry)
+    assert [zone.room_id for zone in entry.runtime_data.zones] == [rid for rid, _ in ROOMS]
+    assert events == []
+    assert _records(hass, entry) == records
+    result, shown = await _ask_reconfigure_to_save(hass, entry, list(intact["rooms"].values()))
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
+    assert shown == [
+        "reconfigure", "reconfigure_rooms", "reconfigure_sensors", "reconfigure_review",
+    ]
+    assert dict(entry.data) == {**intact, "notify_service": None}
+    assert _records(hass, entry) == records
+
+
+async def test_reconfigure_after_the_upgrade_of_a_v2_3_entry_with_a_room_it_cannot_read(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """A three-room v2.3 install whose second stored room is a text, upgraded, then reconfigured.
+
+    The start migrates the entry whole and refuses it. Reconfigure submitted with the two
+    rooms that can be read must not save them as the entry's rooms: all 24 records are
+    still there after the next start.
+    """
+    saved = _case("reordered_before", reconfigurable=True)
+    zones = saved["entry"]["data"]["zones"]
+    readable = [deepcopy(zones[0]), deepcopy(zones[2])]
+    zones[1] = "not a room"
+    entry = _install(hass, hass_storage, saved)
+    _personalize(hass, entry, "secondary")
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert (entry.version, entry.minor_version) == (3, 1)
+    stored = (deepcopy(dict(entry.data)), deepcopy(dict(entry.options)), entry.title, entry.unique_id)
+    assert stored[0]["rooms"]["secondary"] == "not a room"
+    records, devices = _records(hass, entry), _devices(hass, entry)
+    assert len(records) == 24
+    events = _registry_events(hass)
+
+    result, shown = await _ask_reconfigure_to_save(hass, entry, readable)
+
+    _assert_refused(result, ["secondary"], ["primary", "zone_3"])
+    assert shown == []
+    assert (dict(entry.data), dict(entry.options), entry.title, entry.unique_id) == stored
+    assert not await _restart(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert (dict(entry.data), dict(entry.options), entry.title, entry.unique_id) == stored
+    assert events == []
+    assert _records(hass, entry) == records
+    assert _devices(hass, entry) == devices
+
+
+@pytest.mark.parametrize("value", [
+    "not rooms", 42, {"primary": {"name": "Room A", "climate": "climate.head_1"}}, "", {}, 0,
+], ids=["text", "number", "mapping", "empty-text", "empty-mapping", "zero"])
+async def test_reconfigure_refuses_an_older_entry_whose_rooms_are_no_list_and_writes_nothing(
+    hass: HomeAssistant, hass_storage: dict[str, Any], value: Any
+) -> None:
+    """The entry the migration refused. Reconfigure reads no room from it, so a person
+    would pick its heads again and save them as new rooms; the migration would then pass,
+    and the start would remove the records of all three rooms the entry had."""
+    saved = _case("reordered_before", reconfigurable=True)
+    rooms = deepcopy(saved["entry"]["data"]["zones"])
+    saved["entry"]["data"]["zones"] = value
+    entry = _install(hass, hass_storage, saved)
+    _personalize(hass, entry, "secondary")
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    stored = (deepcopy(dict(entry.data)), deepcopy(dict(entry.options)), entry.title, entry.unique_id)
+    records, devices = _records(hass, entry), _devices(hass, entry)
+    assert len(records) == 24
+    events = _registry_events(hass)
+
+    result, shown = await _ask_reconfigure_to_save(hass, entry, rooms)
+
+    _assert_refused(result, [], ["primary", "secondary", "zone_3"])
+    assert shown == []
+    assert (dict(entry.data), dict(entry.options), entry.title, entry.unique_id) == stored
+    assert not await _restart(hass, entry)
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    assert (entry.version, entry.minor_version) == (2, 3)
+    assert (dict(entry.data), dict(entry.options), entry.title, entry.unique_id) == stored
+    assert events == []
+    assert _records(hass, entry) == records
+    assert _devices(hass, entry) == devices
+
+
+@pytest.mark.parametrize(("order", "shown_as"), [
+    (["zone_3"], ["zone_3", "primary", "r_4e8a9c12"]),
+    ("zone_3", ["primary", "r_4e8a9c12", "zone_3"]),
+], ids=["short", "text"])
+async def test_reconfigure_of_an_entry_with_a_damaged_priority_order_keeps_every_room(
+    hass: HomeAssistant, order: Any, shown_as: list[str]
+) -> None:
+    """The control. A damaged order hides no room, so Reconfigure opens with all three,
+    and saving them as shown stores every room under its id and retires none."""
+    entry = await _loaded(hass)
+    _personalize(hass, entry, DAMAGED)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "priority_order": order})
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    rooms = deepcopy(dict(entry.data["rooms"]))
+    records = _records(hass, entry)
+    events = _registry_events(hass)
+
+    flow = hass.config_entries.flow
+    opened = await flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    assert opened["type"] is FlowResultType.FORM, opened
+    assert prefilled(opened)["heads"] == [rooms[rid]["climate"] for rid in shown_as]
+    flow.async_abort(opened["flow_id"])
+    result, _ = await _ask_reconfigure_to_save(hass, entry, [rooms[rid] for rid in shown_as])
+
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
+    assert entry.data["rooms"] == rooms
+    assert entry.data["priority_order"] == shown_as
+    assert "retired_room_ids" not in entry.data
+    assert entry.state is ConfigEntryState.LOADED
+    assert [zone.room_id for zone in entry.runtime_data.zones] == shown_as
+    assert events == []
+    assert _records(hass, entry) == records
+
+
+def _entry(data: dict[str, Any], options: dict[str, Any] | None = None) -> Any:
+    return SimpleNamespace(data=data, options=options or {})
+
+
+@pytest.mark.parametrize(("data", "named"), [
+    ({"rooms": {"primary": ROOM, "secondary": "not a room"}}, ["secondary"]),
+    ({"rooms": {"secondary": None, "primary": ROOM, "zone_3": 42}}, ["secondary", "zone_3"]),
+    ({"rooms": {"primary": ROOM, 2: ROOM}}, [2]),
+    ({"rooms": "not rooms"}, []),
+    ({"rooms": None}, []),
+    # Not migrated yet: a list entry v2.3 stored, read under the ids the places give.
+    ({"zones": [ROOM, "not a room", ROOM]}, ["secondary"]),
+    ({"zones": [None, ROOM]}, ["primary"]),
+    ({"zones": "not rooms"}, []),
+    ({"zones": {"primary": ROOM}}, []),
+    ({"zones": 0}, []),
+], ids=[
+    "record", "two-records", "key", "rooms-text", "rooms-none",
+    "v2-record", "v2-first-record", "v2-text", "v2-mapping", "v2-zero",
+])
+def test_the_stored_rooms_of_an_entry_are_every_room_or_an_error_naming_the_damaged_ones(
+    data: dict[str, Any], named: list[Any]
+) -> None:
+    """The reader a step uses when what it is not given is removed: migrated entry or not."""
+    with pytest.raises(UnreadableRooms, match="cannot be read") as refusal:
+        stored_rooms(_entry(data))
+    assert list(refusal.value.room_ids) == named
+    assert all(repr(rid) in str(refusal.value) for rid in named)
+    if not named:
+        assert str(refusal.value) == "The rooms this entry stores cannot be read."
+
+
+V1 = {
+    "primary_climate": "climate.head_1", "primary_sensor": "sensor.room_a_temp",
+    "secondary_climate": "climate.head_2", "secondary_sensor": "sensor.room_b_temp",
+}
+
+
+@pytest.mark.parametrize(("data", "options", "ids"), [
+    ({}, {}, []),
+    ({"rooms": {}}, {}, []),
+    ({"zones": None}, {}, []),
+    ({"zones": []}, {}, []),
+    ({"rooms": {"r_4e8a9c12": ROOM, "primary": ROOM}}, {}, ["r_4e8a9c12", "primary"]),
+    (
+        {"rooms": {"r_4e8a9c12": ROOM, "primary": ROOM, "zone_3": ROOM}, "priority_order": ["zone_3"]},
+        {}, ["zone_3", "r_4e8a9c12", "primary"],
+    ),
+    ({"zones": [ROOM, ROOM, ROOM]}, {}, ["primary", "secondary", "zone_3"]),
+    ({"zones": [ROOM]}, {"zones": [ROOM, ROOM]}, ["primary", "secondary"]),
+    ({**V1, "zones": ""}, {}, ["primary", "secondary"]),
+    ({"rooms": {"primary": ROOM}, "zones": "left behind"}, {}, ["primary"]),
+], ids=[
+    "nothing", "no-rooms", "v2-none", "v2-empty", "rooms", "short-order", "v2-list",
+    "v2-options", "v1-flat", "rooms-beside",
+])
+def test_the_stored_rooms_of_an_entry_that_can_be_read_are_all_there_in_order(
+    data: dict[str, Any], options: dict[str, Any], ids: list[str]
+) -> None:
+    """The control: no room is not a damaged room, and a damaged order hides none."""
+    rooms = stored_rooms(_entry(data, options))
+    assert [room["id"] for room in rooms] == ids
+    assert all(room["climate"] for room in rooms)

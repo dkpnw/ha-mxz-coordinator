@@ -354,7 +354,7 @@ from .resume import (
     wait_keys,
     write_state_section,
 )
-from .room_ids import ordered_room_items
+from .room_ids import UnreadableRooms, every_room, ordered_room_items
 from .room_request import Refused, RoomChange, RoomRequest
 from .room_request import checked as checked_room_request
 from .room_state import RoomStateStore
@@ -660,24 +660,18 @@ def _parse_zones(
     stored under (``room_ids.ordered_room_items``). ``engage_bounds`` clamps a
     room's own uneven drift, exactly as it clamps the global sides.
 
-    Every stored room is built, or none is. ``ordered_room_items`` leaves out a
-    room whose record it cannot read, and setup removes the entities of every
-    room it is not given, so a damaged record would cost the room its entity
-    ids, names, areas and disabled flags. The entry is refused instead and
-    nothing is removed; the room is back once its record is.
+    Every stored room is built, or none is (``room_ids.every_room``). Setup
+    removes the entities of every room it is not given, so a room left out for
+    a damaged record would lose its entity ids, names, areas and disabled
+    flags. The entry is refused instead and nothing is removed; the room is
+    back once its record is.
     """
-    stored = conf.get(CONF_ROOMS, {})
-    if not isinstance(stored, Mapping):
+    try:
+        rooms = every_room(conf)
+    except UnreadableRooms as unreadable:
         raise ConfigEntryError(
-            "The rooms this entry stores cannot be read. MXZ Coordinator did not "
-            "start and removed no entity."
-        )
-    rooms = dict(ordered_room_items(conf))
-    if unread := [rid for rid in stored if rid not in rooms]:
-        raise ConfigEntryError(
-            f"The stored record of room {', '.join(map(repr, unread))} cannot be "
-            "read. MXZ Coordinator did not start and removed no entity."
-        )
+            f"{unreadable} MXZ Coordinator did not start and removed no entity."
+        ) from unreadable
     zones = [
         Zone(
             index=i,

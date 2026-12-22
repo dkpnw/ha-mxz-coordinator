@@ -14,7 +14,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
 from homeassistant.core import HomeAssistant, State, callback
-from homeassistant.data_entry_flow import section
+from homeassistant.data_entry_flow import AbortFlow, section
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
@@ -91,7 +91,7 @@ from .coordinator import read_room_temp
 from .fan_ladder import boost_speeds
 from .leave_alone import ineligible
 from .logic import evidence_contract, freshness_window, snapped_midpoint
-from .room_ids import mint_room_id, ordered_rooms
+from .room_ids import UnreadableRooms, mint_room_id, ordered_rooms
 from .settings import (
     BY_KEY,
     CHOICE,
@@ -124,6 +124,7 @@ from .settings import (
     shown_choice,
     shows,
     store_room,
+    stored_rooms,
     tunable_errors,
 )
 from .units import offset_in_unit
@@ -2038,7 +2039,7 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
                 return await self.async_step_reconfigure_rooms()
 
-        current = _effective_zones(entry)
+        current = self._stored_rooms(entry)
         # Also the way the reconfigure review screen goes back, so in-flight
         # answers win over the stored ones when there are any.
         return self.async_show_form(
@@ -2074,9 +2075,28 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=placeholders,
         )
 
+    def _stored_rooms(self, entry: ConfigEntry) -> list[dict[str, Any]]:
+        """Every room the entry being reconfigured stores, in priority order, or the flow stops.
+
+        Reconfigure saves the room list whole, and the setup that follows removes
+        the entities of a room that is no longer in it. So every step reads the
+        entry's rooms here, through the reader that leaves no room out
+        (``settings.stored_rooms``): on an entry that stores a room it cannot
+        read, the flow aborts with nothing written, when it opens or, if the
+        damage came later, at the save.
+        """
+        try:
+            return stored_rooms(entry)
+        except UnreadableRooms as unreadable:
+            if unreadable.room_ids:
+                raise AbortFlow(
+                    "room_record_unreadable", {"rooms": unreadable.named}
+                ) from unreadable
+            raise AbortFlow("rooms_unreadable") from unreadable
+
     def _stored_room_name(self, entry: ConfigEntry, head: str) -> str:
         """The name this entry already stores for ``head``, else the head's."""
-        for zone in _effective_zones(entry):
+        for zone in self._stored_rooms(entry):
             if zone.get(ZONE_CLIMATE) == head:
                 name = zone.get(ZONE_NAME)
                 if isinstance(name, str) and name:
@@ -2165,7 +2185,7 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _stored_zone(self, entry: ConfigEntry, head: str) -> dict[str, Any]:
         """The zone dict this entry already stores for ``head``, else empty."""
-        for zone in _effective_zones(entry):
+        for zone in self._stored_rooms(entry):
             if zone.get(ZONE_CLIMATE) == head:
                 return zone
         return {}
@@ -2195,7 +2215,7 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
             "",
         ]
         old_order = _entry_head_order(entry)
-        effective_zones = _effective_zones(entry)
+        effective_zones = self._stored_rooms(entry)
         for index, head in enumerate(self._heads):
             lines.append(f"Priority {index + 1}  {self._room_names[index]}")
             lines.append(f"  Head:   {head}")
@@ -2274,7 +2294,7 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
         # stores are written in their one-home layout, so no older copy of
         # the rooms in options can shadow this save.
         data, options = one_home(entry.data, entry.options)
-        stored = {zone[ZONE_ID]: zone for zone in _effective_zones(entry)}
+        stored = {zone[ZONE_ID]: zone for zone in self._stored_rooms(entry)}
         retired: list[str] = list(data.get(CONF_RETIRED_ROOM_IDS, ()))
         # An id is never given out twice: not a room's that is still here, not
         # a removed room's, and not one a registry record is still filed under.

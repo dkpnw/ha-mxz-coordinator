@@ -140,7 +140,7 @@ from .const import (
     unit_profile,
     zone_slug,
 )
-from .room_ids import migrate_v2_to_v3
+from .room_ids import UnreadableRooms, every_room, migrate_v2_to_v3
 
 # A setting's kind: what its field is and what it stores.
 NUMBER = "number"
@@ -911,3 +911,16 @@ def entry_config(entry: StoredEntry) -> dict[str, Any]:
     """
     stores = dict(zip((DATA, OPTIONS), one_home(entry.data, entry.options), strict=True))
     return {key: stores[home][key] for key, home in HOME.items() if key in stores[home]}
+
+
+def stored_rooms(entry: StoredEntry) -> list[dict[str, Any]]:
+    """Every room an entry stores, in priority order and each with its id, or ``UnreadableRooms``.
+
+    The reader for a step that replaces an entry's rooms, in whatever layout the entry
+    stores them. ``entry_config`` cannot carry what an entry older than v3.1 stores where
+    its zones list belongs when that is no list (``rooms_unreadable``), so that is asked
+    first; ``room_ids.every_room`` then finds a damaged record among the rooms.
+    """
+    if rooms_unreadable(entry.data, entry.options):
+        raise UnreadableRooms
+    return list(every_room(entry_config(entry)).values())

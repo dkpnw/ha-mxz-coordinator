@@ -306,7 +306,9 @@
     },
     "abort": {
       "already_configured": "These heads are already configured.",
-      "reconfigure_successful": "Reconfiguration was successful."
+      "reconfigure_successful": "Reconfiguration was successful.",
+      "room_record_unreadable": "The stored record of room {rooms} cannot be read. Reconfigure saves the whole room list, so it changed nothing and removed no entity. Put the room's record back, then reconfigure.",
+      "rooms_unreadable": "The rooms this entry stores cannot be read. Reconfigure saves the whole room list, so it changed nothing and removed no entity. Put the stored rooms back, then reconfigure."
     }
   },
   "options": {
