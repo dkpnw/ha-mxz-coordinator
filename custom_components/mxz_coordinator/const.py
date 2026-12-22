@@ -38,6 +38,11 @@ CONF_SECONDARY_STAGE = "secondary_stage"
 # entry.data["zones"] = ordered list of zone dicts; LIST ORDER = standoff priority
 # (index 0 = highest, the "primary wins" generalization).
 CONF_ZONES = "zones"
+# Permanent room keys and their independent priority order (entry v3).
+CONF_ROOMS = "rooms"
+CONF_PRIORITY_ORDER = "priority_order"
+CONF_RETIRED_ROOM_IDS = "retired_room_ids"
+ZONE_ID = "id"
 ZONE_NAME = "name"
 ZONE_CLIMATE = "climate"
 ZONE_SENSOR = "sensor"

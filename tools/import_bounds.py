@@ -21,6 +21,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / "mxz_coordi
 # Lowest first. A new module joins a layer here, in the same change that adds it.
 LAYERS = (
     ("constants", {"const"}),
+    ("room ids", {"room_ids"}),
     # How a saved temperature follows a °F/°C switch.
     ("units", {"units"}),
     # Monotonic seconds and every wait; the one caller of async_call_later (tools/raw_timers.py).
@@ -78,6 +79,7 @@ LAYERS = (
 
 # Kept free of Home Assistant so their math is tested directly (docs/DEVELOPMENT.md).
 STDLIB_ONLY = {
+    "room_ids",
     "const", "units", "logic", "cloud", "grid", "parked_setpoint", "leave_alone", "head_writes", "plan", "planner", "fan_ladder", "fan_latch", "resume",
     "settings", "timing", "sim_timing", "never_off", "room_request", "last_change",
 }
