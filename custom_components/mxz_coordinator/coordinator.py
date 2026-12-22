@@ -166,6 +166,7 @@ from .const import (
     ZONE_HANDS_OFF,
     ZONE_HANDS_OFF_VOTE_BASIS,
     ZONE_HEAD_TYPE,
+    ZONE_ID,
     ZONE_LEAVE_ALONE,
     ZONE_MAX_AGE,
     ZONE_NAME,
@@ -494,8 +495,10 @@ def _read_marker(value: Any, *, marker_is_a_time: bool) -> float | None:
 class Zone:
     """One indoor head + its room sensor (+ optional vanes) and runtime state.
 
-    ``index`` is the standoff priority (0 = highest); ``slug`` is the stable
-    unique-id fragment ("primary"/"secondary" for zones 0/1, zone_N beyond).
+    ``index`` is the standoff priority (0 = highest); ``slug`` (exposed as
+    ``room_id``) is the room's permanent identity ("primary"/"secondary" or
+    "zone_N" for migrated rooms, or a minted "r_<8hex>" id) used as the
+    unique-id fragment and per-room map key.
     ``target``/``enable`` are kept in the room state store (resumed at a start,
     set through the zone's number/switch entities).
     """
@@ -602,6 +605,11 @@ class Zone:
     opening_notify_service: str | None = None
 
     @property
+    def room_id(self) -> str:
+        """Permanent room identity, independent of priority rank."""
+        return self.slug
+
+    @property
     def opening_active(self) -> bool:
         """Whether this room pauses for its door/window."""
         return bool(self.opening_entity) and self.opening_pause
@@ -651,7 +659,7 @@ def _parse_zones(
     zones = [
         Zone(
             index=i,
-            slug=zone_slug(i),
+            slug=_zone_id(z, i),
             name=_zone_name(z, i),
             climate_id=z[ZONE_CLIMATE],
             sensor_id=z[ZONE_SENSOR],
@@ -5465,6 +5473,12 @@ def _distinct(entity_ids: Iterable[str | None]) -> list[str]:
     or door/window entity.
     """
     return list(dict.fromkeys(entity_id for entity_id in entity_ids if entity_id))
+
+
+def _zone_id(z: dict[str, Any], index: int) -> str:
+    """A stored room's permanent id, falling back to its slot slug."""
+    raw_id = z.get(ZONE_ID)
+    return raw_id if isinstance(raw_id, str) and raw_id.strip() else zone_slug(index)
 
 
 def _zone_name(z: dict[str, Any], index: int) -> str:
