@@ -24,7 +24,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    ConfigEntryDisabler,
+    ConfigEntryState,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryError
@@ -574,6 +578,59 @@ async def test_reconfigure_refuses_an_older_entry_whose_rooms_are_no_list_and_wr
     assert entry.state is ConfigEntryState.MIGRATION_ERROR
     assert (entry.version, entry.minor_version) == (2, 3)
     assert (dict(entry.data), dict(entry.options), entry.title, entry.unique_id) == stored
+    assert events == []
+    assert _records(hass, entry) == records
+    assert _devices(hass, entry) == devices
+
+
+@pytest.mark.parametrize(("damaged", "named"), [
+    (lambda zones: [zones[0], "not a room", zones[2]], ["secondary"]),
+    (lambda zones: "not rooms", []),
+], ids=["record", "rooms"])
+async def test_reconfigure_of_an_entry_no_start_has_migrated_damaged_at_the_review_writes_nothing(
+    hass: HomeAssistant, hass_storage: dict[str, Any], damaged: Callable[[list[Any]], Any],
+    named: list[str],
+) -> None:
+    """A disabled v2.3 entry whose stored rooms are damaged while Reconfigure waits at the review.
+
+    The save migrates an entry no start has migrated before it writes it. It reads every
+    stored room first, so a save it refuses leaves the entry as it is stored, at v2.3: no
+    step of the migration is written either.
+    """
+    saved = _case("reordered_before", reconfigurable=True)
+    saved["entry"]["disabled_by"] = ConfigEntryDisabler.USER
+    zones = deepcopy(saved["entry"]["data"]["zones"])
+    entry = _install(hass, hass_storage, saved)
+    await hass.async_block_till_done()
+    records, devices = _records(hass, entry), _devices(hass, entry)
+    assert len(records) == 24
+    events = _registry_events(hass)
+
+    async def damage() -> None:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "zones": damaged(deepcopy(zones))}
+        )
+
+    result, shown = await _ask_reconfigure_to_save(hass, entry, zones, damage)
+
+    if shown:
+        assert shown == [
+            "reconfigure", "reconfigure_rooms", "reconfigure_sensors", "reconfigure_review",
+        ]
+        _assert_refused(result, named, [rid for rid in ("primary", "secondary", "zone_3") if rid not in named])
+        assert entry.data["zones"] == damaged(zones)
+    else:
+        # Home Assistant 2027.1 opens no flow on a disabled entry.
+        assert (result["type"], result["reason"], result.get("translation_domain")) == (
+            FlowResultType.ABORT, "entry_disabled", "homeassistant",
+        ), result
+        assert entry.data["zones"] == zones
+    assert (entry.version, entry.minor_version) == (2, 3)
+    assert {key: value for key, value in entry.data.items() if key != "zones"} == {
+        key: value for key, value in saved["entry"]["data"].items() if key != "zones"
+    }
+    assert dict(entry.options) == saved["entry"]["options"]
+    assert entry.state is ConfigEntryState.NOT_LOADED
     assert events == []
     assert _records(hass, entry) == records
     assert _devices(hass, entry) == devices
