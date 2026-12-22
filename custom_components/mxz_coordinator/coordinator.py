@@ -36,7 +36,11 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryError,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
@@ -655,7 +659,25 @@ def _parse_zones(
     The order is the entry's priority order, and a room's slug is the id it is
     stored under (``room_ids.ordered_room_items``). ``engage_bounds`` clamps a
     room's own uneven drift, exactly as it clamps the global sides.
+
+    Every stored room is built, or none is. ``ordered_room_items`` leaves out a
+    room whose record it cannot read, and setup removes the entities of every
+    room it is not given, so a damaged record would cost the room its entity
+    ids, names, areas and disabled flags. The entry is refused instead and
+    nothing is removed; the room is back once its record is.
     """
+    stored = conf.get(CONF_ROOMS, {})
+    if not isinstance(stored, Mapping):
+        raise ConfigEntryError(
+            "The rooms this entry stores cannot be read. MXZ Coordinator did not "
+            "start and removed no entity."
+        )
+    rooms = dict(ordered_room_items(conf))
+    if unread := [rid for rid in stored if rid not in rooms]:
+        raise ConfigEntryError(
+            f"The stored record of room {', '.join(map(repr, unread))} cannot be "
+            "read. MXZ Coordinator did not start and removed no entity."
+        )
     zones = [
         Zone(
             index=i,
@@ -723,7 +745,7 @@ def _parse_zones(
             opening_notify=z.get(ZONE_OPENING_NOTIFY) is True,
             opening_notify_service=z.get(ZONE_OPENING_NOTIFY_SERVICE) or None,
         )
-        for i, (rid, z) in enumerate(ordered_room_items(conf))
+        for i, (rid, z) in enumerate(rooms.items())
     ]
     return zones
 

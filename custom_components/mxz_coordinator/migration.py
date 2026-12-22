@@ -68,9 +68,23 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     A major version above 3 is a downgrade from a future release: refused,
     and the entry is left as it is.
+
+    So is an entry below v3 that stores, where its zones list belongs, something
+    that is no list. That has no reading as rooms. Written out as v3.1 the
+    entry would hold no room, and setup would remove every room's entities.
+    Nothing stored (no key, or an empty value) reads as no rooms, as it always
+    has.
     """
     if entry.version > 3:
         return False  # downgrade from a future version: bail
+    stored = {**entry.data, **entry.options}
+    zones = stored.get(CONF_ZONES)
+    if entry.version < 3 and CONF_ROOMS not in stored and zones and not isinstance(zones, list):
+        _LOGGER.error(
+            "The rooms this MXZ Coordinator entry stores are not a list and cannot be "
+            "read. The entry was left as it is and no entity was removed."
+        )
+        return False
     if entry.version == 1:
         data = dict(entry.data)
         if CONF_ZONES not in data and CONF_ROOMS not in data:
