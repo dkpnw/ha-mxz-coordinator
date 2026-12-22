@@ -8,7 +8,7 @@ it loads again as it was once the record is put back.
 
 Reconfigure saves the whole room list, and the start after it removes the records of a room
 that is no longer in it. So Reconfigure refuses the same entries by the same rule, and
-writes nothing.
+writes nothing. Configure writes one page and leaves every stored room where it is.
 
 What is damaged, and what the registry must still hold, is written here on the stored
 entry and the registry records themselves. Every head, sensor and room is invented.
@@ -35,7 +35,7 @@ from custom_components.mxz_coordinator.const import DOMAIN
 from custom_components.mxz_coordinator.coordinator import _parse_zones
 from custom_components.mxz_coordinator.room_ids import UnreadableRooms
 from custom_components.mxz_coordinator.settings import stored_rooms
-from tests.flow_pages import prefilled
+from tests.flow_pages import open_options_page, prefilled, save_options, submit
 from tests.ha_test import MockConfigEntry
 from tests.test_drive import _set_temp
 from tests.test_one_home_migration import _household, _saved
@@ -599,6 +599,105 @@ async def test_reconfigure_of_an_entry_with_a_damaged_priority_order_keeps_every
     assert "retired_room_ids" not in entry.data
     assert entry.state is ConfigEntryState.LOADED
     assert [zone.room_id for zone in entry.runtime_data.zones] == shown_as
+    assert events == []
+    assert _records(hass, entry) == records
+
+
+@pytest.mark.parametrize(("damage", "value", "named"), RECORD_DAMAGE, ids=RECORD_IDS)
+async def test_configure_saves_on_an_entry_with_a_damaged_record_leave_the_record_where_it_is(
+    hass: HomeAssistant, damage: Any, value: Any, named: str
+) -> None:
+    """The control for Configure. A page saves its own settings, and a room page its own
+    room; the damaged record stays under its id in its place, so the entry is still
+    refused and no record is removed."""
+    entry = await _loaded(hass)
+    _personalize(hass, entry, DAMAGED)
+    intact = deepcopy(dict(entry.data))
+    damaged = damage(intact, value)
+    hass.config_entries.async_update_entry(entry, data=deepcopy(damaged))
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    records = _records(hass, entry)
+    events = _registry_events(hass)
+
+    result = await save_options(hass, entry, {"finish_wait": 45})
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    await hass.async_block_till_done()
+    page = await open_options_page(hass, entry, "room_1")
+    result = await submit(hass.config_entries.options, page, {**prefilled(page), "floor_low": 52})
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    await hass.async_block_till_done()
+
+    assert entry.options["finish_wait"] == 45
+    assert dict(entry.data) == {
+        **damaged, "rooms": {**damaged["rooms"], "primary": {**intact["rooms"]["primary"], "floor_low": 52}},
+    }
+    assert list(entry.data["rooms"]) == [rid for rid, _ in ROOMS]
+    assert not await _restart(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entry.reason and repr(named) in entry.reason, entry.reason
+    assert events == []
+    assert _records(hass, entry) == records
+
+
+@pytest.mark.parametrize(("damage", "value", "named"), ROOMS_DAMAGE, ids=ROOMS_IDS)
+async def test_configure_offers_nothing_to_save_on_an_entry_whose_rooms_cannot_be_read(
+    hass: HomeAssistant, damage: Any, value: Any, named: None
+) -> None:
+    """The control for Configure when no room can be read: it shows a form with no field,
+    and submitting it writes nothing."""
+    entry = await _loaded(hass)
+    damaged = damage(deepcopy(dict(entry.data)), value)
+    hass.config_entries.async_update_entry(entry, data=deepcopy(damaged))
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    options = deepcopy(dict(entry.options))
+    records = _records(hass, entry)
+    events = _registry_events(hass)
+
+    manager = hass.config_entries.options
+    result = await manager.async_init(entry.entry_id)
+    for _ in range(2):
+        assert result["type"] is FlowResultType.FORM, result
+        assert result["errors"] and not result["data_schema"].schema, result
+        result = await manager.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+
+    assert (dict(entry.data), dict(entry.options)) == (damaged, options)
+    assert not await _restart(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert events == []
+    assert _records(hass, entry) == records
+
+
+@pytest.mark.parametrize("value", ["not rooms", {}], ids=["text", "empty-mapping"])
+async def test_configure_offers_nothing_to_save_on_an_older_entry_whose_rooms_are_no_list(
+    hass: HomeAssistant, hass_storage: dict[str, Any], value: Any
+) -> None:
+    """The same control on the entry the migration refused: a save from Configure would
+    write the entry without the value, and it is not offered one."""
+    saved = _case("reordered_before", reconfigurable=True)
+    saved["entry"]["data"]["zones"] = value
+    entry = _install(hass, hass_storage, saved)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    stored = (deepcopy(dict(entry.data)), deepcopy(dict(entry.options)))
+    records = _records(hass, entry)
+    events = _registry_events(hass)
+
+    manager = hass.config_entries.options
+    result = await manager.async_init(entry.entry_id)
+    for _ in range(2):
+        assert result["type"] is FlowResultType.FORM, result
+        assert result["errors"] and not result["data_schema"].schema, result
+        result = await manager.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+
+    assert (dict(entry.data), dict(entry.options)) == stored
+    assert not await _restart(hass, entry)
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    assert (dict(entry.data), dict(entry.options)) == stored
     assert events == []
     assert _records(hass, entry) == records
 
