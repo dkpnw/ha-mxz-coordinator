@@ -1,8 +1,8 @@
 """Room identity (room_id) decoupled from priority rank (index / zone_slug(i)).
 
-Verifies dual-read of ``ZONE_ID`` before the v3 schema bump: when a room's
-permanent ``room_id`` differs from its priority slot (for example, index 0 has
-``id="secondary"`` and index 1 has ``id="r_4e8a9c12"``), entity unique_ids,
+When a room's permanent ``room_id`` differs from its priority slot (for example
+the first room in the priority order is stored under ``secondary`` and the
+second under ``r_4e8a9c12``), entity unique_ids,
 enable-switch icons, thermostat/button/in-place-dual lookups, per-room
 controllers (floor, dry, openings), persisted ``mode.finish_wait_for``, and
 diagnostics room keys follow ``room_id``, while ``Plan.to_attributes()`` and
@@ -13,6 +13,7 @@ by priority rank.
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.components.climate import HVACAction, HVACMode
@@ -25,6 +26,8 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from custom_components.mxz_coordinator.const import (
     CONF_IDLE_ACTION,
     CONF_MODE_HYSTERESIS,
+    CONF_PRIORITY_ORDER,
+    CONF_ROOMS,
     CONF_ZONES,
     DOMAIN,
     DUAL_ZONE_ENTITY_SUFFIXES,
@@ -62,6 +65,7 @@ from custom_components.mxz_coordinator.resume import (
     SECTION_SWITCHES,
 )
 from custom_components.mxz_coordinator.room_state import ROOM_STATE_VERSION
+from custom_components.mxz_coordinator.settings import entry_config
 from tests.clocks import pass_time
 from tests.ha_test import (
     MockConfigEntry,
@@ -72,6 +76,7 @@ from tests.ha_test import (
     mock_platform,
 )
 from tests.head_entity import report_action
+from tests.one_home import rooms_data
 from tests.test_drive import MockHead, _recompute, _set_temp
 from tests.test_dry_mode import DryHead
 from tests.test_startup_continuity import _switch
@@ -156,55 +161,81 @@ def _room_plan(slug: str, name: str, demand: str, engage: str, temp: float) -> R
     )
 
 
-def test_parse_zones_reads_zone_id_and_falls_back_when_missing_or_invalid() -> None:
-    """_parse_zones reads ZONE_ID into slug/room_id and falls back to zone_slug(i)."""
-    conf = {
-        CONF_ZONES: [
-            {
-                ZONE_ID: "secondary",
-                ZONE_NAME: "Room A",
-                ZONE_CLIMATE: "climate.head_1",
-                ZONE_SENSOR: SENSORS[0],
-            },
-            {
-                ZONE_ID: "r_4e8a9c12",
-                ZONE_NAME: "Room B",
-                ZONE_CLIMATE: "climate.head_2",
-                ZONE_SENSOR: SENSORS[1],
-            },
-            {
-                ZONE_NAME: "Room C",
-                ZONE_CLIMATE: "climate.head_3",
-                ZONE_SENSOR: SENSORS[2],
-            },
-            {
-                ZONE_ID: "",
-                ZONE_NAME: "Room D",
-                ZONE_CLIMATE: "climate.head_4",
-                ZONE_SENSOR: "sensor.room_d_temp",
-            },
-            {
-                ZONE_ID: "   ",
-                ZONE_NAME: "Room E",
-                ZONE_CLIMATE: "climate.head_5",
-                ZONE_SENSOR: "sensor.room_e_temp",
-            },
-            {
-                ZONE_ID: 123,
-                ZONE_NAME: "Room F",
-                ZONE_CLIMATE: "climate.head_6",
-                ZONE_SENSOR: "sensor.room_f_temp",
-            },
-        ]
+def _stored(rooms: list[dict[str, Any]]) -> dict[str, Any]:
+    """Entry data (v3.1) holding ``rooms``, each naming its id, in this priority order."""
+    return rooms_data(
+        [{key: value for key, value in room.items() if key != ZONE_ID} for room in rooms],
+        [room[ZONE_ID] for room in rooms],
+    )
+
+
+def _wiring(letter: str, number: int) -> dict[str, Any]:
+    return {
+        ZONE_NAME: f"Room {letter}",
+        ZONE_CLIMATE: f"climate.head_{number}",
+        ZONE_SENSOR: f"sensor.room_{letter.lower()}_temp",
     }
+
+
+def test_parse_zones_takes_each_room_id_from_the_key_its_room_is_stored_under() -> None:
+    """A room's id is the key it is stored under, and its rank is its place in the order.
+
+    The id written inside the record is a copy: one that is missing, blank, no
+    string, or names another room changes nothing.
+    """
+    rooms = {
+        "secondary": {ZONE_ID: "secondary", **_wiring("A", 1)},
+        "r_4e8a9c12": {ZONE_ID: "r_4e8a9c12", **_wiring("B", 2)},
+        "zone_3": _wiring("C", 3),
+        "zone_4": {ZONE_ID: "", **_wiring("D", 4)},
+        "zone_5": {ZONE_ID: "   ", **_wiring("E", 5)},
+        "zone_6": {ZONE_ID: 123, **_wiring("F", 6)},
+        "primary": {ZONE_ID: "zone_3", **_wiring("G", 7)},
+    }
+    conf = {CONF_ROOMS: rooms, CONF_PRIORITY_ORDER: list(rooms)}
     zones = _parse_zones(conf, target_default=70.0, engage_bounds=(0.5, 4.0))
-    assert [(z.index, z.slug, z.room_id) for z in zones] == [
-        (0, "secondary", "secondary"),
-        (1, "r_4e8a9c12", "r_4e8a9c12"),
-        (2, "zone_3", "zone_3"),
-        (3, "zone_4", "zone_4"),
-        (4, "zone_5", "zone_5"),
-        (5, "zone_6", "zone_6"),
+    assert [(z.index, z.slug, z.room_id, z.climate_id) for z in zones] == [
+        (0, "secondary", "secondary", "climate.head_1"),
+        (1, "r_4e8a9c12", "r_4e8a9c12", "climate.head_2"),
+        (2, "zone_3", "zone_3", "climate.head_3"),
+        (3, "zone_4", "zone_4", "climate.head_4"),
+        (4, "zone_5", "zone_5", "climate.head_5"),
+        (5, "zone_6", "zone_6", "climate.head_6"),
+        (6, "primary", "primary", "climate.head_7"),
+    ]
+
+    reordered = {CONF_ROOMS: rooms, CONF_PRIORITY_ORDER: list(rooms)[::-1]}
+    zones = _parse_zones(reordered, target_default=70.0, engage_bounds=(0.5, 4.0))
+    assert [(z.index, z.room_id, z.climate_id) for z in zones] == [
+        (0, "primary", "climate.head_7"),
+        (1, "zone_6", "climate.head_6"),
+        (2, "zone_5", "climate.head_5"),
+        (3, "zone_4", "climate.head_4"),
+        (4, "zone_3", "climate.head_3"),
+        (5, "r_4e8a9c12", "climate.head_2"),
+        (6, "secondary", "climate.head_1"),
+    ]
+
+
+def test_a_zones_list_reads_with_the_id_each_place_gave_its_entities() -> None:
+    """An entry no migration has reached yet stores a zones list. No release wrote an id
+    into one, so each room is read under the slug its place gave its entities, whatever
+    its record says."""
+    stored = SimpleNamespace(
+        data={
+            CONF_ZONES: [
+                {ZONE_ID: "secondary", **_wiring("A", 1)},
+                _wiring("B", 2),
+                {ZONE_ID: "r_4e8a9c12", **_wiring("C", 3)},
+            ]
+        },
+        options={},
+    )
+    zones = _parse_zones(entry_config(stored), target_default=70.0, engage_bounds=(0.5, 4.0))
+    assert [(z.index, z.room_id, z.climate_id) for z in zones] == [
+        (0, "primary", "climate.head_1"),
+        (1, "secondary", "climate.head_2"),
+        (2, "zone_3", "climate.head_3"),
     ]
 
 
@@ -265,10 +296,10 @@ async def test_entities_icons_pruning_plan_sensor_and_diagnostics_follow_decoupl
 
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        data={
-            CONF_ZONES: [
+        version=3,
+        minor_version=1,
+        data=_stored(
+            [
                 {
                     ZONE_ID: "secondary",
                     ZONE_NAME: "Room A",
@@ -291,7 +322,7 @@ async def test_entities_icons_pruning_plan_sensor_and_diagnostics_follow_decoupl
                     ZONE_SENSOR: SENSORS[2],
                 },
             ]
-        },
+        ),
         options={CONF_MODE_HYSTERESIS: 0, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
     )
     entry.add_to_hass(hass)
@@ -396,9 +427,9 @@ async def test_thermostat_drift_button_and_dual_switch_in_place_follow_room_id(
     ]
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        data={CONF_ZONES: [dict(z) for z in zones]},
+        version=3,
+        minor_version=1,
+        data=_stored(zones),
         options={CONF_MODE_HYSTERESIS: 0, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
     )
     entry.add_to_hass(hass)
@@ -451,7 +482,7 @@ async def test_thermostat_drift_button_and_dual_switch_in_place_follow_room_id(
     # In-place dual setpoint switch creates and removes r_4e8a9c12_target_low/high only,
     # keeping the coordinator instance in place (no reload).
     updated_on = [dict(zones[0]), {**zones[1], ZONE_DUAL_SETPOINT: True}]
-    hass.config_entries.async_update_entry(entry, data={CONF_ZONES: updated_on})
+    hass.config_entries.async_update_entry(entry, data=_stored(updated_on))
     await hass.async_block_till_done()
     assert entry.runtime_data is coord
     assert coord.zones[1].dual is True
@@ -464,7 +495,7 @@ async def test_thermostat_drift_button_and_dual_switch_in_place_follow_room_id(
         )
 
     updated_off = [dict(zones[0]), dict(zones[1])]
-    hass.config_entries.async_update_entry(entry, data={CONF_ZONES: updated_off})
+    hass.config_entries.async_update_entry(entry, data=_stored(updated_off))
     await hass.async_block_till_done()
     assert entry.runtime_data is coord
     assert coord.zones[1].dual is False
@@ -490,10 +521,10 @@ async def test_floor_guard_follows_room_id(hass: HomeAssistant) -> None:
 
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        data={
-            CONF_ZONES: [
+        version=3,
+        minor_version=1,
+        data=_stored(
+            [
                 {
                     ZONE_ID: "r_4e8a9c12",
                     ZONE_NAME: "Room A",
@@ -508,7 +539,7 @@ async def test_floor_guard_follows_room_id(hass: HomeAssistant) -> None:
                     ZONE_SENSOR: SENSORS[1],
                 },
             ]
-        },
+        ),
         options={CONF_MODE_HYSTERESIS: 0, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
     )
     entry.add_to_hass(hass)
@@ -540,10 +571,10 @@ async def test_dry_mode_follows_room_id(hass: HomeAssistant) -> None:
 
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        data={
-            CONF_ZONES: [
+        version=3,
+        minor_version=1,
+        data=_stored(
+            [
                 {
                     ZONE_ID: "r_4e8a9c12",
                     ZONE_NAME: "Room A",
@@ -558,7 +589,7 @@ async def test_dry_mode_follows_room_id(hass: HomeAssistant) -> None:
                     ZONE_SENSOR: SENSORS[1],
                 },
             ]
-        },
+        ),
         options={CONF_MODE_HYSTERESIS: 0, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
     )
     entry.add_to_hass(hass)
@@ -595,10 +626,10 @@ async def test_openings_pause_and_override_follow_room_id(
 
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        data={
-            CONF_ZONES: [
+        version=3,
+        minor_version=1,
+        data=_stored(
+            [
                 {
                     ZONE_ID: "secondary",
                     ZONE_NAME: "Room A",
@@ -616,7 +647,7 @@ async def test_openings_pause_and_override_follow_room_id(
                     ZONE_SENSOR: SENSORS[1],
                 },
             ]
-        },
+        ),
         options={CONF_MODE_HYSTERESIS: 0, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
     )
     entry.add_to_hass(hass)
@@ -673,9 +704,9 @@ async def test_finish_wait_for_persists_and_restores_by_room_id(
     ]
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        data={CONF_ZONES: [dict(z) for z in zones]},
+        version=3,
+        minor_version=1,
+        data=_stored(zones),
         options={CONF_MODE_HYSTERESIS: 0, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
     )
     entry.add_to_hass(hass)
@@ -720,9 +751,9 @@ async def test_finish_wait_for_persists_and_restores_by_room_id(
     now_wall = dt_util.utcnow().timestamp()
     entry2 = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        data={CONF_ZONES: [dict(z) for z in zones]},
+        version=3,
+        minor_version=1,
+        data=_stored(zones),
         options={CONF_MODE_HYSTERESIS: 0, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY},
     )
     entry2.add_to_hass(hass)

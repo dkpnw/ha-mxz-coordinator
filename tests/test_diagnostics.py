@@ -40,6 +40,7 @@ from custom_components.mxz_coordinator.diagnostics import (
     async_get_device_diagnostics,
 )
 from tests.ha_test import MockConfigEntry
+from tests.one_home import stored_rooms
 from tests.test_door_window import Rig, _setup
 from tests.test_setup import _setup as _setup_plain
 from tests.test_startup_continuity import _head
@@ -383,7 +384,7 @@ async def test_redaction_reaches_every_depth(hass: HomeAssistant) -> None:
 
     config = document["config_entry"]
     deepest = config["options"]["nested"]["deeper"]
-    for holder in (config["data"], config["data"][CONF_ZONES][0], deepest[0]["deepest"], deepest[1][0]):
+    for holder in (config["data"], stored_rooms(config["data"])[0], deepest[0]["deepest"], deepest[1][0]):
         for key in SECRETS:
             assert holder[key] == REDACTED, key
     # Only the secret goes: what surrounds it in free text stays readable.

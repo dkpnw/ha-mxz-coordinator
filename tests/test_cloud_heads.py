@@ -56,6 +56,7 @@ from tests.cloud_heads import (
     writes,
 )
 from tests.ha_test import async_fire_time_changed
+from tests.one_home import room_list, set_rooms
 from tests.peek import armed, cloud_record
 from tests.restart import restart
 from tests.test_drive import _eid
@@ -217,7 +218,7 @@ async def test_a_set_offset_stays_right_over_repeated_switches(
         assert row(hass, entry, 0)["drive_offset"] == shown
         assert ("set_temperature", {"temperature": sent}) in writes(calls, head.entity_id)
         assert head.device["temperature"] == pytest.approx(landed)
-        zone = entry.data["zones"][0]
+        zone = room_list(entry)[0]
         assert {key: zone[key] for key in stored} == stored
 
 
@@ -237,9 +238,9 @@ async def test_drive_offset_per_room(
 ) -> None:
     """Each room's own offset; the other room keeps the default."""
     a, b, entry = await _comfort_pair(hass)
-    entry_zones = [dict(z) for z in entry.data["zones"]]
+    entry_zones = [dict(z) for z in room_list(entry)]
     entry_zones[0][ZONE_DRIVE_OFFSET] = offset
-    hass.config_entries.async_update_entry(entry, data={**entry.data, "zones": entry_zones})
+    set_rooms(hass, entry, entry_zones)
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     await past_startup(hass, entry)

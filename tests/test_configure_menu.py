@@ -39,7 +39,7 @@ from tests.flow_pages import (
     submit,
 )
 from tests.ha_test import MockConfigEntry
-from tests.one_home import assert_one_home
+from tests.one_home import assert_one_home, room_ids, room_list, rooms_data, set_rooms
 
 HEADS = ("climate.rec_room", "climate.bedroom", "climate.office")
 SENSORS = ("sensor.rec_room_temp", "sensor.bedroom_temp", "sensor.office_temp")
@@ -50,6 +50,7 @@ WEATHER = "weather.home"
 # Stored zone keys, written out independently of const.py.
 _ZONE_KEYS = frozenset(
     {
+        "id",
         "name",
         "climate",
         "sensor",
@@ -165,7 +166,21 @@ def _snapshot(entry: MockConfigEntry) -> tuple[dict, dict]:
 
 
 def _effective_zones(entry: MockConfigEntry) -> list[dict[str, Any]]:
-    return deepcopy({**entry.data, **entry.options}["zones"])
+    """The rooms the entry runs, in priority order, without their ids.
+
+    ``_entry`` stores them as a zones list (options over data), as an entry no save or
+    migration has reached yet. The first save stores them under their ids instead.
+    """
+    merged = {**entry.data, **entry.options}
+    return deepcopy(merged["zones"] if "zones" in merged else room_list(entry))
+
+
+def _reconfigured(
+    hass: HomeAssistant, entry: MockConfigEntry, zones: list[dict[str, Any]], ids: list[str]
+) -> None:
+    """Store what a Reconfigure save leaves: ``zones`` under ``ids``, in that priority order."""
+    kept = {key: value for key, value in entry.data.items() if key != "zones"}
+    hass.config_entries.async_update_entry(entry, data={**kept, **rooms_data(zones, ids)})
 
 
 # --- §6 item 1: a page that does not show the hold entity keeps it ----------
@@ -313,7 +328,8 @@ async def test_saving_one_room_keeps_every_other_rooms_wiring(
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     expected = deepcopy(before)
     expected[1]["stage_sensor"] = "sensor.bedroom_new_stage"
-    assert entry.data["zones"] == expected
+    assert room_list(entry) == expected
+    assert room_ids(entry) == ["primary", "secondary", "zone_3"]
     # The rooms are saved in their one home, data, whichever store held them.
     assert "zones" not in entry.options
 
@@ -337,16 +353,19 @@ async def test_a_room_page_follows_its_room_through_a_reorder(
         ),
     }
     submission = {**prefilled(result), "stage": "sensor.bedroom_new_stage"}
-    swapped = deepcopy(entry.data["zones"])
+    swapped = _effective_zones(entry)
     swapped[0], swapped[1] = swapped[1], swapped[0]
-    hass.config_entries.async_update_entry(entry, data={**entry.data, "zones": swapped})
+    # Each room keeps its id through the reorder; only the priority order changes.
+    _reconfigured(hass, entry, swapped, ["secondary", "primary", "zone_3"])
 
     result = await submit(hass.config_entries.options, result, submission)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     expected = deepcopy(swapped)
+    assert expected[0]["name"] == "Bedroom"
     expected[0]["stage_sensor"] = "sensor.bedroom_new_stage"
-    assert entry.data["zones"] == expected
+    assert room_list(entry) == expected
+    assert room_ids(entry) == ["secondary", "primary", "zone_3"]
 
 
 async def test_a_room_removed_while_its_page_is_open_saves_nothing(
@@ -356,9 +375,7 @@ async def test_a_room_removed_while_its_page_is_open_saves_nothing(
     entry = _entry(hass)
     result = await open_options_page(hass, entry, "room_3")
     submission = prefilled(result)
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, "zones": entry.data["zones"][:2]}
-    )
+    _reconfigured(hass, entry, _effective_zones(entry)[:2], ["primary", "secondary"])
     before = _snapshot(entry)
 
     result = await submit(hass.config_entries.options, result, submission)
@@ -387,9 +404,13 @@ async def test_no_section_or_room_page_key_is_ever_stored(
     for store in (entry.data, entry.options):
         leaked = set(store) & (FLOW_ONLY_KEYS | _SLOT_KEYS)
         assert not leaked, leaked
-        for zone in store.get("zones", []):
-            assert set(zone) <= _ZONE_KEYS, set(zone) - _ZONE_KEYS
-    assert set(entry.options) <= _TUNABLE_KEYS | {"zones"}, set(entry.options)
+    assert "zones" not in entry.data
+    rooms = entry.data["rooms"]
+    assert list(rooms) == room_ids(entry) == ["primary", "secondary", "zone_3"]
+    for rid, zone in rooms.items():
+        assert zone["id"] == rid
+        assert set(zone) <= _ZONE_KEYS, set(zone) - _ZONE_KEYS
+    assert set(entry.options) <= _TUNABLE_KEYS, set(entry.options)
 
 
 # --- §6 item 4: an error inside a section is shown on the section ---------
@@ -522,9 +543,9 @@ async def test_menu_attention_names_stored_problems_and_their_pages(
     entry = _entry(
         hass, options={"idle_action": "off_after_dry", "clamp_min": 90.0, "clamp_max": 80.0}
     )
-    zones = deepcopy(entry.data["zones"])
+    zones = _effective_zones(entry)
     zones[2]["evidence_basis"] = "ha_state_write"  # keeps its timestamp marker
-    hass.config_entries.async_update_entry(entry, data={**entry.data, "zones": zones})
+    set_rooms(hass, entry, zones)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU

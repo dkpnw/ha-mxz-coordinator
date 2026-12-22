@@ -38,6 +38,7 @@ from tests.ha_test import (
     mock_integration,
     mock_platform,
 )
+from tests.one_home import room_ids, room_list
 
 from .dwell import expire_dwell
 from .test_drive import MockHead, _eid, _set_temp
@@ -74,8 +75,9 @@ async def test_v1_entry_migrates_to_zones(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert entry.version == 2
-    zones = entry.data[CONF_ZONES]
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert room_ids(entry) == ["primary", "secondary"]
+    zones = room_list(entry)
     assert len(zones) == 2
     assert zones[0][ZONE_CLIMATE] == heads[0].entity_id
     assert zones[0][ZONE_VANE_VERTICAL] == "select.vane_a"
@@ -142,8 +144,9 @@ async def test_v2200_shaped_entry_migrates_intact(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert entry.version == 2
-    zones = entry.data[CONF_ZONES]
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert room_ids(entry) == ["primary", "secondary"]
+    zones = room_list(entry)
     assert len(zones) == 2
     assert zones[0][ZONE_VANE_VERTICAL] == "select.vane_a_v"
     assert zones[0][ZONE_VANE_HORIZONTAL] == "select.vane_a_h"

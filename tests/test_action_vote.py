@@ -50,7 +50,6 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.mxz_coordinator.const import (
     CONF_RESTING_MODE_BIAS,
-    CONF_ZONES,
     MODE_COOL,
     MODE_HEAT,
 )
@@ -58,6 +57,7 @@ from custom_components.mxz_coordinator.logic import HeadSight
 from tests.clocks import pass_time, time_approx
 from tests.flow_pages import default, marker_of, open_options_page, prefilled, submit
 from tests.ha_test import async_fire_time_changed
+from tests.one_home import room_list
 from tests.peek import armed, debug_view
 from tests.test_drive import SENSOR_A, SENSOR_B, _eid, _recompute, _set_temp
 from tests.test_dwell_wakeup import _count_refresh_requests, _fire_due, _quiesce
@@ -1448,7 +1448,7 @@ async def test_an_idle_heat_head_no_longer_blocks_a_running_cool_one(
 
 
 def _zone(entry, room: int) -> dict[str, Any]:
-    return entry.data[CONF_ZONES][room]
+    return room_list(entry)[room]
 
 
 async def test_room_page_stores_action_only_and_clears_it(hass: HomeAssistant) -> None:

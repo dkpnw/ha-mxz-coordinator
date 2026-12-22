@@ -72,6 +72,7 @@ from tests.dwell import (
 from tests.flow_pages import default, open_options_page, prefilled, submit
 from tests.ha_test import MockConfigEntry
 from tests.head_entity import report_action
+from tests.one_home import room_list, set_rooms
 from tests.peek import armed
 from tests.restore_store import replace_stored_state, stored_state
 from tests.room_state_store import forget_room_state
@@ -506,9 +507,9 @@ async def test_opting_out_resumes_the_hold(hass: HomeAssistant) -> None:
     await _remote(hass, head_b, "heat")
     await _recompute(hass, entry)
     assert _s(hass, head_b) == "heat"
-    zones = [dict(z) for z in entry.data[CONF_ZONES]]
+    zones = [dict(z) for z in room_list(entry)]
     zones[1].pop(ZONE_HANDS_OFF)
-    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_ZONES: zones})
+    set_rooms(hass, entry, zones)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     await _recompute(hass, entry)
@@ -1355,7 +1356,7 @@ async def test_options_reload_subscribes_and_drops_the_safety_sensor(
     await hass.async_block_till_done()
     assert _tracked(hass, SAFETY_B) == 0
     assert [z.safety_priority_entity for z in entry.runtime_data.zones] == [None, None]
-    assert ZONE_SAFETY_PRIORITY_ENTITY not in entry.data[CONF_ZONES][1]
+    assert ZONE_SAFETY_PRIORITY_ENTITY not in room_list(entry)[1]
 
 
 # ---------------------------------------------------------------------------
@@ -1518,13 +1519,13 @@ async def test_room_page_opts_one_room_in_and_out(hass: HomeAssistant) -> None:
     """Off by default; on stores True on that room only; off removes the key."""
     entry, _a, _b = await _setup(hass)
     manager = hass.config_entries.options
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_2")
     assert default(result, "hands_off") is False
     result = await submit(manager, result, {**prefilled(result), "hands_off": True})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == [before[0], {**before[1], ZONE_HANDS_OFF: True}]
+    assert room_list(entry) == [before[0], {**before[1], ZONE_HANDS_OFF: True}]
     for store in (entry.data, entry.options):
         assert not {"hands_off", "primary_hands_off", "secondary_hands_off"} & set(store)
     assert [z.hands_off for z in entry.runtime_data.zones] == [False, True]
@@ -1534,7 +1535,7 @@ async def test_room_page_opts_one_room_in_and_out(hass: HomeAssistant) -> None:
     result = await submit(manager, result, {**prefilled(result), "hands_off": False})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
     assert [z.hands_off for z in entry.runtime_data.zones] == [False, False]
 
 

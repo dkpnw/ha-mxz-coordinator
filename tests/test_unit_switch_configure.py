@@ -52,7 +52,13 @@ from tests.flow_pages import (
     suggested,
 )
 from tests.ha_test import MockModule, mock_integration
-from tests.one_home import DATA_KEYS, assert_one_home
+from tests.one_home import (
+    DATA_KEYS,
+    assert_one_home,
+    room_list,
+    rooms_data,
+    stored_rooms,
+)
 from tests.property_rig import HOLD, PURE, Rig, open_rig
 from tests.restore_store import replace_stored_state, stored_state
 from tests.test_changeover import _setup_mock_weather
@@ -625,11 +631,11 @@ async def test_a_rooms_own_uneven_drift_converts(hass: HomeAssistant, freezer: A
     same write as what else is saved."""
     rig = await open_rig(hass, freezer)
     entry = rig.entry
-    zones = [{**zone} for zone in entry.data[CONF_ZONES]]
+    zones = [{**zone} for zone in room_list(entry)]
     zones[0] |= {ZONE_DRIFT_COOLER_BY: 2.0, ZONE_DRIFT_WARMER_BY: 1.5}
     # Something else saved, so the conversion runs whatever it makes of the room's sides.
     hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_ZONES: zones}, options={**entry.options, CONF_ECO_HEAT_MIN: 50.0}
+        entry, data={**entry.data, **rooms_data(zones)}, options={**entry.options, CONF_ECO_HEAT_MIN: 50.0}
     )
     await hass.async_block_till_done()
     await rig.reload()
@@ -637,8 +643,8 @@ async def test_a_rooms_own_uneven_drift_converts(hass: HomeAssistant, freezer: A
     await _live(rig, C)
     assert entry.data[CONF_SAVED_TEMP_UNIT] == C
     assert entry.options[CONF_ECO_HEAT_MIN] == 10
-    assert entry.data[CONF_ZONES][0][ZONE_DRIFT_COOLER_BY] == 1.125  # 1.11
-    assert entry.data[CONF_ZONES][0][ZONE_DRIFT_WARMER_BY] == 0.875  # 0.83
+    assert room_list(entry)[0][ZONE_DRIFT_COOLER_BY] == 1.125  # 1.11
+    assert room_list(entry)[0][ZONE_DRIFT_WARMER_BY] == 0.875  # 0.83
     assert rig.coord.zones[0].drift_cooler_by == 1.125
     assert rig.coord.zones[0].drift_warmer_by == 0.875
     await rig.close()
@@ -656,9 +662,9 @@ ROOM_FIELD = {ZONE_DRIFT_COOLER_BY: "room_cooler_by", ZONE_DRIFT_WARMER_BY: "roo
 
 def _give_room_sides(rig: Rig, sides: dict[str, Any], *, options: bool = True, **other: Any) -> None:
     """The first room's page saved with ``sides``, as Configure stores a room."""
-    zones = [{**zone} for zone in rig.entry.data[CONF_ZONES]]
+    zones = [{**zone} for zone in room_list(rig.entry)]
     zones[0] |= sides
-    _store(rig, {CONF_ZONES: zones, **other}, options=options)
+    _store(rig, {**rooms_data(zones), **other}, options=options)
 
 
 async def _room_with_sides(
@@ -678,9 +684,9 @@ def _assert_room_sides(rig: Rig, expected: dict[str, float], unit: str) -> None:
     sides in this unit."""
     store = rig.entry.data
     for key, value in expected.items():
-        assert store[CONF_ZONES][0][key] == value, key
+        assert stored_rooms(store)[0][key] == value, key
     assert store[CONF_SAVED_TEMP_UNIT] == unit
-    assert not set(ROOM_SIDES) & set(store[CONF_ZONES][1])
+    assert not set(ROOM_SIDES) & set(stored_rooms(store)[1])
     assert_one_home(rig.entry)
     zone = rig.coord.zones[0]
     cooler, warmer = expected[ZONE_DRIFT_COOLER_BY], expected[ZONE_DRIFT_WARMER_BY]
@@ -747,8 +753,8 @@ async def test_a_first_switch_with_only_a_rooms_sides_saved_converts_in_the_same
     await _live(rig, C)
     assert rig.coord is not coord
     assert rig.entry.data[CONF_SAVED_TEMP_UNIT] == C
-    assert {key: rig.entry.data[CONF_ZONES][0][key] for key in ROOM_SIDES} == SIDES_F_AS_C
-    assert rig.coord._built_conf[CONF_ZONES][0][ZONE_DRIFT_COOLER_BY] == 1.125
+    assert {key: room_list(rig.entry)[0][key] for key in ROOM_SIDES} == SIDES_F_AS_C
+    assert stored_rooms(rig.coord._built_conf)[0][ZONE_DRIFT_COOLER_BY] == 1.125
     zone = rig.coord.zones[0]
     assert (zone.drift_cooler_by, zone.drift_warmer_by) == (1.125, 0.875)
     row = rig.row()
@@ -769,7 +775,7 @@ async def test_a_first_switch_holds_a_side_to_the_new_range_as_the_next_load_doe
     rig = await _room_with_sides(hass, freezer, {key: "9", other: 2.0})
     attribute = {ZONE_DRIFT_COOLER_BY: "drift_cooler_by", ZONE_DRIFT_WARMER_BY: "drift_warmer_by"}[key]
     await _live(rig, C)
-    assert rig.entry.data[CONF_ZONES][0][key] == "9"
+    assert room_list(rig.entry)[0][key] == "9"
     assert getattr(rig.coord.zones[0], attribute) == 2.5
     await rig.reload()
     assert getattr(rig.coord.zones[0], attribute) == 2.5
@@ -779,7 +785,7 @@ async def test_a_first_switch_holds_a_side_to_the_new_range_as_the_next_load_doe
 @pytest.mark.parametrize("key", ROOM_SIDES)
 def test_either_side_alone_starts_the_write(key: str) -> None:
     written = _convert({CONF_ZONES: [{key: 2.0}]}, F, C)
-    assert written[CONF_ZONES][0][key] == 1.125
+    assert stored_rooms(written)[0][key] == 1.125
     assert written[CONF_SAVED_TEMP_UNIT] == C
 
 
@@ -847,8 +853,8 @@ async def test_comfort_and_a_rooms_sides_each_convert_once(hass: HomeAssistant, 
         await _live(rig, unit)
         options, data = rig.entry.options, rig.entry.data
         assert (options[CONF_DRIFT_COOLER_BY], options[CONF_DRIFT_WARMER_BY]) == (global_cooler, global_warmer)
-        assert data[CONF_ZONES][0][ZONE_DRIFT_COOLER_BY] == room_cooler
-        assert ZONE_DRIFT_WARMER_BY not in data[CONF_ZONES][0]
+        assert stored_rooms(data)[0][ZONE_DRIFT_COOLER_BY] == room_cooler
+        assert ZONE_DRIFT_WARMER_BY not in stored_rooms(data)[0]
         assert_one_home(rig.entry)
         row = rig.row()
         assert (row["drift_heat"], row["drift_heat_from"]) == (room_cooler, "room_cooler_by")
@@ -869,7 +875,7 @@ async def test_a_rooms_drift_number_and_its_sides_convert_on_their_own(hass: Hom
     await rig.settle()
     for unit, side, number in ((C, 1.125, 1.625), (F, 2.0, 3.0), (C, 1.125, 1.625)):
         await _live(rig, unit)
-        assert rig.entry.data[CONF_ZONES][0][ZONE_DRIFT_COOLER_BY] == side
+        assert room_list(rig.entry)[0][ZONE_DRIFT_COOLER_BY] == side
         assert rig.coord.zones[0].drift == number
         row = rig.row()
         assert (row["drift_heat"], row["drift_heat_from"]) == (side, "room_cooler_by")
@@ -883,9 +889,9 @@ async def test_nothing_else_in_a_room_moves(hass: HomeAssistant, freezer: Any) -
     rig = await _room_with_sides(hass, freezer, SIDES_F, **UNIT_FREE)
     data, options = dict(rig.entry.data), dict(rig.entry.options)
     await _live(rig, C)
-    first, second = data[CONF_ZONES]
+    first, second = stored_rooms(data)
     zones = [{**first, **SIDES_F_AS_C}, second]
-    assert dict(rig.entry.data) == {**data, CONF_ZONES: zones, CONF_SAVED_TEMP_UNIT: C}
+    assert dict(rig.entry.data) == {**data, **rooms_data(zones), CONF_SAVED_TEMP_UNIT: C}
     assert dict(rig.entry.options) == options
     await rig.close()
 
@@ -926,8 +932,8 @@ async def test_one_write_holds_a_rooms_sides_and_their_unit(hass: HomeAssistant,
     assert len(writes) == 1
     data, options = writes[0].kwargs["data"], writes[0].kwargs["options"]
     assert data[CONF_SAVED_TEMP_UNIT] == F
-    assert {key: data[CONF_ZONES][0][key] for key in ROOM_SIDES} == SIDES_F
-    assert CONF_ZONES not in options
+    assert {key: stored_rooms(data)[0][key] for key in ROOM_SIDES} == SIDES_F
+    assert not {CONF_ZONES, "rooms", "priority_order"} & set(options)
     await rig.close()
 
 
@@ -993,8 +999,8 @@ async def test_a_rooms_page_shows_them_converted_and_a_new_value_reads_in_the_ne
     await _live(rig, F)
     assert rig.coord.zones[0].drift_cooler_by == 2.75  # 2.7
     assert rig.coord.zones[0].drift_warmer_by is None
-    assert rig.entry.data[CONF_ZONES][0][ZONE_DRIFT_COOLER_BY] == 2.75
-    assert ZONE_DRIFT_WARMER_BY not in rig.entry.data[CONF_ZONES][0]
+    assert room_list(rig.entry)[0][ZONE_DRIFT_COOLER_BY] == 2.75
+    assert ZONE_DRIFT_WARMER_BY not in room_list(rig.entry)[0]
     assert_one_home(rig.entry)
     await rig.close()
 
@@ -1021,7 +1027,7 @@ async def test_a_rooms_page_shows_them_converted_and_a_new_value_reads_in_the_ne
 )
 def test_the_edges_of_a_rooms_sides(key: str, saved_in: str, unit: str, value: float, expected: float) -> None:
     written = _convert({CONF_ZONES: [{key: value}]}, saved_in, unit)
-    assert written[CONF_ZONES][0][key] == expected
+    assert stored_rooms(written)[0][key] == expected
 
 
 @pytest.mark.parametrize("key", ROOM_SIDES)
@@ -1029,28 +1035,28 @@ def test_the_edges_of_a_rooms_sides(key: str, saved_in: str, unit: str, value: f
 def test_a_side_that_isnt_a_finite_number_is_left_for_the_menu_to_name(key: str, value: Any) -> None:
     """Next to a saved value that does convert, so the write happens."""
     written = _convert({CONF_ZONES: [{key: value}], CONF_ECO_HEAT_MIN: 50.0}, F, C)
-    assert written[CONF_ZONES][0][key] is value
+    assert stored_rooms(written)[0][key] is value
 
 
 @pytest.mark.parametrize("key", ROOM_SIDES)
 def test_a_nan_side_is_left_too(key: str) -> None:
     written = _convert({CONF_ZONES: [{key: math.nan}], CONF_ECO_HEAT_MIN: 50.0}, F, C)
-    assert math.isnan(written[CONF_ZONES][0][key])
+    assert math.isnan(stored_rooms(written)[0][key])
 
 
 def test_a_blank_room_side_stays_blank_and_a_room_that_isnt_a_record_is_left() -> None:
     zones = ["not a room", {ZONE_DRIFT_COOLER_BY: 2.0}]
     written = _convert({CONF_ZONES: zones}, F, C)
-    assert written[CONF_ZONES] == ["not a room", {ZONE_DRIFT_COOLER_BY: 1.125}]
+    assert stored_rooms(written) == ["not a room", {ZONE_DRIFT_COOLER_BY: 1.125}]
 
 
 @PURE
 @given(st.sampled_from(ROOM_SIDES), st.sampled_from([value / 4 for value in range(2, 19)]))
 def test_every_quarter_f_of_a_rooms_side_comes_back_exact(key: str, value: float) -> None:
     """0.5 to 4.5 °F: the box's grid. 4.75 and 5 are held at 2.5 °C on the way."""
-    there = _convert({CONF_ZONES: [{key: value}]}, F, C)[CONF_ZONES][0][key]
+    there = stored_rooms(_convert({CONF_ZONES: [{key: value}]}, F, C))[0][key]
     assert abs(there - value * 5 / 9) <= 0.0625
-    assert _convert({CONF_ZONES: [{key: there}]}, C, F)[CONF_ZONES][0][key] == value
+    assert stored_rooms(_convert({CONF_ZONES: [{key: there}]}, C, F))[0][key] == value
 
 
 @PURE
@@ -1059,7 +1065,7 @@ def test_a_rooms_side_in_c_lands_within_a_step_and_never_walks(key: str, value: 
     """0.125 °C is finer than 0.25 °F, so some come back one step off, once."""
 
     def across(number: float, saved_in: str, unit: str) -> float:
-        return _convert({CONF_ZONES: [{key: number}]}, saved_in, unit)[CONF_ZONES][0][key]
+        return stored_rooms(_convert({CONF_ZONES: [{key: number}]}, saved_in, unit))[0][key]
 
     back = across(across(value, C, F), F, C)
     assert abs(back - value) <= 0.125

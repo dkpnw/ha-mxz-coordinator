@@ -12,6 +12,7 @@ calls on mock heads. Nothing here talks to a real device.
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any
@@ -54,6 +55,7 @@ from tests.ha_test import (
     MockConfigEntry,
     async_mock_service,
 )
+from tests.one_home import room_ids, room_list, rooms_data
 from tests.test_drive import (
     SENSOR_A,
     SENSOR_B,
@@ -95,15 +97,17 @@ async def _install(
     *,
     metric: bool = False,
     head_cls: type[MockHead] | None = None,
-    enable: tuple[str, ...] = ("_primary_enable", "_coordinator_enable"),
+    enable: tuple[int, ...] = (0,),
 ) -> Floor:
     """Install two mock heads through the real setup flow, the way a person
     does (heads, rooms, sensors, review, Save and finish).
 
     The only answers changed from the defaults are a zero mode hysteresis and
     the fan-only idle action, so a test's mode flip lands in one compute and
-    a parked head reads ``fan_only``. Then the rooms in ``enable`` are
-    switched on at their target; every other room is disabled.
+    a parked head reads ``fan_only``. Then the coordinator and the rooms at
+    the places in ``enable`` (0 is room 1) are switched on at their target;
+    every other room is disabled. A room's entities carry the id setup gave
+    it, read here from the stored priority order.
     """
     hass.config.units = METRIC_SYSTEM if metric else US_CUSTOMARY_SYSTEM
     head_a, head_b = await _setup_mock_heads(
@@ -134,16 +138,18 @@ async def _install(
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
     entry = result["result"]
-    for suffix in enable:
+    ids = room_ids(entry)
+    assert len(ids) == 2
+    for suffix in (*(f"_{ids[place]}_enable" for place in enable), "_coordinator_enable"):
         await _switch(hass, _eid(hass, entry, suffix), True)
-    for suffix in ("_primary_target", "_secondary_target"):
-        await _set_target(hass, _eid(hass, entry, suffix), target)
+    for rid in ids:
+        await _set_target(hass, _eid(hass, entry, f"_{rid}_target"), target)
     await _recompute(hass, entry)
     return Floor(hass, entry, head_a, head_b, notes, pinned)
 
 
 def _zones(entry) -> list[dict[str, Any]]:
-    return [dict(zone) for zone in {**entry.data, **entry.options}[CONF_ZONES]]
+    return [dict(zone) for zone in room_list(entry)]
 
 
 def _safety_keys(zone: dict[str, Any]) -> dict[str, Any]:
@@ -188,11 +194,14 @@ async def test_new_install_stores_the_defaults_in_every_room(
         assert ZONE_FLOOR_HIGH not in zone
         assert ZONE_STARTUP_GRACE not in zone and ZONE_REPORT_INTERVAL not in zone
     assert [(z.floor_low, z.floor_high) for z in f.coord.zones] == [(FLOOR[metric], None)] * 2
-    assert f.coord._freshness == {"primary": (21600.0, 21600.0), "secondary": (21600.0, 21600.0)}
+    ids = room_ids(f.entry)
+    assert all(re.fullmatch(r"r_[0-9a-f]{8}", rid) for rid in ids) and len(set(ids)) == 2, ids
+    assert [z.room_id for z in f.coord.zones] == ids
+    assert f.coord._freshness == {ids[0]: (21600.0, 21600.0), ids[1]: (21600.0, 21600.0)}
     # Nothing flat: the defaults live only in the room records.
     stored = {**f.entry.data, **f.entry.options}
     assert not [k for k in stored if k in (*DEFAULT_KEYS, ZONE_FLOOR_HIGH)]
-    assert f.entry.version == 2
+    assert (f.entry.version, f.entry.minor_version) == (3, 1)
 
 
 @pytest.mark.parametrize("metric", [False, True], ids=["fahrenheit", "celsius"])
@@ -289,7 +298,7 @@ async def test_a_room_added_by_reconfigure_gets_the_defaults_and_old_rooms_stay_
     summary = await _reconfigure(
         hass, entry, [head_a, head_b, SPARE], [SENSOR_A, SENSOR_B, SPARE_SENSOR]
     )
-    zones = entry.data[CONF_ZONES]
+    zones = room_list(entry)
     assert zones[:2] == old
     new = zones[2]
     assert new[ZONE_CLIMATE] == SPARE
@@ -315,7 +324,7 @@ async def test_reconfigure_keeping_the_same_rooms_adds_no_defaults(hass: HomeAss
         await _set_temp(hass, sensor, 70)
     entry = _blank_entry(hass, head_a, head_b)
     await _reconfigure(hass, entry, [head_b, head_a], [SENSOR_B, SPARE_SENSOR])
-    zones = entry.data[CONF_ZONES]
+    zones = room_list(entry)
     assert [z[ZONE_CLIMATE] for z in zones] == [head_b, head_a]
     assert zones[1][ZONE_SENSOR] == SPARE_SENSOR
     for zone in zones:
@@ -329,8 +338,9 @@ async def test_a_2_2_entry_with_blank_rooms_loads_unchanged_and_no_save_adds_def
     hass: HomeAssistant,
 ) -> None:
     """No new-room default by migration or runtime fallback: the entry loads
-    with its rooms byte for byte and every value unchanged (the v2.3 step only
-    drops the data copy of its idle action, which options already hold), the
+    with its rooms byte for byte, each under the id its place gave it, and every
+    value unchanged (the v2.3 step only drops the data copy of its idle action,
+    which options already hold), the
     coordinator has no floor and no cutoff for either room (a disabled room at
     30 °F stays off), and saving every Configure page, and each room page
     untouched, adds none of the keys."""
@@ -342,10 +352,16 @@ async def test_a_2_2_entry_with_blank_rooms_loads_unchanged_and_no_save_adds_def
     before = (deepcopy(dict(entry.data)), deepcopy(dict(entry.options)))
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert dict(entry.data) == {CONF_ZONES: before[0][CONF_ZONES]}
+    stored_as = rooms_data(before[0][CONF_ZONES])
+    assert list(stored_as["rooms"]) == ["primary", "secondary"]
+    assert dict(entry.data) == stored_as
     assert dict(entry.options) == before[1]
-    assert {**entry.data, **entry.options} == {**before[0], **before[1]}
-    assert (entry.version, entry.minor_version) == (2, 3)
+    assert {**entry.data, **entry.options} == {
+        **{key: value for key, value in before[0].items() if key != CONF_ZONES},
+        **stored_as,
+        **before[1],
+    }
+    assert (entry.version, entry.minor_version) == (3, 1)
     coord = entry.runtime_data
     assert [(z.floor_low, z.max_age, z.evidence_basis) for z in coord.zones] == [(None, None, None)] * 2
     assert coord._freshness == {}
@@ -367,10 +383,10 @@ async def test_a_2_2_entry_with_blank_rooms_loads_unchanged_and_no_save_adds_def
         assert result["type"] is FlowResultType.CREATE_ENTRY, (page, result)
         await hass.async_block_till_done()
         assert _zones(entry) == old_zones, page
-        assert entry.data[CONF_ZONES] == old_zones, page
+        assert room_list(entry) == old_zones, page
         stored = {**entry.data, **entry.options}
         assert not [k for k in stored if k in (*DEFAULT_KEYS, ZONE_FLOOR_HIGH)], page
-    assert (entry.version, entry.minor_version) == (2, 3)
+    assert (entry.version, entry.minor_version) == (3, 1)
 
 
 async def test_editing_a_2_2_room_stores_only_the_edit_and_adds_no_defaults(
@@ -387,7 +403,7 @@ async def test_editing_a_2_2_room_stores_only_the_edit_and_adds_no_defaults(
     entry = _blank_entry(hass, head_a, head_b)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    old = deepcopy(entry.data[CONF_ZONES])
+    old = deepcopy(room_list(entry))
 
     await _save_room(hass, entry, 1, {"room_cooler_by": 2})
     await _save_room(hass, entry, 2, {"hands_off": True})
@@ -396,7 +412,7 @@ async def test_editing_a_2_2_room_stores_only_the_edit_and_adds_no_defaults(
         {**old[0], ZONE_DRIFT_COOLER_BY: 2},
         {**old[1], ZONE_HANDS_OFF: True},
     ]
-    assert entry.data[CONF_ZONES] == _zones(entry)
+    assert room_list(entry) == _zones(entry)
     for zone in _zones(entry):
         assert not [k for k in (*DEFAULT_KEYS, *FRESHNESS_KEYS, ZONE_FLOOR_HIGH) if k in zone]
     stored = {**entry.data, **entry.options}
@@ -404,7 +420,7 @@ async def test_editing_a_2_2_room_stores_only_the_edit_and_adds_no_defaults(
     coord = entry.runtime_data
     assert [(z.floor_low, z.max_age, z.evidence_basis) for z in coord.zones] == [(None, None, None)] * 2
     assert coord._freshness == {}
-    assert (entry.version, entry.minor_version) == (2, 3)
+    assert (entry.version, entry.minor_version) == (3, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -440,7 +456,7 @@ async def test_cleared_defaults_stay_cleared_after_save_and_restart(
     its keys, survives another page's save and a restart, and the cleared
     room then acts as blank: room 1 at 40 °F disabled stays off, room 2 is
     never timed out."""
-    f = await _install(hass, enable=("_coordinator_enable",))
+    f = await _install(hass, enable=())
     await _save_room(hass, f.entry, 1, {}, drop=("floor_low",))
     await _save_room(hass, f.entry, 2, {"evidence_basis": "unknown"}, drop=("max_age",))
     room1, room2 = _zones(f.entry)
@@ -458,7 +474,7 @@ async def test_cleared_defaults_stay_cleared_after_save_and_restart(
     await _startup(hass, f.entry)
     assert _zones(f.entry) == [room1, room2]
     assert [z.floor_low for z in f.coord.zones] == [None, 45.0]
-    assert set(f.coord._freshness) == {"primary"}
+    assert set(f.coord._freshness) == {room_ids(f.entry)[0]}
     result = await open_options_page(hass, f.entry, "room_1")
     assert suggested(result, "floor_low") is None
     result = await open_options_page(hass, f.entry, "room_2")
@@ -582,7 +598,8 @@ async def test_restart_with_defaults_six_hour_grace_a_write_ends_it_and_a_fan_pi
     restart both rooms wait for a report for 6 h (no demand lost meanwhile);
     a write at 5 h 59 m makes room 1 healthy, room 2 with none is stale at
     6 h; the manual fan pick is held throughout and no fan write is sent."""
-    f = await _install(hass, enable=("_primary_enable", "_secondary_enable", "_coordinator_enable"))
+    f = await _install(hass, enable=(0, 1))
+    room1, room2 = room_ids(f.entry)
     await _report(hass, SENSOR_A, 70)
     await _report(hass, SENSOR_B, 70)
     await _user_set_fan(hass, f.a, "low")
@@ -594,7 +611,7 @@ async def test_restart_with_defaults_six_hour_grace_a_write_ends_it_and_a_fan_pi
     await _startup(hass, f.entry)
     await f.compute()
     started = f.coord._started_ts
-    assert f.coord._grace_until == {"primary": time_approx(started + 21600.0), "secondary": time_approx(started + 21600.0)}
+    assert f.coord._grace_until == {room1: time_approx(started + 21600.0), room2: time_approx(started + 21600.0)}
     assert [f.zone(i)["sensor_health"] for i in (0, 1)] == ["awaiting_report"] * 2
     assert _fan_hold(hass, f.entry, 0) is True
     await _tick(hass, freezer, SIX_HOURS - timedelta(minutes=1))
@@ -603,7 +620,7 @@ async def test_restart_with_defaults_six_hour_grace_a_write_ends_it_and_a_fan_pi
     await _report(hass, SENSOR_A, 70)  # a fresh write ends room 1's grace
     await f.compute()
     assert [f.zone(i)["sensor_health"] for i in (0, 1)] == ["healthy", "awaiting_report"]
-    assert "primary" not in f.coord._grace_until
+    assert set(f.coord._grace_until) == {room2}
     await _tick(hass, freezer, timedelta(minutes=1))
     await f.compute()
     assert [f.zone(i)["sensor_health"] for i in (0, 1)] == ["healthy", "stale"]
@@ -620,7 +637,7 @@ async def test_default_floor_beats_an_allow_dry_head(hass: HomeAssistant) -> Non
     head in Dry, a cool vote. The disabled room 1 falls below its default
     floor: the floor's heat wins and the Dry head parks at the idle action."""
     f = await _install(
-        hass, head_cls=DryHead, enable=("_secondary_enable", "_coordinator_enable")
+        hass, head_cls=DryHead, enable=(1,)
     )
     await _save_room(hass, f.entry, 2, {"allow_dry": True})
     assert _zones(f.entry)[1][ZONE_FLOOR_LOW] == 45.0  # the page save kept it

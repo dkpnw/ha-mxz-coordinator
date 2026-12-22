@@ -85,7 +85,7 @@ from tests.flow_pages import (
     suggested,
 )
 from tests.ha_test import MockConfigEntry
-from tests.one_home import DATA_KEYS, assert_one_home
+from tests.one_home import DATA_KEYS, assert_one_home, room_ids, room_list, stored_rooms
 
 _VALID = {
     CONF_PRIMARY_CLIMATE: "climate.primary",
@@ -518,7 +518,7 @@ async def test_user_flow_creates_entry(hass: HomeAssistant) -> None:
     assert result["step_id"] == "review"
     result = await _press(hass, result, "finish")
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    zones = result["data"][CONF_ZONES]
+    zones = stored_rooms(result["data"])
     assert [z[ZONE_CLIMATE] for z in zones] == [
         "climate.primary", "climate.secondary", "climate.office",
     ]
@@ -1114,9 +1114,9 @@ async def test_reconfigure_grandfathers_current_preexisting_overlap(
     assert current.entry_id == entry_id
     assert dict(current.options) == options_before
     assert current.data["sentinel"] == "data"
-    assert current.data[CONF_ZONES][0][ZONE_NAME] == "Living room"
-    assert current.data[CONF_ZONES][0][ZONE_VANE_VERTICAL] == "select.a_vertical"
-    assert [zone[ZONE_SENSOR] for zone in current.data[CONF_ZONES]] == [
+    assert room_list(current)[0][ZONE_NAME] == "Living room"
+    assert room_list(current)[0][ZONE_VANE_VERTICAL] == "select.a_vertical"
+    assert [zone[ZONE_SENSOR] for zone in room_list(current)] == [
         "sensor.a_corrected",
         "sensor.b_corrected",
     ]
@@ -1165,13 +1165,13 @@ async def test_reconfigure_repairs_preexisting_overlap_without_deleting_entry(
     assert current.entry_id == entry_id
     assert dict(current.options) == options_before
     assert current.unique_id == "climate.a|climate.d"
-    assert current.data[CONF_ZONES][0][ZONE_NAME] == "Living room"
-    assert current.data[CONF_ZONES][0][ZONE_VANE_HORIZONTAL] == "select.a_horizontal"
-    assert [zone[ZONE_CLIMATE] for zone in current.data[CONF_ZONES]] == [
+    assert room_list(current)[0][ZONE_NAME] == "Living room"
+    assert room_list(current)[0][ZONE_VANE_HORIZONTAL] == "select.a_horizontal"
+    assert [zone[ZONE_CLIMATE] for zone in room_list(current)] == [
         "climate.a",
         "climate.d",
     ]
-    assert [zone[ZONE_SENSOR] for zone in current.data[CONF_ZONES]] == [
+    assert [zone[ZONE_SENSOR] for zone in room_list(current)] == [
         "sensor.a_corrected",
         "sensor.d_corrected",
     ]
@@ -1242,12 +1242,12 @@ async def test_reconfigure_allows_reordered_heads_owned_by_current_entry(
     assert result["reason"] == "reconfigure_successful"
     assert current.unique_id == "climate.b|climate.a"
     assert current.entry_id == entry_id
-    assert [zone[ZONE_CLIMATE] for zone in current.data[CONF_ZONES]] == [
+    assert [zone[ZONE_CLIMATE] for zone in room_list(current)] == [
         "climate.b",
         "climate.a",
     ]
-    assert [zone[ZONE_NAME] for zone in current.data[CONF_ZONES]] == ["B", "A"]
-    assert [zone[ZONE_SENSOR] for zone in current.data[CONF_ZONES]] == [
+    assert [zone[ZONE_NAME] for zone in room_list(current)] == ["B", "A"]
+    assert [zone[ZONE_SENSOR] for zone in room_list(current)] == [
         "sensor.b_new",
         "sensor.a_new",
     ]
@@ -1521,7 +1521,7 @@ async def test_options_flow_merges_and_mirrors_to_data(hass: HomeAssistant) -> N
     assert entry.options[CONF_CHANGEOVER_ENTITY] == "weather.home"
     assert entry.options[CONF_DEMAND_THRESHOLD] == 5.0
     assert_one_home(entry)
-    assert [zone[ZONE_CLIMATE] for zone in entry.data[CONF_ZONES]] == [
+    assert [zone[ZONE_CLIMATE] for zone in room_list(entry)] == [
         "climate.primary", "climate.secondary",
     ]
 
@@ -1554,8 +1554,8 @@ async def test_options_flow_zone_override_folds_into_zones(hass: HomeAssistant) 
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     # Folded into the zones list, wired to the right zone only.
-    assert entry.data[CONF_ZONES][0][ZONE_STAGE_SENSOR] == "sensor.primary_stage"
-    assert ZONE_STAGE_SENSOR not in entry.data[CONF_ZONES][1]
+    assert room_list(entry)[0][ZONE_STAGE_SENSOR] == "sensor.primary_stage"
+    assert ZONE_STAGE_SENSOR not in room_list(entry)[1]
     # Never stored flat (options or the data mirror).
     for key in ("stage", "primary_stage", "freshness"):
         assert key not in entry.options
@@ -1660,7 +1660,7 @@ async def test_options_flow_clears_auto_detected_zone_override(
     result = await submit(hass.config_entries.options, result, {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     # The auto-detected vane is gone from the zone (cleared, not stuck).
-    assert entry.data[CONF_ZONES][0].get(ZONE_VANE_VERTICAL) is None
+    assert room_list(entry)[0].get(ZONE_VANE_VERTICAL) is None
 
 
 async def test_options_flow_preserves_untouched_zone_override(
@@ -1694,7 +1694,7 @@ async def test_options_flow_preserves_untouched_zone_override(
     result = await open_options_page(hass, entry, "room_1")
     result = await submit(hass.config_entries.options, result, prefilled(result))
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.data[CONF_ZONES][0][ZONE_VANE_VERTICAL] == "select.primary_vane"
+    assert room_list(entry)[0][ZONE_VANE_VERTICAL] == "select.primary_vane"
 
 
 async def test_reconfigure_save_reloads_the_entry_exactly_once(
@@ -2001,7 +2001,7 @@ async def test_options_flow_round_trips_freshness_profile_into_zone_config(
     result = await save_options_page(hass, entry, "room_1", _freshness_submission())
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    profile = entry.data[CONF_ZONES][0]
+    profile = room_list(entry)[0]
     assert profile[ZONE_REPORT_INTERVAL] == 60.0
     assert profile[ZONE_MAX_AGE] == 180.0
     assert profile[ZONE_STARTUP_GRACE] == 180.0
@@ -2105,7 +2105,7 @@ async def test_options_profile_in_options_saves_and_reaches_consumer(
         ZONE_EVIDENCE_BASIS: "ha_state_write",
     }
     # The rooms options held are the ones saved, now in their home, data.
-    zones = entry.data[CONF_ZONES]
+    zones = room_list(entry)
     assert {key: zones[0][key] for key in expected} == expected
     assert zones[0]["data_state"] == "kept"
     assert zones[0]["option_state"] == "kept"
@@ -2157,7 +2157,7 @@ async def test_options_profile_in_options_clears_and_reaches_consumer(
         ZONE_SAMPLE_TIMESTAMP_ATTR,
         ZONE_SAMPLE_SEQUENCE_ATTR,
     }
-    zones = entry.data[CONF_ZONES]
+    zones = room_list(entry)
     assert not freshness_keys.intersection(zones[0])
     assert zones[0]["option_state"] == "kept"
     assert zones[1] == peer
@@ -2356,7 +2356,7 @@ async def test_options_flow_clears_freshness_profile_to_unknown_cadence(
     result = await save_options_page(hass, entry, "room_1", clear)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert not set(entry.data[CONF_ZONES][0]).intersection({ZONE_REPORT_INTERVAL, ZONE_MAX_AGE, ZONE_STARTUP_GRACE, ZONE_EVIDENCE_BASIS, ZONE_SAMPLE_TIMESTAMP_ATTR})
+    assert not set(room_list(entry)[0]).intersection({ZONE_REPORT_INTERVAL, ZONE_MAX_AGE, ZONE_STARTUP_GRACE, ZONE_EVIDENCE_BASIS, ZONE_SAMPLE_TIMESTAMP_ATTR})
 
 
 @pytest.mark.parametrize(
@@ -2481,11 +2481,11 @@ async def test_migration_does_not_revalidate_stored_tuning(hass: HomeAssistant) 
 
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.version == 2
+    assert (entry.version, entry.minor_version) == (3, 1)
     # The tuning is untouched; the only addition is the idle action this
     # pre-3.3 entry was running under, now stored (v2.2).
     assert dict(entry.options) == {**stored, CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY}
-    assert entry.data[CONF_ZONES][0][ZONE_CLIMATE] == _VALID[CONF_PRIMARY_CLIMATE]
+    assert room_list(entry)[0][ZONE_CLIMATE] == _VALID[CONF_PRIMARY_CLIMATE]
     # The same combination IS rejected when a human resubmits it.
     assert tunable_errors(stored) == {
         CONF_ECO_HEAT_MIN: "eco_band_inverted",
@@ -2609,7 +2609,7 @@ async def test_options_ha_write_unused_marker_rejection_preserves_entry(
         result["flow_id"], result["data_schema"](nest(result, flat))
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    zones = {**entry.data, **entry.options}[CONF_ZONES]
+    zones = room_list(entry)
     assert zones[0][ZONE_STAGE_SENSOR] == "sensor.primary_stage"
     assert entry.options[CONF_DEMAND_THRESHOLD] == 3.0
     assert entry.options["unrelated_option"] == "retained"
@@ -2999,17 +2999,17 @@ async def test_the_leave_alone_flag_is_offered_for_an_eligible_head_and_off_by_d
 ) -> None:
     home = await _left_on_house(hass, freezer, rooms=({}, {}))
     entry = home.entry
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     assert "leave_alone" in fields(result)
     assert prefilled(result)["leave_alone"] is False
     await submit(hass.config_entries.options, result, prefilled(result))
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before  # off stores no key
+    assert room_list(entry) == before  # off stores no key
     result = await open_options_page(hass, entry, "room_1")
     await submit(hass.config_entries.options, result, {**prefilled(result), "leave_alone": True})
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == [{**before[0], "leave_alone": True}, before[1]]
+    assert room_list(entry) == [{**before[0], "leave_alone": True}, before[1]]
     for store in (entry.data, entry.options):
         assert "leave_alone" not in store
     assert [zone.leave_alone for zone in entry.runtime_data.zones] == [True, False]
@@ -3040,12 +3040,12 @@ async def test_the_leave_alone_flag_is_hidden_for_any_other_head_and_a_save_keep
         hass, freezer, rooms=({**LEAVE, **room}, {}), heads=heads, platforms=platforms,
     )
     entry = home.entry
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     assert "leave_alone" not in fields(result)
     await submit(hass.config_entries.options, result, prefilled(result))
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before  # the stored key is left as it was
+    assert room_list(entry) == before  # the stored key is left as it was
 
 
 @pytest.mark.parametrize("kind", ["eligible", "range", "local_not_esphome", "cloud_type", "no_hvac_action"])
@@ -3191,14 +3191,14 @@ async def test_c2_esphome_save_hides_head_type_and_preserves_stored_value(
     heads = [MockHead("a"), MockHead("b")]
     await register(hass, {ESPHOME: heads})
     entry = await setup_rooms(hass, [(heads[0], stored), (heads[1], {})])
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
 
     result = await open_options_page(hass, entry, "room_1")
     assert "head_type" not in fields(result)
     saved = await submit(hass.config_entries.options, result, prefilled(result))
     assert saved["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
 
 
 async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hidden(
@@ -3241,7 +3241,7 @@ async def test_c2_single_head_rule_neither_trips_nor_bypasses_when_head_type_hid
     assert "head_type" not in fields(page)
     saved = await submit(hass.config_entries.options, page, prefilled(page))
     assert saved["type"] is FlowResultType.CREATE_ENTRY
-    assert generic_entry.data[CONF_ZONES][0][ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
+    assert room_list(generic_entry)[0][ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
 
     # Stored local/absent on 1-head entry: save must NOT bypass single_head_needs_generic.
     local_entry = current_entry(
@@ -3340,7 +3340,7 @@ async def test_leave_alone_stays_offered_when_loaded_head_goes_unavailable(
     )
     assert saved["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES][0]["leave_alone"] is True
+    assert room_list(entry)[0]["leave_alone"] is True
 
 
 async def test_leave_alone_stays_offered_when_loaded_head_drops_hvac_action(
@@ -3509,7 +3509,7 @@ async def test_leave_alone_unsupported_error_agrees_with_returned_form_on_raw_sa
     flow = MXZOptionsFlow()
     flow.hass = hass
     flow.handler = home.entry.entry_id
-    flow._room_head = home.heads[0].entity_id
+    flow._room_id = room_ids(home.entry)[0]  # the page is open on the first room
 
     returned = await flow.async_step_room({"leave_alone": True})
     assert returned["type"] is FlowResultType.FORM

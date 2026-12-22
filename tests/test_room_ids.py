@@ -434,7 +434,8 @@ NAMES = {
     "compat_name": r"Custom (?:Room [A-Z]|MXZ Coordinator) [a-z_]{1,24}",
     "labels": r"label_[0-9]+",
     "device_id": r"mxz_device_0[12]",
-    "id": r"mxz_(?:device|ent)_[0-9]+",
+    # A registry record's id, or the id a v3.1 entry stores each room under.
+    "id": r"mxz_(?:device|ent)_[0-9]+|primary|secondary|zone_[3-8]|r_[0-9a-f]{8}",
     "entity_registry_id": r"mxz_ent_[0-9]+",
     "entry_id": r"mxz_entry_0[12]",
     "config_entry_id": r"mxz_entry_0[12]",
@@ -497,7 +498,7 @@ def test_migration_fixture_privacy(scrubbed):
     ("name", "Nonstandard"), ("entity_id", "sensor.unknown"), ("notify_service", "notify.unknown"),
     ("area_id", "unknown"), ("comment", "FAKE-SECRET"), ("aliases", ["Nonstandard"]),
     ("compat_name", "Nonstandard"), ("sensor", "Nonstandard"), ("device_id", "unknown"),
-    ("comment", "a" * 32), ("original_name", "Nonstandard"),
+    ("comment", "a" * 32), ("original_name", "Nonstandard"), ("id", "unknown"), ("id", "r_bedroom"),
 ])
 def test_privacy_rejects_unmapped_references(key, value):
     with pytest.raises(AssertionError):

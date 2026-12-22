@@ -58,6 +58,7 @@ from tests.ha_test import (
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
 )
+from tests.one_home import PRIORITY_ORDER, ROOMS, slot_id, stored_room_ids, stored_rooms
 from tests.test_drive import MockHead, MockHeadC, _setup_mock_heads
 
 SENSOR_A = "sensor.room_a_temp"
@@ -689,10 +690,21 @@ def take_entry(step: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], di
     What they mean is how every release up to 3.22.0 read them: ``{**data, **options}``.
     From entry v2.3 each key is stored in one of the two (tests/one_home.py), so a replay
     of a record captured before that compares what the entry means, not where it is kept.
+
+    From entry v3.1 the rooms are stored each under its id, with the ids in priority order.
+    What that means to those releases is the rooms as a list in that order (``zones``), and
+    it is given here that way. The scenario's entry was stored before v3.1, so each room's
+    id must be the slug its place gave its entities, which is how the record names them.
     """
     step = deepcopy(step)
     data, options = step.pop("data"), step.pop("options")
-    return step, {**data, **options}, {"data": data, "options": options}
+    meant = {**data, **options}
+    if ROOMS in data:
+        rooms = stored_rooms(data)
+        assert stored_room_ids(data) == [slot_id(place) for place in range(len(rooms))]
+        del meant[ROOMS], meant[PRIORITY_ORDER]
+        meant["zones"] = rooms
+    return step, meant, {"data": data, "options": options}
 
 
 def take_mode_hold(step: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], Any]:

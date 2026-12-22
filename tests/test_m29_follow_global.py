@@ -486,11 +486,11 @@ async def test_one_config_category_button_per_room(hass: HomeAssistant) -> None:
 async def test_the_button_record_moves_with_its_room_on_a_reorder(
     hass: HomeAssistant,
 ) -> None:
-    """The new per-room entity is in ZONE_ENTITY_SUFFIXES, so a reorder keeps it.
+    """A reorder keeps the per-room button's record with its room, as it is.
 
-    A per-room record left out of that tuple is parked on the old priority
-    slot and pruned on the next setup, losing the room's own name, area and
-    disabled flag for that entity.
+    The record carries the room's id, which the reorder does not change, so
+    the room's own name, area and disabled flag for that entity stay. (Up to
+    entry v2.3 a reorder rewrote the unique_id to the room's new slot.)
     """
     assert "drift_follow_global" in ZONE_ENTITY_SUFFIXES
     heads, sensors, entry = await _setup_rooms(hass)
@@ -498,16 +498,22 @@ async def test_the_button_record_moves_with_its_room_on_a_reorder(
     bedroom = _eid(hass, entry, "_primary_drift_follow_global")
     office = _eid(hass, entry, "_secondary_drift_follow_global")
     reg.async_update_entity(bedroom, name="Bedroom back to global")
+    records = (reg.async_get(bedroom), reg.async_get(office))
 
     await _reconfigure(hass, entry, [heads[1], heads[0]], [sensors[1], sensors[0]])
 
-    # Bedroom is now the SECOND room; its own record went with it, name and all.
+    # Bedroom is now the SECOND room; its own record is still its own, name and all.
+    zones = entry.runtime_data.zones
+    assert [(zone.climate_id, zone.room_id) for zone in zones] == [
+        (heads[1], "secondary"), (heads[0], "primary"),
+    ]
     moved = reg.async_get(bedroom)
-    assert moved.unique_id == f"{entry.entry_id}_secondary_drift_follow_global"
+    assert moved.unique_id == f"{entry.entry_id}_primary_drift_follow_global"
     assert moved.name == "Bedroom back to global"
     assert reg.async_get(office).unique_id == (
-        f"{entry.entry_id}_primary_drift_follow_global"
+        f"{entry.entry_id}_secondary_drift_follow_global"
     )
+    assert (reg.async_get(bedroom), reg.async_get(office)) == records
 
 
 # -- disabled-owner regressions --------------------------------------------

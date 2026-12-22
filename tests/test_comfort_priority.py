@@ -48,6 +48,7 @@ from tests.flow_pages import (
     submit,
 )
 from tests.ha_test import MockConfigEntry
+from tests.one_home import room_list, set_rooms
 from tests.peek import armed
 from tests.test_drive import (
     SENSOR_A,
@@ -131,7 +132,7 @@ def _row(hass: HomeAssistant, entry: MockConfigEntry, room: int) -> tuple[Any, .
 
 def _zones(entry: MockConfigEntry) -> list[dict[str, Any]]:
     """The room records the coordinator loads (options override data)."""
-    return {**entry.data, **entry.options}[CONF_ZONES]
+    return room_list(entry)
 
 
 async def _set(hass: HomeAssistant, entity_id: str, state: str) -> None:
@@ -250,7 +251,7 @@ async def test_a_freeze_floor_beats_a_boosted_cool_demand(hass: HomeAssistant) -
     entry, _a, _b = await _setup(hass, comfort=("number.den_priority", None))
     zones = [dict(z) for z in _zones(entry)]
     zones[1][ZONE_FLOOR_LOW] = 50.0
-    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_ZONES: zones})
+    set_rooms(hass, entry, zones)
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     for suffix in ("_primary_enable", "_coordinator_enable"):

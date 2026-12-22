@@ -24,13 +24,12 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator.const import (
     CONF_IDLE_ACTION,
-    CONF_ZONES,
     FAN_LADDER,
     IDLE_ACTION_FAN_ONLY,
     INHIBIT_ACTION_OFF,
     ZONE_CLIMATE,
 )
-from custom_components.mxz_coordinator.settings import entry_config
+from tests.one_home import room_list
 from tests.restart import restart, stopped
 from tests.restore_store import replace_stored_state
 from tests.room_state_store import forget_saved_fan
@@ -69,7 +68,7 @@ async def _plant_stale_fan_auto(hass, entry, state: str) -> None:
     entry re-add (tests/room_state_store.py).
     """
     _plant(hass, _eid(hass, entry, "_primary_fan_auto"), state, entry.created_at - timedelta(seconds=1))
-    await forget_saved_fan(hass, entry, [entry_config(entry)[CONF_ZONES][0][ZONE_CLIMATE]])
+    await forget_saved_fan(hass, entry, [room_list(entry)[0][ZONE_CLIMATE]])
 
 
 def _expect(hass, entry, head, *, hold: bool, fan: str | None = None) -> None:

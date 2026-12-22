@@ -21,13 +21,12 @@ from custom_components.mxz_coordinator.const import (
     CONF_CLAMP_MAX,
     CONF_CLAMP_MIN,
     CONF_SAVED_TEMP_UNIT,
-    CONF_ZONES,
     ZONE_DUAL_SETPOINT,
     ZONE_FLOOR_HIGH,
     ZONE_FLOOR_LOW,
 )
 from custom_components.mxz_coordinator.units import target_in_unit
-from tests.one_home import assert_one_home
+from tests.one_home import assert_one_home, room_list, set_rooms
 from tests.property_rig import PURE, TARGET, Rig, open_rig
 from tests.restore_store import replace_stored_state, stored_state
 from tests.test_drive import _set_target
@@ -150,9 +149,9 @@ def test_no_other_unit_no_conversion(value: float, set_in: Any, unit: str) -> No
 async def test_a_dual_rooms_range_converts_as_temperatures(hass: HomeAssistant, freezer: Any) -> None:
     rig = await open_rig(hass, freezer)
     entry = rig.entry
-    zones = [{**zone} for zone in entry.data[CONF_ZONES]]
+    zones = [{**zone} for zone in room_list(entry)]
     zones[0][ZONE_DUAL_SETPOINT] = True
-    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_ZONES: zones})
+    set_rooms(hass, entry, zones)
     await hass.async_block_till_done()
     await rig.reload()
     await hass.services.async_call(
@@ -227,13 +226,12 @@ async def _saved_rig(hass: HomeAssistant, freezer: Any) -> Rig:
     """An entry whose Configure pages have been saved: range and floors are stored."""
     rig = await open_rig(hass, freezer)
     entry = rig.entry
-    zones = [{**zone} for zone in entry.data[CONF_ZONES]]
+    zones = [{**zone} for zone in room_list(entry)]
     zones[0] |= {ZONE_FLOOR_LOW: 45.0, ZONE_FLOOR_HIGH: 100.0}
     zones[1] |= {ZONE_FLOOR_LOW: 35.0}
+    set_rooms(hass, entry, zones)
     hass.config_entries.async_update_entry(
-        entry,
-        data={**entry.data, CONF_ZONES: zones},
-        options={**entry.options, CONF_CLAMP_MIN: 59.0, CONF_CLAMP_MAX: 88.0},
+        entry, options={**entry.options, CONF_CLAMP_MIN: 59.0, CONF_CLAMP_MAX: 88.0}
     )
     await hass.async_block_till_done()
     await rig.reload()
@@ -343,16 +341,16 @@ async def test_a_saved_floor_in_a_data_only_entry_converts_and_puts_settings_hom
     settings = dict(rig.entry.options)
     assert settings
     await _data_only(rig)
-    zones = [{**zone} for zone in rig.entry.data[CONF_ZONES]]
+    zones = [{**zone} for zone in room_list(rig.entry)]
     zones[0][ZONE_FLOOR_LOW] = 45.0
-    hass.config_entries.async_update_entry(rig.entry, data={**rig.entry.data, CONF_ZONES: zones})
+    set_rooms(hass, rig.entry, zones)
     await hass.async_block_till_done()
     await rig.reload()
     await _set_target(hass, rig.eid("_primary_target"), 59)
     await _live(rig, C)
     assert dict(rig.entry.options) == settings
     assert rig.entry.data[CONF_SAVED_TEMP_UNIT] == C
-    assert rig.entry.data[CONF_ZONES][0][ZONE_FLOOR_LOW] == 7
+    assert room_list(rig.entry)[0][ZONE_FLOOR_LOW] == 7
     assert_one_home(rig.entry)
     await rig.close()
 

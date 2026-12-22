@@ -44,7 +44,7 @@ from tests.flow_pages import (
     suggested,
 )
 from tests.ha_test import MockConfigEntry
-from tests.one_home import assert_one_home
+from tests.one_home import assert_one_home, rooms_data
 from tests.test_configure_menu import HEADS, SENSORS, _entry, _head, _setup_review
 from tests.test_drive import (
     SENSOR_A,
@@ -361,6 +361,13 @@ def house(hass: HomeAssistant):
     return build
 
 
+def _kept(before: dict[str, Any]) -> dict[str, Any]:
+    """What a save must leave of ``before``: every value, and the zones list as the
+    rooms it holds, each stored under the id its place gave it."""
+    kept = {key: value for key, value in before.items() if key != "zones"}
+    return {**kept, **rooms_data(before["zones"])}
+
+
 def _stores(entry) -> tuple[dict[str, Any], dict[str, Any]]:
     return dict(entry.data), dict(entry.options)
 
@@ -409,7 +416,7 @@ async def test_an_untouched_comfort_save_stores_no_key(
     # Unrelated keys keep their values, each now in its one home.
     for key, value in options_before.items():
         assert options[key] == value, key
-    for key, value in {**data_before, **options_before}.items():
+    for key, value in _kept({**data_before, **options_before}).items():
         assert {**data, **options}[key] == value, key
     assert_one_home(entry)
 
@@ -447,7 +454,7 @@ async def test_submitting_blank_clears_a_saved_side(hass: HomeAssistant, house) 
     for key, value in options_before.items():
         if key != COOLER:
             assert options[key] == value, key
-    for key, value in {**data_before, **options_before}.items():
+    for key, value in _kept({**data_before, **options_before}).items():
         if key != COOLER:
             assert {**data, **options}[key] == value, key
     assert_one_home(entry)
