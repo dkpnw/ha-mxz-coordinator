@@ -74,6 +74,8 @@ LAYERS = (
     ("entity base", {"entity"}),
     ("surfaces", {"binary_sensor", "button", "climate", "config_flow", "diagnostics",
                   "issues", "number", "select", "sensor", "switch"}),
+    # What an entry saved by an older release is rewritten as, before setup reads it.
+    ("migration", {"migration"}),
     ("setup", {"__init__"}),
 )
 

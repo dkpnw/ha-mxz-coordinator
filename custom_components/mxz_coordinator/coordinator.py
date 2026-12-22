@@ -90,8 +90,8 @@ from .const import (
     CONF_MODE_HYSTERESIS,
     CONF_NOTIFY_SERVICE,
     CONF_RESTING_MODE_BIAS,
+    CONF_ROOMS,
     CONF_SAVED_TEMP_UNIT,
-    CONF_ZONES,
     DEFAULT_ACCEPT_HEAD_CHANGES,
     DEFAULT_COIL_DRY_MINUTES,
     DEFAULT_COMFORT_STALE_HOURS,
@@ -166,7 +166,6 @@ from .const import (
     ZONE_HANDS_OFF,
     ZONE_HANDS_OFF_VOTE_BASIS,
     ZONE_HEAD_TYPE,
-    ZONE_ID,
     ZONE_LEAVE_ALONE,
     ZONE_MAX_AGE,
     ZONE_NAME,
@@ -351,6 +350,7 @@ from .resume import (
     wait_keys,
     write_state_section,
 )
+from .room_ids import ordered_room_items
 from .room_request import Refused, RoomChange, RoomRequest
 from .room_request import checked as checked_room_request
 from .room_state import RoomStateStore
@@ -629,19 +629,19 @@ _OPTIONAL_WIRING_KEYS = frozenset(
 
 def _without_dual(conf: dict[str, Any]) -> dict[str, Any]:
     """The config with each room's dual setpoint key and empty wiring left out (for comparing saves)."""
-    raw = conf.get(CONF_ZONES)
-    if not isinstance(raw, list):
+    raw = conf.get(CONF_ROOMS)
+    if not isinstance(raw, dict):
         return conf
     return {
         **conf,
-        CONF_ZONES: [
-            {
+        CONF_ROOMS: {
+            rid: {
                 k: v for k, v in z.items()
                 if k != ZONE_DUAL_SETPOINT and (v or k not in _OPTIONAL_WIRING_KEYS)
             }
             if isinstance(z, dict) else z
-            for z in raw
-        ],
+            for rid, z in raw.items()
+        },
     }
 
 
@@ -652,14 +652,14 @@ def _parse_zones(
 ) -> list[Zone]:
     """Build the ordered Zone list from the entry's rooms (``settings.entry_config``).
 
-    List order is standoff priority. ``engage_bounds`` clamps a room's own
-    uneven drift, exactly as it clamps the global sides.
+    The order is the entry's priority order, and a room's slug is the id it is
+    stored under (``room_ids.ordered_room_items``). ``engage_bounds`` clamps a
+    room's own uneven drift, exactly as it clamps the global sides.
     """
-    raw = conf.get(CONF_ZONES) or []
     zones = [
         Zone(
             index=i,
-            slug=_zone_id(z, i),
+            slug=rid,
             name=_zone_name(z, i),
             climate_id=z[ZONE_CLIMATE],
             sensor_id=z[ZONE_SENSOR],
@@ -723,7 +723,7 @@ def _parse_zones(
             opening_notify=z.get(ZONE_OPENING_NOTIFY) is True,
             opening_notify_service=z.get(ZONE_OPENING_NOTIFY_SERVICE) or None,
         )
-        for i, z in enumerate(raw)
+        for i, (rid, z) in enumerate(ordered_room_items(conf))
     ]
     return zones
 
@@ -876,13 +876,13 @@ def _convert_saved_temps(
 
     def section(values: Any) -> dict[str, Any]:
         out = {k: field(k, v) for k, v in values.items()}
-        if isinstance(out.get(CONF_ZONES), list):
-            out[CONF_ZONES] = [room(zone) for zone in out[CONF_ZONES]]
+        if isinstance(out.get(CONF_ROOMS), dict):
+            out[CONF_ROOMS] = {rid: room(zone) for rid, zone in out[CONF_ROOMS].items()}
         return out
 
     data, options = one_home(entry.data, entry.options)
     conf = {**data, **options}
-    zones = conf.get(CONF_ZONES)
+    rooms = conf.get(CONF_ROOMS)
     if (
         CONF_SAVED_TEMP_UNIT not in conf
         and not any(
@@ -891,7 +891,7 @@ def _convert_saved_temps(
         )
         and not any(
             isinstance(zone, dict) and finite_number(zone.get(key))
-            for zone in (zones if isinstance(zones, list) else ())
+            for zone in (rooms.values() if isinstance(rooms, dict) else ())
             for key in (*floors, *_SAVED_ROOM_DRIFTS)
         )
     ):
@@ -992,7 +992,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             DUAL_HANDOFF_KEY, {}
         )
         for zone in self.zones:
-            zone.handoff = handoffs.pop((entry.entry_id, zone.climate_id), None)
+            zone.handoff = handoffs.pop((entry.entry_id, zone.room_id), None)
         # A dual room's restored edges until both have arrived (see
         # offer_range_restore): {slug: {is_low: value or None}}.
         self._range_offers: dict[str, dict[bool, float | None]] = {}
@@ -1623,8 +1623,9 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         self.clamp_max = float(conf.get(CONF_CLAMP_MAX, defaults[CONF_CLAMP_MAX]))
         self._read_saved_tunables(conf)
         drift_min, drift_max = self._profile["engage_bounds"]
-        for zone, room in zip(self.zones, conf.get(CONF_ZONES) or (), strict=False):
-            if isinstance(room, dict):
+        rooms = dict(ordered_room_items(conf))
+        for zone in self.zones:
+            if (room := rooms.get(zone.room_id)) is not None:
                 zone.floor_low = _finite(room.get(ZONE_FLOOR_LOW))
                 zone.floor_high = _finite(room.get(ZONE_FLOOR_HIGH))
                 zone.drift_cooler_by = _drift_side(
@@ -4880,12 +4881,10 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         new = entry_config(entry)
         if _without_dual(new) != _without_dual(self._built_conf):
             return None
-        raw = new.get(CONF_ZONES)
-        if not isinstance(raw, list) or len(raw) != len(self.zones):
-            return None
+        rooms = dict(ordered_room_items(new))
         switched = [
-            zone for zone, z in zip(self.zones, raw, strict=True)
-            if zone.dual != (z.get(ZONE_DUAL_SETPOINT) is True)
+            zone for zone in self.zones
+            if zone.dual != (rooms[zone.room_id].get(ZONE_DUAL_SETPOINT) is True)
         ]
         return switched or None
 
@@ -4909,7 +4908,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         # The options flow's one-shot note is for a reload; this replaces it.
         handoffs = self.hass.data.get(DUAL_HANDOFF_KEY, {})
         for zone in switched:
-            handoffs.pop((entry.entry_id, zone.climate_id), None)
+            handoffs.pop((entry.entry_id, zone.room_id), None)
             if zone.dual:
                 if zone.target_low is not None and zone.target_high is not None:
                     grid = self.heads.grid.read(zone.climate_id)
@@ -5475,14 +5474,8 @@ def _distinct(entity_ids: Iterable[str | None]) -> list[str]:
     return list(dict.fromkeys(entity_id for entity_id in entity_ids if entity_id))
 
 
-def _zone_id(z: dict[str, Any], index: int) -> str:
-    """A stored room's permanent id, falling back to its slot slug."""
-    raw_id = z.get(ZONE_ID)
-    return raw_id if isinstance(raw_id, str) and raw_id.strip() else zone_slug(index)
-
-
 def _zone_name(z: dict[str, Any], index: int) -> str:
-    """A stored room's name, or the one its slug gives it."""
+    """A stored room's name, or the one its priority position gives it."""
     return z.get(ZONE_NAME) or zone_slug(index).replace("_", " ").title()
 
 

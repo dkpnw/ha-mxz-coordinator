@@ -51,7 +51,10 @@ from .const import (
     CONF_PRIMARY_STAGE,
     CONF_PRIMARY_VANE_HORIZONTAL,
     CONF_PRIMARY_VANE_VERTICAL,
+    CONF_PRIORITY_ORDER,
     CONF_RESTING_MODE_BIAS,
+    CONF_RETIRED_ROOM_IDS,
+    CONF_ROOMS,
     CONF_SAVED_TEMP_UNIT,
     CONF_SECONDARY_CLIMATE,
     CONF_SECONDARY_SENSOR,
@@ -137,6 +140,7 @@ from .const import (
     unit_profile,
     zone_slug,
 )
+from .room_ids import migrate_v2_to_v3
 
 # A setting's kind: what its field is and what it stores.
 NUMBER = "number"
@@ -732,11 +736,20 @@ def store_room(
 # converted to; options hold every Configure setting. Each key has one home.
 DATA = "data"
 OPTIONS = "options"
+# The rooms as an entry stores them (v3.1): each room's record under its permanent id, the
+# ids in priority order, and the ids of rooms since removed, which are never given out again.
+_ROOM_KEYS = (CONF_ROOMS, CONF_PRIORITY_ORDER, CONF_RETIRED_ROOM_IDS)
 HOME: dict[str, str] = {
-    CONF_ZONES: DATA,
+    **dict.fromkeys(_ROOM_KEYS, DATA),
     CONF_NOTIFY_SERVICE: DATA,
     CONF_SAVED_TEMP_UNIT: DATA,
     **{setting.key: OPTIONS for setting in SETTINGS},
+}
+# The v2.3 table, where the rooms were one list whose order was both priority and identity.
+# Only the v2.2 -> v2.3 migration step reads it (one_home_v2).
+_HOME_V2: dict[str, str] = {
+    CONF_ZONES: DATA,
+    **{key: home for key, home in HOME.items() if key not in _ROOM_KEYS},
 }
 
 # The v1 entry's flat rooms (before 3.0.0 made them the zones list), in slot order.
@@ -767,11 +780,12 @@ FLOW_ONLY_KEYS: frozenset[str] = frozenset(
     }
 )
 # What a stored entry may still carry from an older layout, and drops once read.
-_LEGACY_KEYS = FLOW_ONLY_KEYS | {key for slot in _V1_SLOTS for key in slot[:5]}
+_LEGACY_KEYS_V2 = FLOW_ONLY_KEYS | {key for slot in _V1_SLOTS for key in slot[:5]}
+_LEGACY_KEYS = _LEGACY_KEYS_V2 | {CONF_ZONES}
 
 
-def _rooms(merged: Mapping[str, Any]) -> Any:
-    """The rooms an entry means, as a fresh list.
+def _zones(merged: Mapping[str, Any]) -> Any:
+    """The rooms an entry older than v3.1 means, as a fresh list.
 
     The zones list, else the v1 flat rooms. A flat vane key that is set still
     wires slot 0 or 1 over the list, as every release since 3.0.0 read it.
@@ -803,6 +817,47 @@ def _rooms(merged: Mapping[str, Any]) -> Any:
     return rooms
 
 
+def one_home_v2(
+    data: Mapping[str, Any], options: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(data, options) as entry v2.3 stored them: the v2.2 -> v2.3 migration step, kept as it ran.
+
+    A key's value is the one Home Assistant's two stores gave it when read as
+    ``{**data, **options}`` (options win), which is how every release up to
+    3.22.0 read them. The rooms keep any flat v1 vane wiring that applied to
+    them; the flat keys and any flow-only key are dropped. A key this table
+    doesn't know stays in the store it was found in.
+    """
+    merged = {**data, **options}
+    out: dict[str, dict[str, Any]] = {DATA: {}, OPTIONS: {}}
+    for home, store in ((DATA, data), (OPTIONS, options)):
+        for key, value in store.items():
+            if key not in _HOME_V2 and key not in _LEGACY_KEYS_V2:
+                out[home][key] = value
+    for key, home in _HOME_V2.items():
+        if key in merged and key != CONF_ZONES:
+            out[home][key] = merged[key]
+    rooms = _zones(merged)
+    if rooms is not None or CONF_ZONES in merged:
+        out[DATA][CONF_ZONES] = rooms
+    return out[DATA], out[OPTIONS]
+
+
+def _room_layout(merged: Mapping[str, Any]) -> dict[str, Any]:
+    """The rooms an entry means, in the v3.1 layout.
+
+    Rooms stored under their ids are kept, each stamped with the id it is stored under.
+    An entry that stores none yet (a v1 or v2 entry that has not been migrated) has its
+    zones list read in the same layout, each room under the id its entities already carry
+    (``room_ids.zones_to_v3``), so it reads as its migration will write it. No rooms at
+    all: no room key.
+    """
+    layout = {key: merged[key] for key in _ROOM_KEYS if key in merged}
+    if CONF_ROOMS not in merged:
+        layout[CONF_ZONES] = _zones(merged)
+    return migrate_v2_to_v3(layout)
+
+
 def one_home(
     data: Mapping[str, Any], options: Mapping[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -810,10 +865,10 @@ def one_home(
 
     A key's value is the one Home Assistant's two stores gave it when read as
     ``{**data, **options}`` (options win), which is how every release up to
-    3.22.0 read them. The rooms keep any flat v1 vane wiring that applied to
-    them; the flat keys and any flow-only key are dropped. A key this table
-    doesn't know stays in the store it was found in. Applied to its own
-    result it changes nothing.
+    3.22.0 read them. The rooms are in the v3.1 layout whatever layout stored
+    them (:func:`_room_layout`); the zones list, the flat v1 keys and any
+    flow-only key are dropped. A key this table doesn't know stays in the store
+    it was found in. Applied to its own result it changes nothing.
     """
     merged = {**data, **options}
     out: dict[str, dict[str, Any]] = {DATA: {}, OPTIONS: {}}
@@ -822,11 +877,9 @@ def one_home(
             if key not in HOME and key not in _LEGACY_KEYS:
                 out[home][key] = value
     for key, home in HOME.items():
-        if key in merged and key != CONF_ZONES:
+        if key in merged and key not in _ROOM_KEYS:
             out[home][key] = merged[key]
-    rooms = _rooms(merged)
-    if rooms is not None or CONF_ZONES in merged:
-        out[DATA][CONF_ZONES] = rooms
+    out[DATA].update(_room_layout(merged))
     return out[DATA], out[OPTIONS]
 
 
