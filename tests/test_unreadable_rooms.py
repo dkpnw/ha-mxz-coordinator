@@ -34,7 +34,7 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from custom_components.mxz_coordinator.const import DOMAIN
 from custom_components.mxz_coordinator.coordinator import _parse_zones
 from custom_components.mxz_coordinator.room_ids import UnreadableRooms
-from custom_components.mxz_coordinator.settings import stored_rooms
+from custom_components.mxz_coordinator.settings import entry_rooms
 from tests.flow_pages import open_options_page, prefilled, save_options, submit
 from tests.ha_test import MockConfigEntry
 from tests.test_drive import _set_temp
@@ -741,7 +741,7 @@ def test_the_stored_rooms_of_an_entry_are_every_room_or_an_error_naming_the_dama
 ) -> None:
     """The reader a step uses when what it is not given is removed: migrated entry or not."""
     with pytest.raises(UnreadableRooms, match="cannot be read") as refusal:
-        stored_rooms(_entry(data))
+        entry_rooms(_entry(data))
     assert list(refusal.value.room_ids) == named
     assert all(repr(rid) in str(refusal.value) for rid in named)
     if not named:
@@ -776,6 +776,6 @@ def test_the_stored_rooms_of_an_entry_that_can_be_read_are_all_there_in_order(
     data: dict[str, Any], options: dict[str, Any], ids: list[str]
 ) -> None:
     """The control: no room is not a damaged room, and a damaged order hides none."""
-    rooms = stored_rooms(_entry(data, options))
+    rooms = entry_rooms(_entry(data, options))
     assert [room["id"] for room in rooms] == ids
     assert all(room["climate"] for room in rooms)

@@ -113,6 +113,7 @@ from .settings import (
     Setting,
     blank,
     entry_config,
+    entry_rooms,
     finite,
     number_bounds,
     one_home,
@@ -124,7 +125,6 @@ from .settings import (
     shown_choice,
     shows,
     store_room,
-    stored_rooms,
     tunable_errors,
 )
 from .units import offset_in_unit
@@ -2081,12 +2081,12 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
         Reconfigure saves the room list whole, and the setup that follows removes
         the entities of a room that is no longer in it. So every step reads the
         entry's rooms here, through the reader that leaves no room out
-        (``settings.stored_rooms``): on an entry that stores a room it cannot
+        (``settings.entry_rooms``): on an entry that stores a room it cannot
         read, the flow aborts with nothing written, when it opens or, if the
         damage came later, at the save.
         """
         try:
-            return stored_rooms(entry)
+            return entry_rooms(entry)
         except UnreadableRooms as unreadable:
             if unreadable.room_ids:
                 raise AbortFlow(

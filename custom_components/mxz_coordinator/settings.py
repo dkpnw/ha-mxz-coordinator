@@ -913,7 +913,7 @@ def entry_config(entry: StoredEntry) -> dict[str, Any]:
     return {key: stores[home][key] for key, home in HOME.items() if key in stores[home]}
 
 
-def stored_rooms(entry: StoredEntry) -> list[dict[str, Any]]:
+def entry_rooms(entry: StoredEntry) -> list[dict[str, Any]]:
     """Every room an entry stores, in priority order and each with its id, or ``UnreadableRooms``.
 
     The reader for a step that replaces an entry's rooms, in whatever layout the entry
