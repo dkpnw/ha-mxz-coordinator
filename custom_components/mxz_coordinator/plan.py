@@ -21,6 +21,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .const import zone_slug
+
 
 @dataclass(frozen=True, slots=True)
 class RoomReports:
@@ -200,12 +202,13 @@ class Plan:
         (``MXZCoordinator.room_rows``); a plan alone cannot render one.
         """
         attributes: dict[str, Any] = {}
-        for room in self.rooms:
-            attributes[f"{room.slug}_demand"] = room.demand
-            attributes[f"{room.slug}_engage"] = room.engage
-            attributes[f"{room.slug}_temp"] = room.temp
-            attributes[f"{room.slug}_sensor_health"] = room.sensor_health
-            attributes[f"{room.slug}_sensor_age"] = room.sensor_age
+        for index, room in enumerate(self.rooms):
+            slot = zone_slug(index)
+            attributes[f"{slot}_demand"] = room.demand
+            attributes[f"{slot}_engage"] = room.engage
+            attributes[f"{slot}_temp"] = room.temp
+            attributes[f"{slot}_sensor_health"] = room.sensor_health
+            attributes[f"{slot}_sensor_age"] = room.sensor_age
         attributes.update(
             {
                 "state": self.state,

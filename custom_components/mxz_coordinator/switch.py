@@ -62,7 +62,10 @@ _GLOBAL_ICONS = {
     KEY_HEAT_LOCKOUT: "mdi:fire-off",
     KEY_COOL_LOCKOUT: "mdi:snowflake-off",
 }
-_ZONE_ICONS = ("mdi:bed", "mdi:sofa")  # legacy zone-0/1 icons; generic beyond
+_ZONE_ICONS = {
+    "primary": "mdi:bed",
+    "secondary": "mdi:sofa",
+}  # legacy room-id icons; generic beyond
 
 
 async def async_setup_entry(
@@ -209,10 +212,8 @@ class MXZZoneEnableSwitch(MXZBaseSwitch):
     def __init__(self, coordinator: MXZCoordinator, zone: Zone) -> None:
         super().__init__(coordinator, f"{zone.slug}_enable")
         self._zone = zone
-        self._attr_icon = (
-            _ZONE_ICONS[zone.index]
-            if zone.index < len(_ZONE_ICONS)
-            else "mdi:home-thermometer-outline"
+        self._attr_icon = _ZONE_ICONS.get(
+            zone.room_id, "mdi:home-thermometer-outline"
         )
         self._attr_translation_key = "zone_enable"
         self._attr_translation_placeholders = {"zone": zone.name}
