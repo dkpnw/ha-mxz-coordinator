@@ -752,9 +752,10 @@ async def test_a_disabled_v2_3_entry_saved_from_both_flows_keeps_its_rooms_when_
         ("zone_3", 1, zones[2]["climate"], None),
         ("primary", 2, zones[0]["climate"], None),
     ]
-    # Enabling an entry is Home Assistant's own registry write: it lifts the disabled
-    # flag it set on the device and its entities. Nothing else about any record may differ.
-    assert {(e.data["action"], *e.data["changes"]) for e in events} == {("update", "disabled_by")}
+    # Enabling an entry is Home Assistant's own registry write: where it set the disabled
+    # flag on the device and its entities it lifts it (HA 2026.2.3 fires no event here).
+    # No other registry event may fire, and nothing else about any record may differ.
+    assert {(e.data["action"], *e.data["changes"]) for e in events} <= {("update", "disabled_by")}
     assert _but_for_the_disabled_flag(_records(hass, entry)) == _but_for_the_disabled_flag(records)
     assert _but_for_the_disabled_flag(
         {device.id: device for device in _devices(hass, entry)}
