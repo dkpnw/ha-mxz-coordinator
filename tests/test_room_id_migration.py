@@ -712,19 +712,6 @@ async def test_a_disabled_v2_3_entry_saved_from_both_flows_keeps_its_rooms_when_
     zones = saved["entry"]["data"]["zones"]
     records, devices = _records(hass, entry), _devices(hass, entry)
     events = _registry_events(hass)
-
-    result = await save_options(hass, entry, {"finish_wait": 45})
-    assert result["type"] is FlowResultType.CREATE_ENTRY, result
-    page = await open_options_page(hass, entry, "room_2")
-    result = await submit(hass.config_entries.options, page, {**prefilled(page), "floor_low": 52})
-    assert result["type"] is FlowResultType.CREATE_ENTRY, result
-    moved = [zones[1], zones[2], zones[0]]
-    await _reconfigure(
-        hass, entry, [zone["climate"] for zone in moved], [zone["sensor"] for zone in moved]
-    )
-
-    assert entry.state is ConfigEntryState.NOT_LOADED
-    assert (entry.version, entry.minor_version) == (2, 3)
     rooms = {
         "primary": {**zones[0], "id": "primary"},
         "secondary": {**zones[1], "id": "secondary", "floor_low": 52.0},
@@ -736,9 +723,39 @@ async def test_a_disabled_v2_3_entry_saved_from_both_flows_keeps_its_rooms_when_
         "saved_temp_unit": "°F",
         "notify_service": None,
     }
+    # The Comfort page stores the fields it shows, the untouched ones at their defaults.
+    options = {
+        **saved["entry"]["options"],
+        "finish_wait": 45.0,
+        "accept_head_changes": True,
+        "demand_threshold": 3.0,
+        "engage_deadband": 1.0,
+        "mode_hysteresis": 600.0,
+        "resting_mode_bias": "last",
+    }
+    assert saved["entry"]["options"] == {"idle_action": "off"}
+
+    if await _configure_refuses_a_disabled_entry(hass, entry):
+        hass.config_entries.async_update_entry(
+            entry, data=deepcopy(written), options=deepcopy(options)
+        )
+    else:
+        result = await save_options(hass, entry, {"finish_wait": 45})
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        page = await open_options_page(hass, entry, "room_2")
+        result = await submit(
+            hass.config_entries.options, page, {**prefilled(page), "floor_low": 52}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        moved = [zones[1], zones[2], zones[0]]
+        await _reconfigure(
+            hass, entry, [zone["climate"] for zone in moved], [zone["sensor"] for zone in moved]
+        )
+
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert (entry.version, entry.minor_version) == (2, 3)
     assert dict(entry.data) == written
-    options = deepcopy(dict(entry.options))
-    assert options["finish_wait"] == 45.0 and options["idle_action"] == "off"
+    assert dict(entry.options) == options
 
     await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
     await hass.async_block_till_done()
@@ -760,6 +777,25 @@ async def test_a_disabled_v2_3_entry_saved_from_both_flows_keeps_its_rooms_when_
     assert _but_for_the_disabled_flag(
         {device.id: device for device in _devices(hass, entry)}
     ) == _but_for_the_disabled_flag({device.id: device for device in devices})
+
+
+async def _configure_refuses_a_disabled_entry(hass: HomeAssistant, entry: MockConfigEntry) -> bool:
+    """Whether this Home Assistant refuses to open Configure on a disabled entry.
+
+    Up to 2026.11 it opens the flow, so a disabled entry can be saved by a release that
+    has not migrated it. Home Assistant 2027.1 aborts first, with its own
+    ``entry_disabled``. An entry saved that way under an older Home Assistant still
+    reaches this migration, so where the flow is refused the test stores what the flow
+    writes, which the same test holds the flow to wherever it does open.
+    """
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    if result["type"] is FlowResultType.MENU:
+        hass.config_entries.options.async_abort(result["flow_id"])
+        return False
+    assert (result["type"], result["reason"], result.get("translation_domain")) == (
+        FlowResultType.ABORT, "entry_disabled", "homeassistant",
+    ), result
+    return True
 
 
 def _but_for_the_disabled_flag(records: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -789,21 +825,35 @@ async def test_a_disabled_v1_entry_saved_from_configure_keeps_its_rooms_when_ena
     entry.add_to_hass(hass)
     assert entry.version == 1
     was = _meant_v2(saved)
-
-    page = await open_options_page(hass, entry, "room_2")
-    result = await submit(hass.config_entries.options, page, {**prefilled(page), "floor_low": 52})
-    assert result["type"] is FlowResultType.CREATE_ENTRY, result
-
-    assert entry.version == 1
     # A room page stores no key for wiring its room does not have; the other room is not touched.
     edited = {key: value for key, value in was["zones"][1].items() if value is not None}
     rooms = {
         "primary": {**was["zones"][0], "id": "primary"},
         "secondary": {**edited, "id": "secondary", "floor_low": 52.0},
     }
-    assert entry.data["rooms"] == rooms
-    assert entry.data["priority_order"] == ["primary", "secondary"]
-    assert "zones" not in entry.data and "primary_climate" not in entry.data
+    # The save leaves each key in its home. The idle action is not among them: the entry
+    # never stored one, and the v2.2 step has not run yet.
+    written = (
+        {"rooms": rooms, "priority_order": ["primary", "secondary"],
+         "notify_service": was["notify_service"]},
+        {key: value for key, value in was.items()
+         if key not in ("zones", "notify_service", "idle_action")},
+    )
+
+    if await _configure_refuses_a_disabled_entry(hass, entry):
+        hass.config_entries.async_update_entry(
+            entry, data=deepcopy(written[0]), options=deepcopy(written[1])
+        )
+    else:
+        page = await open_options_page(hass, entry, "room_2")
+        result = await submit(
+            hass.config_entries.options, page, {**prefilled(page), "floor_low": 52}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+
+    assert entry.version == 1
+    assert (dict(entry.data), dict(entry.options)) == written
+    assert "idle_action" not in written[1] and "primary_climate" not in written[1]
 
     await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
     await hass.async_block_till_done()
