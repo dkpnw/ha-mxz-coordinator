@@ -22,7 +22,7 @@ import signal
 import time
 from pathlib import Path
 
-from cards import CARDS
+from cards import CARDS, DOMAIN, ROOMS, resolve_mxz_ids
 from home import PORT, Instance
 from playwright.sync_api import Page, sync_playwright
 from scenes import ROWS
@@ -46,14 +46,12 @@ def call_ws(page: Page, message: dict) -> object:
 
 
 def mxz_ids(page: Page) -> dict[str, str]:
-    """MXZ's entity ids by unique-id key, as the journeys find them."""
-    entries = call_ws(page, {"type": "config_entries/get", "domain": "mxz_coordinator"})
+    """MXZ's entity ids by key, as the journeys find them."""
+    entries = call_ws(page, {"type": "config_entries/get", "domain": DOMAIN})
     if len(entries) != 1:
         raise SystemExit(f"film mxz needs one MXZ entry; found {len(entries)}")
-    prefix = entries[0]["entry_id"] + "_"
     registry = call_ws(page, {"type": "config/entity_registry/list"})
-    return {e["unique_id"].removeprefix(prefix): e["entity_id"] for e in registry
-            if e["platform"] == "mxz_coordinator" and e["unique_id"].startswith(prefix)}
+    return resolve_mxz_ids(registry, entries[0]["entry_id"], [name for _, name in ROOMS])
 
 
 def save_dashboard(page: Page, content: str) -> None:

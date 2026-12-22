@@ -4,7 +4,8 @@ The driver itself runs a real Home Assistant and stays off CI. What decides a
 pass or keeps the instance isolated is plain code, tested here: the rendered
 configuration, the device file that outlives Home Assistant, the checks every
 journey runs, the deadline on an expectation, the staleness digest, the demo's
-three-rule room model, and what the instance's environment installs for a browser.
+three-rule room model, what the instance's environment installs for a browser, and
+which of MXZ's entities each room's keys name.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ def _load(name: str, path: Path) -> ModuleType:
 
 
 home = _load("home", INSTANCE / "home.py")
+cards = _load("cards", INSTANCE / "cards.py")
 expect = _load("expect", INSTANCE / "expect.py")
 devices = _load("devices", INSTANCE / "invented_house" / "devices.py")
 model = _load("model", INSTANCE / "invented_house" / "model.py")
@@ -397,6 +399,145 @@ def test_an_edit_after_up_makes_the_instance_stale(tmp_path: Path) -> None:
     assert home.digest(tmp_path) == built
     (tmp_path / "a.py").write_text("x = 2\n")
     assert home.digest(tmp_path) != built
+
+
+# --- MXZ's entities by room ----------------------------------------------------
+# A room's entities carry the room's id in their unique_ids: primary, secondary or zone_N
+# on an install migrated from entry v2.3, a minted r_<8 hex> on one set up since. The
+# journeys and cards name a room by its place in the house (primary, secondary, zone_3).
+
+ROOM_NAMES = [room["name"] for room in HOUSE["rooms"]]
+ROOM_ENTITIES = (("thermostat", "climate"), ("target", "number"), ("drift", "number"),
+                 ("enable", "switch"), ("fan_auto", "switch"))
+ENTRY_ENTITIES = (("plan", "sensor"), ("shared_mode", "select"), ("coordinator_enable", "switch"))
+MINTED = {"r_0a1b2c3d": "Den", "r_9f8e7d6c": "Studio", "r_4455aabb": "Loft"}
+MIGRATED = {"primary": "Studio", "secondary": "Loft", "zone_3": "Den"}
+
+
+def _entity(platform: str, entry: str, domain: str, *words: str) -> str:
+    return f"{domain}.{platform}_{entry}_{'_'.join(words)}".lower()
+
+
+def _listed(entry: str, rooms: dict[str, str], platform: str = "mxz_coordinator") -> list[dict]:
+    """One entry's rows of Home Assistant's entity registry listing; ``rooms`` is name by room id."""
+    rows = [{"platform": platform, "unique_id": f"{entry}_{key}", "name": None,
+             "original_name": key.replace("_", " "), "entity_id": _entity(platform, entry, domain, key)}
+            for key, domain in ENTRY_ENTITIES]
+    for room, name in rooms.items():
+        rows += [{"platform": platform, "unique_id": f"{entry}_{room}_{key}", "name": None,
+                  "original_name": f"{name} {key.replace('_', ' ')}",
+                  "entity_id": _entity(platform, entry, domain, name, key)}
+                 for key, domain in ROOM_ENTITIES]
+    return rows
+
+
+def _keyed(entry: str, **places: str) -> dict[str, str]:
+    """MXZ's entities by the key the journeys use: ``places`` is the room's name by place."""
+    keyed = {key: _entity("mxz_coordinator", entry, domain, key) for key, domain in ENTRY_ENTITIES}
+    for place, name in places.items():
+        keyed |= {f"{place}_{key}": _entity("mxz_coordinator", entry, domain, name, key)
+                  for key, domain in ROOM_ENTITIES}
+    return keyed
+
+
+HOUSE_KEYED = _keyed("e1", primary="Studio", secondary="Loft", zone_3="Den")
+
+
+def test_a_minted_room_s_entities_are_keyed_by_the_room_s_place_however_the_registry_lists_them() -> None:
+    rows = _listed("e1", MINTED)
+    for listing in (rows, rows[::-1], sorted(rows, key=lambda row: row["entity_id"])):
+        assert cards.resolve_mxz_ids(listing, "e1", ROOM_NAMES) == HOUSE_KEYED
+
+
+def test_a_migrated_room_s_entities_keep_the_keys_their_unique_ids_give() -> None:
+    rows = _listed("e1", MIGRATED)
+    found = cards.resolve_mxz_ids(rows[::-1], "e1", ROOM_NAMES)
+    assert found == HOUSE_KEYED
+    assert found == {row["unique_id"].removeprefix("e1_"): row["entity_id"] for row in rows}
+
+
+def test_a_thermostat_a_person_renamed_in_home_assistant_still_names_its_room() -> None:
+    rows = _listed("e1", MINTED)
+    for row in rows:
+        if row["unique_id"].endswith("_thermostat"):
+            row["name"] = "Loft thermostat" if row["original_name"] == "Studio thermostat" else "Upstairs"
+    assert cards.resolve_mxz_ids(rows, "e1", ROOM_NAMES) == HOUSE_KEYED
+
+
+def test_rooms_whose_ids_are_each_other_s_place_are_keyed_by_name() -> None:
+    rows = _listed("e1", {"primary": "Loft", "secondary": "Studio", "zone_3": "Den"})
+    for listing in (rows, rows[::-1]):
+        assert cards.resolve_mxz_ids(listing, "e1", ROOM_NAMES) == HOUSE_KEYED
+
+
+def test_negative_another_entry_and_another_integration_are_never_read() -> None:
+    mine = _listed("e1", MINTED)
+    another_entry = _listed("e2", MIGRATED)
+    another_integration = _listed("e1", MIGRATED, platform="invented_house")
+    for listing in (mine + another_entry + another_integration, another_integration + another_entry + mine):
+        assert cards.resolve_mxz_ids(listing, "e1", ROOM_NAMES) == HOUSE_KEYED
+    assert cards.resolve_mxz_ids(another_entry + another_integration, "e1", ROOM_NAMES) == {}
+
+
+@pytest.mark.parametrize("rooms", [
+    {"r_9f8e7d6c": "Studio", "r_4455aabb": "Loft", "r_0a1b2c3d": "Attic"},
+    {"primary": "Studio", "secondary": "Loft", "zone_3": "Attic"},
+], ids=["minted", "migrated"])
+def test_negative_a_room_the_house_does_not_name_is_under_no_key(rooms: dict[str, str]) -> None:
+    """Den has no thermostat here, so nothing is keyed zone_3: not Attic's entities, though on the
+    migrated install their unique_ids say zone_3."""
+    found = cards.resolve_mxz_ids(_listed("e1", rooms), "e1", ROOM_NAMES)
+    assert found == _keyed("e1", primary="Studio", secondary="Loft")
+    assert not [entity for entity in found.values() if "attic" in entity]
+
+
+def test_negative_a_house_with_no_room_of_mxz_s_finds_only_the_entry_s_own_entities() -> None:
+    found = cards.resolve_mxz_ids(_listed("e1", MINTED), "e1", ["Attic", "Cellar"])
+    assert found == _keyed("e1")
+
+
+class _Page:
+    """The browser page film.py asks: Home Assistant's websocket, answered from ``answers``."""
+
+    def __init__(self, **answers: list[dict]) -> None:
+        self.answers = answers
+
+    def evaluate(self, _script: str, message: dict) -> list[dict]:
+        return self.answers[message["type"].replace("/", "_")]
+
+
+@pytest.fixture
+def film(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """film.py, loaded without Playwright: no lane has it, and finding MXZ's entities needs none."""
+    browser = ModuleType("playwright.sync_api")
+    browser.Page = browser.sync_playwright = None
+    monkeypatch.setitem(sys.modules, "playwright", ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", browser)
+    monkeypatch.syspath_prepend(str(INSTANCE))
+    return _load("film", INSTANCE / "film.py")
+
+
+@pytest.mark.parametrize("rooms", [MINTED, MIGRATED], ids=["minted", "migrated"])
+def test_the_filmed_card_names_each_room_s_own_target(film: ModuleType, rooms: dict[str, str]) -> None:
+    page = _Page(config_entries_get=[{"entry_id": "e1"}],
+                 config_entity_registry_list=_listed("e2", MIGRATED) + _listed("e1", rooms)[::-1])
+    ids = film.mxz_ids(page)
+    assert ids == HOUSE_KEYED
+    rows = [line for line in film.CARDS["mxz"](ids).splitlines() if line.startswith("| **")]
+    assert [_named_and_target(row) for row in rows] == [
+        (name, _entity("mxz_coordinator", "e1", "number", name, "target")) for name in ROOM_NAMES
+    ]
+
+
+def _named_and_target(row: str) -> tuple[str, str]:
+    """A card row's room name and the entity its Target cell reads."""
+    cells = [cell.strip() for cell in row.split("|")]
+    return cells[1].strip("*"), cells[3].split("states('")[1].split("')")[0]
+
+
+def test_negative_film_refuses_an_instance_with_no_mxz_entry(film: ModuleType) -> None:
+    with pytest.raises(SystemExit, match="found 0"):
+        film.mxz_ids(_Page(config_entries_get=[], config_entity_registry_list=_listed("e1", MINTED)))
 
 
 def test_the_equipment_never_ships_with_the_product() -> None:

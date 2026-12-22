@@ -3,11 +3,15 @@
 Home Assistant renders every value on a card from live states and attributes:
 the equipment's (`invented_house`) and MXZ's own entities. Nothing here
 computes a result. Stdlib only: film.py saves the card, and the suite reads it.
+
+A card and a journey name MXZ's entities by key (`plan`, `primary_target`);
+`resolve_mxz_ids` finds the entity behind each key, for both.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 HEAD = """{%- macro head(e, fan, drying=false) -%}
 {%- set mode = states(e) -%}{%- set doing = state_attr(e, 'hvac_action') -%}
@@ -20,9 +24,42 @@ HEAD = """{%- macro head(e, fan, drying=false) -%}
 {%- macro reads(key) -%}{{ '%.1f' | format(states('sensor.' ~ key ~ '_temperature') | float(0)) }} °F{%- endmacro -%}
 """
 
+DOMAIN = "mxz_coordinator"
 ROOMS = (("studio", "Studio"), ("loft", "Loft"), ("den", "Den"))
-SLUGS = ("primary", "secondary", "zone_3")  # MXZ's room keys, in the same order
+SLUGS = ("primary", "secondary", "zone_3")  # the key of each room's entities, by the room's place in the house
+THERMOSTAT = "_thermostat"
 OUTDOOR = "outdoor unit: {{ states('sensor.outdoor_unit') }}"
+
+
+def resolve_mxz_ids(registry: Iterable[dict[str, Any]], entry_id: str, names: Iterable[str]) -> dict[str, str]:
+    """One MXZ entry's entity ids by key, from Home Assistant's entity registry listing.
+
+    An entity of the entry itself keeps the key its unique_id ends in (`plan`, `shared_mode`).
+    A room's entity is keyed by the room's place in ``names``, the house's rooms in order:
+    `primary_target` is the first room's target. The unique_id cannot say the place: it holds
+    the room's id, which is the place only on an install migrated from entry v2.3
+    (`primary`, `secondary`, `zone_3`) and is a minted `r_<8 hex>` on one set up since. The
+    room is found by name instead, as the journeys find its row in the plan: MXZ calls a
+    room's thermostat "<room name> thermostat" (`original_name`, which a person's rename in
+    Home Assistant does not change), and that thermostat's unique_id holds the room's id.
+
+    An MXZ room that ``names`` does not hold has no place, so its entities are under no key.
+    """
+    prefix = f"{entry_id}_"
+    found = {row["unique_id"].removeprefix(prefix): row for row in registry
+             if row["platform"] == DOMAIN and row["unique_id"].startswith(prefix)}
+    room_called = {row["original_name"]: key.removesuffix(THERMOSTAT)
+                   for key, row in found.items() if key.endswith(THERMOSTAT)}
+    place = {room_called[title]: slug for name, slug in zip(names, SLUGS, strict=False)
+             if (title := f"{name} thermostat") in room_called}
+    ids: dict[str, str] = {}
+    for key, row in found.items():
+        room = next((room for room in room_called.values() if key.startswith(f"{room}_")), None)
+        if room is None:
+            ids[key] = row["entity_id"]
+        elif room in place:
+            ids[place[room] + key.removeprefix(room)] = row["entity_id"]
+    return ids
 
 
 def stock_card(ids: dict[str, str] | None = None) -> str:
