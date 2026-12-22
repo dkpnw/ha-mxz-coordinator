@@ -10,9 +10,12 @@ from types import MappingProxyType
 from unittest.mock import Mock
 
 import pytest
+from homeassistant.components.climate import const as climate_const
 from homeassistant.const import EntityCategory
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator import room_ids
@@ -199,10 +202,27 @@ def test_refuses_unsafe_output(tmp_path, failure):
     assert not out.exists()
 
 
+_CLIMATE_CAPABILITY_HAS_TEMP_UNIT = hasattr(
+    getattr(climate_const, "ClimateEntityCapabilityAttribute", None),
+    "TEMPERATURE_UNIT",
+)
+
+
 def seed_registry(hass, fixture):
     entry = MockConfigEntry(**fixture["entry"])
     entry.add_to_hass(hass)
     d = fixture["device"]
+    areas = ar.async_get(hass)
+    labels = lr.async_get(hass)
+    for area_id in (d.get("area_id"), *(row.get("area_id") for row in fixture["entities"])):
+        if area_id and areas.async_get_area(area_id) is None:
+            assert areas.async_create(area_id).id == area_id
+    for label_id in (
+        *(d.get("labels") or ()),
+        *(lbl for row in fixture["entities"] for lbl in (row.get("labels") or ())),
+    ):
+        if labels.async_get_label(label_id) is None:
+            assert labels.async_create(label_id).label_id == label_id
     device = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id, identifiers={tuple(pair) for pair in d["identifiers"]},
         name=d["name"], manufacturer=d["manufacturer"], model=d["model"],
@@ -218,10 +238,23 @@ def seed_registry(hass, fixture):
             "original_icon", "original_name", "supported_features", "translation_key",
             "unit_of_measurement", "suggested_object_id",
         )}
+        if row["domain"] == "climate" and fields["capabilities"] is not None:
+            caps = dict(fields["capabilities"])
+            if _CLIMATE_CAPABILITY_HAS_TEMP_UNIT:
+                caps.setdefault("temperature_unit", hass.config.units.temperature_unit)
+            else:
+                caps.pop("temperature_unit", None)
+            fields["capabilities"] = caps
         if fields["entity_category"]:
             fields["entity_category"] = EntityCategory(fields["entity_category"])
         if hasattr(er.RegistryEntry, "object_id_base"):
             fields["object_id_base"] = row["object_id_base"]
+        if hasattr(er.RegistryEntry, "original_unit_of_measurement"):
+            fields["original_unit_of_measurement"] = (
+                row["original_unit_of_measurement"]
+                if "original_unit_of_measurement" in row
+                else row["unit_of_measurement"]
+            )
         entity = registry.async_get_or_create(
             row["domain"], row["platform"], row["unique_id"], config_entry=entry,
             device_id=device.id, **fields,
@@ -501,7 +534,9 @@ def test_unsafe_nested_values_never_pass_through(tmp_path):
     target = files["core.entity_registry"]["data"]["entities"][0]
     target["options"]["number"]["display_precision"] = "FAKE-OPTION"
     target["icon"] = "mdi:FAKE-ICON"
+    target["original_unit_of_measurement"] = "FAKE-UNIT"
     target["capabilities"]["options"] = [{"nested": "FAKE-OPTION"}]
+    target["capabilities"]["temperature_unit"] = "FAKE-UNIT"
     state = files["core.restore_state"]["data"][3]["state"]
     state["attributes"].update(zones=[{"name": "Quartz", "text": "FAKE"}],
                                waiting_for=["Quartz"], paused_rooms=["Quartz"])
@@ -523,9 +558,15 @@ def test_sanitizer_handles_common_room_word_subentries_and_manual_dry(tmp_path):
     device["config_entries_subentries"] = {source_id: [None]}
     target = files["core.entity_registry"]["data"]["entities"][0]
     target["original_name"] = None
+    target["original_unit_of_measurement"] = "°F"
     target["aliases"] = None
     target["aliases_v2"] = None
     target["labels"] = None
+    climate = next(
+        e for e in files["core.entity_registry"]["data"]["entities"]
+        if e.get("domain") == "climate" or str(e.get("entity_id", "")).startswith("climate.")
+    )
+    climate["capabilities"]["temperature_unit"] = "°F"
     files[f"{DOMAIN}.{source_id}.room_state"]["data"]["head_write_state"]["climate.quartz_hvac"][
         "pending"
     ] = {"unconfirmed": ["hvac_mode"], "sent_wall": 100.0, "kind": "manual_dry", "written": {"hvac_mode": "dry"}}
@@ -534,6 +575,9 @@ def test_sanitizer_handles_common_room_word_subentries_and_manual_dry(tmp_path):
     fixture = json.loads(out.read_text())
     assert "quartz" not in out.read_text().casefold()
     assert fixture["entry"]["data"]["zones"][0]["name"] == "Room A"
+    assert fixture["entities"][0]["original_unit_of_measurement"] == "°F"
+    scrubbed_climate = next(e for e in fixture["entities"] if e["domain"] == "climate")
+    assert scrubbed_climate["capabilities"]["temperature_unit"] == "°F"
     assert (
         fixture["stores"]["room_state"]["head_write_state"]["climate.head_1"]["pending"]["kind"]
         == "manual_dry"

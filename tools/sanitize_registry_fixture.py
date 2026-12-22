@@ -46,7 +46,10 @@ floor_low floor_high drift_cooler_by drift_warmer_by fan_boost_min fan_boost_max
 dual_setpoint allow_dry leave_alone opening_pause_enable opening_open_delay opening_close_delay
 opening_notify head_type drive_offset drive_offset_unit write_interval confirm_wait
 """
-CAPABILITIES = "hvac_modes fan_modes min_temp max_temp target_temp_step preset_modes swing_modes swing_horizontal_modes"
+CAPABILITIES = (
+    "hvac_modes fan_modes min_temp max_temp target_temp_step temperature_unit "
+    "preset_modes swing_modes swing_horizontal_modes"
+)
 FAN = """
 held last_fan_command prior_fan_command older_fan_commands fan_on_pending own_fan_speeds
 fan_picked fan_queue fan_upgrade_writes_left
@@ -269,7 +272,7 @@ class Fixture:
         options = row.get("options", {})
         result = {
             **fields(row, "disabled_by hidden_by entity_category supported_features unit_of_measurement "
-                          "original_device_class device_class"),
+                          "original_unit_of_measurement original_device_class device_class"),
             "id": f"mxz_ent_{len(self.entities) + 1:02}", "config_entry_id": ENTRY,
             "device_id": DEVICE, "platform": DOMAIN, "domain": domain,
             "unique_id": ENTRY + "_" + match[0],
