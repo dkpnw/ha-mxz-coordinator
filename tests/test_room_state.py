@@ -594,6 +594,44 @@ async def test_any_other_change_writes_at_once_with_the_newest_reading(
     store.retire()
 
 
+async def test_a_reading_the_next_start_decides_on_is_written_at_once_without_moving_saved_at(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
+) -> None:
+    """A reading alone waits ``READINGS_SAVE_DELAY``, where a crash loses it. The report that
+    ends a loss a start held is asked for at once: it is written now, also when another
+    reading is already waiting, and ``saved_at`` stays where it was. The next plain reading
+    waits again, and asking at once with nothing changed writes nothing."""
+    store, room = _reading_store(hass, "invented_entry")
+    key = "mxz_coordinator.invented_entry.room_state"
+    store.go_live()
+    await _settled(hass)
+    first = hass_storage[key]["data"]
+    freezer.tick(timedelta(seconds=10))
+    room["reading"] = 69.0
+    store.changed()
+    await _settled(hass)
+    assert hass_storage[key]["data"] is first
+    freezer.tick(timedelta(seconds=10))
+    room["reading"] = 68.0
+    store.changed(at_once=True)
+    await _settled(hass)
+    second = hass_storage[key]["data"]
+    assert second["rooms"]["climate.invented"]["reading"] == 68.0
+    assert second[SAVED_AT_KEY] == pytest.approx(first[SAVED_AT_KEY], abs=1e-6)
+    store.changed(at_once=True)
+    await _settled(hass)
+    assert hass_storage[key]["data"] is second
+    room["reading"] = 67.0
+    store.changed()
+    freezer.tick(timedelta(seconds=READINGS_SAVE_DELAY - 1))
+    await _settled(hass)
+    assert hass_storage[key]["data"] is second
+    freezer.tick(timedelta(seconds=1))
+    await _settled(hass)
+    assert hass_storage[key]["data"]["rooms"]["climate.invented"]["reading"] == 67.0
+    store.retire()
+
+
 async def test_a_reading_alone_never_pushes_back_a_change_still_on_its_way_to_disk(
     hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any,
 ) -> None:

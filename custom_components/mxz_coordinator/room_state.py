@@ -23,7 +23,10 @@ before the refresh can start a batch, ``retire`` or ``async_final_write`` hands 
 to the store. Writing every report to disk would rewrite the file every few seconds. Any
 other change is written at once and carries the newest reading with it, and a reading never
 moves a write already waiting; Home Assistant writes a reading still waiting when it stops, and
-serves it to a reload's start, so only a crash can lose up to that delay of it. The mode and
+serves it to a reload's start, so only a crash can lose up to that delay of it. One reading
+does not wait: the report that ends a loss a start held (``logic.SensorDropout.reading``,
+``changed(at_once=True)``). The next start decides on it whether the loss it finds is a new one
+with its own startup hold, so a crash must not lose it. The mode and
 door/window records are written even when the rest is unchanged (``save_now``): a head is only sent what the record
 already holds. Another section is one more ``track`` call and one more read at the start.
 
@@ -201,9 +204,10 @@ class RoomStateStore:
             self._staged = False
             await self._store.async_save(self._data())
 
-    def changed(self) -> None:
-        """Something may have changed: write it if it did."""
-        self._save(force=False)
+    def changed(self, *, at_once: bool = False) -> None:
+        """Something may have changed: write it if it did. With ``at_once`` a change of
+        readings alone is written now, still without moving ``saved_at`` (module docstring)."""
+        self._save(force=False, at_once=at_once)
 
     def save_now(self, name: str) -> None:
         """Section ``name`` changed: write it with its own file, whatever else changed.
@@ -227,7 +231,7 @@ class RoomStateStore:
             if (value := read()) is not None
         }
 
-    def _save(self, *, force: bool, stage: bool = False) -> None:
+    def _save(self, *, force: bool, stage: bool = False, at_once: bool = False) -> None:
         if not self._live or not self._writable:
             return
         record = self.record()
@@ -241,6 +245,8 @@ class RoomStateStore:
         if force or self._saved_at is None or stamped != self._last_stamped:
             self._saved_at = dt_util.utcnow().timestamp()
             self._last_stamped = stamped
+            self._write(0)
+        elif at_once:
             self._write(0)
         elif not self._write_due:
             if stage:

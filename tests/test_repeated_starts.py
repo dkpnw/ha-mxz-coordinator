@@ -105,8 +105,8 @@ async def _ends_in(home: House, seconds: int) -> None:
 async def test_a_second_start_inside_the_startup_hold_keeps_the_first_starts_end(
     hass: HomeAssistant, freezer: Any, start: str, grace: int | None, hold: int,
 ) -> None:
-    """Audit finding 25: the sensor is missing, MXZ starts, and starts again ten seconds before
-    the hold ends, with no reading in between. The hold ends when the first start said."""
+    """The sensor is missing, MXZ starts, and starts again ten seconds before the hold ends,
+    with no reading in between. The hold ends when the first start said."""
     home = await _left_on(hass, freezer, grace)
     await _sensor_drops(home)
     await _start(home, start)
@@ -243,14 +243,19 @@ async def test_only_ten_seconds_of_readings_between_two_starts_earn_a_new_startu
 @pytest.mark.parametrize("room", [{**ROOM, ZONE_MAX_AGE: 2}, ROOM, LEAVE], ids=["2_min", "360_min", "no_max_age"])
 @pytest.mark.parametrize(
     ("start", "lost"),
-    [("reload", "before_the_stop"), ("restart", "before_the_stop"), ("restart", "while_stopped")],
+    [
+        ("reload", "before_the_stop"), ("restart", "before_the_stop"),
+        ("restart", "while_stopped"), ("restart", "after_a_crash"),
+    ],
 )
 async def test_a_later_single_start_still_gets_its_own_90_seconds(
     hass: HomeAssistant, freezer: Any, start: str, room: dict[str, Any], lost: str,
 ) -> None:
     """Restart continuity: a start held the reading, the sensor came back and kept reporting,
     and the next start finds it missing again (it went before the stop, or it is still loading
-    after one). That start holds the reading for its own 90 seconds."""
+    after one). That start holds the reading for its own 90 seconds. So does a start after a
+    crash, which writes nothing on the way down: the reading's return was written when it
+    came, where a reading alone waits up to five minutes."""
     home = await _left_on(hass, freezer, None, room)
     await _sensor_drops(home)
     await _start(home, start)
@@ -264,7 +269,7 @@ async def test_a_later_single_start_still_gets_its_own_90_seconds(
         await _sensor_drops(home)
         await _start(home, start)
     else:
-        async with stopped(hass, home.entry):
+        async with stopped(hass, home.entry, crash=lost == "after_a_crash"):
             hass.states.async_set(SENSORS[0], "unavailable")
         await home.recompute()
     home.forget()
@@ -377,3 +382,70 @@ def test_a_reading_that_stood_ten_seconds_before_the_start_begins_a_new_loss(
     else:
         assert loss.hold_until(3000.0, None) is None
         assert loss.recovery() == {"lost_at": time_approx(1000.0), "startup_until": time_approx(1090.0)}
+
+
+def test_a_start_still_waiting_for_the_heads_mode_is_not_dated_again() -> None:
+    """The first start saw no head. Its time is what the hold is dated from when a later start
+    sees the head's mode."""
+    waiting = _resumed({}, 1000.0)
+    waiting.await_start_mode(1000.0)
+    assert waiting.recovery() == {"lost_at": time_approx(1000.0), "pending_start_at": time_approx(1000.0)}
+    loss = _resumed(waiting.recovery(), 1080.0)
+    loss.await_start_mode(1080.0)
+    assert loss.pending_start_at == time_approx(1000.0)
+    loss.start_hold(loss.pending_start_at, None)
+    assert loss.hold_until(1085.0, None) == time_approx(1090.0)
+
+
+def test_a_save_from_before_startup_holds_were_kept_still_gets_its_hold() -> None:
+    """An older save has the loss and nothing of a start: the first start after the upgrade
+    holds for its own 90 seconds."""
+    loss = _resumed({"lost_at": 400.0}, 1000.0)
+    loss.await_start_mode(1000.0)
+    assert loss.pending_start_at == time_approx(1000.0)
+    loss.start_hold(1000.0, None)
+    assert loss.hold_until(1000.0, None) == time_approx(1090.0)
+
+
+@pytest.mark.parametrize(
+    ("judged", "health", "returned"),
+    [
+        ("held", HEALTH_HEALTHY, True),
+        ("held", HEALTH_CADENCE_UNKNOWN, True),
+        ("waiting", HEALTH_HEALTHY, True),
+        ("neither", HEALTH_HEALTHY, False),
+    ],
+)
+def test_only_the_report_that_ends_a_loss_a_start_judged_is_one_to_write_at_once(
+    judged: str, health: str, returned: bool,
+) -> None:
+    """``SensorDropout.reading`` says which report the room record writes at once: the first
+    to stand after a loss a start held, or one whose start still waits for the head's mode.
+    A loss no start judged has nothing for the next start to decide on."""
+    loss = _resumed({}, 1000.0)
+    if judged == "held":
+        loss.start_hold(1000.0, None)
+    elif judged == "waiting":
+        loss.await_start_mode(1000.0)
+    assert loss.reading(1020.0, health, None) is returned
+    # Later reports of the same return are ordinary readings.
+    assert loss.reading(1025.0, health, None) is False
+    assert loss.reading(1100.0, health, None) is False
+
+
+def test_a_report_that_proves_nothing_yet_is_not_the_return() -> None:
+    """An awaiting report is no evidence of a reading. The first healthy one after it is."""
+    loss = _resumed({}, 1000.0)
+    loss.start_hold(1000.0, None)
+    assert loss.reading(1020.0, HEALTH_AWAITING, None) is False
+    assert loss.reading(1030.0, HEALTH_HEALTHY, None) is True
+
+
+def test_a_new_loss_after_the_return_has_no_startup_hold_to_end() -> None:
+    loss = _resumed({}, 1000.0)
+    loss.start_hold(1000.0, None)
+    assert loss.reading(1020.0, HEALTH_HEALTHY, None) is True
+    loss.lost(1025.0)
+    assert loss.reading(1027.0, HEALTH_HEALTHY, None) is True  # a short return: the same held loss
+    loss.lost(1040.0)
+    assert loss.reading(1050.0, HEALTH_HEALTHY, None) is False  # ten seconds stood: a new loss, not held

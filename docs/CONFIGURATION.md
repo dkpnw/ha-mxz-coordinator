@@ -288,7 +288,9 @@ choose a **Freshness evidence** basis.
   A reading invalid after a stale one gets no mid-run hold. If the sensor is missing at
   reload or restart and the head is running, MXZ can use the saved reading for 90 seconds
   from that start or until startup grace ends, whichever comes first. The previous
-  report's age does not shorten the startup hold. The freeze floor needs a live reading.
+  report's age does not shorten the startup hold. Another reload or restart with no
+  valid reading in between does not start it again: the hold ends when the first start
+  set it to. The freeze floor needs a live reading.
 - MXZ uses a valid reading immediately. After 10 continuous seconds of valid readings,
   the next loss gets a new 90-second hold. A shorter recovery keeps the original deadline,
   even if the temperature changes or the sensor reports several times.

@@ -138,6 +138,8 @@ it handles five cases (#198, #199).
   still ends as soon as the sensor fails. If the sensor is missing at reload or restart
   and the head is running, MXZ holds the saved reading for up to 90 seconds from that
   start. A shorter startup grace limits this hold. The previous report's age does not.
+  A second reload or restart with no valid reading in between keeps the first start's
+  deadline. It does not start another 90 seconds.
   MXZ batches reading changes in the room state store for up to five minutes. A clean
   stop saves the latest reading, but a crash can lose up to five minutes of changes. The
   first start after the upgrade has none kept, so it parks such a head at once, as before. An

@@ -479,10 +479,16 @@ class SensorDropout:
         back, limit = recovery.valid_since, recovery.recovery_until
         if back is None or back > started or (lost is not None and back < lost):
             return
-        if limit is not None and started >= limit:
-            # The previous sample expired. Count only the interval it covered.
-            if lost is not None and limit >= back + SENSOR_RECOVERY_SECONDS:
-                self.lost_at = limit
+        # How far the saved sample covered: to its expiry, or to this start.
+        covered = started if limit is None else min(started, limit)
+        expired = limit is not None and started >= limit
+        if expired or self.health is None:
+            # The saved sample expired before this start, or this start finds no reading
+            # (none has set a health). Count only the interval it covered: ten seconds of
+            # it begin a new loss there, as they do mid-run (``loss_time``), and a new loss
+            # has had no startup hold. A shorter one leaves the earlier loss and its hold.
+            if lost is not None and covered >= back + SENSOR_RECOVERY_SECONDS:
+                self.lost_at = covered
                 self.pending_start_at = None
                 self.startup_until = None
             return
@@ -492,16 +498,26 @@ class SensorDropout:
             return
         self.valid_since = back
 
+    def await_start_mode(self, started: float) -> None:
+        """A start with a saved reading and no usable one waits for the head's first visible
+        mode. A start still waiting from before keeps its time: a later start buys no more."""
+        if self.pending_start_at is None:
+            self.pending_start_at = started
+
     def start_hold(self, started: float, grace: float | None) -> None:
-        """A running head with a saved reading gets one hold from startup."""
-        # A later loss means the sensor already earned a new hold before
-        # the head returned. Otherwise date the original loss from startup
-        # without replacing the health or expiry of an intervening sample.
+        """A running head with a saved reading gets one hold from startup, once per loss."""
+        # A later loss means the sensor already earned a new hold before the head returned.
         if self.lost_at is not None and self.lost_at > started:
             return
-        self.lost_at = started
+        # The health and expiry of an intervening sample stay as they are.
         if self.health not in HEALTH_ELIGIBLE:
             self.health = HEALTH_HOLDING
+        # An earlier start already held this loss: its loss time and its end stand, so
+        # repeated starts cannot keep an old reading alive. Only a new loss clears them.
+        if self.startup_until is not None:
+            return
+        # Date the original loss from startup.
+        self.lost_at = started
         duration = SENSOR_DROPOUT_HOLD if grace is None else min(SENSOR_DROPOUT_HOLD, grace)
         self.startup_until = started + duration
 
@@ -516,20 +532,26 @@ class SensorDropout:
             return end
         return min(end, self.startup_until) if now < self.startup_until else None
 
-    def reading(self, at: float, health: str, fresh_until: float | None) -> None:
+    def reading(self, at: float, health: str, fresh_until: float | None) -> bool:
+        """A valid report. True when it is the first to stand after a loss that a start held
+        or still waits on: the next start decides on that return (``resume_recovery``), so
+        the room record must not leave it to a write a crash can lose."""
         # Only reports advance recovery. Account for silence between them
         # even if no refresh ran at expiry. A replacement right at the
         # cutoff leaves no gap in coverage.
         limit = self.cutoff
         if self.valid_since is not None and limit is not None and at > limit:
             self.lost(at)
+        returned = False
         if health not in HEALTH_ELIGIBLE:
             self.valid_since = None
         elif self.valid_since is None:
             self.valid_since = at
+            returned = self.startup_until is not None or self.pending_start_at is not None
         self.health = health
         self.fresh_until = fresh_until
         self.resumed_until = None
+        return returned
 
     def loss_time(self, at: float) -> float:
         """Which loss governs a missing reading at this instant, even before its callback."""

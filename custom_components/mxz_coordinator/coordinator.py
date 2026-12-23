@@ -2509,7 +2509,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
             return
         self._observe_report(zone, state, now, receipt)
         judged = self._judge_sensor(zone, state, True, now, receipt=receipt)
-        loss.reading(now, judged.health, judged.fresh_until(now))
+        returned = loss.reading(now, judged.health, judged.fresh_until(now))
         previous = self._last_good.get(zone.slug)
         if judged.health != HEALTH_STALE:
             self._last_good[zone.slug] = temp
@@ -2519,7 +2519,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         if loss.lost_at is not None:
             # Recovery has a witnessed cutoff to restore even if a reload
             # precedes the next compute. A repeat can move just that cutoff.
-            self.room_state.changed()
+            # The report that ends a loss a start held is written at once.
+            self.room_state.changed(at_once=returned)
         elif judged.health != HEALTH_STALE and (previous != temp or loss.cutoff is not None):
             self.room_state.stage_reading()
 
@@ -4558,7 +4559,7 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
                 self._last_good[zone.slug] = room.reading
         if room.reading is not None and zone.slug not in self._last_good:
             self._last_good[zone.slug] = room.reading
-            loss.pending_start_at = self._started_ts
+            loss.await_start_mode(self._started_ts)
         # A start during a brief return inherits the earlier decision.
         if loss.pending_start_at is not None:
             self._start_mode(zone, self.hass.states.get(zone.climate_id))

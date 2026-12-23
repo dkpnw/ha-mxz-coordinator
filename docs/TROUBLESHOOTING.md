@@ -105,7 +105,9 @@ An enabled room's head is parked for other reasons too, so rule those out first 
   uses the last good reading for up to 90 seconds from the loss or from a start with a
   running head and a saved reading. A valid reading restores control immediately. If it
   disappears again in under 10 seconds, the original deadline still applies. This can
-  explain a park soon after a sensor comes back. A room created from 3.16.0 on goes
+  explain a park soon after a sensor comes back. A second reload or restart with the
+  sensor still missing keeps the first start's deadline, so a head can park less than
+  90 seconds after the latest start. A room created from 3.16.0 on goes
   `stale` after 6 hours with no report. A sensor that reports only when its reading
   changes can do that in a room that holds steady: clear **Maximum age** on the room's
   page (Configure → Rooms → (room) → Sensor freshness), or use a sensor that reports
