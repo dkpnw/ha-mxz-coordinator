@@ -19,6 +19,7 @@ from homeassistant.helpers import label_registry as lr
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator import room_ids
+from custom_components.mxz_coordinator.const import MAX_ZONES
 from tests.ha_test import MockConfigEntry, common
 
 
@@ -555,6 +556,9 @@ def check_privacy(value, legacy=False, key=""):
         if key == "entity_id":
             assert REFERENCE.fullmatch(value)
             return
+        # Both keys carry reordering_0 to reordering_7. 3.23.0's reorder parked a moved room's
+        # records there, numbered by the place the room came from. previous_unique_id keeps it
+        # once the record has moved on, and unique_id keeps it for a record that never did.
         if key in ("unique_id", "previous_unique_id") and "." not in value:
             assert re.fullmatch(
                 r"mxz_entry_0[12]_(?:(?:primary|secondary|zone_[3-8]|reordering_[0-7])_"
@@ -603,6 +607,46 @@ def test_migration_fixture_privacy(scrubbed):
 def test_privacy_rejects_unmapped_references(key, value):
     with pytest.raises(AssertionError):
         check_privacy([{key: value}])
+
+
+@pytest.mark.parametrize("key", ["unique_id", "previous_unique_id"])
+def test_a_record_a_reorder_parked_is_kept_from_every_place_under_either_key(tmp_path, key):
+    """3.23.0's reorder parks a moved room's records at reordering_<the place it came from>.
+
+    A place is 0 to MAX_ZONES - 1. previous_unique_id carries the parked id once the record
+    has moved to its new place. unique_id carries it when the room was removed in the same
+    save (the next setup prunes the record) or the save was cut short. The sanitizer keeps
+    the id under either key, from every place, and the privacy check accepts what the
+    sanitizer wrote. One place past the last is nothing 3.23.0 writes: the sanitizer refuses
+    it as a unique id and drops it as a previous one, and the check refuses it under both.
+    """
+    def parked(place):
+        files = json.loads(RAW.read_text())
+        entry, = (e for e in files["core.config_entries"]["data"]["entries"] if e["domain"] == DOMAIN)
+        target = files["core.entity_registry"]["data"]["entities"][0]
+        assert target["unique_id"] == f"{entry['entry_id']}_primary_target"
+        target[key] = f"{entry['entry_id']}_reordering_{place}_target"
+        folder = tmp_path / str(place)
+        folder.mkdir()
+        return run_cli(folder, files)
+
+    for place in range(MAX_ZONES):
+        result, out = parked(place)
+        assert result.returncode == 0, (place, result.stderr)
+        fixture = json.loads(out.read_text())
+        assert fixture["entities"][0][key] == f"mxz_entry_01_reordering_{place}_target"
+        check_privacy(fixture)
+
+    result, out = parked(MAX_ZONES)
+    if key == "unique_id":
+        assert result.returncode != 0
+        assert not out.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(out.read_text())["entities"][0]["previous_unique_id"] is None
+    with pytest.raises(AssertionError):
+        check_privacy([{key: f"mxz_entry_01_reordering_{MAX_ZONES}_target"}])
+    check_privacy([{key: f"mxz_entry_01_reordering_{MAX_ZONES - 1}_target"}])
 
 
 def test_older_storage_and_flat_config(tmp_path):
