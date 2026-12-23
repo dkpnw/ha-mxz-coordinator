@@ -52,6 +52,7 @@ from tests.flow_pages import (
     sections,
     submit,
 )
+from tests.one_home import room_ids, room_list, stored_rooms
 
 
 async def _heads(hass: HomeAssistant, platforms: list[str]) -> list[Any]:
@@ -107,7 +108,7 @@ async def test_setup_asks_only_for_the_cloud_platform_heads(hass: HomeAssistant)
         result["flow_id"], {"head_type_2": HEAD_TYPE_CLOUD, "head_type_3": HEAD_TYPE_LOCAL}
     )
     result = await _finish(hass, result, 3)
-    zones = result["data"]["zones"]
+    zones = stored_rooms(result["data"])
     assert ZONE_HEAD_TYPE not in zones[0]  # ESPHome: never asked, nothing stored
     assert zones[1][ZONE_HEAD_TYPE] == HEAD_TYPE_CLOUD
     assert (zones[1]["vane_vertical"], zones[1]["vane_horizontal"], zones[1]["stage_sensor"]) == (
@@ -123,7 +124,7 @@ async def test_setup_with_no_cloud_platform_head_has_no_new_step(hass: HomeAssis
     heads = await _heads(hass, [ESPHOME, ESPHOME])
     result = await _setup_to_names(hass, heads)
     result = await _finish(hass, result, 2)
-    assert all(ZONE_HEAD_TYPE not in zone for zone in result["data"]["zones"])
+    assert all(ZONE_HEAD_TYPE not in zone for zone in stored_rooms(result["data"]))
     assert "Head type" not in result["summary"]
 
 
@@ -169,7 +170,7 @@ async def test_room_page_saves_cloud_settings_and_local_clears_them(hass: HomeAs
     }
     await submit(hass.config_entries.options, result, values)
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert zone[ZONE_HEAD_TYPE] == HEAD_TYPE_CLOUD
     assert (zone[ZONE_DRIVE_OFFSET], zone[ZONE_WRITE_INTERVAL], zone[ZONE_CONFIRM_WAIT]) == (
         3.0, 120.0, 300.0,
@@ -182,7 +183,7 @@ async def test_room_page_saves_cloud_settings_and_local_clears_them(hass: HomeAs
     assert default(result, "head_type") == HEAD_TYPE_CLOUD
     await submit(hass.config_entries.options, result, {**prefilled(result), "head_type": HEAD_TYPE_LOCAL})
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     # Kept local on a cloud platform: remembered, and the settings are gone.
     assert zone[ZONE_HEAD_TYPE] == HEAD_TYPE_LOCAL
     assert not {ZONE_DRIVE_OFFSET, ZONE_WRITE_INTERVAL, ZONE_CONFIRM_WAIT} & set(zone)
@@ -205,7 +206,7 @@ async def test_settings_left_at_their_defaults_store_nothing_and_follow_the_unit
     )
     await submit(hass.config_entries.options, result, values)
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert zone[ZONE_HEAD_TYPE] == HEAD_TYPE_CLOUD
     assert not {ZONE_DRIVE_OFFSET, ZONE_WRITE_INTERVAL, ZONE_CONFIRM_WAIT} & set(zone)
     assert entry.runtime_data.zones[0].drive_offset == 2.0
@@ -221,7 +222,7 @@ async def test_settings_left_at_their_defaults_store_nothing_and_follow_the_unit
         {**prefilled(result), "drive_offset": 1.5, "write_interval": 60},
     )
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert zone[ZONE_DRIVE_OFFSET] == 1.5
     assert not {ZONE_WRITE_INTERVAL, ZONE_CONFIRM_WAIT} & set(zone)
     assert entry.runtime_data.zones[0].drive_offset == 1.5
@@ -246,14 +247,14 @@ async def test_a_set_offset_follows_a_unit_switch(hass: HomeAssistant) -> None:
         {**prefilled(result), "head_type": HEAD_TYPE_CLOUD, "drive_offset": 4.0},
     )
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert (zone[ZONE_DRIVE_OFFSET], zone[ZONE_DRIVE_OFFSET_UNIT]) == (4.0, "°F")
     assert entry.runtime_data.zones[0].drive_offset == 4.0
 
     await _reload_in(hass, entry, METRIC_SYSTEM)
     assert entry.runtime_data.zones[0].drive_offset == 2.22
     assert row(hass, entry, 0)["drive_offset"] == 2.22
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert (zone[ZONE_DRIVE_OFFSET], zone[ZONE_DRIVE_OFFSET_UNIT]) == (4.0, "°F")
     result = await open_options_page(hass, entry, "room_1")
     assert prefilled(result)["drive_offset"] == 2.22
@@ -282,7 +283,7 @@ async def test_a_converted_offset_is_held_to_the_new_units_range(hass: HomeAssis
     result = await submit(hass.config_entries.options, result, prefilled(result))
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert (zone[ZONE_DRIVE_OFFSET], zone[ZONE_DRIVE_OFFSET_UNIT]) == (3.0, "°C")
     await _reload_in(hass, entry, US_CUSTOMARY_SYSTEM)
     assert entry.runtime_data.zones[0].drive_offset == 5.4
@@ -298,21 +299,21 @@ async def test_the_offset_unit_goes_with_the_offset(hass: HomeAssistant) -> None
         {**prefilled(result), "head_type": HEAD_TYPE_CLOUD, "drive_offset": 3.0},
     )
     await hass.async_block_till_done()
-    assert entry.data["zones"][0][ZONE_DRIVE_OFFSET_UNIT] == "°F"
+    assert room_list(entry)[0][ZONE_DRIVE_OFFSET_UNIT] == "°F"
     result = await open_options_page(hass, entry, "room_1")
     await submit(hass.config_entries.options, result, {**prefilled(result), "drive_offset": 2.0})
     await hass.async_block_till_done()
-    assert not {ZONE_DRIVE_OFFSET, ZONE_DRIVE_OFFSET_UNIT} & set(entry.data["zones"][0])
+    assert not {ZONE_DRIVE_OFFSET, ZONE_DRIVE_OFFSET_UNIT} & set(room_list(entry)[0])
     result = await open_options_page(hass, entry, "room_1")
     await submit(hass.config_entries.options, result, {**prefilled(result), "drive_offset": 3.0})
     await hass.async_block_till_done()
-    assert entry.data["zones"][0][ZONE_DRIVE_OFFSET_UNIT] == "°F"
+    assert room_list(entry)[0][ZONE_DRIVE_OFFSET_UNIT] == "°F"
     result = await open_options_page(hass, entry, "room_1")
     await submit(
         hass.config_entries.options, result, {**prefilled(result), "head_type": HEAD_TYPE_LOCAL}
     )
     await hass.async_block_till_done()
-    assert not {ZONE_DRIVE_OFFSET, ZONE_DRIVE_OFFSET_UNIT} & set(entry.data["zones"][0])
+    assert not {ZONE_DRIVE_OFFSET, ZONE_DRIVE_OFFSET_UNIT} & set(room_list(entry)[0])
 
 
 async def test_an_offset_stored_without_a_unit_reads_as_before(hass: HomeAssistant) -> None:
@@ -329,7 +330,7 @@ async def test_an_offset_stored_without_a_unit_reads_as_before(hass: HomeAssista
     assert prefilled(result)["drive_offset"] == 2.5
     await submit(hass.config_entries.options, result, prefilled(result))
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert (zone[ZONE_DRIVE_OFFSET], zone[ZONE_DRIVE_OFFSET_UNIT]) == (2.5, "°C")
     await _reload_in(hass, entry, US_CUSTOMARY_SYSTEM)
     assert entry.runtime_data.zones[0].drive_offset == 4.5
@@ -344,7 +345,7 @@ async def test_an_unrelated_save_leaves_a_never_asked_cloud_platform_room_local(
     The room stays local and stores no head type: only the drift changes.
     """
     _h, entry = await _entry(hass, [platform, ESPHOME])
-    before = dict(entry.data["zones"][0])
+    before = dict(room_list(entry)[0])
     assert ZONE_HEAD_TYPE not in before
     result = await open_options_page(hass, entry, "room_1")
     result = await submit(
@@ -352,19 +353,19 @@ async def test_an_unrelated_save_leaves_a_never_asked_cloud_platform_room_local(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data["zones"][0] == {**before, ZONE_DRIFT_COOLER_BY: 1.5}
+    assert room_list(entry)[0] == {**before, ZONE_DRIFT_COOLER_BY: 1.5}
     assert entry.runtime_data.heads._clouds == {}
     assert entry.runtime_data.zones[0].head_type == HEAD_TYPE_LOCAL
 
 
 async def test_a_cn105_room_page_save_stores_what_it_stored_before(hass: HomeAssistant) -> None:
     _h, entry = await _entry(hass, [ESPHOME, ESPHOME])
-    before = [dict(zone) for zone in entry.data["zones"]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_2")
     assert "head_type" not in fields(result)
     await submit(hass.config_entries.options, result, prefilled(result))
     await hass.async_block_till_done()
-    assert entry.data["zones"] == before
+    assert room_list(entry) == before
 
 
 @pytest.mark.parametrize(
@@ -385,7 +386,7 @@ async def test_room_page_refuses_what_a_cloud_head_cannot_do(
     hass.states.async_set("select.vane", "auto", {"options": ["auto"]})
     hass.states.async_set("sensor.stage", "LOW")
     heads, entry = await _entry(hass, [platform, ESPHOME])
-    before = [dict(zone) for zone in entry.data["zones"]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     if platform == ESPHOME:
         # C2 hides Head type in the UI for ESPHome heads; a raw save must still be refused.
@@ -394,11 +395,12 @@ async def test_room_page_refuses_what_a_cloud_head_cannot_do(
         flow = MXZOptionsFlow()
         flow.hass = hass
         flow.handler = entry.entry_id
-        flow._room_head = heads[0].entity_id
+        assert room_list(entry)[0]["climate"] == heads[0].entity_id
+        flow._room_id = room_ids(entry)[0]  # the page is open on the first room
         result = await flow.async_step_room({"head_type": HEAD_TYPE_CLOUD, **change})
         assert result["type"] is FlowResultType.FORM
         assert result["errors"] == {"base": error}
-        assert entry.data["zones"] == before
+        assert room_list(entry) == before
         return
     result = await submit(
         hass.config_entries.options, result,
@@ -406,7 +408,7 @@ async def test_room_page_refuses_what_a_cloud_head_cannot_do(
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": error}
-    assert entry.data["zones"] == before
+    assert room_list(entry) == before
     # Local takes the same wiring.
     result = await submit(
         hass.config_entries.options, result,
@@ -431,7 +433,7 @@ async def test_an_existing_entry_reads_local(hass: HomeAssistant) -> None:
     _h, entry = await _entry(hass, [MELCLOUD, ESPHOME])
     assert entry.runtime_data.heads._clouds == {}
     assert [zone.head_type for zone in entry.runtime_data.zones] == ["local", "local"]
-    assert ZONE_HEAD_TYPE not in entry.data["zones"][0]
+    assert ZONE_HEAD_TYPE not in room_list(entry)[0]
 
 
 async def test_a_stored_cloud_esphome_head_stays_local(hass: HomeAssistant) -> None:

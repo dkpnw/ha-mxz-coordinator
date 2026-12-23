@@ -34,6 +34,7 @@ from custom_components.mxz_coordinator.const import (
 )
 from tests.clocks import jump_wall_clock, pass_time, time_approx
 from tests.ha_test import MockConfigEntry, async_fire_time_changed
+from tests.one_home import room_list
 from tests.peek import armed
 from tests.restart import stopped
 from tests.room_state_store import forget_saved_readings
@@ -228,7 +229,7 @@ async def test_a_restart_with_the_running_head_late_keeps_the_mode_and_the_wait(
     The cap still bounds it on the clock the record kept: 25 more minutes let Secondary in,
     with Primary's head still late."""
     entry = await _primary_runs_then_secondary_calls(hass)
-    head_a, head_b = (zone[ZONE_CLIMATE] for zone in entry.data[CONF_ZONES])
+    head_a, head_b = (zone[ZONE_CLIMATE] for zone in room_list(entry))
     since = _stored_mode(entry)["finish_wait_since"]
     shown_b = hass.states.get(head_b).state
     assert shown_b != MODE_HEAT
@@ -264,7 +265,7 @@ async def test_a_late_head_that_reports_its_run_over_lets_the_call_in(
     reports off: Primary's run is over, nothing keeps the call out any more, and Secondary gets
     heat at once, well inside the cap."""
     entry = await _primary_runs_then_secondary_calls(hass)
-    head_a, head_b = (zone[ZONE_CLIMATE] for zone in entry.data[CONF_ZONES])
+    head_a, head_b = (zone[ZONE_CLIMATE] for zone in room_list(entry))
     jump_wall_clock(monkeypatch, 5 * 60)
     saved = hass.states.get(head_a)
     async with stopped(hass, entry):
@@ -282,7 +283,7 @@ def _without_a_reading_primary_has_no_run(hass: HomeAssistant, entry: MockConfig
     """Primary has no usable reading, so it is not running (its engage reads satisfied, as for
     any sensor dropout) and nothing keeps Secondary's call out. Secondary has heat, and the
     record holds no wait."""
-    head_b = entry.data[CONF_ZONES][1][ZONE_CLIMATE]
+    head_b = room_list(entry)[1][ZONE_CLIMATE]
     primary, secondary = _plan(hass, entry).attributes["zones"]
     assert primary["temp"] is None and primary["engage"] == "satisfied"
     assert not any(key in secondary for key in WAIT_KEYS)
@@ -294,7 +295,7 @@ def _without_a_reading_primary_has_no_run(hass: HomeAssistant, entry: MockConfig
 async def _primary_reports_again(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Half a minute later Primary reads 72 °F again, 2 °F short of its target and inside the
     threshold. It has no call, so the mode stays heat and Primary does not cool."""
-    head_a = entry.data[CONF_ZONES][0][ZONE_CLIMATE]
+    head_a = room_list(entry)[0][ZONE_CLIMATE]
     pass_time(entry.runtime_data, 30)
     await _set_temp(hass, SENSOR_A, 72)
     await _recompute(hass, entry)
@@ -332,7 +333,7 @@ async def test_a_restart_with_the_running_rooms_sensor_late_keeps_the_wait_throu
     the stored wait go on through the hold. Once it ends a room with no usable reading has no
     run: Secondary gets heat and the wait is dropped."""
     entry = await _primary_runs_then_secondary_calls(hass)
-    head_a = entry.data[CONF_ZONES][0][ZONE_CLIMATE]
+    head_a = room_list(entry)[0][ZONE_CLIMATE]
     assert _stored_mode(entry)["finish_wait_for"] == ["primary"]
     assert hass.states.get(head_a).state == MODE_COOL
     jump_wall_clock(monkeypatch, 5 * 60)
@@ -363,7 +364,7 @@ async def test_a_restart_with_the_running_rooms_sensor_late_and_no_kept_reading_
     drops the wait."""
     entry = await _primary_runs_then_secondary_calls(hass)
     assert _stored_mode(entry)["finish_wait_for"] == ["primary"]
-    assert hass.states.get(entry.data[CONF_ZONES][0][ZONE_CLIMATE]).state == MODE_COOL
+    assert hass.states.get(room_list(entry)[0][ZONE_CLIMATE]).state == MODE_COOL
     jump_wall_clock(monkeypatch, 5 * 60)
     async with stopped(hass, entry):
         await forget_saved_readings(hass, entry)
@@ -463,7 +464,7 @@ async def test_a_late_head_whose_room_never_ran_is_not_waited_for(
     await _set_temp(hass, SENSOR_C, 70.5)
     await _set_temp(hass, SENSOR_A, 76)
     await _recompute(hass, entry)
-    head_b = entry.data[CONF_ZONES][1][ZONE_CLIMATE]
+    head_b = room_list(entry)[1][ZONE_CLIMATE]
     assert _plan(hass, entry).attributes["zones"][2]["engage"] == "satisfied"
 
     async def secondary_calls() -> None:

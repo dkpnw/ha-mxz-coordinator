@@ -82,6 +82,7 @@ from tests.ha_test import (
     async_mock_service,
 )
 from tests.head_entity import report_action
+from tests.one_home import room_list, set_rooms
 from tests.restart import restart, stopped
 from tests.test_drive import MockHead, _eid, _set_target, _set_temp
 from tests.test_dry_mode import DryHead
@@ -465,9 +466,9 @@ async def test_every_room_paused_rests_by_the_resting_rule(hass: HomeAssistant, 
     hass.config.units = US_CUSTOMARY_SYSTEM
     rig = await _setup(hass, freezer, temps=(76, 76), **{CONF_RESTING_MODE_BIAS: MODE_HEAT})
     assert rig.plan().state == MODE_COOL
-    zones = [dict(z) for z in rig.entry.data[CONF_ZONES]]
+    zones = [dict(z) for z in room_list(rig.entry)]
     zones[1].update(WINDOW_ON)
-    hass.config_entries.async_update_entry(rig.entry, data={**rig.entry.data, CONF_ZONES: zones})
+    set_rooms(hass, rig.entry, zones)
     await hass.config_entries.async_reload(rig.entry.entry_id)
     await hass.async_block_till_done()
     await rig.recompute()
@@ -848,10 +849,10 @@ async def test_turning_the_pause_off_forgets_an_old_pause(hass: HomeAssistant, f
     rig = await _setup(hass, freezer)
     await rig.open_and_pause()
     for pause in (False, True):
-        zones = [dict(z) for z in rig.entry.data[CONF_ZONES]]
+        zones = [dict(z) for z in room_list(rig.entry)]
         zones[0][ZONE_OPENING_PAUSE] = pause
         await rig.window("off" if pause else "on")
-        hass.config_entries.async_update_entry(rig.entry, data={**rig.entry.data, CONF_ZONES: zones})
+        set_rooms(hass, rig.entry, zones)
         await hass.config_entries.async_reload(rig.entry.entry_id)
         await hass.async_block_till_done()
         await rig.later(1)
@@ -973,7 +974,7 @@ async def test_room_page_section_is_off_by_default_and_stores_nothing_untouched(
 ) -> None:
     rig = await _setup(hass, freezer, study={})
     entry = rig.entry
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     assert sections(result)["opening"].options["collapsed"] is True
     assert default(result, ZONE_OPENING_PAUSE) is False
@@ -984,14 +985,14 @@ async def test_room_page_section_is_off_by_default_and_stores_nothing_untouched(
     result = await submit(hass.config_entries.options, result, prefilled(result))
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
 
 
 async def test_room_page_turns_the_pause_on_and_off(hass: HomeAssistant, freezer) -> None:
     rig = await _setup(hass, freezer, study={})
     entry = rig.entry
     manager = hass.config_entries.options
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     result = await submit(manager, result, {
         **prefilled(result), ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True,
@@ -1000,7 +1001,7 @@ async def test_room_page_turns_the_pause_on_and_off(hass: HomeAssistant, freezer
     })
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == [
+    assert room_list(entry) == [
         {**before[0], ZONE_OPENING_ENTITY: WINDOW, ZONE_OPENING_PAUSE: True,
          ZONE_OPENING_OPEN_DELAY: 30.0, ZONE_OPENING_NOTIFY: True,
          "opening_notify_service": f"notify.{NOTIFY}"},
@@ -1017,8 +1018,8 @@ async def test_room_page_turns_the_pause_on_and_off(hass: HomeAssistant, freezer
     assert default(result, ZONE_OPENING_PAUSE) is True
     result = await submit(manager, result, {**prefilled(result), ZONE_OPENING_PAUSE: False})
     await hass.async_block_till_done()
-    assert ZONE_OPENING_PAUSE not in entry.data[CONF_ZONES][0]
-    assert entry.data[CONF_ZONES][0][ZONE_OPENING_ENTITY] == WINDOW
+    assert ZONE_OPENING_PAUSE not in room_list(entry)[0]
+    assert room_list(entry)[0][ZONE_OPENING_ENTITY] == WINDOW
     with pytest.raises(AssertionError):
         rig.eid("_primary_window_override")
     with pytest.raises(AssertionError):
@@ -1044,7 +1045,7 @@ async def test_room_page_turns_the_pause_on_and_off(hass: HomeAssistant, freezer
 async def test_room_page_refuses_a_bad_section(hass: HomeAssistant, freezer, values, error) -> None:
     rig = await _setup(hass, freezer, study={})
     entry = rig.entry
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     flat = {**prefilled(result), **values}
     # A raw-API submission, so the boxes' own ranges don't stop it first.
@@ -1052,7 +1053,7 @@ async def test_room_page_refuses_a_bad_section(hass: HomeAssistant, freezer, val
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"opening": error}
     assert sections(result)["opening"].options["collapsed"] is False
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
 
 
 @pytest.mark.parametrize(
@@ -1068,14 +1069,14 @@ async def test_room_page_refuses_a_bad_section(hass: HomeAssistant, freezer, val
 async def test_room_page_selectors_refuse_out_of_range(hass: HomeAssistant, freezer, values) -> None:
     rig = await _setup(hass, freezer, study={})
     entry = rig.entry
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     assert set(values) <= set(fields(result))  # the page shows these fields
     with pytest.raises(InvalidData):
         await hass.config_entries.options.async_configure(
             result["flow_id"], nest(result, {**prefilled(result), **values})
         )
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
 
 
 def test_room_page_copy_is_translated_and_credits_the_idea() -> None:

@@ -101,3 +101,35 @@ def ordered_room_items(conf: Mapping[str, Any]) -> Iterator[tuple[str, dict[str,
 def ordered_rooms(conf: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Return rooms in priority order with their authoritative IDs."""
     return [room for _, room in ordered_room_items(conf)]
+
+
+class UnreadableRooms(ValueError):
+    """An entry stores rooms that cannot be read: ``room_ids`` names them, or is empty when
+    what is stored as the rooms is itself unreadable."""
+
+    def __init__(self, room_ids: Iterable[object] = ()) -> None:
+        self.room_ids = tuple(room_ids)
+        self.named = ", ".join(map(repr, self.room_ids))
+        super().__init__(
+            f"The stored record of room {self.named} cannot be read."
+            if self.room_ids
+            else "The rooms this entry stores cannot be read."
+        )
+
+
+def every_room(conf: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Every stored room by its id, in priority order, or ``UnreadableRooms``.
+
+    For a step whose result removes what it was not given: setup deletes the entities of
+    a room it did not build, and Reconfigure replaces the stored rooms whole.
+    ``ordered_room_items`` leaves out a room whose record it cannot read, so such a step
+    reads here. What was left out is found by comparing the stored keys with what that
+    reader returned: there is one definition of a readable record.
+    """
+    stored = conf.get(CONF_ROOMS, {})
+    if not isinstance(stored, Mapping):
+        raise UnreadableRooms
+    rooms = dict(ordered_room_items(conf))
+    if unread := [rid for rid in stored if rid not in rooms]:
+        raise UnreadableRooms(unread)
+    return rooms

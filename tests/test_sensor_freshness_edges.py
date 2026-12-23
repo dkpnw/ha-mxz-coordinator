@@ -34,7 +34,6 @@ from homeassistant.util import dt as dt_util
 from custom_components.mxz_coordinator.const import (
     CONF_IDLE_ACTION,
     CONF_MODE_HYSTERESIS,
-    CONF_ZONES,
     DEMAND_NEUTRAL,
     EVIDENCE_HA_WRITE,
     EVIDENCE_SAMPLE_TIMESTAMP,
@@ -63,6 +62,7 @@ from tests.clocks import time_approx
 from tests.ha_test import (
     async_fire_time_changed_exact,
 )
+from tests.one_home import room_list, rooms_data
 
 from .test_drive import SENSOR_A, SENSOR_B, _eid, _recompute
 from .test_sensor_freshness import (
@@ -1023,9 +1023,9 @@ async def test_options_override_data_per_sensor(
 ) -> None:
     """The freshness configuration comes through the ordinary options merge."""
     entry, _head_a, _head_b = await _setup_fresh(hass, freezer)
-    zones = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    zones = [dict(zone) for zone in room_list(entry)]
     zones[0][ZONE_REPORT_INTERVAL] = 2
-    hass.config_entries.async_update_entry(entry, options={CONF_ZONES: zones})
+    hass.config_entries.async_update_entry(entry, options=rooms_data(zones))
     await hass.async_block_till_done()
     coord: MXZCoordinator = entry.runtime_data
     assert coord._freshness == {"primary": (360.0, 360.0)}

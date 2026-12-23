@@ -78,6 +78,7 @@ from tests.ha_test import (
     mock_integration,
     mock_platform,
 )
+from tests.one_home import room_ids
 from tests.restore_store import find_stored_state, stored_state
 from tests.room_state_store import forget_saved_fan, forget_saved_readings
 from tests.test_drive import (
@@ -143,7 +144,8 @@ async def _switch(hass: HomeAssistant, entity_id: str, on: bool) -> None:
 
 async def _shutdown(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Dump, unload, then LOAD: removal must not substitute its memory record."""
-    switches = [_eid(hass, entry, f"_{room}_fan_auto") for room in ("primary", "secondary")]
+    switches = [_eid(hass, entry, f"_{room}_fan_auto") for room in room_ids(entry)[:2]]
+    assert len(switches) == 2
     await async_mock_restore_state_shutdown_restart(hass)
     restore = rs.async_get(hass)
     raw = deepcopy(await restore.store.async_load())
@@ -200,8 +202,9 @@ async def _startup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     supplied = {
         _eid(hass, entry, f"_{room}_fan_auto"): stored_state(
             hass, _eid(hass, entry, f"_{room}_fan_auto")
-        ) for room in ("primary", "secondary")
+        ) for room in room_ids(entry)[:2]
     }
+    assert len(supplied) == 2
     reads = []
     real_state = rs.RestoreEntity.async_get_last_state
     real_extra = rs.RestoreEntity.async_get_last_extra_data

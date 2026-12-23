@@ -36,9 +36,13 @@ CONF_SECONDARY_STAGE = "secondary_stage"
 
 # --- N-zone config (entry VERSION 2) ---
 # entry.data["zones"] = ordered list of zone dicts; LIST ORDER = standoff priority
-# (index 0 = highest, the "primary wins" generalization).
+# (index 0 = highest, the "primary wins" generalization). Entry v3.1 replaced it
+# with the keys below; it is still read from an entry no migration has reached.
 CONF_ZONES = "zones"
-# Permanent room keys and their independent priority order (entry v3).
+# Entry v3.1: entry.data["rooms"] = each room's record under its permanent id,
+# entry.data["priority_order"] = those ids, highest standoff priority first, and
+# entry.data["retired_room_ids"] = the ids of removed rooms, never given out again.
+# A room record repeats its id under ZONE_ID.
 CONF_ROOMS = "rooms"
 CONF_PRIORITY_ORDER = "priority_order"
 CONF_RETIRED_ROOM_IDS = "retired_room_ids"
@@ -406,11 +410,12 @@ HEALTH_ELIGIBLE = (HEALTH_HEALTHY, HEALTH_CADENCE_UNKNOWN)
 
 
 def zone_slug(index: int) -> str:
-    """Stable per-zone slug used in unique_ids and plan keys.
+    """The slug of a priority place: "primary", "secondary", then ``zone_N`` (1-based).
 
-    Zones 0/1 keep the legacy "primary"/"secondary" slugs so existing 2-zone
-    installs migrate with ZERO entity-registry churn; zones beyond get zone_N
-    (1-based, so the third zone is ``zone_3``).
+    The plan's per-place keys use it. Up to entry v2.3 it was also the prefix of
+    a room's unique_ids, so a room stored before v3.1 keeps the slug of the place
+    it then held as its permanent id (``room_ids.zones_to_v3``), with ZERO
+    entity-registry churn. A room added since gets an id that names no place.
     """
     if index == 0:
         return "primary"
@@ -721,27 +726,25 @@ DEMAND_NEUTRAL = "neutral"
 ENGAGE_SATISFIED = "satisfied"
 
 # Every per-zone entity suffix the platforms register, so one room's unique_ids
-# are f"{entry_id}_{zone_slug(index)}_{suffix}". Two callers need this list to be
-# complete: the setup prune (a missing suffix removes and recreates that record
-# on EVERY setup, spending the room's custom name, area and disabled flag on HA
-# 2024.12) and the reorder move (a missing suffix leaves that one setting behind
-# on the old priority slot). tests/test_registry_lifecycle.py and
-# tests/test_room_rename_reorder.py pin it against what the platforms register.
+# are f"{entry_id}_{room_id}_{suffix}". The setup prune needs this list to be
+# complete: a missing suffix removes and recreates that record on EVERY setup,
+# spending the room's custom name, area and disabled flag on HA 2024.12.
+# tests/test_registry_lifecycle.py and tests/test_room_rename_reorder.py pin it
+# against what the platforms register.
 ZONE_ENTITY_SUFFIXES = (
     "target", "drift", "drift_follow_global", "enable", "thermostat", "fan_auto",
 )
 # The per-zone suffixes only a dual-setpoint room registers (its Heat to and
 # Cool to numbers). Kept apart so a room that isn't opted in provides, and
 # keeps, exactly the set above: the setup prune adds these to a room's valid
-# set only while it's opted in (so turning it off removes them), and the
-# reorder move carries them with every room that has them.
+# set only while it's opted in (so turning it off removes them).
 DUAL_ZONE_ENTITY_SUFFIXES = ("target_low", "target_high")
 # The per-zone suffixes only a room with a door/window pause registers (its
 # Window Override switch and its paused binary_sensor), kept apart the same way.
 OPENING_ZONE_ENTITY_SUFFIXES = ("window_override", "paused_open")
 
 # Global helper entity keys (used for unique_id suffixes and translation keys).
-# Per-zone entities build theirs from zone_slug() instead, and translate through
+# Per-zone entities build theirs from the room's id instead, and translate through
 # the generic zone_* keys with the zone's name substituted in.
 KEY_COORDINATOR_ENABLE = "coordinator_enable"
 KEY_ECO_IDLE = "eco_idle"

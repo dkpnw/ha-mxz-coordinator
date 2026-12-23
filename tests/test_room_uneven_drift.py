@@ -49,7 +49,7 @@ from tests.ha_test import (
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
 )
-from tests.one_home import assert_one_home
+from tests.one_home import assert_one_home, room_list
 from tests.restart import restart
 from tests.test_drive import (
     SENSOR_A,
@@ -726,8 +726,8 @@ def _assert_globals_kept(entry) -> None:
 
 
 def _room_record(entry, index: int = 0) -> dict[str, Any]:
-    conf = {**entry.data, **entry.options}
-    return conf["zones"][index]
+    """The room's stored record, without the id it is stored under."""
+    return room_list(entry)[index]
 
 
 @pytest.mark.parametrize(

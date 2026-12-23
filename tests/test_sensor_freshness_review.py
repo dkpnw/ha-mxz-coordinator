@@ -27,7 +27,6 @@ from custom_components.mxz_coordinator.const import (
     CONF_INHIBIT_ACTIVE_STATE,
     CONF_INHIBIT_ENTITY,
     CONF_MODE_HYSTERESIS,
-    CONF_ZONES,
     HEALTH_AWAITING,
     HEALTH_CADENCE_UNKNOWN,
     HEALTH_HEALTHY,
@@ -39,6 +38,7 @@ from custom_components.mxz_coordinator.const import (
 )
 from custom_components.mxz_coordinator.logic import sample_evidence
 from tests.clocks import time_approx
+from tests.one_home import room_list, rooms_data
 from tests.peek import armed
 
 from .test_drive import SENSOR_B, _eid, _recompute, _user_set_fan
@@ -401,9 +401,9 @@ async def test_options_override_data_per_sensor(
     hass: HomeAssistant, freezer: Any
 ) -> None:
     entry, _, _ = await _setup_fresh(hass, freezer)
-    zones = [dict(z) for z in entry.data[CONF_ZONES]]
+    zones = [dict(z) for z in room_list(entry)]
     zones[0][ZONE_REPORT_INTERVAL] = 2
-    hass.config_entries.async_update_entry(entry, options={CONF_ZONES: zones})
+    hass.config_entries.async_update_entry(entry, options=rooms_data(zones))
     await hass.async_block_till_done()
     c = entry.runtime_data
     assert c._freshness == {"primary": (360.0, 360.0)}

@@ -92,6 +92,7 @@ from tests.ha_test import (
     async_fire_time_changed,
     async_mock_service,
 )
+from tests.one_home import room_list
 from tests.peek import armed
 from tests.test_drive import MockHead, _eid, _set_target, _set_temp
 from tests.test_startup_continuity import _head, _shutdown, _startup
@@ -905,18 +906,18 @@ async def test_room_page_offers_allow_dry_off_by_default(hass: HomeAssistant) ->
     rig = await _setup(hass, zones=({}, {}))
     entry = rig.entry
     manager = hass.config_entries.options
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_2")
     assert "allow_dry" in fields(result)
     assert default(result, "allow_dry") is False
     result = await submit(manager, result, prefilled(result))
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before  # an untouched save stores nothing new
+    assert room_list(entry) == before  # an untouched save stores nothing new
     result = await open_options_page(hass, entry, "room_2")
     result = await submit(manager, result, {**prefilled(result), "allow_dry": True})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == [before[0], {**before[1], ZONE_ALLOW_DRY: True}]
+    assert room_list(entry) == [before[0], {**before[1], ZONE_ALLOW_DRY: True}]
     for store in (entry.data, entry.options):
         assert not {"allow_dry", "secondary_allow_dry"} & set(store)
     assert [z.allow_dry for z in entry.runtime_data.zones] == [False, True]
@@ -924,7 +925,7 @@ async def test_room_page_offers_allow_dry_off_by_default(hass: HomeAssistant) ->
     assert default(result, "allow_dry") is True
     result = await submit(manager, result, {**prefilled(result), "allow_dry": False})
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
     assert [z.allow_dry for z in entry.runtime_data.zones] == [False, False]
 
 
@@ -932,13 +933,13 @@ async def test_room_page_hides_allow_dry_without_dry(hass: HomeAssistant) -> Non
     """A head that lists no dry gets no option, and saving its page leaves the key alone."""
     rig = await _setup(hass, zones=({}, {ZONE_ALLOW_DRY: True}), head_cls=MockHead)
     entry = rig.entry
-    before = [dict(zone) for zone in entry.data[CONF_ZONES]]
+    before = [dict(zone) for zone in room_list(entry)]
     for page in ("room_1", "room_2"):
         result = await open_options_page(hass, entry, page)
         assert "allow_dry" not in fields(result), page
     result = await submit(hass.config_entries.options, result, prefilled(result))
     await hass.async_block_till_done()
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
 
 
 def test_room_page_copy_is_translated() -> None:

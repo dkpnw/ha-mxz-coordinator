@@ -58,7 +58,7 @@ _LOGGER = logging.getLogger(__package__)
 # The room state store's door/window section, and for one release its own file
 # as before (the hold's record is never touched by a pause). Written at
 # once on every change of a room's door/window state, keyed by the room's
-# head (a reorder moves a room's slug, never its head). Each room: its state,
+# head (a reorder moves a room's place, never its head). Each room: its state,
 # a person's override ("switch" or "manual", or None), when its pause began
 # (wall clock), the head as it was then (the snapshot a resume restores), and
 # whether its pause notice went out (its resume notice follows only then).

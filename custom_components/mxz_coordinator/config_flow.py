@@ -14,7 +14,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
 from homeassistant.core import HomeAssistant, State, callback
-from homeassistant.data_entry_flow import section
+from homeassistant.data_entry_flow import AbortFlow, section
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
@@ -33,7 +33,9 @@ from .const import (
     CONF_DRIFT_WARMER_BY,
     CONF_IDLE_ACTION,
     CONF_NOTIFY_SERVICE,
-    CONF_ZONES,
+    CONF_PRIORITY_ORDER,
+    CONF_RETIRED_ROOM_IDS,
+    CONF_ROOMS,
     DEFAULT_CONFIRM_WAIT,
     DEFAULT_DRIVE_OFFSET_C,
     DEFAULT_DRIVE_OFFSET_F,
@@ -43,7 +45,6 @@ from .const import (
     DRIVE_OFFSET_MAX_C,
     DRIVE_OFFSET_MAX_F,
     DUAL_HANDOFF_KEY,
-    DUAL_ZONE_ENTITY_SUFFIXES,
     EVIDENCE_BASES,
     EVIDENCE_HA_WRITE,
     EVIDENCE_SAMPLE_TIMESTAMP,
@@ -62,7 +63,6 @@ from .const import (
     NEW_ROOM_FLOOR_LOW_F,
     NEW_ROOM_MAX_AGE,
     OFFSET_HEAD_TYPES,
-    OPENING_ZONE_ENTITY_SUFFIXES,
     UNAVAILABLE_STATES,
     VOTE_BASIS_ACTION,
     ZONE_CLIMATE,
@@ -71,10 +71,10 @@ from .const import (
     ZONE_DRIVE_OFFSET,
     ZONE_DRIVE_OFFSET_UNIT,
     ZONE_DUAL_SETPOINT,
-    ZONE_ENTITY_SUFFIXES,
     ZONE_EVIDENCE_BASIS,
     ZONE_FLOOR_LOW,
     ZONE_HEAD_TYPE,
+    ZONE_ID,
     ZONE_MAX_AGE,
     ZONE_NAME,
     ZONE_OPENING_ENTITY,
@@ -91,6 +91,8 @@ from .coordinator import read_room_temp
 from .fan_ladder import boost_speeds
 from .leave_alone import ineligible
 from .logic import evidence_contract, freshness_window, snapped_midpoint
+from .migration import async_migrate_entry
+from .room_ids import UnreadableRooms, mint_room_id, ordered_rooms
 from .settings import (
     BY_KEY,
     CHOICE,
@@ -112,6 +114,7 @@ from .settings import (
     Setting,
     blank,
     entry_config,
+    entry_rooms,
     finite,
     number_bounds,
     one_home,
@@ -134,10 +137,6 @@ _SENSOR_SELECTOR = selector.EntitySelector(
     selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
 )
 _ROOM_NAME_SELECTOR = selector.TextSelector()
-
-# Reserved slug for a record parked mid-reorder. zone_slug() only ever returns
-# "primary", "secondary" or "zone_N", so this can collide with no real room.
-_PARKED_SLUG = "reordering"
 
 _LEAVE_ON_URL = (
     "https://github.com/dkpnw/ha-mxz-coordinator/blob/main/"
@@ -253,17 +252,11 @@ DEFAULT_ENTRY_TITLE = "MXZ Coordinator"
 
 
 def _entry_head_order(entry: ConfigEntry) -> list[str]:
-    """Heads one entry stores (v1 or v2, migrated or not), in PRIORITY order.
-
-    The order is the slot order, and the slot is where a room's entity
-    unique_ids come from (``zone_slug``), so a reorder needs the sequence and
-    not just the membership.
-    """
-    zones = entry_config(entry).get(CONF_ZONES)
+    """Heads one entry stores (migrated to v3.1 or not), in priority order."""
     return [
         climate_id
-        for zone in (zones if isinstance(zones, list) else ())
-        if isinstance(zone, dict) and isinstance((climate_id := zone.get(ZONE_CLIMATE)), str)
+        for zone in ordered_rooms(entry_config(entry))
+        if isinstance((climate_id := zone.get(ZONE_CLIMATE)), str)
     ]
 
 
@@ -427,70 +420,6 @@ def _sensor_status(hass: HomeAssistant, entity_id: str, system_unit: str) -> str
         )
         return f"{entity_id} — {reason}.{recovery}"
     return f"{entity_id} — {value:g} {system_unit}, {_relative_age(state)}"
-
-
-@callback
-def _async_move_room_entities(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    old_heads: list[str],
-    new_heads: list[str],
-) -> list[str]:
-    """Re-key each moved room's entities onto that room's NEW priority slot.
-
-    A room's target, drift, enable and Fan-auto hold are restored by its own
-    entities, and those entities are keyed by the priority SLOT (``zone_slug``).
-    Reordering the heads therefore hands every room the settings of whoever
-    used to sit in its new position — a silent swap, because each value on its
-    own is plausible. Moving the registry records with the room fixes that at
-    the identity level: the record keeps its entity_id, its registry id and the
-    customizations HA cannot rebuild (name, area, disabled flag), and only the
-    slot-derived unique_id changes, so the room's stored values restore onto
-    the room they belong to.
-
-    Two passes, because a swap is a cycle: park every moving record at a
-    reserved id first, then place it. Records left parked belong to rooms this
-    save removed; ``_async_prune_stale_entities`` deletes them on the setup
-    that follows, which is where removal is documented and tested.
-
-    Returns the entity_ids that were moved (empty when nothing was reordered).
-    """
-    registry = er.async_get(hass)
-    by_unique_id = {
-        entity.unique_id: entity.entity_id
-        for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
-    }
-    new_slot = {head: index for index, head in enumerate(new_heads)}
-    parked: list[tuple[str, str, str]] = []
-    for old_index, head in enumerate(old_heads):
-        if new_slot.get(head) == old_index:
-            continue  # this room stayed put: leave its records untouched
-        # A dual-setpoint room's heat-to and cool-to numbers move with it too;
-        # a room without them simply has nothing registered under those.
-        for suffix in (
-            *ZONE_ENTITY_SUFFIXES, *DUAL_ZONE_ENTITY_SUFFIXES, *OPENING_ZONE_ENTITY_SUFFIXES,
-        ):
-            entity_id = by_unique_id.get(
-                f"{entry.entry_id}_{zone_slug(old_index)}_{suffix}"
-            )
-            if entity_id is None:
-                continue  # never registered, or already removed by hand
-            registry.async_update_entity(
-                entity_id,
-                new_unique_id=f"{entry.entry_id}_{_PARKED_SLUG}_{old_index}_{suffix}",
-            )
-            parked.append((entity_id, head, suffix))
-
-    moved: list[str] = []
-    for entity_id, head, suffix in parked:
-        if (new_index := new_slot.get(head)) is None:
-            continue  # this room is gone; its parked record is pruned at setup
-        registry.async_update_entity(
-            entity_id,
-            new_unique_id=f"{entry.entry_id}_{zone_slug(new_index)}_{suffix}",
-        )
-        moved.append(entity_id)
-    return moved
 
 
 def _head_conflicts(
@@ -1168,8 +1097,31 @@ def _floor_summary(zone: dict[str, Any], temperature_unit: str) -> str | None:
 
 
 def _effective_zones(entry: ConfigEntry) -> list[dict[str, Any]]:
-    """Copy the zone list the coordinator reads (``settings.entry_config``)."""
-    return [dict(zone) for zone in entry_config(entry).get(CONF_ZONES) or []]
+    """A copy of each room the coordinator reads, in priority order, with its id."""
+    return ordered_rooms(entry_config(entry))
+
+
+def _room_layout(zones: list[dict[str, Any]]) -> dict[str, Any]:
+    """How an entry stores ``zones``, given in priority order and each with its id."""
+    return {
+        CONF_ROOMS: {zone[ZONE_ID]: zone for zone in zones},
+        CONF_PRIORITY_ORDER: [zone[ZONE_ID] for zone in zones],
+    }
+
+
+def _registry_room_ids(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
+    """Every room id an entity registry record of this entry could be filed under.
+
+    A record's unique_id is the entry id, the room id and a suffix; each leading
+    part of what follows the entry id is taken as a possible room id, so no list
+    of suffixes has to be complete for a record left behind to be seen.
+    """
+    prefix = f"{entry.entry_id}_"
+    ids: set[str] = set()
+    for entity in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id):
+        parts = entity.unique_id.removeprefix(prefix).split("_")
+        ids.update("_".join(parts[:count]) for count in range(1, len(parts)))
+    return ids
 
 
 def _minutes(value: float) -> str:
@@ -1436,11 +1388,12 @@ def _attention(
 class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the initial config (household entity IDs)."""
 
-    VERSION = 2
-    # 2: an entry that never stored an idle action is pinned to fan_only, the
-    # default it was running under. 3: each key in its one home (data or
-    # options, settings.HOME). See async_migrate_entry.
-    MINOR_VERSION = 3
+    # 3: each room is stored under a permanent id, apart from the priority
+    # order (settings.HOME). A major version, so a release that read a room's
+    # identity from its position refuses the entry instead of loading it. See
+    # migration.async_migrate_entry.
+    VERSION = 3
+    MINOR_VERSION = 1
 
     def __init__(self) -> None:
         self._heads: list[str] = []
@@ -1910,7 +1863,14 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
             return self._show_setup_page(
                 "fan_idle", tunables, {CONF_IDLE_ACTION: error}, placeholders
             )
-        data: dict[str, Any] = {CONF_ZONES: self._zones}
+        # Each room gets its permanent id here, at the one save: going back
+        # from the review screen builds the rooms again, and mints nothing.
+        ids: list[str] = []
+        for _ in self._zones:
+            ids.append(mint_room_id(ids))
+        data: dict[str, Any] = _room_layout(
+            [{**zone, ZONE_ID: rid} for zone, rid in zip(self._zones, ids, strict=True)]
+        )
         if self._notify:
             data[CONF_NOTIFY_SERVICE] = self._notify
         # Each key in its home (settings.HOME): the rooms and the alert
@@ -2080,7 +2040,7 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
                 return await self.async_step_reconfigure_rooms()
 
-        current = _effective_zones(entry)
+        current = self._stored_rooms(entry)
         # Also the way the reconfigure review screen goes back, so in-flight
         # answers win over the stored ones when there are any.
         return self.async_show_form(
@@ -2116,9 +2076,28 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=placeholders,
         )
 
+    def _stored_rooms(self, entry: ConfigEntry) -> list[dict[str, Any]]:
+        """Every room the entry being reconfigured stores, in priority order, or the flow stops.
+
+        Reconfigure saves the room list whole, and the setup that follows removes
+        the entities of a room that is no longer in it. So every step reads the
+        entry's rooms here, through the reader that leaves no room out
+        (``settings.entry_rooms``): on an entry that stores a room it cannot
+        read, the flow aborts with nothing written, when it opens or, if the
+        damage came later, at the save.
+        """
+        try:
+            return entry_rooms(entry)
+        except UnreadableRooms as unreadable:
+            if unreadable.room_ids:
+                raise AbortFlow(
+                    "room_record_unreadable", {"rooms": unreadable.named}
+                ) from unreadable
+            raise AbortFlow("rooms_unreadable") from unreadable
+
     def _stored_room_name(self, entry: ConfigEntry, head: str) -> str:
         """The name this entry already stores for ``head``, else the head's."""
-        for zone in _effective_zones(entry):
+        for zone in self._stored_rooms(entry):
             if zone.get(ZONE_CLIMATE) == head:
                 name = zone.get(ZONE_NAME)
                 if isinstance(name, str) and name:
@@ -2207,7 +2186,7 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _stored_zone(self, entry: ConfigEntry, head: str) -> dict[str, Any]:
         """The zone dict this entry already stores for ``head``, else empty."""
-        for zone in _effective_zones(entry):
+        for zone in self._stored_rooms(entry):
             if zone.get(ZONE_CLIMATE) == head:
                 return zone
         return {}
@@ -2237,7 +2216,7 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
             "",
         ]
         old_order = _entry_head_order(entry)
-        effective_zones = _effective_zones(entry)
+        effective_zones = self._stored_rooms(entry)
         for index, head in enumerate(self._heads):
             lines.append(f"Priority {index + 1}  {self._room_names[index]}")
             lines.append(f"  Head:   {head}")
@@ -2311,17 +2290,32 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
                 },
             )
 
+        stored = {zone[ZONE_ID]: zone for zone in self._stored_rooms(entry)}
+        # The save writes this release's layout, so the entry is brought to it
+        # first (see MXZOptionsFlow._save).
+        if not await async_migrate_entry(self.hass, entry):
+            return self.async_abort(reason="entry_not_current")
+        # Notify is always written (None included), so clearing the field in
+        # the form stores an explicit None and turns the alerts off. Both
+        # stores are written in their one-home layout, so no older copy of
+        # the rooms in options can shadow this save.
+        data, options = one_home(entry.data, entry.options)
+        retired: list[str] = list(data.get(CONF_RETIRED_ROOM_IDS, ()))
+        # An id is never given out twice: not a room's that is still here, not
+        # a removed room's, and not one a registry record is still filed under.
+        taken = {*stored, *retired, *_registry_room_ids(self.hass, entry)}
         zones: list[dict[str, Any]] = []
         for index, head in enumerate(self._heads):
             old = self._stored_zone(entry, head)
             if old:
-                # Kept head: keep its vane wiring (incl. any user overrides);
-                # the sensor and the room name come from the form.
+                # Kept head: keep its id and its vane wiring (incl. any user
+                # overrides); the sensor and the room name come from the form.
                 zone = dict(old)
                 zone[ZONE_SENSOR] = self._sensors[index]
             else:
                 vanes = _detect_vanes(self.hass, head)
                 zone = {
+                    ZONE_ID: mint_room_id(taken),
                     ZONE_CLIMATE: head,
                     ZONE_SENSOR: self._sensors[index],
                     ZONE_VANE_VERTICAL: vanes.get("vertical"),
@@ -2332,20 +2326,17 @@ class MXZConfigFlow(ConfigFlow, domain=DOMAIN):
             # The room name is display copy and lands in the existing
             # ZONE_NAME; the field itself is flow-input-only.
             zone[ZONE_NAME] = self._room_names[index]
+            taken.add(zone[ZONE_ID])
             zones.append(zone)
-        # Notify is always written (None included), so clearing the field in
-        # the form stores an explicit None and turns the alerts off. Both
-        # stores are written in their one-home layout, so no older copy of
-        # the rooms in options can shadow this save.
-        data, options = one_home(entry.data, entry.options)
-        data.update({CONF_ZONES: zones, CONF_NOTIFY_SERVICE: self._notify})
-        # Move each reordered room's entity records onto its new slot
-        # BEFORE the entry is written: the update below triggers the
-        # reload that rebuilds the entities, and they must find the
-        # records — and the restored values — of their own room.
-        _async_move_room_entities(
-            self.hass, entry, _entry_head_order(entry), self._heads
-        )
+        # A reorder writes the priority order and nothing else: a room's
+        # entities are filed under its id, so every registry record and every
+        # restored value stays with its room. A removed room's id is retired,
+        # and its entities are deleted by the setup that follows.
+        kept = {zone[ZONE_ID] for zone in zones}
+        retired.extend(rid for rid in stored if rid not in kept)
+        data.update({**_room_layout(zones), CONF_NOTIFY_SERVICE: self._notify})
+        if retired:
+            data[CONF_RETIRED_ROOM_IDS] = retired
         # ONE reload per save (#15): async_update_reload_and_abort both
         # fires the update listener (which reloads) AND schedules its own
         # reload — two full back-to-back reloads, the same double the
@@ -2390,9 +2381,10 @@ class MXZOptionsFlow(OptionsFlow):
     stored value that the page owning it would now refuse.
     """
 
-    # The open room page's head. A room is found by its head, not its slot:
-    # Reconfigure can reorder or remove rooms while this dialog is open.
-    _room_head: str | None = None
+    # The open room page's room id. A room is found by its id, not its place
+    # in the order: Reconfigure can reorder or remove rooms while this dialog
+    # is open.
+    _room_id: str | None = None
 
     def _zones_and_heads(self) -> tuple[list[dict[str, Any]], list[str]]:
         zones = _effective_zones(self.config_entry)
@@ -2508,7 +2500,7 @@ class MXZOptionsFlow(OptionsFlow):
                 )
                 for key in cleared:
                     tunables.pop(key, None)
-                return self._save(tunables, cleared=cleared)
+                return await self._save(tunables, cleared=cleared)
         schema, page_errors = _page_form(
             self.hass, page, {**conf, **values}, idle_options, errors
         )
@@ -2544,7 +2536,7 @@ class MXZOptionsFlow(OptionsFlow):
         zones, _ = self._zones_and_heads()
         if index >= len(zones):
             return await self.async_step_rooms()  # the menu was out of date
-        self._room_head = zones[index].get(ZONE_CLIMATE)
+        self._room_id = zones[index][ZONE_ID]
         return await self.async_step_room()
 
     async def async_step_room_1(self, user_input: Any = None) -> ConfigFlowResult:
@@ -2575,8 +2567,8 @@ class MXZOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """One room's page: its fields (settings.ROOM_FIELDS) fold into this
-        room's record in the zones list, never into flat keys, and no other
-        room's record is touched.
+        room's record, never into flat keys, and no other room's record is
+        touched.
         """
         zones, heads = self._zones_and_heads()
         problem: tuple[str, Any] | None
@@ -2588,7 +2580,7 @@ class MXZOptionsFlow(OptionsFlow):
             (
                 position
                 for position, candidate in enumerate(zones)
-                if candidate.get(ZONE_CLIMATE) == self._room_head
+                if candidate[ZONE_ID] == self._room_id
             ),
             None,
         )
@@ -2637,7 +2629,7 @@ class MXZOptionsFlow(OptionsFlow):
         if (zone.get(ZONE_DUAL_SETPOINT) is True) != was_dual:
             self._hand_off_dual(zone, now_dual=not was_dual)
         _store_head_type(self.hass, zone, values, unit, head_type_shown=show_head_type)
-        return self._save({}, zones=zones)
+        return await self._save({}, room=zone)
 
     def _hand_off_dual(self, zone: dict[str, Any], *, now_dual: bool) -> None:
         """Leave the reload this save may trigger a one-shot note for this room.
@@ -2653,13 +2645,13 @@ class MXZOptionsFlow(OptionsFlow):
         note: its target number restores the midpoint it last showed.
         """
         handoffs = self.hass.data.setdefault(DUAL_HANDOFF_KEY, {})
-        key = (self.config_entry.entry_id, zone.get(ZONE_CLIMATE))
+        key = (self.config_entry.entry_id, zone[ZONE_ID])
         if now_dual:
             handoffs[key] = {"seed_range": True}
             return
         coordinator: Any = getattr(self.config_entry, "runtime_data", None)
         running = next(
-            (z for z in getattr(coordinator, "zones", ()) if z.climate_id == key[1]),
+            (z for z in getattr(coordinator, "zones", ()) if z.room_id == key[1]),
             None,
         )
         if running is None or running.target_low is None or running.target_high is None:
@@ -2668,34 +2660,44 @@ class MXZOptionsFlow(OptionsFlow):
         handoffs[key] = {
             "target": snapped_midpoint(
                 low=running.target_low, high=running.target_high,
-                step=coordinator.heads.grid.step(key[1]),
+                step=coordinator.heads.grid.step(running.climate_id),
             )
         }
 
-    def _save(
+    async def _save(
         self,
         tunables: dict[str, Any],
         *,
-        zones: list[dict[str, Any]] | None = None,
+        room: dict[str, Any] | None = None,
         cleared: frozenset[str] = frozenset(),
     ) -> ConfigFlowResult:
-        """Store one page with one entry update: its settings, or its rooms.
+        """Store one page with one entry update: its settings, or its room.
 
         Resilience: MERGE onto the existing options (a page must never wipe
         what it doesn't show) and refuse to persist an empty set. Both stores
         are written in their one-home layout (``settings.one_home``): the
-        settings in options, the rooms in data. The ``cleared`` keys the
-        page's user emptied are removed.
+        settings in options, the rooms in data. A room page writes its own
+        room's record and no other. The ``cleared`` keys the page's user
+        emptied are removed.
+
+        That layout is this release's, and the entry's version is what tells
+        an older release not to read it: one that took rooms stored under
+        their ids for a v2.3 entry would find no room and remove every room's
+        entities. An entry no start has migrated yet (a disabled one) is
+        therefore migrated before it is saved, as its first start would have.
+        One the migration refuses is not saved.
         """
         entry = self.config_entry
+        if not await async_migrate_entry(self.hass, entry):
+            return self.async_abort(reason="entry_not_current")
         data, options = one_home(entry.data, entry.options)
         options = {
             k: v for k, v in {**options, **tunables}.items() if k not in cleared
         }
-        if not options and not zones:
+        if not options and room is None:
             return self.async_abort(reason="empty_options")
-        if zones:
-            data[CONF_ZONES] = zones
+        if room is not None:
+            data[CONF_ROOMS][room[ZONE_ID]] = room
         # ONE combined update: writing data and options separately fired the
         # update listener twice -> two full back-to-back entry reloads per
         # options save (#14's compute-burst trigger). With options already set

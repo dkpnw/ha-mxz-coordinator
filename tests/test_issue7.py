@@ -29,6 +29,7 @@ from tests.ha_test import (
     mock_restore_cache,
     mock_restore_cache_with_extra_data,
 )
+from tests.one_home import room_list
 
 from .test_drive import _set_temp
 from .test_single_setpoint import MockSingleSetpointHead
@@ -170,7 +171,7 @@ async def test_reconfigure_swaps_a_sensor_in_place(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
-    zones = entry.data[CONF_ZONES]
+    zones = room_list(entry)
     assert zones[1][ZONE_SENSOR] == "sensor.the_right_one"
     assert zones[0][ZONE_SENSOR] == "sensor.room_0_temp"  # unchanged zone kept
     assert zones[0][ZONE_NAME] == "Zone 1"  # name preserved for unchanged head
@@ -205,7 +206,7 @@ async def test_reconfigure_reorder_zone_dicts_follow_heads(hass: HomeAssistant) 
     )
     assert result["type"] is FlowResultType.ABORT
     await hass.async_block_till_done()
-    zones = entry.data[CONF_ZONES]
+    zones = room_list(entry)
     # Zone dicts followed their heads: old zone 2 is now priority slot 0.
     assert zones[0][ZONE_CLIMATE] == heads[1].entity_id
     assert zones[0][ZONE_NAME] == "Zone 2"

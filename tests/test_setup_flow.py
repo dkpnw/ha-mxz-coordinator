@@ -6,6 +6,7 @@ configuration. They do not make a claim about physical hardware.
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -66,6 +67,13 @@ from tests.flow_pages import (
 from tests.ha_test import (
     MockConfigEntry,
     async_mock_service,
+)
+from tests.one_home import (
+    room_ids,
+    room_list,
+    rooms_data,
+    stored_room_ids,
+    stored_rooms,
 )
 
 LIVING = "climate.living_room"
@@ -283,7 +291,7 @@ async def test_s03_room_name_is_prefilled_from_the_head_and_editable(
     )
     result = await _press(hass, result, "finish")
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    zones = result["data"][CONF_ZONES]
+    zones = stored_rooms(result["data"])
     # The name lands in the EXISTING zone key; no new stored key appears.
     assert zones[0][ZONE_NAME] == "Lounge"
     assert zones[1][ZONE_NAME] == "Bedroom"
@@ -325,7 +333,7 @@ async def test_s06_summary_says_nothing_is_controlled_yet(
     result = await _press(hass, result, "finish")
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert "coordinator_enable" not in result["data"]
-    assert all("enable" not in zone for zone in result["data"][CONF_ZONES])
+    assert all("enable" not in zone for zone in stored_rooms(result["data"]))
 
 
 async def _press_options(
@@ -654,7 +662,7 @@ async def test_s18_one_sensor_can_serve_two_rooms(hass: HomeAssistant) -> None:
     ), summary
     result = await _press(hass, result, "finish")
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    zones = result["data"][CONF_ZONES]
+    zones = stored_rooms(result["data"])
     assert [zone[ZONE_CLIMATE] for zone in zones] == [LIVING, BEDROOM]
     assert [zone[ZONE_SENSOR] for zone in zones] == [HALL_SENSOR, HALL_SENSOR]
     assert [zone[ZONE_NAME] for zone in zones] == ["Living Room", "Bedroom"]
@@ -1034,7 +1042,8 @@ async def test_s25_an_existing_v2_entry_is_untouched_by_the_new_code(
     """S25 / M1: setting up the revamped code changes no stored value.
 
     The rooms stay byte for byte, every setting keeps its value, and identity is
-    untouched. The v2.3 step drops data's copy of the threshold, which options hold.
+    untouched. The v2.3 step drops data's copy of the threshold, which options hold;
+    the v3.1 step stores each room under the id its place gave its entities.
     """
     entry = _v2_entry(hass)
     stored = (deepcopy(dict(entry.data)), deepcopy(dict(entry.options)))
@@ -1042,12 +1051,14 @@ async def test_s25_an_existing_v2_entry_is_untouched_by_the_new_code(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert dict(entry.data) == {CONF_ZONES: stored[0][CONF_ZONES]}
+    rooms = rooms_data(stored[0].pop(CONF_ZONES))
+    assert rooms["priority_order"] == ["primary", "secondary"]
+    assert dict(entry.data) == rooms
     assert dict(entry.options) == stored[1]
-    assert {**entry.data, **entry.options} == {**stored[0], **stored[1]}
+    assert {**entry.data, **entry.options} == {**stored[0], **rooms, **stored[1]}
     assert entry.unique_id == f"{LIVING}|{BEDROOM}"
     before = (deepcopy(dict(entry.data)), deepcopy(dict(entry.options)), entry.unique_id)
-    assert entry.version == 2
+    assert (entry.version, entry.minor_version) == (3, 1)
     registry = er.async_get(hass)
     entities = {
         item.entity_id: item.unique_id
@@ -1072,7 +1083,8 @@ async def test_s25_a_v1_flat_entry_still_migrates_exactly_as_before(
 
     The v2.2 step then stores the fan_only idle action the entry was running
     under; nothing else in options moves. The v2.3 step keeps each key in its
-    home: the rooms in data (the flat keys go), the settings in options.
+    home: the rooms in data (the flat keys go), the settings in options. The
+    v3.1 step stores the two rooms under the ids primary and secondary.
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -1092,14 +1104,15 @@ async def test_s25_a_v1_flat_entry_still_migrates_exactly_as_before(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert (entry.version, entry.minor_version) == (2, 3)
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert entry.unique_id == f"{LIVING}|{BEDROOM}"
     assert dict(entry.options) == {
         **options_before,
         CONF_IDLE_ACTION: IDLE_ACTION_FAN_ONLY,
     }
-    assert set(entry.data) == {CONF_ZONES}
-    zones = entry.data[CONF_ZONES]
+    assert set(entry.data) == {"rooms", "priority_order"}
+    assert room_ids(entry) == ["primary", "secondary"]
+    zones = room_list(entry)
     assert [zone[ZONE_CLIMATE] for zone in zones] == [LIVING, BEDROOM]
     assert [zone[ZONE_SENSOR] for zone in zones] == [LIVING_SENSOR, BEDROOM_SENSOR]
     # No key this node invented appears anywhere in the migrated entry.
@@ -1197,9 +1210,13 @@ async def test_s27_no_setup_only_input_leaks_into_stored_configuration(
         ZONE_MAX_AGE,
         ZONE_EVIDENCE_BASIS,
     }
-    for zone in result["data"][CONF_ZONES]:
+    # Each room is stored under a new id of its own, which its record repeats
+    # (stored_rooms checks that, and returns the records without it).
+    ids = stored_room_ids(result["data"])
+    assert len(set(ids)) == 2 and all(re.fullmatch(r"r_[0-9a-f]{8}", rid) for rid in ids), ids
+    for zone in stored_rooms(result["data"]):
         assert set(zone) == allowed, set(zone) ^ allowed
-    assert result["data"][CONF_ZONES][0][ZONE_NAME] == "Lounge"
+    assert stored_rooms(result["data"])[0][ZONE_NAME] == "Lounge"
     assert CONF_NOTIFY_SERVICE not in result["data"]
 
 
@@ -1239,9 +1256,9 @@ async def test_s28_no_safety_default_moves(
         if item.unique_id.endswith("_enable")
         or item.unique_id.endswith("coordinator_enable")
     }
-    assert {"coordinator_enable", "primary_enable", "secondary_enable"} <= set(
-        enables
-    ), enables
+    ids = room_ids(entry)
+    assert len(set(ids)) == 2 and all(re.fullmatch(r"r_[0-9a-f]{8}", rid) for rid in ids), ids
+    assert {"coordinator_enable", *(f"{rid}_enable" for rid in ids)} <= set(enables), enables
     for entity_id in enables.values():
         assert hass.states.get(entity_id).state == "off", entity_id
 
@@ -1339,7 +1356,7 @@ async def test_reconfigure_blank_name_returns_to_the_head_name(
         hass, result, {"sensor_1": LIVING_SENSOR, "sensor_2": BEDROOM_SENSOR}
     )
     result = await _press(hass, result, "reconfigure_finish")
-    assert entry.data[CONF_ZONES][0][ZONE_NAME] == "Living Room"
+    assert room_list(entry)[0][ZONE_NAME] == "Living Room"
 
 
 async def _reconfigure_to_review(
@@ -1368,7 +1385,7 @@ async def test_reconfigure_lets_two_rooms_share_a_sensor_and_keeps_each_room(
 ) -> None:
     """#145: Reconfigure accepts a shared sensor; only the sensor changes."""
     entry = await _migrated_v2_entry(hass)
-    before = deepcopy(entry.data[CONF_ZONES])
+    before = deepcopy(room_list(entry))
     options = dict(entry.options)
 
     result = await _reconfigure_to_review(hass, entry, [HALL_SENSOR, HALL_SENSOR])
@@ -1383,7 +1400,7 @@ async def test_reconfigure_lets_two_rooms_share_a_sensor_and_keeps_each_room(
     result = await _press(hass, result, "reconfigure_finish")
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    after = entry.data[CONF_ZONES]
+    after = room_list(entry)
     assert [zone[ZONE_SENSOR] for zone in after] == [HALL_SENSOR, HALL_SENSOR]
     for old, new in zip(before, after, strict=True):
         assert {k: v for k, v in new.items() if k != ZONE_SENSOR} == {
@@ -1398,7 +1415,7 @@ async def test_reconfigure_still_refuses_a_shared_sensor_lost_on_review(
 ) -> None:
     """#145: the Reconfigure final recheck names a missing shared sensor once."""
     entry = await _migrated_v2_entry(hass)
-    before = deepcopy(entry.data[CONF_ZONES])
+    before = deepcopy(room_list(entry))
     result = await _reconfigure_to_review(hass, entry, [HALL_SENSOR, HALL_SENSOR])
     hass.states.async_remove(HALL_SENSOR)
 
@@ -1407,7 +1424,7 @@ async def test_reconfigure_still_refuses_a_shared_sensor_lost_on_review(
     assert result["step_id"] == "reconfigure_sensors"
     assert result["errors"] == {"base": "sensor_missing"}
     assert result["description_placeholders"]["problem_sensors"] == HALL_SENSOR
-    assert entry.data[CONF_ZONES] == before
+    assert room_list(entry) == before
 
 
 async def test_r8_reconfigure_rejects_another_entrys_head_and_changes_nothing(
@@ -1485,7 +1502,7 @@ async def test_a_room_name_of_only_whitespace_is_stored_stripped(
     """Names are stripped before they are compared and before they are stored."""
     result = await _to_review(hass, names={"room_name_1": "  Lounge  "})
     result = await _press(hass, result, "finish")
-    assert result["data"][CONF_ZONES][0][ZONE_NAME] == "Lounge"
+    assert stored_rooms(result["data"])[0][ZONE_NAME] == "Lounge"
 
 
 def test_every_new_error_key_exists_in_both_string_files() -> None:

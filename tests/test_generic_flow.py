@@ -57,6 +57,7 @@ from tests.generic_heads import (
     PlainHead,
     RichHead,
 )
+from tests.one_home import room_ids, room_list, stored_rooms
 from tests.peek import cloud_record
 
 GEN = {ZONE_HEAD_TYPE: HEAD_TYPE_GENERIC}
@@ -111,7 +112,7 @@ async def test_one_generic_head_is_an_entry_of_its_own(hass: HomeAssistant) -> N
     (head,) = await _heads(hass, {GENERIC: [RichHead("a")]})
     result = await _pick(hass, [head], generic_heads=True)
     result = await _finish(hass, result, 1)  # no head type step
-    (zone,) = result["data"]["zones"]
+    (zone,) = stored_rooms(result["data"])
     assert zone[ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
     assert (zone["vane_vertical"], zone["vane_horizontal"], zone["stage_sensor"]) == (None, None, None)
     assert not TIMING & set(zone)  # the defaults follow the type
@@ -169,7 +170,7 @@ async def test_the_opt_in_with_several_heads_makes_each_generic(hass: HomeAssist
     heads = await _heads(hass, {GENERIC: [RichHead("a")], MELCLOUD: [RichHead("b")]})
     result = await _pick(hass, heads, generic_heads=True)
     result = await _finish(hass, result, 2)
-    assert [zone[ZONE_HEAD_TYPE] for zone in result["data"]["zones"]] == [HEAD_TYPE_GENERIC] * 2
+    assert [zone[ZONE_HEAD_TYPE] for zone in stored_rooms(result["data"])] == [HEAD_TYPE_GENERIC] * 2
     assert result["summary"].count("Head type: generic (beta)") == 2
 
 
@@ -205,7 +206,7 @@ async def test_the_cloud_step_offers_generic_but_never_prefills_it(hass: HomeAss
         result["flow_id"], {"sensor_1": SENSORS[0], "sensor_2": SENSORS[1]}
     )
     result = await manager.async_configure(result["flow_id"], {"next_step_id": "finish"})
-    zones = result["data"]["zones"]
+    zones = stored_rooms(result["data"])
     assert ZONE_HEAD_TYPE not in zones[0]
     assert zones[1][ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
 
@@ -222,7 +223,7 @@ async def _entry(hass: HomeAssistant, rooms: list[tuple[Any, dict]], platform: s
 async def test_a_generic_room_page_shows_generic_and_its_own_defaults(hass: HomeAssistant) -> None:
     head = RichHead("a")
     entry = await _entry(hass, [(head, GEN)])
-    before = [dict(zone) for zone in entry.data["zones"]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     assert default(result, "head_type") == HEAD_TYPE_GENERIC
     assert sections(result)["cloud"].options["collapsed"] is False
@@ -230,7 +231,7 @@ async def test_a_generic_room_page_shows_generic_and_its_own_defaults(hass: Home
     result = await submit(hass.config_entries.options, result, prefilled(result))
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.data["zones"] == before
+    assert room_list(entry) == before
 
 
 async def test_switching_a_room_to_generic_stores_no_cloud_defaults(hass: HomeAssistant) -> None:
@@ -242,7 +243,7 @@ async def test_switching_a_room_to_generic_stores_no_cloud_defaults(hass: HomeAs
     assert (values["write_interval"], values["confirm_wait"]) == (60.0, 90.0)
     await submit(hass.config_entries.options, result, values)
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert zone[ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
     assert not TIMING & set(zone)
     assert (entry.runtime_data.zones[0].write_interval, entry.runtime_data.zones[0].confirm_wait) == (30, 30)
@@ -251,11 +252,11 @@ async def test_switching_a_room_to_generic_stores_no_cloud_defaults(hass: HomeAs
     result = await open_options_page(hass, entry, "room_1")
     await submit(hass.config_entries.options, result, {**prefilled(result), "confirm_wait": 120})
     await hass.async_block_till_done()
-    assert entry.data["zones"][0][ZONE_CONFIRM_WAIT] == 120.0
+    assert room_list(entry)[0][ZONE_CONFIRM_WAIT] == 120.0
     result = await open_options_page(hass, entry, "room_1")
     await submit(hass.config_entries.options, result, {**prefilled(result), "head_type": HEAD_TYPE_LOCAL})
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert ZONE_HEAD_TYPE not in zone and not TIMING & set(zone)
     assert entry.runtime_data.heads._clouds == {}
 
@@ -270,7 +271,7 @@ async def test_switching_a_cloud_room_to_generic_stores_no_cloud_timings(hass: H
     assert (values["write_interval"], values["confirm_wait"]) == (60.0, 90.0)
     await submit(hass.config_entries.options, result, values)
     await hass.async_block_till_done()
-    zone = entry.data["zones"][0]
+    zone = room_list(entry)[0]
     assert zone[ZONE_HEAD_TYPE] == HEAD_TYPE_GENERIC
     assert not TIMING & set(zone)
     assert cloud_record(entry.runtime_data, a.entity_id).generic is True
@@ -281,18 +282,18 @@ async def test_switching_a_cloud_room_to_generic_stores_no_cloud_timings(hass: H
 async def test_a_one_head_entry_stays_generic(hass: HomeAssistant, head_type: str) -> None:
     head = RichHead("a")
     entry = await _entry(hass, [(head, GEN)])
-    before = [dict(zone) for zone in entry.data["zones"]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     result = await submit(hass.config_entries.options, result, {**prefilled(result), "head_type": head_type})
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "single_head_needs_generic"}
-    assert entry.data["zones"] == before
+    assert room_list(entry) == before
 
 
 async def test_a_head_that_turns_cool_only_is_refused_on_the_room_page(hass: HomeAssistant) -> None:
     head = RichHead("a")
     entry = await _entry(hass, [(head, GEN)])
-    before = [dict(zone) for zone in entry.data["zones"]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     head._attr_hvac_modes = [HVACMode.OFF, HVACMode.COOL, HVACMode.FAN_ONLY]
     head.push()
@@ -301,7 +302,7 @@ async def test_a_head_that_turns_cool_only_is_refused_on_the_room_page(hass: Hom
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "head_missing_heat_cool"}
     assert fields(result) == []
-    assert entry.data["zones"] == before
+    assert room_list(entry) == before
     # And Configure opens on the same refusal until the head is fixed.
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["errors"] == {"base": "head_missing_heat_cool"}
@@ -324,7 +325,7 @@ async def test_the_room_page_refuses_what_a_generic_head_cannot_do(
     hass.states.async_set("select.vane", "auto", {"options": ["auto"]})
     head_a = RichHead("a")
     entry = await _entry(hass, [(head_a, {}), (RichHead("b"), {})], platform)
-    before = [dict(zone) for zone in entry.data["zones"]]
+    before = [dict(zone) for zone in room_list(entry)]
     result = await open_options_page(hass, entry, "room_1")
     if platform == ESPHOME:
         # C2 hides Head type in the UI for ESPHome heads; a raw save must still be refused.
@@ -333,17 +334,18 @@ async def test_the_room_page_refuses_what_a_generic_head_cannot_do(
         flow = MXZOptionsFlow()
         flow.hass = hass
         flow.handler = entry.entry_id
-        flow._room_head = head_a.entity_id
+        assert room_list(entry)[0]["climate"] == head_a.entity_id
+        flow._room_id = room_ids(entry)[0]  # the page is open on the first room
         result = await flow.async_step_room({"head_type": HEAD_TYPE_GENERIC, **change})
         assert result["errors"] == {"base": error}
-        assert entry.data["zones"] == before
+        assert room_list(entry) == before
         return
     result = await submit(
         hass.config_entries.options, result,
         {**prefilled(result), "head_type": HEAD_TYPE_GENERIC, **change},
     )
     assert result["errors"] == {"base": error}
-    assert entry.data["zones"] == before
+    assert room_list(entry) == before
 
 
 # -- Reconfigure ------------------------------------------------------------

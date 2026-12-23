@@ -57,6 +57,7 @@ from tests.flow_pages import (
     submit,
     suggested,
 )
+from tests.one_home import rooms_data
 from tests.peek import armed, debug_view
 from tests.test_configure_menu import HEADS, SENSORS, _entry, _setup_review
 from tests.test_configure_menu import _head as _flow_head
@@ -952,9 +953,10 @@ async def test_an_untouched_options_pass_changes_no_stored_option(
         "resting_mode_bias": "last",
     }
     assert not shown.keys() & before[0].keys() and not shown.keys() & before[1].keys()
-    # Since v2.3 the save keeps each key in its home: the rooms in data, every
-    # setting (the earlier data mirror's included) in options.
-    assert data == {"zones": before[0]["zones"]}
+    # Since v2.3 the save keeps each key in its home: the rooms in data (since
+    # v3.1 each under its id), every setting (the earlier data mirror's
+    # included) in options.
+    assert data == rooms_data(before[0]["zones"])
     assert options == {**before[1], **shown}
 
 

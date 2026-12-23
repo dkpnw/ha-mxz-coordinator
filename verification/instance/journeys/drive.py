@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from cards import DOMAIN, SLUGS, resolve_mxz_ids
 from client import form_values
 from expect import (
     Missed,
@@ -24,8 +25,6 @@ if TYPE_CHECKING:
     from client import Client
     from evidence import Transcript
 
-DOMAIN = "mxz_coordinator"
-SLUGS = ("primary", "secondary", "zone_3")
 ROOM_KEYS = ("thermostat", "target", "drift", "enable", "fan_auto")
 ENTRY_KEYS = ("plan", "shared_mode", "coordinator_enable")
 ROW_KEYS = (
@@ -76,13 +75,10 @@ class Drive:
         return await self.find_entities()
 
     async def find_entities(self) -> dict[str, str]:
-        """MXZ's entity ids by unique-id key, since entity ids follow names."""
-        prefix = f"{self.entry_id}_"
-        self._ids = {
-            entity["unique_id"].removeprefix(prefix): entity["entity_id"]
-            for entity in await self.client.entities()
-            if entity["platform"] == DOMAIN and entity["unique_id"].startswith(prefix)
-        }
+        """MXZ's entity ids by key: the entry's own, and each room's by the room's place in the house."""
+        assert self.entry_id is not None
+        names = [self.names[key] for key in self.rooms]
+        self._ids = resolve_mxz_ids(await self.client.entities(), self.entry_id, names)
         return self._ids
 
     def mxz(self, key: str) -> str:

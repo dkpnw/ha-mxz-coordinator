@@ -24,6 +24,7 @@ from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from custom_components.mxz_coordinator.const import DOMAIN
 from tests.flow_pages import current_entry, default, setup_tuning, submit
 from tests.ha_test import MockConfigEntry
+from tests.one_home import rooms_data
 
 ALPHA = "climate.sandbox_alpha"
 BETA = "climate.sandbox_beta"
@@ -368,7 +369,9 @@ async def test_migration_exact_and_reload(hass: HomeAssistant, version: int) -> 
     ]
     expected = {**old, "zones": zones}
     data = old if version == 1 else expected
-    migrated = {"zones": zones, "notify_service": None, "extra_existing": "retained"}
+    rooms = rooms_data(zones)
+    assert rooms["priority_order"] == ["primary", "secondary"]
+    migrated = {**rooms, "notify_service": None, "extra_existing": "retained"}
     options = {
         "demand_threshold": 4.0,
         "idle_action": "fan_only",
@@ -389,7 +392,7 @@ async def test_migration_exact_and_reload(hass: HomeAssistant, version: int) -> 
     assert dict(entry.data) == migrated
     assert dict(entry.options) == options
     assert entry.unique_id == "|".join(HEADS)
-    assert entry.version == 2
+    assert (entry.version, entry.minor_version) == (3, 1)
     registry = er.async_get(hass)
 
     def snapshot() -> list[tuple[str, str]]:
@@ -406,4 +409,4 @@ async def test_migration_exact_and_reload(hass: HomeAssistant, version: int) -> 
     assert dict(entry.data) == migrated
     assert dict(entry.options) == options
     assert entry.unique_id == "|".join(HEADS)
-    assert entry.version == 2
+    assert (entry.version, entry.minor_version) == (3, 1)

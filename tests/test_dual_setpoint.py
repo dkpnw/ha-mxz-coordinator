@@ -42,6 +42,7 @@ from tests.ha_test import (
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
 )
+from tests.one_home import room_ids, room_list, stored_rooms
 from tests.pin_scenario import (
     COMFORT_OFF_ROW,
     SENSOR_A,
@@ -57,6 +58,7 @@ from tests.pin_scenario import (
     run_scenario,
     take_climate_units,
     take_comfort,
+    take_entry,
     take_last_changes,
     take_mode_hold,
     take_own_fan_speeds,
@@ -243,7 +245,7 @@ async def test_toggle_on_seeds_the_range_at_the_minimum_gap(
     result = await room_page_pass(hass, entry, 1, {"dual_setpoint": True})
     assert result["type"] == "create_entry"
 
-    zones = entry.data[CONF_ZONES]
+    zones = room_list(entry)
     assert zones[0][ZONE_DUAL_SETPOINT] is True
     assert ZONE_DUAL_SETPOINT not in zones[1]
     assert _pair(entry) == seeded
@@ -302,7 +304,7 @@ async def test_toggle_off_sets_the_snapped_midpoint_and_removes_the_entities(
     entry, _ = await _setup(hass, unit)
     single_tile_keys = set(_state(hass, entry, "primary_thermostat").attributes)
     single_row_keys = set(_row(entry, 0))
-    stored_before = json.dumps(entry.data[CONF_ZONES][0], sort_keys=True)
+    stored_before = json.dumps(room_list(entry)[0], sort_keys=True)
     await room_page_pass(hass, entry, 1, {"dual_setpoint": True})
     await _range(hass, entry, "primary", *pair)
     low_id = _eid(hass, entry, "primary_target_low")
@@ -310,8 +312,8 @@ async def test_toggle_off_sets_the_snapped_midpoint_and_removes_the_entities(
     await room_page_pass(hass, entry, 1, {"dual_setpoint": False})
 
     # The key is removed (never stored False): exactly the bytes it had.
-    assert ZONE_DUAL_SETPOINT not in entry.data[CONF_ZONES][0]
-    assert json.dumps(entry.data[CONF_ZONES][0], sort_keys=True) == stored_before
+    assert ZONE_DUAL_SETPOINT not in room_list(entry)[0]
+    assert json.dumps(room_list(entry)[0], sort_keys=True) == stored_before
     assert ZONE_DUAL_SETPOINT not in json.dumps(dict(entry.options))
     assert _value(hass, entry, "primary_target") == target
     assert _zone(entry, 0).target == target
@@ -753,22 +755,25 @@ async def test_a_reorder_carries_the_range_with_its_room(hass: HomeAssistant) ->
     low_id = _eid(hass, entry, "primary_target_low")
     high_id = _eid(hass, entry, "primary_target_high")
     registry = er.async_get(hass)
-    # The registry records themselves move (same registry id, so the user's
-    # customizations stay); a dropped and recreated record would get new ids.
+    # The registry records stay as they are (same registry id, entity_id and
+    # unique_id, so the user's customizations stay): the room keeps its id,
+    # primary, in second place. A dropped and recreated record would get new ids.
     record_ids = (registry.async_get(low_id).id, registry.async_get(high_id).id)
     await _reconfigure(hass, entry, list(heads[::-1]), [SENSOR_B, SENSOR_A], names=["Bedroom", "Living"])
     zones = entry.runtime_data.zones
     assert [z.climate_id for z in zones] == list(heads[::-1])
+    assert [z.room_id for z in zones] == room_ids(entry) == ["secondary", "primary"]
     assert zones[1].dual is True and zones[0].dual is False
-    assert entry.data[CONF_ZONES][1][ZONE_DUAL_SETPOINT] is True
-    assert ZONE_DUAL_SETPOINT not in entry.data[CONF_ZONES][0]
-    assert _eid(hass, entry, "secondary_target_low") == low_id
-    assert _eid(hass, entry, "secondary_target_high") == high_id
+    assert room_list(entry)[1][ZONE_DUAL_SETPOINT] is True
+    assert ZONE_DUAL_SETPOINT not in room_list(entry)[0]
+    assert _eid(hass, entry, "primary_target_low") == low_id
+    assert _eid(hass, entry, "primary_target_high") == high_id
     assert (
-        registry.async_get(_eid(hass, entry, "secondary_target_low")).id,
-        registry.async_get(_eid(hass, entry, "secondary_target_high")).id,
+        registry.async_get(_eid(hass, entry, "primary_target_low")).id,
+        registry.async_get(_eid(hass, entry, "primary_target_high")).id,
     ) == record_ids
-    assert not _has(hass, entry, "primary_target_low")
+    assert not _has(hass, entry, "secondary_target_low")
+    assert not _has(hass, entry, "secondary_target_high")
     assert _pair(entry, 1) == (64.0, 76.0)
 
 
@@ -784,7 +789,7 @@ def _single_room_slice(step: dict[str, Any]) -> dict[str, Any]:
         "row": plan["zones"][0],
         "head": step["heads"][head_a],
         "calls": [c for c in step["calls"] if c["service_data"]["entity_id"] in (head_a, [head_a])],
-        "zone": step["data"]["zones"][0],
+        "zone": take_entry(step)[1]["zones"][0],
         "options": step["options"],
     }
 
@@ -822,7 +827,7 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
         assert _single_room_slice(seen) == _single_room_slice(want), seen["step"]
     # And the second room really was dual the whole way through.
     last = steps[-1]
-    assert last["data"]["zones"][1][ZONE_DUAL_SETPOINT] is True
+    assert stored_rooms(last["data"])[1][ZONE_DUAL_SETPOINT] is True
     assert "secondary_target_low" in last["entities"]
     assert "target_low" in last["entities"]["plan"]["attributes"]["zones"][1]
     # Before the toggle, the whole install is 3.9.0.
@@ -840,4 +845,10 @@ async def test_mixed_install_single_room_is_3_9_0(hass: HomeAssistant, unit: str
     first, holds, whole_seconds = take_mode_hold(first)
     assert (holds, whole_seconds) == mode_hold(pinned[0])
     recorded = take_room_actions(take_mode_hold(pinned[0])[0])[0]
+    # The entry means what 3.9.0's meant, however its rooms are now stored (see pin_scenario).
+    first, meant, stores = take_entry(first)
+    recorded, recorded_meant, recorded_stores = take_entry(recorded)
+    assert meant == recorded_meant
+    assert stores["options"] == recorded_stores["options"]
+    assert set(stores["data"]) - {"rooms", "priority_order"} == set(recorded_stores["data"]) - {"zones"}
     assert (first, units) == (recorded, climate_units(pinned[0], unit))

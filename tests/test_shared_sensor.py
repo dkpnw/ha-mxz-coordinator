@@ -41,6 +41,7 @@ from custom_components.mxz_coordinator.const import (
 )
 from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 from tests.ha_test import MockConfigEntry, async_fire_time_changed
+from tests.one_home import room_list
 from tests.restart import restart
 from tests.test_drive import (
     SENSOR_A,
@@ -341,4 +342,4 @@ async def test_a_restart_restores_each_rooms_target_and_fan_hold(
     assert (rig.room(0)["target"], rig.room(1)["target"]) == (68.0, 72.0)
     assert (rig.room(0)["fan_hold"], rig.room(1)["fan_hold"]) == (True, False)
     assert hass.states.get(rig.a).attributes["fan_mode"] == "quiet"
-    assert [zone[ZONE_SENSOR] for zone in rig.entry.data[CONF_ZONES]] == [SENSOR_A, SENSOR_A]
+    assert [zone[ZONE_SENSOR] for zone in room_list(rig.entry)] == [SENSOR_A, SENSOR_A]

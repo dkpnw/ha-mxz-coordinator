@@ -67,6 +67,7 @@ from tests.ha_test import (
     async_mock_service,
 )
 from tests.head_entity import report_action
+from tests.one_home import room_list, rooms_data, set_rooms
 from tests.peek import armed, debug_view
 from tests.restore_store import replace_stored_state, stored_state
 from tests.room_state_store import forget_room_state
@@ -280,9 +281,10 @@ async def test_d1_a_3_7_0_entry_loads_unchanged(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     await _switch(hass, _eid(hass, entry, "_coordinator_enable"), True)
     await _recompute(hass, entry)
-    assert {**entry.data, **entry.options} == stored
-    assert entry.data[CONF_ZONES] == stored[CONF_ZONES]
-    assert entry.version == 2
+    rooms = rooms_data(stored.pop(CONF_ZONES))
+    assert rooms["priority_order"] == ["primary", "secondary"]
+    assert {**entry.data, **entry.options} == {**stored, **rooms}
+    assert (entry.version, entry.minor_version) == (3, 1)
     plan = hass.states.get(_eid(hass, entry, "_plan"))
     assert [z["floor_state"] for z in plan.attributes["zones"]] == ["none", "none"]
     assert _s(hass, head_b) == "off"
@@ -2673,9 +2675,9 @@ async def test_restart_after_clear_or_with_the_floor_removed_does_not_resume(
     await f.temp(SENSOR_B, 45)
     assert _s(hass, f.b) == "heat"
     await _shutdown(hass, f.entry)
-    zones = [dict(z) for z in f.entry.data[CONF_ZONES]]
+    zones = [dict(z) for z in room_list(f.entry)]
     zones[1].pop(ZONE_FLOOR_LOW)
-    hass.config_entries.async_update_entry(f.entry, data={**f.entry.data, CONF_ZONES: zones})
+    set_rooms(hass, f.entry, zones)
     await _startup(hass, f.entry)
     await f.compute()
     assert _run_of(f) is None
@@ -2899,14 +2901,14 @@ async def test_config_room_page_fields_start_blank_and_set_one_room(hass: HomeAs
     """Decisions 1-2: both fields blank by default; set stores floats on that
     room only, in the zones list, and the reload takes them."""
     f = await _setup(hass, floors=((None, None), (None, None)))
-    before = [dict(z) for z in f.entry.data[CONF_ZONES]]
+    before = [dict(z) for z in room_list(f.entry)]
     manager = hass.config_entries.options
     result = await open_options_page(hass, f.entry, "room_2")
     assert (suggested(result, "floor_low"), suggested(result, "floor_high")) == (None, None)
     result = await submit(manager, result, {**prefilled(result), "floor_low": 50, "floor_high": 88})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert f.entry.data[CONF_ZONES] == [
+    assert room_list(f.entry) == [
         before[0], {**before[1], ZONE_FLOOR_LOW: 50.0, ZONE_FLOOR_HIGH: 88.0}
     ]
     for store in (f.entry.data, f.entry.options):
@@ -2918,15 +2920,15 @@ async def test_config_unchanged_room_save_stores_no_floor_keys(hass: HomeAssista
     """Decision 1: opening a room page and saving it unchanged stores no floor
     key (and keeps an existing floor exactly)."""
     f = await _setup(hass, floors=((None, None), (50.0, 90.0)))
-    before = [dict(z) for z in f.entry.data[CONF_ZONES]]
+    before = [dict(z) for z in room_list(f.entry)]
     manager = hass.config_entries.options
     for room in ("room_1", "room_2"):
         result = await open_options_page(hass, f.entry, room)
         result = await submit(manager, result, prefilled(result))
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
-    assert f.entry.data[CONF_ZONES] == before
-    assert ZONE_FLOOR_LOW not in f.entry.data[CONF_ZONES][0]
+    assert room_list(f.entry) == before
+    assert ZONE_FLOOR_LOW not in room_list(f.entry)[0]
 
 
 async def test_config_clearing_a_field_removes_the_key(hass: HomeAssistant) -> None:
@@ -2939,7 +2941,7 @@ async def test_config_clearing_a_field_removes_the_key(hass: HomeAssistant) -> N
     result = await submit(manager, result, values)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    zone = f.entry.data[CONF_ZONES][1]
+    zone = room_list(f.entry)[1]
     assert ZONE_FLOOR_LOW not in zone and zone[ZONE_FLOOR_HIGH] == 90.0
 
 
@@ -2963,18 +2965,18 @@ async def test_config_ranges_per_unit_reject_without_saving(
     2-18 / 24-38 °C); a value outside it is rejected with a page-level error
     (``base``, where the room page's other error shows) and nothing is saved."""
     f = await _setup(hass, metric=metric, floors=((None, None), (None, None)))
-    before = [dict(z) for z in f.entry.data[CONF_ZONES]]
+    before = [dict(z) for z in room_list(f.entry)]
     manager = hass.config_entries.options
     result = await open_options_page(hass, f.entry, "room_2")
     result = await submit(manager, result, {**prefilled(result), field: value})
     if ok:
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
-        assert f.entry.data[CONF_ZONES][1][field] == float(value)
+        assert room_list(f.entry)[1][field] == float(value)
     else:
         assert result["type"] is FlowResultType.FORM
         assert result["errors"] == {"base": "floor_out_of_range"}
-        assert f.entry.data[CONF_ZONES] == before
+        assert room_list(f.entry) == before
 
 
 async def test_config_fields_show_the_system_unit(hass: HomeAssistant) -> None:

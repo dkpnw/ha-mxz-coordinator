@@ -43,7 +43,6 @@ from custom_components.mxz_coordinator.const import (
     BAND_DRIFT_DELAY,
     CONF_INHIBIT_ACTION,
     CONF_INHIBIT_ENTITY,
-    CONF_ZONES,
     DRY_PICK_WAIT,
     EVIDENCE_HA_WRITE,
     IDLE_ACTION_OFF_AFTER_DRY,
@@ -58,6 +57,7 @@ from tests.cloud_heads import record as record_calls
 from tests.cloud_heads import writes as head_writes
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.ha_test import async_fire_time_changed
+from tests.one_home import room_list
 from tests.peek import armed, cloud_record
 from tests.test_drive import MockHead, _eid, _set_temp
 from tests.test_dry_mode import (
@@ -478,7 +478,7 @@ async def test_allow_dry_turned_off_in_dry_ends_dry_with_one_notice(hass: HomeAs
         hass.config_entries.options, result, {**prefilled(result), "allow_dry": False}
     )
     await hass.async_block_till_done()
-    assert ZONE_ALLOW_DRY not in rig.entry.data[CONF_ZONES][1]
+    assert ZONE_ALLOW_DRY not in room_list(rig.entry)[1]
     await rig.later(BAND_DRIFT_DELAY + 1)
     assert rig.state(1) == "fan_only"
     assert tile(rig).attributes["hvac_modes"] == TWO

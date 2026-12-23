@@ -65,6 +65,7 @@ from tests.clocks import time_approx
 from tests.cloud_heads import COMFORT, ESPHOME, SENSORS, past_startup, set_room
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.left_on import COLD, HOT, LEAVE, TARGET, House, LeftOnHead, house
+from tests.one_home import room_list
 from tests.restart import restart
 from tests.test_drive import MockHead, _set_target
 from tests.test_parked_setpoint import pass_time
@@ -344,7 +345,7 @@ async def test_saving_the_option_off_reloads_and_parks_the_head(hass: HomeAssist
     assert prefilled(result)["leave_alone"] is True
     await submit(hass.config_entries.options, result, {**prefilled(result), "leave_alone": False})
     await hass.async_block_till_done()
-    assert "leave_alone" not in home.entry.data["zones"][0]
+    assert "leave_alone" not in room_list(home.entry)[0]
     home.forget()
     await home.recompute()
     await home.recompute()

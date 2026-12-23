@@ -2,17 +2,19 @@
 
 A room's comfort settings live in that room's entities: the target number, the
 drift number, the enable switch and the Fan auto hold. Those entities are keyed
-by the room's PRIORITY SLOT (``const.zone_slug``: slot 0 is ``primary``, slot 1
-``secondary``, then ``zone_N``), so the registry — and with it every restored
-value — follows the slot, not the head.
+by the room's permanent id, which the entry stores with the room (entry v3.1).
+A room stored before v3.1 keeps as its id the slug its place then gave its
+entities (``primary``, ``secondary``, then ``zone_N``), whatever place it holds
+now; the priority order is a separate list of ids.
 
-Reordering the head list therefore hands each room the settings of whichever
-room used to sit in its new position: the bedroom's 62 °F target lands on the
-office, the office's disabled coordination lands on the bedroom, and a manual
-fan hold moves to a head nobody touched. Nothing warns at runtime, because
-every value is individually plausible.
+Before 3.4.0 the entities were keyed by the room's place, so reordering the head
+list handed each room the settings of whichever room used to sit in its new
+position: the bedroom's 62 °F target landed on the office, the office's disabled
+coordination landed on the bedroom, and a manual fan hold moved to a head nobody
+touched. From 3.4.0 to entry v2.3 a reorder rewrote the unique_ids to follow the
+rooms. Now a reorder rewrites nothing in the registry.
 
-These tests pin the fix from both sides:
+These tests pin the outcome from both sides:
 
 * settings and registry records must follow the ROOM (its head), across a
   rename, a reorder, both together, a removal and an addition;
@@ -28,6 +30,7 @@ and it is not hardware.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import attr
@@ -35,6 +38,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
@@ -47,6 +51,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_SENSOR,
 )
 from tests.ha_test import MockConfigEntry
+from tests.one_home import room_ids, room_list
 from tests.test_drive import (
     SENSOR_A,
     SENSOR_B,
@@ -185,7 +190,8 @@ def _slug(index: int) -> str:
 def _room_eid(
     hass: HomeAssistant, entry: MockConfigEntry, index: int, suffix: str
 ) -> str:
-    return _eid(hass, entry, f"_{_slug(index)}_{suffix}")
+    """The entity of the room now at priority place ``index``, by the id stored for it."""
+    return _eid(hass, entry, f"_{room_ids(entry)[index]}_{suffix}")
 
 
 def _settings(
@@ -195,6 +201,7 @@ def _settings(
     drift = hass.states.get(_room_eid(hass, entry, index, "drift"))
     coordinator = entry.runtime_data
     zone = coordinator.zones[index]
+    assert zone.room_id == room_ids(entry)[index]
     return {
         "name": zone.name,
         "head": zone.climate_id,
@@ -334,25 +341,43 @@ async def test_reorder_keeps_each_room_registry_record(
         assert now.disabled_by == was.disabled_by, f"{key}: lost its disabled flag"
 
 
-async def test_reorder_moves_the_unique_ids_and_leaves_no_duplicate(
+async def test_reorder_keeps_unique_ids_unchanged_and_fires_zero_registry_updates(
     hass: HomeAssistant,
 ) -> None:
-    """Each room's records carry its NEW slot's unique_ids, exactly once."""
-    heads, sensors, entry = await _setup_rooms(hass)
-    await _reconfigure(hass, entry, heads[::-1], sensors[::-1])
+    """A reorder writes the new priority order and nothing in either registry.
 
+    Each room's records keep the unique_ids they had, which carry the room's id
+    (here the slug of the place the room held when the entry was stored), and
+    neither registry fires one event across the save and the reload.
+    """
+    heads, sensors, entry = await _setup_rooms(hass)
     reg = er.async_get(hass)
-    entities = er.async_entries_for_config_entry(reg, entry.entry_id)
-    unique_ids = [ent.unique_id for ent in entities]
-    assert len(unique_ids) == len(set(unique_ids)), "duplicate unique_id after reorder"
-    # No parked/temporary id survives the save + reload.
-    assert not [uid for uid in unique_ids if "reorder" in uid], unique_ids
-    for index, head in enumerate(heads[::-1]):
+    assert room_ids(entry) == [_slug(0), _slug(1)]
+    before = {
+        ent.id: (ent.entity_id, ent.unique_id)
+        for ent in er.async_entries_for_config_entry(reg, entry.entry_id)
+    }
+    records = _records(hass, entry, heads)
+    for index, head in enumerate(heads):
         for suffix in ROOM_SUFFIXES:
-            eid = _room_eid(hass, entry, index, suffix)
-            assert reg.async_get(eid).unique_id == (
+            assert records[head, suffix].unique_id == (
                 f"{entry.entry_id}_{_slug(index)}_{suffix}"
             )
+    events: list[Any] = []
+    for event_type in (er.EVENT_ENTITY_REGISTRY_UPDATED, dr.EVENT_DEVICE_REGISTRY_UPDATED):
+        hass.bus.async_listen(event_type, events.append)
+
+    await _reconfigure(hass, entry, heads[::-1], sensors[::-1])
+
+    assert [z.climate_id for z in entry.runtime_data.zones] == heads[::-1]
+    assert room_ids(entry) == [_slug(1), _slug(0)]
+    assert [(event.event_type, dict(event.data)) for event in events] == []
+    entities = er.async_entries_for_config_entry(reg, entry.entry_id)
+    assert {ent.id: (ent.entity_id, ent.unique_id) for ent in entities} == before
+    unique_ids = [ent.unique_id for ent in entities]
+    assert len(unique_ids) == len(set(unique_ids)), "duplicate unique_id after reorder"
+    # The room now at each place is found under the id it always had.
+    assert _records(hass, entry, heads) == records
 
 
 async def test_untouched_order_leaves_every_record_alone(
@@ -440,7 +465,7 @@ async def test_rename_keeps_the_settings_and_the_registry_identity(
 
     await _reconfigure(hass, entry, heads, sensors, names=["Nursery", "Study"])
 
-    assert [z[ZONE_NAME] for z in entry.data[CONF_ZONES]] == ["Nursery", "Study"]
+    assert [z[ZONE_NAME] for z in room_list(entry)] == ["Nursery", "Study"]
     assert [z.name for z in entry.runtime_data.zones] == ["Nursery", "Study"]
     after = [_settings(hass, entry, i) for i in range(2)]
     _assert_room_settings_followed_their_heads(before, after, ignore=("name",))
@@ -492,7 +517,7 @@ async def test_blank_name_falls_back_to_the_head_name(hass: HomeAssistant) -> No
 
     await _reconfigure(hass, entry, heads, sensors, names=["  ", "Study"])
 
-    assert [z[ZONE_NAME] for z in entry.data[CONF_ZONES]] == ["Mock Head a", "Study"]
+    assert [z[ZONE_NAME] for z in room_list(entry)] == ["Mock Head a", "Study"]
 
 
 async def test_a_submission_without_name_fields_keeps_the_stored_names(
@@ -509,7 +534,7 @@ async def test_a_submission_without_name_fields_keeps_the_stored_names(
 
     await _reconfigure(hass, entry, heads, sensors, names=None)
 
-    assert [z[ZONE_NAME] for z in entry.data[CONF_ZONES]] == ["Bedroom", "Office"]
+    assert [z[ZONE_NAME] for z in room_list(entry)] == ["Bedroom", "Office"]
 
 
 async def test_rename_and_reorder_together(hass: HomeAssistant) -> None:
@@ -532,9 +557,9 @@ async def test_a_name_typed_before_the_upgrade_survives_rename_and_reorder(
 ) -> None:
     """A user's name that HA's registry migration kept whole stays whole.
 
-    The reorder moves the record with its head by changing only its unique_id.
-    Changing its name or device as well would make HA drop compat_name and put
-    the device name in front of what the user typed.
+    The reorder leaves the record as it is, so it stays with its head.
+    Changing its name or device would make HA drop compat_name and put the
+    device name in front of what the user typed.
     """
     heads, sensors, entry = await _setup_rooms(hass)
     reg = er.async_get(hass)
@@ -554,7 +579,8 @@ async def test_a_name_typed_before_the_upgrade_survives_rename_and_reorder(
         hass, entry, heads[::-1], sensors[::-1], names=["Study", "Nursery"]
     )
 
-    assert _room_eid(hass, entry, 1, "target") == target_eid  # moved with its head
+    assert entry.runtime_data.zones[1].climate_id == heads[0]
+    assert _room_eid(hass, entry, 1, "target") == target_eid  # stayed with its head
     assert reg.async_get(target_eid).name == "Kids' comfort"
     assert hass.states.get(target_eid).attributes["friendly_name"] == "Kids' comfort"
 
@@ -625,6 +651,8 @@ async def test_added_room_starts_fresh_and_the_others_keep_their_settings(
 
     after = [_settings(hass, entry, i) for i in range(3)]
     _assert_room_settings_followed_their_heads(before, after[:2])
+    assert room_ids(entry)[:2] == [_slug(0), _slug(1)]
+    assert re.fullmatch(r"r_[0-9a-f]{8}", room_ids(entry)[2]), room_ids(entry)
     assert after[2]["head"] == heads[2]
     assert after[2]["enable"] == "off"
     assert after[2]["drift_override"] is False
@@ -637,8 +665,10 @@ async def test_promotion_after_a_removal_does_not_inherit_the_dropped_room(
 ) -> None:
     """The promoted room must not pick up the removed room's target or hold.
 
-    This is the collision case: the dropped room's records still hold the
-    ``primary`` unique_ids when the room below it is promoted into that slot.
+    Before v3.1 this was the collision case: the dropped room's records still
+    held the ``primary`` unique_ids when the room below it was promoted into
+    that slot. Now the promoted room keeps its own id and the dropped id is
+    retired with its records.
     """
     heads, sensors, entry = await _setup_rooms(hass, 3)
     await _make_rooms_distinct(hass, entry, heads)
@@ -646,6 +676,8 @@ async def test_promotion_after_a_removal_does_not_inherit_the_dropped_room(
 
     await _reconfigure(hass, entry, heads[1:], sensors[1:])
 
+    assert room_ids(entry) == [_slug(1), _slug(2)]
+    assert entry.data["retired_room_ids"] == [_slug(0)]
     now = _settings(hass, entry, 0)
     assert now["head"] == heads[1]
     assert now["target"] == promoted["target"] == 66.0
@@ -672,7 +704,7 @@ async def test_stored_entry_loads_unchanged_and_keeps_its_settings(
 
     assert dict(entry.data) == stored_data
     assert dict(entry.options) == stored_options
-    assert entry.version == 2
+    assert (entry.version, entry.minor_version) == (3, 1)
     after = [_settings(hass, entry, i) for i in range(2)]
     _assert_room_settings_followed_their_heads(before, after)
     for key, was in records.items():
@@ -683,7 +715,7 @@ async def test_stored_entry_loads_unchanged_and_keeps_its_settings(
 async def test_legacy_flat_entry_migrates_and_still_reconfigures(
     hass: HomeAssistant,
 ) -> None:
-    """A v1 entry migrates to zones, then renames and reorders like any other."""
+    """A v1 entry migrates to rooms, then renames and reorders like any other."""
     from custom_components.mxz_coordinator.const import (
         CONF_PRIMARY_CLIMATE,
         CONF_PRIMARY_SENSOR,
@@ -710,8 +742,9 @@ async def test_legacy_flat_entry_migrates_and_still_reconfigures(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.version == 2
-    assert [z[ZONE_NAME] for z in entry.data[CONF_ZONES]] == ["Primary", "Secondary"]
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert room_ids(entry) == [_slug(0), _slug(1)]
+    assert [z[ZONE_NAME] for z in room_list(entry)] == ["Primary", "Secondary"]
     before = await _make_rooms_distinct(hass, entry, heads)
 
     await _reconfigure(

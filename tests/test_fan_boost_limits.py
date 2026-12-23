@@ -19,7 +19,6 @@ from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.mxz_coordinator.const import (
     CONF_FAN_BOOST_MAX,
-    CONF_ZONES,
     ZONE_DRIFT_WARMER_BY,
     ZONE_FAN_BOOST_MAX,
     ZONE_FAN_BOOST_MIN,
@@ -34,6 +33,7 @@ from tests.flow_pages import (
     submit,
     suggested,
 )
+from tests.one_home import room_list
 from tests.property_rig import TARGET, Rig, open_rig
 
 FULL = ["auto", "quiet", "low", "medium", "middle", "high"]
@@ -49,7 +49,7 @@ async def _head_lists(rig: Rig, modes: list[str]) -> None:
 
 
 def _room(rig: Rig) -> dict[str, Any]:
-    return rig.entry.data[CONF_ZONES][0]
+    return room_list(rig.entry)[0]
 
 
 # -- the room page -------------------------------------------------------------------------------

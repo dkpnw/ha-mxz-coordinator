@@ -21,31 +21,12 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_DEMAND_THRESHOLD,
-    CONF_IDLE_ACTION,
-    CONF_PRIMARY_CLIMATE,
-    CONF_PRIMARY_SENSOR,
-    CONF_PRIMARY_STAGE,
-    CONF_PRIMARY_VANE_HORIZONTAL,
-    CONF_PRIMARY_VANE_VERTICAL,
-    CONF_SECONDARY_CLIMATE,
-    CONF_SECONDARY_SENSOR,
-    CONF_SECONDARY_STAGE,
-    CONF_SECONDARY_VANE_HORIZONTAL,
-    CONF_SECONDARY_VANE_VERTICAL,
-    CONF_ZONES,
     DOMAIN,
     DUAL_ZONE_ENTITY_SUFFIXES,
-    IDLE_ACTION_FAN_ONLY,
     OPENING_ZONE_ENTITY_SUFFIXES,
     PLATFORMS,
     SERVICE_RECOMPUTE,
-    ZONE_CLIMATE,
     ZONE_ENTITY_SUFFIXES,
-    ZONE_NAME,
-    ZONE_SENSOR,
-    ZONE_STAGE_SENSOR,
-    ZONE_VANE_HORIZONTAL,
-    ZONE_VANE_VERTICAL,
 )
 from .coordinator import (
     MXZCoordinator,
@@ -54,86 +35,20 @@ from .coordinator import (
     async_remove_last_mode_change,
 )
 from .issues import async_clear_entry_issues, async_start_repair_monitor
+from .migration import async_migrate_entry
 from .openings import async_load_openings, async_remove_openings
 from .resume import SECTION_MODE, SECTION_OPENINGS
+from .room_ids import ordered_rooms
 from .room_state import async_load_room_state, async_remove_room_state
-from .settings import entry_config, one_home
+from .settings import entry_config
 
 _LOGGER = logging.getLogger(__name__)
 
+# Home Assistant calls the migration by this name on the integration itself (migration.py).
+__all__ = ["async_migrate_entry"]
+
 # Typed config entry: the coordinator lives on entry.runtime_data.
 MXZConfigEntry = ConfigEntry[MXZCoordinator]
-
-
-async def async_migrate_entry(hass: HomeAssistant, entry: MXZConfigEntry) -> bool:
-    """Migrate older entries to the current v2.3 shape.
-
-    v1 -> v2: the flat primary/secondary entry becomes the zones list. Zones
-    0/1 keep the primary/secondary slugs, so no entity unique_id changes —
-    existing installs migrate with zero registry churn.
-
-    v2.1 -> v2.2: the idle-action default changed from fan_only to
-    off_after_dry. An entry that never stored a choice was running fan_only, so
-    it is pinned there explicitly; a stored choice is left alone.
-
-    v2.2 -> v2.3: each key moves to its one home (``settings.one_home``): the
-    rooms, the drift-alert service and the saved-temperature unit in data,
-    every Configure setting in options, each with the value it was read as.
-    A flat vane key that still wired a room is folded into that room.
-
-    A major version above 2 is a downgrade from a future release: refused,
-    and the entry is left as it is.
-    """
-    if entry.version > 2:
-        return False  # downgrade from a future version: bail
-    if entry.version == 1:
-        data = dict(entry.data)
-        if CONF_ZONES not in data:
-            data[CONF_ZONES] = [
-                {
-                    ZONE_NAME: "Primary",
-                    ZONE_CLIMATE: data[CONF_PRIMARY_CLIMATE],
-                    ZONE_SENSOR: data[CONF_PRIMARY_SENSOR],
-                    ZONE_VANE_VERTICAL: data.get(CONF_PRIMARY_VANE_VERTICAL),
-                    ZONE_VANE_HORIZONTAL: data.get(CONF_PRIMARY_VANE_HORIZONTAL),
-                    ZONE_STAGE_SENSOR: data.get(CONF_PRIMARY_STAGE),
-                },
-                {
-                    ZONE_NAME: "Secondary",
-                    ZONE_CLIMATE: data[CONF_SECONDARY_CLIMATE],
-                    ZONE_SENSOR: data[CONF_SECONDARY_SENSOR],
-                    ZONE_VANE_VERTICAL: data.get(CONF_SECONDARY_VANE_VERTICAL),
-                    ZONE_VANE_HORIZONTAL: data.get(CONF_SECONDARY_VANE_HORIZONTAL),
-                    ZONE_STAGE_SENSOR: data.get(CONF_SECONDARY_STAGE),
-                },
-            ]
-        hass.config_entries.async_update_entry(entry, data=data, version=2)
-        _LOGGER.info("Migrated MXZ Coordinator entry to the v2 zones format")
-    if entry.minor_version < 2:
-        data = dict(entry.data)
-        options = dict(entry.options)
-        if CONF_IDLE_ACTION not in {**data, **options}:
-            # Mirror into data as an options save would; write options only
-            # when it already holds the config, so an empty-options entry still
-            # discloses that it is running from the data mirror.
-            data[CONF_IDLE_ACTION] = IDLE_ACTION_FAN_ONLY
-            if options:
-                options[CONF_IDLE_ACTION] = IDLE_ACTION_FAN_ONLY
-            _LOGGER.info(
-                "MXZ Coordinator entry had no stored idle action; keeping the "
-                "fan_only it was running under (new setups default to "
-                "off_after_dry)"
-            )
-        hass.config_entries.async_update_entry(
-            entry, data=data, options=options, minor_version=2
-        )
-    if entry.minor_version < 3:
-        data, options = one_home(entry.data, entry.options)
-        hass.config_entries.async_update_entry(
-            entry, data=data, options=options, minor_version=3
-        )
-        _LOGGER.info("Moved each MXZ Coordinator setting to its one store (entry v2.3)")
-    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MXZConfigEntry) -> bool:
@@ -218,7 +133,7 @@ async def _async_options_updated(hass: HomeAssistant, entry: MXZConfigEntry) -> 
     """
     if await entry.runtime_data.async_switch_dual_in_place():
         return
-    entry.runtime_data.dry.option_turned_off(entry_config(entry).get(CONF_ZONES))
+    entry.runtime_data.dry.option_turned_off(ordered_rooms(entry_config(entry)))
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -244,15 +159,15 @@ def _async_prune_stale_entities(
     )}
     # Every per-zone suffix the platforms register (ZONE_ENTITY_SUFFIXES, whose
     # comment records what a missing suffix costs). A record outside this set
-    # belongs to a room this entry no longer has — a dropped room, or one
-    # parked by the reorder move in the config flow.
+    # belongs to a room this entry no longer has: a dropped room, or one a
+    # release before entry v3.1 left parked by a reorder it never finished.
     for zone in coordinator.zones:
         for suffix in (
             *ZONE_ENTITY_SUFFIXES,
             *(DUAL_ZONE_ENTITY_SUFFIXES if zone.dual else ()),
             *(OPENING_ZONE_ENTITY_SUFFIXES if zone.opening_active else ()),
         ):
-            valid.add(f"{entry.entry_id}_{zone.slug}_{suffix}")
+            valid.add(f"{entry.entry_id}_{zone.room_id}_{suffix}")
     registry = er.async_get(hass)
     for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
         if entity.unique_id not in valid:

@@ -20,6 +20,7 @@ Requires a Home Assistant test plugin (tests/ha_test.py).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -32,7 +33,6 @@ from homeassistant.helpers.entity_component import DATA_INSTANCES
 
 from custom_components.mxz_coordinator.const import (
     CONF_DEMAND_THRESHOLD,
-    CONF_ZONES,
     DOMAIN,
     DUAL_HANDOFF_KEY,
     ZONE_DRIFT_COOLER_BY,
@@ -43,6 +43,7 @@ from custom_components.mxz_coordinator.const import (
 )
 from tests.flow_pages import open_options_page, prefilled, submit
 from tests.ha_test import MockConfigEntry
+from tests.one_home import room_ids, room_list
 from tests.pin_scenario import room_page_pass
 from tests.test_dual_setpoint import (
     _call,
@@ -177,7 +178,7 @@ async def test_switching_on_and_off_never_makes_the_thermostat_unavailable(
 
     await _room_page(hass, entry, 1, dual_setpoint=True)
 
-    assert entry.data[CONF_ZONES][0][ZONE_DUAL_SETPOINT] is True
+    assert room_list(entry)[0][ZONE_DUAL_SETPOINT] is True
     # No reload: the same coordinator, the same entity object, the same registry records.
     assert entry.runtime_data is coordinator
     assert _entity(hass, tile_id) is tile
@@ -213,7 +214,7 @@ async def test_switching_on_and_off_never_makes_the_thermostat_unavailable(
 
     await _room_page(hass, entry, 1, dual_setpoint=False)
 
-    assert ZONE_DUAL_SETPOINT not in entry.data[CONF_ZONES][0]
+    assert ZONE_DUAL_SETPOINT not in room_list(entry)[0]
     assert entry.runtime_data is coordinator
     assert _entity(hass, tile_id) is tile
     assert _entry_entities(hass, entry) == before
@@ -393,8 +394,8 @@ async def test_a_rooms_first_switch_is_in_place_with_empty_wiring_stored(
 
     await _room_page(hass, entry, 1, dual_setpoint=True)
 
-    assert key not in entry.data[CONF_ZONES][0]  # the save dropped it
-    assert entry.data[CONF_ZONES][1][key] == stored  # the other room's is untouched
+    assert key not in room_list(entry)[0]  # the save dropped it
+    assert room_list(entry)[1][key] == stored  # the other room's is untouched
     assert entry.runtime_data is coordinator
     assert _entity(hass, tiles[0]) is objs[0]
     assert not log.went_away(tiles[0])
@@ -405,7 +406,7 @@ async def test_a_rooms_first_switch_is_in_place_with_empty_wiring_stored(
 
     # The other room's first save drops its key too, and is in place as well.
     await _room_page(hass, entry, 2, dual_setpoint=True)
-    assert key not in entry.data[CONF_ZONES][1]
+    assert key not in room_list(entry)[1]
     assert entry.runtime_data is coordinator
     assert _entity(hass, tiles[1]) is objs[1]
     assert not log.went_away(tiles[1])
@@ -440,18 +441,24 @@ async def test_a_room_set_up_through_the_config_flow_switches_in_place_first_tim
     await hass.async_block_till_done()
     assert result["type"] == "create_entry", result
     entry = result["result"]
-    stored = entry.data[CONF_ZONES][0]
+    stored = room_list(entry)[0]
     assert (stored[ZONE_VANE_VERTICAL], stored[ZONE_VANE_HORIZONTAL], stored[ZONE_STAGE_SENSOR]) == (
         None, None, None
     )
     coordinator = entry.runtime_data
-    tile_id = _eid(hass, entry, "primary_thermostat")
+    # Setup gave the room an id of its own, which its entities carry.
+    room_id = room_ids(entry)[0]
+    assert coordinator.zones[0].room_id == room_id and re.fullmatch(r"r_[0-9a-f]{8}", room_id)
+    tile_id = er.async_get(hass).async_get_entity_id(
+        "climate", DOMAIN, f"{entry.entry_id}_{room_id}_thermostat"
+    )
+    assert tile_id is not None
     tile = _entity(hass, tile_id)
     log = StateLog(hass, [tile_id])
 
     await _room_page(hass, entry, 1, dual_setpoint=True)
 
-    assert entry.data[CONF_ZONES][0][ZONE_DUAL_SETPOINT] is True
+    assert room_list(entry)[0][ZONE_DUAL_SETPOINT] is True
     assert entry.runtime_data is coordinator
     assert _entity(hass, tile_id) is tile
     assert not log.went_away(tile_id)
@@ -480,7 +487,7 @@ async def test_wiring_a_room_with_empty_wiring_stored_still_reloads(
     tile_id = _eid(hass, entry, "primary_thermostat")
     log = StateLog(hass, [tile_id])
     await _room_page(hass, entry, 1, dual_setpoint=switch, **{field: wired})
-    assert entry.data[CONF_ZONES][0][key] == wired
+    assert room_list(entry)[0][key] == wired
     assert entry.runtime_data is not coordinator
     assert log.went_away(tile_id)
     assert log.homekit_rebuilds(tile_id) == 0
@@ -501,7 +508,7 @@ async def test_a_room_drift_change_still_reloads(hass: HomeAssistant, dual: bool
     tile_id = _eid(hass, entry, "primary_thermostat")
     log = StateLog(hass, [tile_id])
     await _room_page(hass, entry, 1, room_cooler_by=2.0)
-    assert entry.data[CONF_ZONES][0][ZONE_DRIFT_COOLER_BY] == 2.0
+    assert room_list(entry)[0][ZONE_DRIFT_COOLER_BY] == 2.0
     assert entry.runtime_data is not coordinator  # reloaded
     assert log.went_away(tile_id)  # through unavailable, exactly as before
     assert log.homekit_rebuilds(tile_id) == 0
@@ -538,7 +545,7 @@ async def test_a_mixed_save_reloads_and_still_switches(hass: HomeAssistant) -> N
 
     await _room_page(hass, entry, 1, dual_setpoint=True, room_cooler_by=2.0)
 
-    zone = entry.data[CONF_ZONES][0]
+    zone = room_list(entry)[0]
     assert zone[ZONE_DUAL_SETPOINT] is True and zone[ZONE_DRIFT_COOLER_BY] == 2.0
     assert entry.runtime_data is not coordinator
     assert log.went_away(tile_id)
