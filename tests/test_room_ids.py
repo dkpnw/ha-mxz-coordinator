@@ -19,6 +19,7 @@ from homeassistant.helpers import label_registry as lr
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.mxz_coordinator import room_ids
+from custom_components.mxz_coordinator.const import MAX_ZONES
 from tests.ha_test import MockConfigEntry, common
 
 
@@ -105,6 +106,10 @@ def test_invalid_order_retains_rooms_in_insertion_order(order, caplog):
 MIGRATION = Path(__file__).parent / "fixtures" / "migration"
 FIXTURES = MIGRATION / "room_ids"
 RAW = FIXTURES / "synthetic_storage.json"
+# The .storage Home Assistant wrote for an invented install that the real 3.23.0 saved
+# (gen_ha_storage_saved_by_3_23_0.py), and the fixture the sanitizer makes of it.
+SAVED_STORAGE = FIXTURES / "ha_storage_saved_by_3_23_0.json"
+SANITIZED_INSTALL = FIXTURES / "sanitized_install_v2_3.json"
 DOMAIN = "mxz_coordinator"
 
 
@@ -183,6 +188,58 @@ def test_registry_scrub(scrubbed):
     assert record["entity_registry_id"] == target["id"]
     assert record["state"]["attributes"] == {"friendly_name": "Room A target"}
     assert record["extra_data"] == {"native_value": 71}
+
+
+def test_the_sanitized_install_is_the_sanitizers_output_for_the_saved_storage(tmp_path):
+    """The committed fixture is made by the sanitizer, from the committed storage, and by nothing else.
+
+    The storage is Home Assistant's own serialization, so this is also the sanitizer run
+    on registries, a config entry, stores and restore data as a real install holds them.
+    Everything the storage names is invented; none of it may reach the fixture.
+    """
+    raw = SAVED_STORAGE.read_text()
+    files = json.loads(raw)
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "1 entry, 1 device, 34 entities, 0 leaks"
+    made = out.read_text()
+    assert made == SANITIZED_INSTALL.read_text()
+    entry, = (e for e in files["core.config_entries"]["data"]["entries"] if e["domain"] == DOMAIN)
+    device, = files["core.device_registry"]["data"]["devices"]
+    named = [
+        "FAKE-GROVE-TOKEN", "grove_cloud", entry["entry_id"], device["id"], "Grove", "Larch",
+        "Juniper", "Loft", "Alder", "Cedar", "seasonal", "tablet", "loft_setpoint",
+        *(e["id"] for e in files["core.entity_registry"]["data"]["entities"]),
+    ]
+    assert len(named) == 13 + 38
+    for name in named:
+        assert name.casefold() in raw.casefold(), name
+        assert name.casefold() not in made.casefold(), name
+
+
+def test_every_name_the_sanitizer_gives_a_named_entity_is_on_the_privacy_list(tmp_path):
+    """A person's name on each entity of the synthetic storage, which has one of every kind.
+
+    The sanitizer answers with the room or the device, and the field the unique id ends in.
+    Those sixteen, for any room letter, are all the privacy check accepts for a named entity.
+    """
+    files = json.loads(RAW.read_text())
+    named = 0
+    for row in files["core.entity_registry"]["data"]["entities"]:
+        if row.get("platform") == DOMAIN:
+            named += 1
+            row["name"], row["compat_name"] = f"FAKE-Name {named}", f"FAKE-Compat {named}"
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode == 0, result.stderr
+    fixture = json.loads(out.read_text())
+    written = sorted(row["name"] for row in fixture["entities"])
+    assert written == sorted(row["compat_name"] for row in fixture["entities"])
+    assert written == sorted(
+        [f"Custom Room A {field}" for field in ROOM_FIELDS]
+        + [f"Custom MXZ Coordinator {field}" for field in UNIT_FIELDS]
+    )
+    assert len(written) == named == 16
+    check_privacy(fixture)
 
 
 @pytest.mark.parametrize("failure", ["leak", "ambiguous", "bad_id"])
@@ -408,6 +465,34 @@ def test_synthetic_scenarios():
     assert other["head_type"] == "generic" and other["climate"] != head["climate"]
 
 
+def test_the_sanitized_install_shows_its_reorder_in_previous_unique_ids():
+    """What 3.23.0's reorder left in the sanitized install, and what the sanitizer's names hide.
+
+    The sanitizer names each room for the place it had when the install was saved, so a
+    room's entity ids and unique ids agree, unlike reordered_before above. The reorder
+    is in previous_unique_id: the id each moved room's records passed through, numbered
+    by the place the room came from. The one entity id that names no room is the one a
+    person chose.
+    """
+    install = scenario("sanitized_install")
+    letters = {"primary": "a", "secondary": "b", "zone_3": "c", "zone_4": "d"}
+    rooms = [
+        (match[1], match[2], row) for row in install["entities"]
+        if (match := re.fullmatch(r"mxz_entry_01_(primary|secondary|zone_[3-8])_(.+)", row["unique_id"]))
+    ]
+    assert len(rooms) == 28
+    came_from = {place: set() for place in letters}
+    for place, field, row in rooms:
+        previous = re.fullmatch(rf"mxz_entry_01_(reordering_[0-7])_{field}", row["previous_unique_id"] or "")
+        came_from[place].add(previous and previous[1])
+    assert came_from == {
+        "primary": {"reordering_2"}, "secondary": {"reordering_0"}, "zone_3": {"reordering_1"},
+        "zone_4": {None},
+    }
+    assert [row["entity_id"] for place, _, row in rooms
+            if f"_room_{letters[place]}_" not in row["entity_id"]] == ["number.my_custom_target"]
+
+
 # The historical snapshots predate the portable format and use fixed example names.
 LEGACY = {
     "Living", "Bedroom", "Office", "Primary", "Secondary", "weather.home", "binary_sensor.grid",
@@ -426,12 +511,21 @@ REFERENCE = re.compile(
 )
 
 
+# What a unique id ends in: a room's fields and the unit's own.
+ROOM_FIELDS = (
+    "target", "target_low", "target_high", "drift", "drift_follow_global", "enable", "fan_auto",
+    "thermostat", "window_override", "paused_open",
+)
+UNIT_FIELDS = ("coordinator_enable", "eco_idle", "heat_lockout", "cool_lockout", "shared_mode", "plan")
+ROOM_FIELD, UNIT_FIELD = "|".join(ROOM_FIELDS), "|".join(UNIT_FIELDS)
+# The name the sanitizer gives an entity a person named: its room and field, or the device and field.
+CUSTOM_NAME = rf"Custom (?:Room [A-Z] (?:{ROOM_FIELD})|MXZ Coordinator (?:{UNIT_FIELD}))"
 NAMES = {
     "title": r"MXZ (?:Coordinator|Unit 1)",
     "name_by_user": r"Custom MXZ Unit",
     "aliases": r"(?:Room [A-Z]|MXZ Coordinator) alias 1",
     "compat_aliases": r"(?:Room [A-Z]|MXZ Coordinator) compat alias 1",
-    "compat_name": r"Custom (?:Room [A-Z]|MXZ Coordinator) [a-z_]{1,24}",
+    "compat_name": CUSTOM_NAME,
     "labels": r"label_[0-9]+",
     "device_id": r"mxz_device_0[12]",
     # A registry record's id, or the id a v3.1 entry stores each room under.
@@ -462,12 +556,13 @@ def check_privacy(value, legacy=False, key=""):
         if key == "entity_id":
             assert REFERENCE.fullmatch(value)
             return
+        # Both keys carry reordering_0 to reordering_7. 3.23.0's reorder parked a moved room's
+        # records there, numbered by the place the room came from. previous_unique_id keeps it
+        # once the record has moved on, and unique_id keeps it for a record that never did.
         if key in ("unique_id", "previous_unique_id") and "." not in value:
             assert re.fullmatch(
-                r"mxz_entry_0[12]_(?:(?:primary|secondary|zone_[3-8]|reordering_0)_"
-                r"(?:target(?:_low|_high)?|drift(?:_follow_global)?|enable|fan_auto|thermostat|"
-                r"window_override|paused_open)|coordinator_enable|eco_idle|heat_lockout|cool_lockout|"
-                r"shared_mode|plan)|unrelated_target", value)
+                r"mxz_entry_0[12]_(?:(?:primary|secondary|zone_[3-8]|reordering_[0-7])_"
+                rf"(?:{ROOM_FIELD})|{UNIT_FIELD})|unrelated_target", value)
             return
         assert not re.search(r"(?:\d{1,3}\.){3}\d{1,3}|(?:[a-f\d]{2}:){5}[a-f\d]{2}|"
                              r"FAKE-|token|secret|password|[a-z\d]{32,}|[a-z\d_-]{40,}", value, re.IGNORECASE)
@@ -476,8 +571,9 @@ def check_privacy(value, legacy=False, key=""):
         elif key in ("original_name", "original_name_unprefixed", "object_id_base", "friendly_name"):
             assert ORIGINAL_NAME.fullmatch(value)
         elif key == "name":
+            # A room, the device, or the name the sanitizer gives an entity a person named.
             assert (legacy and value in LEGACY) or re.fullmatch(
-                r"MXZ Coordinator|(?:Custom )?Room [A-Z](?: target)?", value)
+                r"MXZ Coordinator|Room [A-Z]|" + CUSTOM_NAME, value)
         elif key in ("area_id", "waiting_for", "paused_rooms", "sensor", "climate") or key.endswith(
             ("_service", "_entity", "_sensor", "_climate", "vane_vertical", "vane_horizontal")
         ) or (
@@ -490,8 +586,11 @@ def check_privacy(value, legacy=False, key=""):
 def test_migration_fixture_privacy(scrubbed):
     check_privacy(scrubbed)
     for path in MIGRATION.rglob("*.json"):
-        if path != RAW:  # Deliberately tainted input. Its output is checked above.
+        # The two sanitizer inputs name what the sanitizer must replace. The output of one
+        # is checked above. The other's is the committed sanitized install, checked here.
+        if path not in (RAW, SAVED_STORAGE):
             check_privacy(json.loads(path.read_text()), legacy=path.parent != FIXTURES)
+    assert SANITIZED_INSTALL in MIGRATION.rglob("*.json")
 
 
 @pytest.mark.parametrize(("key", "value"), [
@@ -499,10 +598,55 @@ def test_migration_fixture_privacy(scrubbed):
     ("area_id", "unknown"), ("comment", "FAKE-SECRET"), ("aliases", ["Nonstandard"]),
     ("compat_name", "Nonstandard"), ("sensor", "Nonstandard"), ("device_id", "unknown"),
     ("comment", "a" * 32), ("original_name", "Nonstandard"), ("id", "unknown"), ("id", "r_bedroom"),
+    ("name", "Custom Nonstandard target"), ("name", "Custom Room A Nonstandard"),
+    ("name", "Room A thermostat"), ("name", "Custom Room A nonstandard"),
+    ("name", "Custom MXZ Coordinator nonstandard"), ("compat_name", "Custom Room A nonstandard"),
+    ("name", "Custom Room A plan"), ("name", "Custom MXZ Coordinator thermostat"),
+    ("name", "Custom Room A heat_to"),
 ])
 def test_privacy_rejects_unmapped_references(key, value):
     with pytest.raises(AssertionError):
         check_privacy([{key: value}])
+
+
+@pytest.mark.parametrize("key", ["unique_id", "previous_unique_id"])
+def test_a_record_a_reorder_parked_is_kept_from_every_place_under_either_key(tmp_path, key):
+    """3.23.0's reorder parks a moved room's records at reordering_<the place it came from>.
+
+    A place is 0 to MAX_ZONES - 1. previous_unique_id carries the parked id once the record
+    has moved to its new place. unique_id carries it when the room was removed in the same
+    save (the next setup prunes the record) or the save was cut short. The sanitizer keeps
+    the id under either key, from every place, and the privacy check accepts what the
+    sanitizer wrote. One place past the last is nothing 3.23.0 writes: the sanitizer refuses
+    it as a unique id and drops it as a previous one, and the check refuses it under both.
+    """
+    def parked(place):
+        files = json.loads(RAW.read_text())
+        entry, = (e for e in files["core.config_entries"]["data"]["entries"] if e["domain"] == DOMAIN)
+        target = files["core.entity_registry"]["data"]["entities"][0]
+        assert target["unique_id"] == f"{entry['entry_id']}_primary_target"
+        target[key] = f"{entry['entry_id']}_reordering_{place}_target"
+        folder = tmp_path / str(place)
+        folder.mkdir()
+        return run_cli(folder, files)
+
+    for place in range(MAX_ZONES):
+        result, out = parked(place)
+        assert result.returncode == 0, (place, result.stderr)
+        fixture = json.loads(out.read_text())
+        assert fixture["entities"][0][key] == f"mxz_entry_01_reordering_{place}_target"
+        check_privacy(fixture)
+
+    result, out = parked(MAX_ZONES)
+    if key == "unique_id":
+        assert result.returncode != 0
+        assert not out.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(out.read_text())["entities"][0]["previous_unique_id"] is None
+    with pytest.raises(AssertionError):
+        check_privacy([{key: f"mxz_entry_01_reordering_{MAX_ZONES}_target"}])
+    check_privacy([{key: f"mxz_entry_01_reordering_{MAX_ZONES - 1}_target"}])
 
 
 def test_older_storage_and_flat_config(tmp_path):

@@ -100,6 +100,43 @@ rooms, the notify service and the saved-temperature unit. Read an entry through
 `settings.entry_config`, and write it with each key in its home (`settings.one_home`). A change
 to where a key lives is a config-entry migration (`async_migrate_entry`).
 
+## Rooms and their ids
+
+An entry (v3.1) stores its rooms in `data["rooms"]`, each record under the room's permanent
+id, and their priority in `data["priority_order"]`, a list of those ids. A room's id is the
+middle of every unique ID of its entities (`<entry id>_<room id>_<suffix>`), and it never
+changes. A room from an entry older than v3 has the slug its place gave it (`primary`,
+`secondary`, `zone_N`); a room added since has `r_<8 hex>` (`room_ids.mint_room_id`), which
+is never an id the entry has used, including a removed room's (`retired_room_ids`) and one
+an entity registry record still carries.
+
+Code that needs a room's identity uses `Zone.room_id`. A room's place in the priority order
+is its index in `coord.zones`, and only priority may depend on it. A reorder writes
+`priority_order` alone, so a new feature must not store anything under a room's place.
+
+`room_ids.py` is pure and reads the stored layout. `ordered_room_items` gives the readable
+rooms in priority order and leaves out a record it cannot read. `every_room` raises
+`UnreadableRooms` for such a record. A step whose result removes what it was not given reads
+through `every_room`: setup deletes the entities of a room it did not build, and Reconfigure
+replaces the stored rooms whole.
+
+`migration.py` holds `async_migrate_entry`, each step kept as its release ran it. A step
+changes where a value is stored and never what it means, and it touches neither the entity
+registry nor the stores. Setup runs the migration before it reads the entry. Configure and
+Reconfigure run it before they save an entry no start has migrated. A change to the stored
+layout that an older release would misread needs a new major version, so that the older
+release refuses the entry.
+
+The migration tests (`tests/test_room_id_migration.py`) run on portable installs in
+`tests/fixtures/migration/room_ids/`. `tools/sanitize_registry_fixture.py` turns a copy of
+Home Assistant's `.storage` into one, with every name, id and entity replaced, and
+`tests/test_room_ids.py` refuses a fixture that holds anything else.
+`sanitized_install_v2_3.json` is the sanitizer's output for an invented install that 3.23.0
+saved (`gen_ha_storage_saved_by_3_23_0.py` made it).
+`tests/fixtures/migration/downgrade_check_on_prev_release.py` is run in a checkout of the
+release before a layout change, to see that release refuse the new entry and change nothing.
+Its docstring has the command. Run it again when the entry version changes.
+
 ## How the coordinator is split
 
 `coordinator.py` still runs most of the control loop. Concerns are moving out of it one at

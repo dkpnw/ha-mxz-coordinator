@@ -23,12 +23,15 @@ from unittest.mock import patch
 
 import attr
 import pytest
-from homeassistant import config_entries
+from homeassistant import bootstrap, config_entries, loader
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
+from homeassistant.helpers.json import json_dumps
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
@@ -48,7 +51,12 @@ from tests.flow_pages import (
     save_options,
     submit,
 )
-from tests.ha_test import MockConfigEntry, async_fire_time_changed
+from tests.ha_test import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_mock_load_restore_state_from_storage,
+    common,
+)
 from tests.one_home import assert_one_home, room_list, rooms_data, slot_id
 from tests.restart import restart
 from tests.test_drive import _recompute, _set_temp
@@ -60,8 +68,12 @@ from tests.test_room_ids import scenario, seed_registry
 
 MIGRATION = Path(__file__).parent / "fixtures" / "migration"
 ROOM_STATE_KEY = "mxz_coordinator.{}.room_state"
+RESTORE_KEY = "core.restore_state"
 
-# The synthetic installs (tests/fixtures/migration/room_ids): name -> (file, entry in it).
+# The saved installs (tests/fixtures/migration/room_ids): name -> (file, entry in it).
+# The first five files were written by hand. The last is the sanitizer's output for the
+# .storage Home Assistant 2026.11.2 wrote for a four-room install that the real 3.23.0
+# saved and reordered (tests/test_room_ids.py holds the file to that).
 CASES: dict[str, tuple[str, int | None]] = {
     "eight_rooms": ("eight_rooms", None),
     "reordered_before": ("reordered_before", None),
@@ -69,6 +81,7 @@ CASES: dict[str, tuple[str, int | None]] = {
     "dual_and_opening": ("dual_and_opening", None),
     "cloud": ("cloud_and_generic", 0),
     "generic": ("cloud_and_generic", 1),
+    "sanitized_install": ("sanitized_install", None),
 }
 
 
@@ -95,11 +108,21 @@ def _meant(saved_entry: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _install(hass: HomeAssistant, hass_storage: dict[str, Any], saved: dict[str, Any]) -> MockConfigEntry:
-    """A saved install as Home Assistant holds it before the upgraded release first starts."""
+def _heads_and_sensors(hass: HomeAssistant, saved: dict[str, Any]) -> None:
+    """The unit system a saved install ran with, and its heads and sensors as it names them."""
     hass.config.units = US_CUSTOMARY_SYSTEM
     for state in saved["external_entities"]:
         hass.states.async_set(state["entity_id"], state["state"], state["attributes"])
+
+
+def _install(hass: HomeAssistant, hass_storage: dict[str, Any], saved: dict[str, Any]) -> MockConfigEntry:
+    """A saved install as Home Assistant holds it before the upgraded release first starts.
+
+    Restore data the install saved goes to storage under Home Assistant's own key, each
+    record under the registry id its entity has here. A test that starts on it reads it in
+    with ``async_mock_load_restore_state_from_storage``.
+    """
+    _heads_and_sensors(hass, saved)
     mxz = [row for row in saved["entities"] if row["platform"] == DOMAIN]
     entry = seed_registry(hass, {**saved, "entities": mxz})
     registry = er.async_get(hass)
@@ -107,7 +130,12 @@ def _install(hass: HomeAssistant, hass_storage: dict[str, Any], saved: dict[str,
         if row["platform"] != DOMAIN:
             registry.async_get_or_create(row["domain"], row["platform"], row["unique_id"])
     for name, record in saved["stores"].items():
-        key = f"mxz_coordinator.{entry.entry_id}.{name}"
+        key = name if name == RESTORE_KEY else f"mxz_coordinator.{entry.entry_id}.{name}"
+        if name == RESTORE_KEY:
+            record = [
+                {**item, "entity_registry_id": registry.async_get(item["state"]["entity_id"]).id}
+                for item in record
+            ]
         hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": deepcopy(record)}
     return entry
 
@@ -146,6 +174,7 @@ async def test_a_v2_3_install_migrates_with_every_record_as_it_was(
 ) -> None:
     saved = _case(name)
     entry = _install(hass, hass_storage, saved)
+    await async_mock_load_restore_state_from_storage(hass)
     await hass.async_block_till_done()
     orphans = {
         row["entity_id"] for row in saved["entities"]
@@ -200,6 +229,7 @@ _PLATFORM_OF = {
     "drift": ("number", DOMAIN), "enable": ("switch", DOMAIN), "auto": ("switch", DOMAIN),
     "override": ("switch", DOMAIN), "open": ("binary_sensor", DOMAIN),
     "thermostat": ("climate", DOMAIN), "mode": ("select", DOMAIN), "plan": ("sensor", DOMAIN),
+    "idle": ("switch", DOMAIN), "lockout": ("switch", DOMAIN),
 }
 
 
@@ -303,6 +333,202 @@ async def test_saved_room_values_survive_the_migration_a_reload_and_a_restart(
     assert last["floor"]["climate.head_2"]["floor_run"]["direction"] == "heat"
     assert last["fan"]["climate.head_1"]["held"] is True
     assert last["openings"]["rooms"]["climate.head_1"]["state"] == "paused"
+
+
+# --- the install Home Assistant saved ---------------------------------------------------
+#
+# sanitized_install is not written by hand: every registry record, the config entry, the
+# stores and the restore data are what Home Assistant 2026.11.2 serialized for an install
+# the real 3.23.0 saved, with each name replaced by the sanitizer. 3.23.0 had reordered
+# its rooms. The sanitizer names each room for the place it had at the save, so a room's
+# entity ids and unique_ids agree here, and the reorder is left in previous_unique_id
+# (tests/test_room_ids.py holds the fixture to that). reordered_before is the install
+# whose entity ids name one room and whose unique_ids another place.
+
+
+def _shown(hass: HomeAssistant, entry: MockConfigEntry, key: str) -> Any:
+    return hass.states.get(_eid(hass, entry, key))
+
+
+def _stored_for_each_room(saved: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the saved room state store holds for each room's head, as its entities show it.
+
+    Read from the fixture alone: room ``i`` of the saved zones list, its head's records in
+    the store, under the id its place gave it.
+    """
+    record = saved["stores"]["room_state"]
+    out: dict[str, dict[str, Any]] = {}
+    for index, zone in enumerate(saved["entry"]["data"]["zones"]):
+        head = zone["climate"]
+        kept = record["rooms"][head]
+        room: dict[str, Any] = {
+            "enable": "on" if kept["enable"] else "off",
+            "fan_auto": "off" if record["fan"][head]["held"] else "on",
+            "drift override": kept["drift"],
+        }
+        if zone.get("dual_setpoint"):
+            room["target_low"], room["target_high"] = (
+                str(float(kept["target_low"])), str(float(kept["target_high"]))
+            )
+        else:
+            room["target"] = str(float(kept["target"]))
+        if zone.get("opening_pause_enable"):
+            paused = record["openings"]["rooms"].get(head, {}).get("state") == "paused"
+            room["paused_open"] = "on" if paused else "off"
+        out[slot_id(index)] = room
+    return out
+
+
+def _shown_for_each_room(
+    hass: HomeAssistant, entry: MockConfigEntry, meant: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """The same values as each room's own entities show them, found by the room's id."""
+    out: dict[str, dict[str, Any]] = {}
+    for rid, room in meant.items():
+        drift = _shown(hass, entry, f"{rid}_drift")
+        out[rid] = {
+            key: _shown(hass, entry, f"{rid}_{key}").state for key in room if key != "drift override"
+        }
+        out[rid]["drift override"] = float(drift.state) if drift.attributes["override"] else None
+    return out
+
+
+async def test_each_room_of_the_sanitized_install_resumes_what_was_saved_for_its_head(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any
+) -> None:
+    """After the migration, a reload and a restart, no room has another room's values.
+
+    The four rooms were saved with different values: Room A holds its fan, Room B has
+    the range and the door pause, Room C a drift of its own, and Room D is switched off.
+    Each must come back with what the store holds for its head, so a migration that
+    gave one room another's id would show.
+    """
+    saved = _case("sanitized_install")
+    record = saved["stores"]["room_state"]
+    freezer.move_to(dt_util.utc_from_timestamp(record["saved_at"] + 5))
+    entry = _install(hass, hass_storage, saved)
+    await async_mock_load_restore_state_from_storage(hass)
+    meant = _stored_for_each_room(saved)
+    # The fixture is worth the check: four rooms, no two with the same saved values.
+    assert len({json.dumps(room, sort_keys=True) for room in meant.values()}) == len(meant) == 4
+    assert {"on", "off"} == {room["enable"] for room in meant.values()}
+    assert [room["fan_auto"] for room in meant.values()].count("off") == 1
+    assert [room.get("paused_open") for room in meant.values()].count("on") == 1
+    assert sum("target_low" in room for room in meant.values()) == 1
+    assert sum(room["drift override"] is not None for room in meant.values()) == 1
+
+    await _set_up(hass, entry)
+
+    assert (entry.version, entry.minor_version) == (3, 1)
+    assert _shown_for_each_room(hass, entry, meant) == meant
+    assert _shown(hass, entry, "shared_mode").state == record["mode"]["mode"]
+    assert {key: _shown(hass, entry, key).state for key in record["switches"]} == {
+        key: "on" if on else "off" for key, on in record["switches"].items()
+    }
+    # Each room's thermostat is the record named for that room, on that room's head.
+    for zone in entry.runtime_data.zones:
+        thermostat = _eid(hass, entry, f"{zone.room_id}_thermostat")
+        letter = zone.name.removeprefix("Room ").lower()
+        assert thermostat == f"climate.mxz_coordinator_room_{letter}_thermostat"
+        assert zone.climate_id == f"climate.head_{ord(letter) - ord('a') + 1}"
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _shown_for_each_room(hass, entry, meant) == meant
+
+    await restart(hass, entry)
+    await hass.async_block_till_done()
+    assert _shown_for_each_room(hass, entry, meant) == meant
+
+
+def _to_storage(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
+    """Write the config entries and each registry to storage, as Home Assistant serializes them."""
+    for owner in (
+        hass.config_entries, ar.async_get(hass), lr.async_get(hass), dr.async_get(hass),
+        er.async_get(hass),
+    ):
+        store = owner._store
+        hass_storage[store.key] = {
+            "key": store.key, "version": store.version, "minor_version": store.minor_version,
+            "data": json.loads(json_dumps(owner._data_to_save())),
+        }
+
+
+@pytest.mark.parametrize("saved_icon", ["as 3.23.0 wrote it", "not what this release writes"])
+async def test_an_install_read_back_from_storage_migrates_with_every_record_as_it_was(
+    hass: HomeAssistant, hass_storage: dict[str, Any], saved_icon: str
+) -> None:
+    """The migration on registries Home Assistant has read from its own storage files.
+
+    The other tests build the registry through its API. A real start reads
+    ``core.entity_registry``, ``core.device_registry`` and ``core.config_entries`` from
+    disk in the format of the running Home Assistant. Here the sanitized install is
+    written to storage in that format and a second Home Assistant starts on it the way
+    a start does (``bootstrap.async_load_base_functionality``), then sets the entry up.
+
+    The control stores one record with an icon this release does not give it (the icon
+    of the first place, on the fourth room's enable switch). Setup writes that one record,
+    and the check must see exactly that write.
+    """
+    saved = _case("sanitized_install")
+    wrong = next(row for row in saved["entities"] if row["unique_id"].endswith("_zone_4_enable"))
+    assert wrong["original_icon"] == "mdi:home-thermometer-outline"
+    if saved_icon != "as 3.23.0 wrote it":
+        wrong["original_icon"] = "mdi:bed"
+    seeded = _install(hass, hass_storage, saved)
+    await hass.async_block_till_done()
+    written = _records(hass, seeded)
+    written_devices = _devices(hass, seeded)
+    assert len(written) == len(saved["entities"]) == 34
+    _to_storage(hass, hass_storage)
+
+    async with common.async_test_home_assistant(load_registries=False) as fresh:
+        try:
+            fresh.data.pop(loader.DATA_CUSTOM_COMPONENTS, None)
+            await bootstrap.async_load_base_functionality(fresh)
+            _heads_and_sensors(fresh, saved)
+            entry = fresh.config_entries.async_get_entry(seeded.entry_id)
+            assert entry is not None and entry is not seeded
+            assert (entry.version, entry.minor_version) == (2, 3)
+            assert dict(entry.data) == saved["entry"]["data"]
+            # Its own registries, read from storage, with every record whole.
+            assert er.async_get(fresh) is not er.async_get(hass)
+            assert dr.async_get(fresh) is not dr.async_get(hass)
+            before = _records(fresh, entry)
+            assert before == written
+            devices = _devices(fresh, entry)
+            assert devices == written_devices
+            events = _registry_events(fresh)
+
+            assert await fresh.config_entries.async_setup(entry.entry_id)
+            await fresh.async_block_till_done()
+
+            assert entry.state is ConfigEntryState.LOADED
+            assert (entry.version, entry.minor_version) == (3, 1)
+            assert dict(entry.data) == _meant(saved["entry"])
+            assert dict(entry.options) == saved["entry"]["options"]
+            zones = saved["entry"]["data"]["zones"]
+            assert [(z.room_id, z.index, z.climate_id) for z in entry.runtime_data.zones] == [
+                (slot_id(i), i, zone["climate"]) for i, zone in enumerate(zones)
+            ]
+            after = _records(fresh, entry)
+            if saved_icon == "as 3.23.0 wrote it":
+                assert events == []
+                assert after == before
+            else:
+                assert [(e.data["action"], e.data["entity_id"], e.data["changes"]) for e in events] == [
+                    ("update", wrong["entity_id"], {"original_icon": "mdi:bed"})
+                ]
+                assert after != before
+                assert after[wrong["entity_id"]].original_icon == "mdi:home-thermometer-outline"
+            assert _devices(fresh, entry) == devices
+            for entity_id, record in before.items():
+                if record.disabled_by is None:
+                    assert fresh.states.get(entity_id) is not None, entity_id
+            assert await fresh.config_entries.async_unload(entry.entry_id)
+            await fresh.async_block_till_done()
+        finally:
+            await fresh.async_stop(force=True)
 
 
 # --- a finish wait and a hands-off release the store held -----------------------------
@@ -798,6 +1024,7 @@ def _room_values(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, dict[
     ("dual_and_opening", [1, 0]),          # a swap
     ("reordered_before", [1, 2, 0]),       # a three-room cycle
     ("eight_rooms", [7, 6, 5, 4, 3, 2, 1, 0]),  # every room moves
+    ("sanitized_install", [3, 1, 0, 2]),   # a second reorder: 3.23.0 made the first
 ])
 async def test_a_reorder_writes_the_priority_order_and_no_registry_record(
     hass: HomeAssistant, hass_storage: dict[str, Any], freezer: Any, name: str, order: list[int]
@@ -806,6 +1033,7 @@ async def test_a_reorder_writes_the_priority_order_and_no_registry_record(
     if "room_state" in saved["stores"]:
         freezer.move_to(dt_util.utc_from_timestamp(saved["stores"]["room_state"]["saved_at"] + 5))
     entry = _install(hass, hass_storage, saved)
+    await async_mock_load_restore_state_from_storage(hass)
     await _set_up(hass, entry)
     zones = saved["entry"]["data"]["zones"]
     ids = [slot_id(i) for i in range(len(zones))]

@@ -231,9 +231,13 @@ checkout and gets the same house with the integration at its own revision.
 | Home Assistant | A stop and start of the process, or a kill. |
 | Time | Waiting, on the real clock. |
 
-**Handles.** Find MXZ's entities by unique-id key through the entity registry
-(`<entry_id>_primary_thermostat`, `_secondary_target`, `_zone_3_enable`, `_plan`,
-`_shared_mode`), as `journeys/mxz_journey.py` `entity()` does. Entity ids depend on names.
+**Handles.** Find MXZ's entities through the entity registry, as `cards.py`
+`resolve_mxz_ids` does for `journeys/drive.py` (`find_entities`, `mxz(key)`). Entity ids
+depend on names. The entry's own entities are keyed by the end of their unique id (`plan`,
+`shared_mode`). A room's are keyed by the room's place in the invented house
+(`primary_thermostat`, `secondary_target`, `zone_3_enable`), with the room found by the name
+of its thermostat. A unique id holds the room's permanent id, which says the place only on an
+entry migrated from v2.3; a room set up since has `r_<8 hex>` there.
 
 **Options a journey needs** are declared by the journey, applied through Configure before
 its first step, and written into the transcript. The base instance is all defaults. Only

@@ -76,8 +76,13 @@ with a deadline:
 - time: waiting on the real clock. Nothing moves a clock or writes a coordinator
   field.
 
-MXZ's entities are found by unique-id key (`<entry_id>_primary_thermostat`, `_plan`,
-`_coordinator_enable`), since entity ids follow names. MXZ's own calls carry no user
+MXZ's entities are found through the entity registry (`cards.resolve_mxz_ids`), since
+entity ids follow names. An entity of the entry itself is keyed by the end of its unique id
+(`plan`, `coordinator_enable`). A room's entity is keyed by the room's place in the invented
+house (`primary_thermostat` for the first room). The unique id cannot give the place: it
+holds the room's id, which is `primary`, `secondary` or `zone_N` only on an entry migrated
+from v2.3, and `r_<8 hex>` on one set up since. The room is found by the name MXZ gives its
+thermostat. MXZ's own calls carry no user
 in their context, and the person's carry the instance user; `room-targets` checks
 that as a negative control before the cross-journey checks rely on it.
 

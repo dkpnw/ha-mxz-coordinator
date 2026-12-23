@@ -36,6 +36,9 @@
 - The Quick start installs from the Marketplace (Home Assistant 2026.11 or newer) and links to
   SETUP.md's HACS steps for older versions, which keep search, Download, restart and Add
   integration. The README's main badge opens the Marketplace.
+- STATE-MACHINES.md's Reconfigure line names steps the flow has and the entry keys the save
+  writes the rooms under, and says the save writes no registry record (the flow's own steps
+  and const.py are the oracle for the names).
 """
 
 import json
@@ -47,7 +50,10 @@ import pytest
 import yaml
 from PIL import Image, ImageChops, ImageStat
 
+from custom_components.mxz_coordinator.config_flow import MXZConfigFlow
 from custom_components.mxz_coordinator.const import (
+    CONF_PRIORITY_ORDER,
+    CONF_ROOMS,
     DEFAULT_DEMAND_THRESHOLD,
     DEFAULT_FINISH_WAIT,
     DEFAULT_MODE_HYSTERESIS,
@@ -1487,3 +1493,82 @@ def test_public_drift_sources_include_the_away_override(guide: str) -> None:
     assert "`drift_cool_from`" in sources
     assert "`eco_drift`" in sources
     assert "Away drift" in sources
+
+
+def _reconfigure_line(state_machines: str) -> str:
+    """Section 3.22's Reconfigure line in docs/STATE-MACHINES.md."""
+    section = state_machines.split("\n### 3.22 ", 1)[1].split("\n### ", 1)[0]
+    lines = [line for line in section.splitlines() if line.startswith("- **Reconfigure.**")]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def _reconfigure_save_problems(line: str) -> list[str]:
+    """What the Reconfigure line gets wrong about the flow's steps and its save.
+
+    The flow's own ``async_step_*`` methods and the entry keys in const.py are the oracle for
+    the names. That the save writes no registry record is measured on the real flow by
+    tests/test_room_id_migration.py::test_a_reorder_writes_the_priority_order_and_no_registry_record;
+    here the line has to say it, and must not say records move.
+    """
+    cited = re.findall(r"`([^`]+)`", line)
+    problems = [
+        f"no step {name}" for name in cited
+        if name.startswith("reconfigure") and not hasattr(MXZConfigFlow, f"async_step_{name}")
+    ]
+    problems += [
+        f"no method {name}" for name in cited
+        if name.startswith("async_step_") and not hasattr(MXZConfigFlow, name)
+    ]
+    if "async_step_reconfigure_finish" not in cited:
+        problems.append("the finish step is not cited by name")
+    # The header of STATE-MACHINES.md: a line number is at the base commit, and code changed
+    # since is cited by name. The finish step at those lines is the one that moved records.
+    if re.search(r"config_flow\.py:\d", line):
+        problems.append("cites the changed finish step by a line of the base commit")
+    problems += [f"`{key}` is not named" for key in (CONF_ROOMS, CONF_PRIORITY_ORDER) if key not in cited]
+    if "writes no registry record" not in line:
+        problems.append("does not say the save writes no registry record")
+    if re.search(r"\bmoves?\b[^.]*\brecords?\b", line):
+        problems.append("says the save moves records")
+    return problems
+
+
+def test_state_machines_says_what_the_reconfigure_save_writes() -> None:
+    line = _reconfigure_line(Path("docs/STATE-MACHINES.md").read_text())
+    assert _reconfigure_save_problems(line) == []
+
+
+def test_reconfigure_save_check_reports_the_entity_shuffle_and_a_step_the_flow_lacks() -> None:
+    """Negative: the line as it read while a reorder still moved entity records, a step and a
+    method the flow does not have, and a line with nothing in it."""
+    shuffle = (
+        "- **Reconfigure.** `reconfigure` → `reconfigure_rooms` → `reconfigure_sensors` → "
+        "`reconfigure_review` (menu: `reconfigure_finish`, `reconfigure`). The finish step "
+        "rechecks, moves reordered rooms' entity records to their new slots, then updates the "
+        "entry once; the update listener does the one reload (`config_flow.py:2731-2817`)."
+    )
+    assert _reconfigure_save_problems(shuffle) == [
+        "the finish step is not cited by name",
+        "cites the changed finish step by a line of the base commit",
+        "`rooms` is not named",
+        "`priority_order` is not named",
+        "does not say the save writes no registry record",
+        "says the save moves records",
+    ]
+    current = _reconfigure_line(Path("docs/STATE-MACHINES.md").read_text())
+    assert _reconfigure_save_problems(current.replace("`reconfigure_review`", "`reconfigure_summary`")) == [
+        "no step reconfigure_summary"
+    ]
+    assert _reconfigure_save_problems(
+        current.replace("`async_step_reconfigure_finish`", "`async_step_reconfigure_save`")
+    ) == ["no method async_step_reconfigure_save", "the finish step is not cited by name"]
+    assert _reconfigure_save_problems(current.replace("`priority_order`", "the order")) == [
+        "`priority_order` is not named"
+    ]
+    assert len(_reconfigure_save_problems("- **Reconfigure.**")) == 4
+
+
+def test_reconfigure_line_finder_wants_exactly_one_line() -> None:
+    with pytest.raises(AssertionError):
+        _reconfigure_line("\n### 3.22 Setup, reconfigure and options flows\n\n- **Setup.** `user`.\n\n### 3.23\n")
