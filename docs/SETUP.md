@@ -253,13 +253,13 @@ and finish** to apply it. Comfort and sensor-freshness settings stay in
 
 - For a kept head, submitted room names and sensors replace the old ones. Vane wiring and
   other stored room fields are retained.
-- Reordering moves existing registry records with their room. That preserves entity IDs,
-  restored target/enable/drift/fan-hold settings, and registry customizations. Their
-  slot-derived unique IDs change to the new priority.
+- Reordering saves the new priority order and changes no entity. Each room has a permanent
+  id, so its entity IDs, unique IDs, target/enable/drift/fan-hold settings and registry
+  customizations stay with it.
 - Plan attributes such as `primary_demand` and `zones[0]` follow priority, so check any
   slot-based automation after a reorder.
-- Missing or manually removed records cannot be carried.
-- A removed room's records are pruned on setup; a newly added room starts disabled.
+- A removed room's records are pruned on setup, and its id is not given to another room. A
+  newly added room starts disabled, with new entities under a new id.
 
 **Room names**
 

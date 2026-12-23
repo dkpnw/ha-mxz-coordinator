@@ -1,5 +1,84 @@
 # Upgrading and migrating MXZ Coordinator
 
+## Rooms keep a permanent id (entry v3.1, unreleased)
+
+**Take a Home Assistant backup before you upgrade.** There is nothing else to do. The first
+start of this version moves the config entry from v2.3 to v3.1. No entity is added, removed
+or renamed. Every entity ID, unique ID, name, area, label and icon stays as it is, and so do
+the room targets, switches, fan holds and the plan sensor's attributes.
+
+Until now a room was known by its place in the priority order. The first room was `primary`,
+the second `secondary`, then `zone_3` and so on, and the unique ID of each of the room's
+entities carried that word. From v3.1 each room has an id of its own, stored with the room:
+
+- A room you already have keeps the word its place gave it. From here on the id stays with
+  the room: a room whose entities carry `secondary` keeps `secondary` wherever you move it.
+- A room added later, on a new install or in Reconfigure, gets an id of the form
+  `r_<8 hex digits>`. Its unique IDs are `<entry id>_r_<8 hex digits>_<suffix>`, and its
+  entity IDs still come from the room's name. Its enable switch has the general room icon.
+  The bed and sofa icons stay with the rooms whose ids are `primary` and `secondary`.
+- A removed room's id is never given to another room. A head you remove and later add again
+  is a new room with a new id.
+
+The entry stores the rooms under their ids (`rooms`) and the priority as a list of those ids
+(`priority_order`), in place of the `zones` list. The room state store and its version are
+unchanged.
+
+**Reordering rooms writes no entity record.** Reconfigure used to rewrite the unique ID of
+every entity of every moved room, so that each room's entities followed it to its new place.
+It now saves the new priority order and nothing in the entity or device registry. Each room
+keeps its entities, settings and history as before. The plan sensor's slot attributes still
+follow priority: after a reorder `primary_demand` and `zones[0]` are the room you moved to
+the top. After a reorder on this version, `primary` in a unique ID no longer says which
+room is first. Find a room's entities by the room's name or entity ID.
+
+**Rolling back needs the backup.** A release before this one does not load a v3.1 entry.
+Home Assistant shows the entry with a migration error, no room is controlled and no head is
+commanded. The older release changes nothing while it refuses the entry, so upgrading again
+finds the entry, every entity and the saved room state as this version left them. To run the
+older release, restore the backup you took before the upgrade along with that release's
+files. Changes made after the upgrade are not in that backup. This replaces the rollback
+notes of the other unreleased sections below: they say what 3.23.0 does with a stored key it
+does not know, and 3.23.0 stops at the entry's version before it reads any of them.
+
+The version step is a major one (2 to 3) because an older release accepts an entry one
+minor version above its own. It would look for the `zones` list, find no room and remove
+every room's entities.
+
+**What was checked.** The migration ran on an install that 3.23.0 set up and used on Home
+Assistant 2026.11.2 and that Home Assistant saved: four rooms, one reorder, a range room, a
+door pause, a fan hold, and entities with a custom name, area, label, icon, a hidden one and
+a disabled one. Every head, sensor and name in it is invented.
+[`sanitize_registry_fixture.py`](../tools/sanitize_registry_fixture.py) made the saved
+files anonymous, and its output is the test's input. Every entity and device record is the
+same before and after the migration, on registries built through Home Assistant's API and
+on registries Home Assistant read back from its own storage files. Each room comes back with
+the target, enable, fan hold, drift and door pause saved for its head, after the migration,
+a reload and a restart. A second reorder after the migration wrote no registry record.
+
+The rollback was checked by running 3.23.0, and `a49082f` (the last commit on main before
+entry v3.1), on Home Assistant 2024.12.5 and 2026.11.2
+([`downgrade_check_on_prev_release.py`](../tests/fixtures/migration/downgrade_check_on_prev_release.py)).
+Five migrated entries, among them the four-room install after a reorder and an added room,
+each ended in a migration error with the entry, every registry record, the device, the
+stores and the heads as they were. Two of them, given a minor version the older release
+accepts, lost every room's entities, which is the damage the major version prevents. Four
+entries as saved before the upgrade loaded on the older release and commanded a head.
+
+The checks did not cover an install taken from a real house, Home Assistant's own backup
+and restore, a release before 3.23.0, or more than one start of the older release on a
+refused entry.
+
+**A stored room that cannot be read stops the entry.** If a room's record in `rooms` is
+damaged (a hand edit, a damaged store), the entry does not load and the error names the
+room. No entity is removed, and the room is back once its record is. Reconfigure refuses
+such an entry with the same reason and saves nothing. Before, the same damage in `zones`
+stopped setup with a traceback.
+
+**An entry that stayed disabled through the upgrade** is migrated by the first Configure or
+Reconfigure save on it, or by its first start. Home Assistant before 2027.1 opens both
+dialogs on a disabled entry. Opening one and closing it without saving writes nothing.
+
 ## One change at a time per local head (unreleased)
 
 No setup changes are needed. Your room targets, switches and manual fan holds carry
@@ -20,9 +99,12 @@ If you use `older_fan_commands` in an automation, expect it to be absent during
 ordinary local fan changes. [Fan auto attributes](ENTITY-MAP.md#integration-diagnostic-surfaces-340)
 describe when it can still appear.
 
-**Rolling back to 3.23.0** keeps the saved room settings and fan holds. That version
-ignores the new section and drops it on its next save, so it can't recognize a late
-command from that section. If you upgrade again, MXZ reads the records 3.23.0 saved.
+**Rolling back to 3.23.0** needs the backup taken before the upgrade, because 3.23.0 does
+not load the entry this version migrates
+([Rooms keep a permanent id](#rooms-keep-a-permanent-id-entry-v31-unreleased)). The room
+state store on its own stays readable to 3.23.0, with the saved room settings and fan holds.
+That version ignores the new section and drops it on its next save, so it can't recognize a
+late command from that section. If you upgrade again, MXZ reads the records 3.23.0 saved.
 
 ## The thermostat's action is the head's own report (unreleased)
 
@@ -1637,6 +1719,10 @@ ordered-head unique ID change. Plan slot attributes follow the new priority.
 - Reordering is a reconfigure action, not a schema migration on ordinary load. It
   re-keys existing room registry records; removed or never-registered records cannot
   be carried. Other 3.4.0 runtime changes still apply on an ordinary upgrade.
+
+From entry v3.1 a reorder no longer re-keys anything: each room has a permanent id, and
+Reconfigure saves only the priority order. See
+[Rooms keep a permanent id](#rooms-keep-a-permanent-id-entry-v31-unreleased).
 
 ## Shared mode offers `cool` and `heat` only (3.4.0)
 
