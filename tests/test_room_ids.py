@@ -105,6 +105,10 @@ def test_invalid_order_retains_rooms_in_insertion_order(order, caplog):
 MIGRATION = Path(__file__).parent / "fixtures" / "migration"
 FIXTURES = MIGRATION / "room_ids"
 RAW = FIXTURES / "synthetic_storage.json"
+# The .storage Home Assistant wrote for an invented install that the real 3.23.0 saved
+# (gen_ha_storage_saved_by_3_23_0.py), and the fixture the sanitizer makes of it.
+SAVED_STORAGE = FIXTURES / "ha_storage_saved_by_3_23_0.json"
+SANITIZED_INSTALL = FIXTURES / "sanitized_install_v2_3.json"
 DOMAIN = "mxz_coordinator"
 
 
@@ -183,6 +187,33 @@ def test_registry_scrub(scrubbed):
     assert record["entity_registry_id"] == target["id"]
     assert record["state"]["attributes"] == {"friendly_name": "Room A target"}
     assert record["extra_data"] == {"native_value": 71}
+
+
+def test_the_sanitized_install_is_the_sanitizers_output_for_the_saved_storage(tmp_path):
+    """The committed fixture is made by the sanitizer, from the committed storage, and by nothing else.
+
+    The storage is Home Assistant's own serialization, so this is also the sanitizer run
+    on registries, a config entry, stores and restore data as a real install holds them.
+    Everything the storage names is invented; none of it may reach the fixture.
+    """
+    raw = SAVED_STORAGE.read_text()
+    files = json.loads(raw)
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "1 entry, 1 device, 34 entities, 0 leaks"
+    made = out.read_text()
+    assert made == SANITIZED_INSTALL.read_text()
+    entry, = (e for e in files["core.config_entries"]["data"]["entries"] if e["domain"] == DOMAIN)
+    device, = files["core.device_registry"]["data"]["devices"]
+    named = [
+        "FAKE-GROVE-TOKEN", "grove_cloud", entry["entry_id"], device["id"], "Grove", "Larch",
+        "Juniper", "Loft", "Alder", "Cedar", "seasonal", "tablet", "loft_setpoint",
+        *(e["id"] for e in files["core.entity_registry"]["data"]["entities"]),
+    ]
+    assert len(named) == 13 + 38
+    for name in named:
+        assert name.casefold() in raw.casefold(), name
+        assert name.casefold() not in made.casefold(), name
 
 
 @pytest.mark.parametrize("failure", ["leak", "ambiguous", "bad_id"])
@@ -464,7 +495,7 @@ def check_privacy(value, legacy=False, key=""):
             return
         if key in ("unique_id", "previous_unique_id") and "." not in value:
             assert re.fullmatch(
-                r"mxz_entry_0[12]_(?:(?:primary|secondary|zone_[3-8]|reordering_0)_"
+                r"mxz_entry_0[12]_(?:(?:primary|secondary|zone_[3-8]|reordering_[0-7])_"
                 r"(?:target(?:_low|_high)?|drift(?:_follow_global)?|enable|fan_auto|thermostat|"
                 r"window_override|paused_open)|coordinator_enable|eco_idle|heat_lockout|cool_lockout|"
                 r"shared_mode|plan)|unrelated_target", value)
@@ -476,8 +507,9 @@ def check_privacy(value, legacy=False, key=""):
         elif key in ("original_name", "original_name_unprefixed", "object_id_base", "friendly_name"):
             assert ORIGINAL_NAME.fullmatch(value)
         elif key == "name":
+            # A room, the device, or the name the sanitizer gives an entity a person named.
             assert (legacy and value in LEGACY) or re.fullmatch(
-                r"MXZ Coordinator|(?:Custom )?Room [A-Z](?: target)?", value)
+                r"MXZ Coordinator|Room [A-Z]|" + NAMES["compat_name"], value)
         elif key in ("area_id", "waiting_for", "paused_rooms", "sensor", "climate") or key.endswith(
             ("_service", "_entity", "_sensor", "_climate", "vane_vertical", "vane_horizontal")
         ) or (
@@ -490,8 +522,11 @@ def check_privacy(value, legacy=False, key=""):
 def test_migration_fixture_privacy(scrubbed):
     check_privacy(scrubbed)
     for path in MIGRATION.rglob("*.json"):
-        if path != RAW:  # Deliberately tainted input. Its output is checked above.
+        # The two sanitizer inputs name what the sanitizer must replace. The output of one
+        # is checked above. The other's is the committed sanitized install, checked here.
+        if path not in (RAW, SAVED_STORAGE):
             check_privacy(json.loads(path.read_text()), legacy=path.parent != FIXTURES)
+    assert SANITIZED_INSTALL in MIGRATION.rglob("*.json")
 
 
 @pytest.mark.parametrize(("key", "value"), [
@@ -499,6 +534,8 @@ def test_migration_fixture_privacy(scrubbed):
     ("area_id", "unknown"), ("comment", "FAKE-SECRET"), ("aliases", ["Nonstandard"]),
     ("compat_name", "Nonstandard"), ("sensor", "Nonstandard"), ("device_id", "unknown"),
     ("comment", "a" * 32), ("original_name", "Nonstandard"), ("id", "unknown"), ("id", "r_bedroom"),
+    ("name", "Custom Nonstandard target"), ("name", "Custom Room A Nonstandard"),
+    ("name", "Room A thermostat"),
 ])
 def test_privacy_rejects_unmapped_references(key, value):
     with pytest.raises(AssertionError):

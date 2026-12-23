@@ -1,0 +1,2662 @@
+{
+ "core.config_entries": {
+  "version": 1,
+  "minor_version": 5,
+  "key": "core.config_entries",
+  "data": {
+   "entries": [
+    {
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "data": {
+      "token": "FAKE-GROVE-TOKEN"
+     },
+     "disabled_by": null,
+     "discovery_keys": {},
+     "domain": "grove_cloud",
+     "entry_id": "01M7X1V080XG4Q9T2X5670R4E1",
+     "minor_version": 1,
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "options": {},
+     "pref_disable_new_entities": false,
+     "pref_disable_polling": false,
+     "source": "user",
+     "subentries": [],
+     "title": "Grove account",
+     "unique_id": null,
+     "version": 1
+    },
+    {
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "data": {
+      "notify_service": "notify.larch_tablet",
+      "zones": [
+       {
+        "climate": "climate.alder_head",
+        "evidence_basis": "ha_state_write",
+        "floor_low": 45.0,
+        "max_age": 360.0,
+        "name": "Alder",
+        "sensor": "sensor.alder_air",
+        "stage_sensor": null,
+        "vane_horizontal": null,
+        "vane_vertical": null
+       },
+       {
+        "climate": "climate.larch_head",
+        "dual_setpoint": true,
+        "evidence_basis": "ha_state_write",
+        "floor_low": 50.0,
+        "max_age": 360.0,
+        "name": "Larch",
+        "opening_entity": "binary_sensor.larch_door",
+        "opening_open_delay": 30.0,
+        "opening_pause_enable": true,
+        "sensor": "sensor.larch_air"
+       },
+       {
+        "climate": "climate.juniper_loft_head",
+        "evidence_basis": "ha_state_write",
+        "floor_low": 45.0,
+        "hands_off": true,
+        "max_age": 360.0,
+        "name": "Juniper Loft",
+        "sensor": "sensor.juniper_loft_air"
+       },
+       {
+        "climate": "climate.cedar_head",
+        "evidence_basis": "ha_state_write",
+        "floor_low": 45.0,
+        "max_age": 360.0,
+        "name": "Cedar",
+        "sensor": "sensor.cedar_air",
+        "stage_sensor": null,
+        "vane_horizontal": null,
+        "vane_vertical": null
+       }
+      ]
+     },
+     "disabled_by": null,
+     "discovery_keys": {},
+     "domain": "mxz_coordinator",
+     "entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "minor_version": 3,
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "options": {
+      "accept_head_changes": true,
+      "changeover_cool_below": 50.0,
+      "changeover_heat_above": 68.0,
+      "clamp_max": 88.0,
+      "clamp_min": 59.0,
+      "coil_dry_minutes": 10.0,
+      "cool_lockout_ceiling": 80.0,
+      "demand_threshold": 3.0,
+      "drift_cooler_by": 2.0,
+      "eco_cool_max": 78.0,
+      "eco_heat_min": 50.0,
+      "engage_deadband": 1.0,
+      "fan_boost_enable": true,
+      "fan_boost_max": "high",
+      "heat_lockout_floor": 58.0,
+      "idle_action": "off",
+      "inhibit_action": "fan_only",
+      "inhibit_active_state": "on",
+      "inhibit_entity": "binary_sensor.grove_grid",
+      "mode_hysteresis": 900.0,
+      "resting_mode_bias": "last"
+     },
+     "pref_disable_new_entities": false,
+     "pref_disable_polling": false,
+     "source": "user",
+     "subentries": [],
+     "title": "Grove unit",
+     "unique_id": "climate.alder_head|climate.larch_head|climate.juniper_loft_head|climate.cedar_head",
+     "version": 2
+    }
+   ]
+  }
+ },
+ "core.device_registry": {
+  "version": 3,
+  "minor_version": 4,
+  "key": "core.device_registry",
+  "data": {
+   "devices": [
+    {
+     "area_id": "grove_wing",
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "configuration_url": "https://github.com/dkpnw/ha-mxz-coordinator#removing",
+     "connections": [],
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "disabled_by": null,
+     "entry_type": null,
+     "hw_version": null,
+     "id": "79ee542e8235cf0eb215491300656f9b",
+     "identifiers": [
+      [
+       "mxz_coordinator",
+       "01M7X1V080NPXW2K610JBYAMVK"
+      ]
+     ],
+     "labels": [],
+     "composite_device_id": null,
+     "composite_primary_config_entry": null,
+     "split_at": null,
+     "manufacturer": "MXZ Coordinator",
+     "model": "Multi-zone mini-split coordinator",
+     "model_id": null,
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name_by_user": "Grove heat pump",
+     "name": "MXZ Coordinator",
+     "has_composite_identifiers": false,
+     "primary_config_entry": "01M7X1V080NPXW2K610JBYAMVK",
+     "serial_number": null,
+     "sw_version": null,
+     "via_device_id": null
+    }
+   ],
+   "child_devices": [],
+   "deleted_devices": []
+  }
+ },
+ "core.entity_registry": {
+  "version": 1,
+  "minor_version": 24,
+  "key": "core.entity_registry",
+  "data": {
+   "entities": [
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat",
+       "cool",
+       "dry",
+       "fan_only"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": null,
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": null,
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.larch_head",
+     "hidden_by": null,
+     "icon": null,
+     "id": "4738397209f7f34a35021fc687f46c22",
+     "has_entity_name": false,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch head",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": null,
+     "original_name": "Larch head",
+     "platform": "esphome",
+     "suggested_object_id": null,
+     "supported_features": 393,
+     "translation_key": null,
+     "unique_id": "grove-larch",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat",
+       "cool",
+       "dry",
+       "fan_only"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": null,
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": null,
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.juniper_loft_head",
+     "hidden_by": null,
+     "icon": null,
+     "id": "4d9972eb110d43108641fce0e80fb4f0",
+     "has_entity_name": false,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Juniper Loft head",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": null,
+     "original_name": "Juniper Loft head",
+     "platform": "esphome",
+     "suggested_object_id": null,
+     "supported_features": 393,
+     "translation_key": null,
+     "unique_id": "grove-juniper-loft",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat",
+       "cool",
+       "dry",
+       "fan_only"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": null,
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": null,
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.alder_head",
+     "hidden_by": null,
+     "icon": null,
+     "id": "bbfe3cee716a5cbbebb73e1f235ced6e",
+     "has_entity_name": false,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Alder head",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": null,
+     "original_name": "Alder head",
+     "platform": "esphome",
+     "suggested_object_id": null,
+     "supported_features": 393,
+     "translation_key": null,
+     "unique_id": "grove-alder",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat",
+       "cool",
+       "dry",
+       "fan_only"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": null,
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": null,
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.cedar_head",
+     "hidden_by": null,
+     "icon": null,
+     "id": "66a3c089527d3d85d2f47963baadf184",
+     "has_entity_name": false,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cedar head",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": null,
+     "original_name": "Cedar head",
+     "platform": "esphome",
+     "suggested_object_id": null,
+     "supported_features": 393,
+     "translation_key": null,
+     "unique_id": "grove-cedar",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat_cool"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1.0,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.mxz_coordinator_larch_thermostat",
+     "hidden_by": null,
+     "icon": null,
+     "id": "4687624fcce5f8bf3fd0fac13cee1f98",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch thermostat",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:home-thermometer",
+     "original_name": "Larch thermostat",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 394,
+     "translation_key": "zone_thermostat",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_thermostat",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_thermostat",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat_cool"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1.0,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.mxz_coordinator_juniper_loft_thermostat",
+     "hidden_by": null,
+     "icon": null,
+     "id": "6d2942061bfb516e109b49b2ac9a657f",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Juniper Loft thermostat",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:home-thermometer",
+     "original_name": "Juniper Loft thermostat",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 393,
+     "translation_key": "zone_thermostat",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_3_thermostat",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_1_thermostat",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      "Alder heat"
+     ],
+     "area_id": "grove_wing",
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat_cool"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1.0,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.mxz_coordinator_alder_thermostat",
+     "hidden_by": null,
+     "icon": null,
+     "id": "f3b7b61be0ecae17143384083f00d715",
+     "has_entity_name": true,
+     "labels": [
+      "seasonal"
+     ],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": "Alder climate",
+     "object_id_base": "Alder thermostat",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:home-thermometer",
+     "original_name": "Alder thermostat",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 393,
+     "translation_key": "zone_thermostat",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_primary_thermostat",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_2_thermostat",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "hvac_modes": [
+       "off",
+       "heat_cool"
+      ],
+      "min_temp": 61,
+      "max_temp": 88,
+      "target_temp_step": 1.0,
+      "fan_modes": [
+       "auto",
+       "quiet",
+       "low",
+       "medium",
+       "middle",
+       "high"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "climate.mxz_coordinator_cedar_thermostat",
+     "hidden_by": null,
+     "icon": null,
+     "id": "3d3a33b610e236403ab6d7aedf099802",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cedar thermostat",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:home-thermometer",
+     "original_name": "Cedar thermostat",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 393,
+     "translation_key": "zone_thermostat",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_4_thermostat",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_larch_enable",
+     "hidden_by": null,
+     "icon": "mdi:star",
+     "id": "faf3927b35c23d3eb69f866540958637",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch enable",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:sofa",
+     "original_name": "Larch enable",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_enable",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_enable",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_enable",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_juniper_loft_enable",
+     "hidden_by": null,
+     "icon": null,
+     "id": "2f3f67f6525856b8c9ba79150daaef97",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Juniper Loft enable",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:home-thermometer-outline",
+     "original_name": "Juniper Loft enable",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_enable",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_3_enable",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_1_enable",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_alder_enable",
+     "hidden_by": null,
+     "icon": null,
+     "id": "e48cb9aa67f8d1e3864164ff53031fd1",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Alder enable",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:bed",
+     "original_name": "Alder enable",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_enable",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_primary_enable",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_2_enable",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_cedar_enable",
+     "hidden_by": null,
+     "icon": null,
+     "id": "1d56c59751c191797d1234f3bafe7986",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cedar enable",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:home-thermometer-outline",
+     "original_name": "Cedar enable",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_enable",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_4_enable",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_larch_fan_auto",
+     "hidden_by": null,
+     "icon": null,
+     "id": "ec880ece93bf100fca812c5e4619d808",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch fan auto",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:fan-auto",
+     "original_name": "Larch fan auto",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_fan_auto",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_fan_auto",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_fan_auto",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_juniper_loft_fan_auto",
+     "hidden_by": null,
+     "icon": null,
+     "id": "1f67657dedfaad086d3a283976be1ba8",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Juniper Loft fan auto",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:fan-auto",
+     "original_name": "Juniper Loft fan auto",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_fan_auto",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_3_fan_auto",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_1_fan_auto",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_alder_fan_auto",
+     "hidden_by": null,
+     "icon": null,
+     "id": "363e484484a17d746b7322d0881fb29e",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Alder fan auto",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:fan-auto",
+     "original_name": "Alder fan auto",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_fan_auto",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_primary_fan_auto",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_2_fan_auto",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_cedar_fan_auto",
+     "hidden_by": null,
+     "icon": null,
+     "id": "0c107ef4181aa01c74ee47f60451e0c5",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cedar fan auto",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:fan-auto",
+     "original_name": "Cedar fan auto",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_fan_auto",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_4_fan_auto",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_coordinator_enable",
+     "hidden_by": null,
+     "icon": null,
+     "id": "270e6810767a97fe9df3d6fff5816258",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Coordinator enable",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:hvac",
+     "original_name": "Coordinator enable",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "coordinator_enable",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_coordinator_enable",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_eco_idle",
+     "hidden_by": "user",
+     "icon": null,
+     "id": "744dc7fe2066cb10fa420c122ad6e079",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Eco idle",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:leaf",
+     "original_name": "Eco idle",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "eco_idle",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_eco_idle",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_heat_lockout",
+     "hidden_by": null,
+     "icon": null,
+     "id": "c362d60b62724c848deb20efc72152da",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Heat lockout",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:fire-off",
+     "original_name": "Heat lockout",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "heat_lockout",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_heat_lockout",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_cool_lockout",
+     "hidden_by": null,
+     "icon": null,
+     "id": "23279a36373a1be7905a68528be0fd87",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cool lockout",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:snowflake-off",
+     "original_name": "Cool lockout",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "cool_lockout",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_cool_lockout",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "number.mxz_coordinator_larch_target",
+     "hidden_by": null,
+     "icon": null,
+     "id": "6bbc972d93de45e977b524fb7253bdd9",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch target",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:thermostat",
+     "original_name": "Larch target",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_target",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_target",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_target",
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "number.mxz_coordinator_alder_target",
+     "hidden_by": null,
+     "icon": null,
+     "id": "c4253c83ab261a96a8574792dfb28988",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Alder target",
+     "options": {
+      "number": {
+       "display_precision": 1
+      }
+     },
+     "original_device_class": null,
+     "original_icon": "mdi:thermostat",
+     "original_name": "Alder target",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_target",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_primary_target",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_2_target",
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "number.mxz_coordinator_cedar_target",
+     "hidden_by": null,
+     "icon": null,
+     "id": "7c0423c384cbf902ddd8cafc8062e14e",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cedar target",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:thermostat",
+     "original_name": "Cedar target",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_target",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_4_target",
+     "previous_unique_id": null,
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "config",
+     "entity_id": "number.mxz_coordinator_larch_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "3ec931bc9fa4872649ab71cbe3bd6be7",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:arrow-expand-vertical",
+     "original_name": "Larch drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_drift",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_drift",
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "config",
+     "entity_id": "number.mxz_coordinator_juniper_loft_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "7689ed7b1ac31a7b2bd3ce8463dc4e74",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Juniper Loft drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:arrow-expand-vertical",
+     "original_name": "Juniper Loft drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_3_drift",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_1_drift",
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "config",
+     "entity_id": "number.mxz_coordinator_alder_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "060331c01512a59fbd18fdc71e7c8cf9",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Alder drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:arrow-expand-vertical",
+     "original_name": "Alder drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_primary_drift",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_2_drift",
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "config",
+     "entity_id": "number.mxz_coordinator_cedar_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "55ace3f5947c5807a288b617d20bdbb4",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cedar drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:arrow-expand-vertical",
+     "original_name": "Cedar drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_4_drift",
+     "previous_unique_id": null,
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "options": [
+       "cool",
+       "heat"
+      ]
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "select.mxz_coordinator_shared_mode",
+     "hidden_by": null,
+     "icon": null,
+     "id": "26823728e2c3c95a32882c84d27b1cf1",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Shared mode",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:swap-horizontal",
+     "original_name": "Shared mode",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "shared_mode",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_shared_mode",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "sensor.mxz_coordinator_plan",
+     "hidden_by": null,
+     "icon": null,
+     "id": "cbe3228123a7a69cca0f4a9e0a0ccdb5",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Plan",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:head-cog",
+     "original_name": "Plan",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "plan",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_plan",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "config",
+     "entity_id": "button.mxz_coordinator_larch_follow_global_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "0735dc59578e1695511bd9048e13b854",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch follow global drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:backup-restore",
+     "original_name": "Larch follow global drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift_follow_global",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_drift_follow_global",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_drift_follow_global",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "config",
+     "entity_id": "button.mxz_coordinator_juniper_loft_follow_global_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "520d87c8d46b284fcf829a9b87e78984",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Juniper Loft follow global drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:backup-restore",
+     "original_name": "Juniper Loft follow global drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift_follow_global",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_3_drift_follow_global",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_1_drift_follow_global",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "config",
+     "entity_id": "button.mxz_coordinator_alder_follow_global_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "406f7209e1766350de811000f3ca7321",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Alder follow global drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:backup-restore",
+     "original_name": "Alder follow global drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift_follow_global",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_primary_drift_follow_global",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_2_drift_follow_global",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": "user",
+     "entity_category": "config",
+     "entity_id": "button.mxz_coordinator_cedar_follow_global_drift",
+     "hidden_by": null,
+     "icon": null,
+     "id": "e8c91307e2f8904102de2379d63c623d",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Cedar follow global drift",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:backup-restore",
+     "original_name": "Cedar follow global drift",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_drift_follow_global",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_4_drift_follow_global",
+     "previous_unique_id": null,
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "number.mxz_coordinator_larch_heat_to",
+     "hidden_by": null,
+     "icon": null,
+     "id": "6f242172641d8e96a305b9ca057ea36a",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch heat to",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:fire",
+     "original_name": "Larch heat to",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_heat_to",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_target_low",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_target_low",
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "number.mxz_coordinator_larch_cool_to",
+     "hidden_by": null,
+     "icon": null,
+     "id": "0c6c9e24ea6f063bb75efc23e81748c2",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch cool to",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:snowflake",
+     "original_name": "Larch cool to",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_cool_to",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_target_high",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_target_high",
+     "unit_of_measurement": "°F"
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "switch.mxz_coordinator_larch_window_override",
+     "hidden_by": null,
+     "icon": null,
+     "id": "f2c4af70d5396e5a5ff1d51e076766b2",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch window override",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:window-open-variant",
+     "original_name": "Larch window override",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_window_override",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_window_override",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_window_override",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": null,
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": "diagnostic",
+     "entity_id": "binary_sensor.mxz_coordinator_larch_paused_open",
+     "hidden_by": null,
+     "icon": null,
+     "id": "7401e34178aaf71c18b8009ebc73436f",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Larch paused open",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:window-open-variant",
+     "original_name": "Larch paused open",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_paused_open",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_secondary_paused_open",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_0_paused_open",
+     "unit_of_measurement": null
+    },
+    {
+     "aliases": [],
+     "aliases_v2": [
+      null
+     ],
+     "area_id": null,
+     "categories": {},
+     "capabilities": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box"
+     },
+     "compat_name": null,
+     "config_entry_id": "01M7X1V080NPXW2K610JBYAMVK",
+     "config_subentry_id": null,
+     "created_at": "2026-11-20T18:00:00+00:00",
+     "device_class": null,
+     "device_id": "79ee542e8235cf0eb215491300656f9b",
+     "disabled_by": null,
+     "entity_category": null,
+     "entity_id": "number.loft_setpoint",
+     "hidden_by": null,
+     "icon": null,
+     "id": "18d42cce992bcede34f64cbafda13195",
+     "has_entity_name": true,
+     "labels": [],
+     "modified_at": "2026-11-20T18:00:00+00:00",
+     "name": null,
+     "object_id_base": "Juniper Loft target",
+     "options": {},
+     "original_device_class": null,
+     "original_icon": "mdi:thermostat",
+     "original_name": "Juniper Loft target",
+     "platform": "mxz_coordinator",
+     "suggested_object_id": null,
+     "supported_features": 0,
+     "translation_key": "zone_target",
+     "unique_id": "01M7X1V080NPXW2K610JBYAMVK_zone_3_target",
+     "previous_unique_id": "01M7X1V080NPXW2K610JBYAMVK_reordering_1_target",
+     "unit_of_measurement": "°F"
+    }
+   ],
+   "deleted_entities": [],
+   "settings": {
+    "entity_id_parts": null
+   }
+  }
+ },
+ "mxz_coordinator.01M7X1V080NPXW2K610JBYAMVK.mode_change": {
+  "version": 1,
+  "minor_version": 1,
+  "key": "mxz_coordinator.01M7X1V080NPXW2K610JBYAMVK.mode_change",
+  "data": {
+   "mode": "heat",
+   "mode_at": 1795197600.0,
+   "mode_by_votes": false,
+   "last_mode_change": 1795197600.0
+  }
+ },
+ "mxz_coordinator.01M7X1V080NPXW2K610JBYAMVK.openings": {
+  "version": 1,
+  "minor_version": 1,
+  "key": "mxz_coordinator.01M7X1V080NPXW2K610JBYAMVK.openings",
+  "data": {
+   "rooms": {
+    "climate.larch_head": {
+     "state": "paused",
+     "override": null,
+     "paused_at": 1795197645.0,
+     "snapshot": {
+      "hvac_mode": "off",
+      "fan_mode": "auto",
+      "fan_held": false,
+      "vanes": {},
+      "dry": false
+     },
+     "notified": false
+    }
+   }
+  }
+ },
+ "mxz_coordinator.01M7X1V080NPXW2K610JBYAMVK.room_state": {
+  "version": 1,
+  "minor_version": 1,
+  "key": "mxz_coordinator.01M7X1V080NPXW2K610JBYAMVK.room_state",
+  "data": {
+   "saved_at": 1795197645.0,
+   "unit": "°F",
+   "rooms": {
+    "climate.alder_head": {
+     "target": 72.0,
+     "target_low": null,
+     "target_high": null,
+     "drift": null,
+     "enable": true,
+     "hands_off_released": false
+    },
+    "climate.larch_head": {
+     "target": 70.5,
+     "target_low": 66.0,
+     "target_high": 75.0,
+     "drift": null,
+     "enable": true,
+     "hands_off_released": false
+    },
+    "climate.juniper_loft_head": {
+     "target": 69.0,
+     "target_low": null,
+     "target_high": null,
+     "drift": 2.5,
+     "enable": true,
+     "hands_off_released": false
+    },
+    "climate.cedar_head": {
+     "target": 64.0,
+     "target_low": null,
+     "target_high": null,
+     "drift": null,
+     "enable": false,
+     "hands_off_released": false
+    }
+   },
+   "switches": {
+    "coordinator_enable": true,
+    "eco_idle": false,
+    "heat_lockout": false,
+    "cool_lockout": false
+   },
+   "fan": {
+    "climate.alder_head": {
+     "held": true,
+     "last_fan_command": "low",
+     "prior_fan_command": "low"
+    },
+    "climate.larch_head": {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "auto"
+    },
+    "climate.juniper_loft_head": {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "auto"
+    },
+    "climate.cedar_head": {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "auto"
+    }
+   },
+   "floor": {},
+   "head_writes": {
+    "climate.alder_head": {
+     "hvac_mode": [
+      [
+       "heat",
+       0
+      ]
+     ],
+     "temperature": [
+      [
+       72.0,
+       0
+      ]
+     ]
+    }
+   },
+   "mode": {
+    "mode": "heat",
+    "mode_at": 1795197600.0,
+    "mode_by_votes": false,
+    "last_mode_change": 1795197600.0
+   },
+   "openings": {
+    "rooms": {
+     "climate.larch_head": {
+      "state": "paused",
+      "override": null,
+      "paused_at": 1795197645.0,
+      "snapshot": {
+       "hvac_mode": "off",
+       "fan_mode": "auto",
+       "fan_held": false,
+       "vanes": {},
+       "dry": false
+      },
+      "notified": false
+     }
+    }
+   }
+  }
+ },
+ "core.restore_state": {
+  "version": 1,
+  "minor_version": 1,
+  "key": "core.restore_state",
+  "data": [
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_alder_target",
+     "state": "72.0",
+     "attributes": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box",
+      "unit_of_measurement": "°F",
+      "icon": "mdi:thermostat",
+      "friendly_name": "Grove heat pump Alder target"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC684EVYJ61EJXC1YM5R",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 88.0,
+     "native_min_value": 61.0,
+     "native_step": 1.0,
+     "native_unit_of_measurement": "°F",
+     "native_value": 72.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "c4253c83ab261a96a8574792dfb28988"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_larch_target",
+     "state": "70.5",
+     "attributes": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box",
+      "unit_of_measurement": "°F",
+      "icon": "mdi:thermostat",
+      "friendly_name": "Grove heat pump Larch target"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68S1RWQPN53HVPRPXM",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 88.0,
+     "native_min_value": 61.0,
+     "native_step": 1.0,
+     "native_unit_of_measurement": "°F",
+     "native_value": 70.5
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "6bbc972d93de45e977b524fb7253bdd9"
+   },
+   {
+    "state": {
+     "entity_id": "number.loft_setpoint",
+     "state": "69.0",
+     "attributes": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box",
+      "unit_of_measurement": "°F",
+      "icon": "mdi:thermostat",
+      "friendly_name": "Grove heat pump Juniper Loft target"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68J69PNRDDDNCRW6PF",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 88.0,
+     "native_min_value": 61.0,
+     "native_step": 1.0,
+     "native_unit_of_measurement": "°F",
+     "native_value": 69.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "18d42cce992bcede34f64cbafda13195"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_cedar_target",
+     "state": "64.0",
+     "attributes": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box",
+      "unit_of_measurement": "°F",
+      "icon": "mdi:thermostat",
+      "friendly_name": "Grove heat pump Cedar target"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC682AAQB0Z9VDJ7RPWW",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 88.0,
+     "native_min_value": 61.0,
+     "native_step": 1.0,
+     "native_unit_of_measurement": "°F",
+     "native_value": 64.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "7c0423c384cbf902ddd8cafc8062e14e"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_alder_drift",
+     "state": "1.0",
+     "attributes": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box",
+      "override": false,
+      "drift_heat": 2.0,
+      "drift_cool": 1.0,
+      "unit_of_measurement": "°F",
+      "icon": "mdi:arrow-expand-vertical",
+      "friendly_name": "Grove heat pump Alder drift"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68JYQKPBXWJ9Z28Q7T",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 5.0,
+     "native_min_value": 0.5,
+     "native_step": 0.25,
+     "native_unit_of_measurement": "°F",
+     "native_value": 1.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "060331c01512a59fbd18fdc71e7c8cf9"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_larch_drift",
+     "state": "1.0",
+     "attributes": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box",
+      "override": false,
+      "drift_heat": 2.0,
+      "drift_cool": 1.0,
+      "unit_of_measurement": "°F",
+      "icon": "mdi:arrow-expand-vertical",
+      "friendly_name": "Grove heat pump Larch drift"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68FAK4752508KWY41P",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 5.0,
+     "native_min_value": 0.5,
+     "native_step": 0.25,
+     "native_unit_of_measurement": "°F",
+     "native_value": 1.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "3ec931bc9fa4872649ab71cbe3bd6be7"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_juniper_loft_drift",
+     "state": "2.5",
+     "attributes": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box",
+      "override": true,
+      "drift_heat": 2.5,
+      "drift_cool": 2.5,
+      "unit_of_measurement": "°F",
+      "icon": "mdi:arrow-expand-vertical",
+      "friendly_name": "Grove heat pump Juniper Loft drift"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68C97DTFMYZJFXB931",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 5.0,
+     "native_min_value": 0.5,
+     "native_step": 0.25,
+     "native_unit_of_measurement": "°F",
+     "native_value": 2.5
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "7689ed7b1ac31a7b2bd3ce8463dc4e74"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_cedar_drift",
+     "state": "1.0",
+     "attributes": {
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.25,
+      "mode": "box",
+      "override": false,
+      "drift_heat": 2.0,
+      "drift_cool": 1.0,
+      "unit_of_measurement": "°F",
+      "icon": "mdi:arrow-expand-vertical",
+      "friendly_name": "Grove heat pump Cedar drift"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68JN1CKYBWDHP2APAA",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 5.0,
+     "native_min_value": 0.5,
+     "native_step": 0.25,
+     "native_unit_of_measurement": "°F",
+     "native_value": 1.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "55ace3f5947c5807a288b617d20bdbb4"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_larch_heat_to",
+     "state": "66.0",
+     "attributes": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box",
+      "unit_of_measurement": "°F",
+      "icon": "mdi:fire",
+      "friendly_name": "Grove heat pump Larch heat to"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68J99DFAQXEVXJ9ASX",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 88.0,
+     "native_min_value": 61.0,
+     "native_step": 1.0,
+     "native_unit_of_measurement": "°F",
+     "native_value": 66.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "6f242172641d8e96a305b9ca057ea36a"
+   },
+   {
+    "state": {
+     "entity_id": "number.mxz_coordinator_larch_cool_to",
+     "state": "75.0",
+     "attributes": {
+      "min": 61.0,
+      "max": 88.0,
+      "step": 1.0,
+      "mode": "box",
+      "unit_of_measurement": "°F",
+      "icon": "mdi:snowflake",
+      "friendly_name": "Grove heat pump Larch cool to"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC680ADSFBKASB2N7M4C",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "native_max_value": 88.0,
+     "native_min_value": 61.0,
+     "native_step": 1.0,
+     "native_unit_of_measurement": "°F",
+     "native_value": 75.0
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "0c6c9e24ea6f063bb75efc23e81748c2"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_alder_enable",
+     "state": "on",
+     "attributes": {
+      "icon": "mdi:bed",
+      "friendly_name": "Grove heat pump Alder enable"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC682PN6F5ZE1M1YYZY5",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "hands_off_released": false
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "e48cb9aa67f8d1e3864164ff53031fd1"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_larch_enable",
+     "state": "on",
+     "attributes": {
+      "icon": "mdi:star",
+      "friendly_name": "Grove heat pump Larch enable"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC685J6Q6W2RQ59S00M3",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "hands_off_released": false
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "faf3927b35c23d3eb69f866540958637"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_juniper_loft_enable",
+     "state": "on",
+     "attributes": {
+      "icon": "mdi:home-thermometer-outline",
+      "friendly_name": "Grove heat pump Juniper Loft enable"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68NBW97PT06D11DNZV",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "hands_off_released": false
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "2f3f67f6525856b8c9ba79150daaef97"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_cedar_enable",
+     "state": "off",
+     "attributes": {
+      "icon": "mdi:home-thermometer-outline",
+      "friendly_name": "Grove heat pump Cedar enable"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68CX9KMNADN8EEC2EX",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "hands_off_released": false
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "1d56c59751c191797d1234f3bafe7986"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_alder_fan_auto",
+     "state": "off",
+     "attributes": {
+      "last_fan_command": "low",
+      "prior_fan_command": "low",
+      "fan_control_reason": null,
+      "icon": "mdi:fan-auto",
+      "friendly_name": "Grove heat pump Alder fan auto"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:01:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68SGF4F5P1VQ4W1Y7M",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "held": true,
+     "last_fan_command": "low",
+     "prior_fan_command": "low"
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "363e484484a17d746b7322d0881fb29e"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_larch_fan_auto",
+     "state": "on",
+     "attributes": {
+      "last_fan_command": "auto",
+      "prior_fan_command": "auto",
+      "fan_control_reason": null,
+      "icon": "mdi:fan-auto",
+      "friendly_name": "Grove heat pump Larch fan auto"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:01:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC683M7C1HFK4MRSJTJM",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "auto"
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "ec880ece93bf100fca812c5e4619d808"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_juniper_loft_fan_auto",
+     "state": "on",
+     "attributes": {
+      "last_fan_command": "auto",
+      "prior_fan_command": "auto",
+      "fan_control_reason": null,
+      "icon": "mdi:fan-auto",
+      "friendly_name": "Grove heat pump Juniper Loft fan auto"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:01:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68A5NAN0A9D4KGMXGZ",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "auto"
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "1f67657dedfaad086d3a283976be1ba8"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_cedar_fan_auto",
+     "state": "on",
+     "attributes": {
+      "last_fan_command": "auto",
+      "prior_fan_command": "auto",
+      "fan_control_reason": null,
+      "icon": "mdi:fan-auto",
+      "friendly_name": "Grove heat pump Cedar fan auto"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:01:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68WPXW958GTRDR2A0A",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": {
+     "held": false,
+     "last_fan_command": "auto",
+     "prior_fan_command": "auto"
+    },
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "0c107ef4181aa01c74ee47f60451e0c5"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_coordinator_enable",
+     "state": "on",
+     "attributes": {
+      "icon": "mdi:hvac",
+      "friendly_name": "Grove heat pump Coordinator enable"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68YNZE7TDY8N1WZ08Z",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "270e6810767a97fe9df3d6fff5816258"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_eco_idle",
+     "state": "off",
+     "attributes": {
+      "icon": "mdi:leaf",
+      "friendly_name": "Grove heat pump Eco idle"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68G7190NE9KCP3P61B",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "744dc7fe2066cb10fa420c122ad6e079"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_heat_lockout",
+     "state": "off",
+     "attributes": {
+      "icon": "mdi:fire-off",
+      "friendly_name": "Grove heat pump Heat lockout"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68KZHXC9RGAX08ESXX",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "c362d60b62724c848deb20efc72152da"
+   },
+   {
+    "state": {
+     "entity_id": "switch.mxz_coordinator_cool_lockout",
+     "state": "off",
+     "attributes": {
+      "icon": "mdi:snowflake-off",
+      "friendly_name": "Grove heat pump Cool lockout"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC6890NXEKEAWRFCHRQB",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "23279a36373a1be7905a68528be0fd87"
+   },
+   {
+    "state": {
+     "entity_id": "select.mxz_coordinator_shared_mode",
+     "state": "heat",
+     "attributes": {
+      "options": [
+       "cool",
+       "heat"
+      ],
+      "icon": "mdi:swap-horizontal",
+      "friendly_name": "Grove heat pump Shared mode"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68KQMGWJWEG8VNDNAM",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "26823728e2c3c95a32882c84d27b1cf1"
+   },
+   {
+    "state": {
+     "entity_id": "button.mxz_coordinator_alder_follow_global_drift",
+     "state": "unknown",
+     "attributes": {
+      "icon": "mdi:backup-restore",
+      "friendly_name": "Grove heat pump Alder follow global drift"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68MPX0QMVFBJ0B68X0",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "406f7209e1766350de811000f3ca7321"
+   },
+   {
+    "state": {
+     "entity_id": "button.mxz_coordinator_larch_follow_global_drift",
+     "state": "unknown",
+     "attributes": {
+      "icon": "mdi:backup-restore",
+      "friendly_name": "Grove heat pump Larch follow global drift"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC68B0H40N60DHHGBD60",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "0735dc59578e1695511bd9048e13b854"
+   },
+   {
+    "state": {
+     "entity_id": "button.mxz_coordinator_juniper_loft_follow_global_drift",
+     "state": "unknown",
+     "attributes": {
+      "icon": "mdi:backup-restore",
+      "friendly_name": "Grove heat pump Juniper Loft follow global drift"
+     },
+     "last_changed": "2026-11-20T18:00:45+00:00",
+     "last_reported": "2026-11-20T18:00:45+00:00",
+     "last_updated": "2026-11-20T18:00:45+00:00",
+     "context": {
+      "id": "01M7X1WC684QAFN5055J4M5CK9",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:01:45+00:00",
+    "entity_registry_id": "520d87c8d46b284fcf829a9b87e78984"
+   },
+   {
+    "state": {
+     "entity_id": "button.mxz_coordinator_cedar_follow_global_drift",
+     "state": "unknown",
+     "attributes": {
+      "icon": "mdi:backup-restore",
+      "friendly_name": "Grove heat pump Cedar follow global drift"
+     },
+     "last_changed": "2026-11-20T18:00:00+00:00",
+     "last_reported": "2026-11-20T18:00:00+00:00",
+     "last_updated": "2026-11-20T18:00:00+00:00",
+     "context": {
+      "id": "01M7X1V08061KCTWM8PSX8Y1VR",
+      "parent_id": null,
+      "user_id": null
+     }
+    },
+    "extra_data": null,
+    "last_seen": "2026-11-20T18:00:00+00:00",
+    "entity_registry_id": "e8c91307e2f8904102de2379d63c623d"
+   }
+  ]
+ }
+}

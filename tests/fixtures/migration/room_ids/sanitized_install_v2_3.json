@@ -1,0 +1,2061 @@
+{
+  "entry": {
+    "version": 2,
+    "minor_version": 3,
+    "disabled_by": null,
+    "entry_id": "mxz_entry_01",
+    "title": "MXZ Unit 1",
+    "domain": "mxz_coordinator",
+    "unique_id": "climate.head_1|climate.head_2|climate.head_3|climate.head_4",
+    "data": {
+      "notify_service": "notify.phone",
+      "zones": [
+        {
+          "max_age": 360.0,
+          "evidence_basis": "ha_state_write",
+          "floor_low": 45.0,
+          "name": "Room A",
+          "climate": "climate.head_1",
+          "sensor": "sensor.room_a_temp",
+          "vane_vertical": null,
+          "vane_horizontal": null,
+          "stage_sensor": null
+        },
+        {
+          "max_age": 360.0,
+          "evidence_basis": "ha_state_write",
+          "floor_low": 50.0,
+          "dual_setpoint": true,
+          "opening_pause_enable": true,
+          "opening_open_delay": 30.0,
+          "name": "Room B",
+          "climate": "climate.head_2",
+          "sensor": "sensor.room_b_temp",
+          "opening_entity": "binary_sensor.room_b_window"
+        },
+        {
+          "max_age": 360.0,
+          "evidence_basis": "ha_state_write",
+          "hands_off": true,
+          "floor_low": 45.0,
+          "name": "Room C",
+          "climate": "climate.head_3",
+          "sensor": "sensor.room_c_temp"
+        },
+        {
+          "max_age": 360.0,
+          "evidence_basis": "ha_state_write",
+          "floor_low": 45.0,
+          "name": "Room D",
+          "climate": "climate.head_4",
+          "sensor": "sensor.room_d_temp",
+          "vane_vertical": null,
+          "vane_horizontal": null,
+          "stage_sensor": null
+        }
+      ]
+    },
+    "options": {
+      "demand_threshold": 3.0,
+      "engage_deadband": 1.0,
+      "drift_cooler_by": 2.0,
+      "mode_hysteresis": 900.0,
+      "eco_cool_max": 78.0,
+      "eco_heat_min": 50.0,
+      "clamp_min": 59.0,
+      "clamp_max": 88.0,
+      "resting_mode_bias": "last",
+      "heat_lockout_floor": 58.0,
+      "cool_lockout_ceiling": 80.0,
+      "changeover_heat_above": 68.0,
+      "changeover_cool_below": 50.0,
+      "accept_head_changes": true,
+      "fan_boost_enable": true,
+      "fan_boost_max": "high",
+      "inhibit_active_state": "on",
+      "inhibit_action": "fan_only",
+      "idle_action": "off",
+      "coil_dry_minutes": 10.0,
+      "inhibit_entity": "binary_sensor.outdoor_inhibit"
+    }
+  },
+  "device": {
+    "disabled_by": null,
+    "id": "mxz_device_01",
+    "config_entries": [
+      "mxz_entry_01"
+    ],
+    "identifiers": [
+      [
+        "mxz_coordinator",
+        "mxz_entry_01"
+      ]
+    ],
+    "name": "MXZ Coordinator",
+    "manufacturer": "MXZ Coordinator",
+    "model": "Multi-zone mini-split coordinator",
+    "configuration_url": "https://github.com/dkpnw/ha-mxz-coordinator#removing",
+    "name_by_user": "Custom MXZ Unit",
+    "area_id": "area_1"
+  },
+  "entities": [
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 394,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_01",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "climate",
+      "unique_id": "mxz_entry_01_secondary_thermostat",
+      "previous_unique_id": "mxz_entry_01_reordering_0_thermostat",
+      "entity_id": "climate.mxz_coordinator_room_b_thermostat",
+      "suggested_object_id": null,
+      "translation_key": "zone_thermostat",
+      "has_entity_name": true,
+      "original_name": "Room B thermostat",
+      "object_id_base": "Room B thermostat",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "hvac_modes": [
+          "off",
+          "heat_cool"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1.0
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:home-thermometer"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 393,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_02",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "climate",
+      "unique_id": "mxz_entry_01_zone_3_thermostat",
+      "previous_unique_id": "mxz_entry_01_reordering_1_thermostat",
+      "entity_id": "climate.mxz_coordinator_room_c_thermostat",
+      "suggested_object_id": null,
+      "translation_key": "zone_thermostat",
+      "has_entity_name": true,
+      "original_name": "Room C thermostat",
+      "object_id_base": "Room C thermostat",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "hvac_modes": [
+          "off",
+          "heat_cool"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1.0
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:home-thermometer"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 393,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_03",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "climate",
+      "unique_id": "mxz_entry_01_primary_thermostat",
+      "previous_unique_id": "mxz_entry_01_reordering_2_thermostat",
+      "entity_id": "climate.mxz_coordinator_room_a_thermostat",
+      "suggested_object_id": null,
+      "translation_key": "zone_thermostat",
+      "has_entity_name": true,
+      "original_name": "Room A thermostat",
+      "object_id_base": "Room A thermostat",
+      "original_name_unprefixed": null,
+      "name": "Custom Room A thermostat",
+      "compat_name": null,
+      "aliases": [
+        "Room A alias 1"
+      ],
+      "compat_aliases": [],
+      "labels": [
+        "label_1"
+      ],
+      "area_id": "area_1",
+      "capabilities": {
+        "hvac_modes": [
+          "off",
+          "heat_cool"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1.0
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:home-thermometer"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 393,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_04",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "climate",
+      "unique_id": "mxz_entry_01_zone_4_thermostat",
+      "previous_unique_id": null,
+      "entity_id": "climate.mxz_coordinator_room_d_thermostat",
+      "suggested_object_id": null,
+      "translation_key": "zone_thermostat",
+      "has_entity_name": true,
+      "original_name": "Room D thermostat",
+      "object_id_base": "Room D thermostat",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "hvac_modes": [
+          "off",
+          "heat_cool"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1.0
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:home-thermometer"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_05",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_secondary_enable",
+      "previous_unique_id": "mxz_entry_01_reordering_0_enable",
+      "entity_id": "switch.mxz_coordinator_room_b_enable",
+      "suggested_object_id": null,
+      "translation_key": "zone_enable",
+      "has_entity_name": true,
+      "original_name": "Room B enable",
+      "object_id_base": "Room B enable",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": "mdi:star",
+      "original_icon": "mdi:sofa"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_06",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_zone_3_enable",
+      "previous_unique_id": "mxz_entry_01_reordering_1_enable",
+      "entity_id": "switch.mxz_coordinator_room_c_enable",
+      "suggested_object_id": null,
+      "translation_key": "zone_enable",
+      "has_entity_name": true,
+      "original_name": "Room C enable",
+      "object_id_base": "Room C enable",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:home-thermometer-outline"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_07",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_primary_enable",
+      "previous_unique_id": "mxz_entry_01_reordering_2_enable",
+      "entity_id": "switch.mxz_coordinator_room_a_enable",
+      "suggested_object_id": null,
+      "translation_key": "zone_enable",
+      "has_entity_name": true,
+      "original_name": "Room A enable",
+      "object_id_base": "Room A enable",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:bed"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_08",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_zone_4_enable",
+      "previous_unique_id": null,
+      "entity_id": "switch.mxz_coordinator_room_d_enable",
+      "suggested_object_id": null,
+      "translation_key": "zone_enable",
+      "has_entity_name": true,
+      "original_name": "Room D enable",
+      "object_id_base": "Room D enable",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:home-thermometer-outline"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_09",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_secondary_fan_auto",
+      "previous_unique_id": "mxz_entry_01_reordering_0_fan_auto",
+      "entity_id": "switch.mxz_coordinator_room_b_fan_auto",
+      "suggested_object_id": null,
+      "translation_key": "zone_fan_auto",
+      "has_entity_name": true,
+      "original_name": "Room B fan auto",
+      "object_id_base": "Room B fan auto",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:fan-auto"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_10",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_zone_3_fan_auto",
+      "previous_unique_id": "mxz_entry_01_reordering_1_fan_auto",
+      "entity_id": "switch.mxz_coordinator_room_c_fan_auto",
+      "suggested_object_id": null,
+      "translation_key": "zone_fan_auto",
+      "has_entity_name": true,
+      "original_name": "Room C fan auto",
+      "object_id_base": "Room C fan auto",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:fan-auto"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_11",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_primary_fan_auto",
+      "previous_unique_id": "mxz_entry_01_reordering_2_fan_auto",
+      "entity_id": "switch.mxz_coordinator_room_a_fan_auto",
+      "suggested_object_id": null,
+      "translation_key": "zone_fan_auto",
+      "has_entity_name": true,
+      "original_name": "Room A fan auto",
+      "object_id_base": "Room A fan auto",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:fan-auto"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_12",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_zone_4_fan_auto",
+      "previous_unique_id": null,
+      "entity_id": "switch.mxz_coordinator_room_d_fan_auto",
+      "suggested_object_id": null,
+      "translation_key": "zone_fan_auto",
+      "has_entity_name": true,
+      "original_name": "Room D fan auto",
+      "object_id_base": "Room D fan auto",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:fan-auto"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_13",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_coordinator_enable",
+      "previous_unique_id": null,
+      "entity_id": "switch.mxz_unit_1_coordinator_enable",
+      "suggested_object_id": null,
+      "translation_key": "coordinator_enable",
+      "has_entity_name": true,
+      "original_name": "Coordinator enable",
+      "object_id_base": "Coordinator enable",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:hvac"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": "user",
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_14",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_eco_idle",
+      "previous_unique_id": null,
+      "entity_id": "switch.mxz_unit_1_eco_idle",
+      "suggested_object_id": null,
+      "translation_key": "eco_idle",
+      "has_entity_name": true,
+      "original_name": "Eco idle",
+      "object_id_base": "Eco idle",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:leaf"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_15",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_heat_lockout",
+      "previous_unique_id": null,
+      "entity_id": "switch.mxz_unit_1_heat_lockout",
+      "suggested_object_id": null,
+      "translation_key": "heat_lockout",
+      "has_entity_name": true,
+      "original_name": "Heat lockout",
+      "object_id_base": "Heat lockout",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:fire-off"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_16",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_cool_lockout",
+      "previous_unique_id": null,
+      "entity_id": "switch.mxz_unit_1_cool_lockout",
+      "suggested_object_id": null,
+      "translation_key": "cool_lockout",
+      "has_entity_name": true,
+      "original_name": "Cool lockout",
+      "object_id_base": "Cool lockout",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:snowflake-off"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_17",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_secondary_target",
+      "previous_unique_id": "mxz_entry_01_reordering_0_target",
+      "entity_id": "number.mxz_coordinator_room_b_target",
+      "suggested_object_id": null,
+      "translation_key": "zone_target",
+      "has_entity_name": true,
+      "original_name": "Room B target",
+      "object_id_base": "Room B target",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 61.0,
+        "max": 88.0,
+        "step": 1.0,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:thermostat"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_18",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_primary_target",
+      "previous_unique_id": "mxz_entry_01_reordering_2_target",
+      "entity_id": "number.mxz_coordinator_room_a_target",
+      "suggested_object_id": null,
+      "translation_key": "zone_target",
+      "has_entity_name": true,
+      "original_name": "Room A target",
+      "object_id_base": "Room A target",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 61.0,
+        "max": 88.0,
+        "step": 1.0,
+        "mode": "box"
+      },
+      "options": {
+        "number": {
+          "display_precision": 1
+        }
+      },
+      "icon": null,
+      "original_icon": "mdi:thermostat"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_19",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_zone_4_target",
+      "previous_unique_id": null,
+      "entity_id": "number.mxz_coordinator_room_d_target",
+      "suggested_object_id": null,
+      "translation_key": "zone_target",
+      "has_entity_name": true,
+      "original_name": "Room D target",
+      "object_id_base": "Room D target",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 61.0,
+        "max": 88.0,
+        "step": 1.0,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:thermostat"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_20",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_secondary_drift",
+      "previous_unique_id": "mxz_entry_01_reordering_0_drift",
+      "entity_id": "number.mxz_coordinator_room_b_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift",
+      "has_entity_name": true,
+      "original_name": "Room B drift",
+      "object_id_base": "Room B drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 0.5,
+        "max": 5.0,
+        "step": 0.25,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:arrow-expand-vertical"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_21",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_zone_3_drift",
+      "previous_unique_id": "mxz_entry_01_reordering_1_drift",
+      "entity_id": "number.mxz_coordinator_room_c_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift",
+      "has_entity_name": true,
+      "original_name": "Room C drift",
+      "object_id_base": "Room C drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 0.5,
+        "max": 5.0,
+        "step": 0.25,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:arrow-expand-vertical"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_22",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_primary_drift",
+      "previous_unique_id": "mxz_entry_01_reordering_2_drift",
+      "entity_id": "number.mxz_coordinator_room_a_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift",
+      "has_entity_name": true,
+      "original_name": "Room A drift",
+      "object_id_base": "Room A drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 0.5,
+        "max": 5.0,
+        "step": 0.25,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:arrow-expand-vertical"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_23",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_zone_4_drift",
+      "previous_unique_id": null,
+      "entity_id": "number.mxz_coordinator_room_d_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift",
+      "has_entity_name": true,
+      "original_name": "Room D drift",
+      "object_id_base": "Room D drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 0.5,
+        "max": 5.0,
+        "step": 0.25,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:arrow-expand-vertical"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_24",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "select",
+      "unique_id": "mxz_entry_01_shared_mode",
+      "previous_unique_id": null,
+      "entity_id": "select.mxz_unit_1_shared_mode",
+      "suggested_object_id": null,
+      "translation_key": "shared_mode",
+      "has_entity_name": true,
+      "original_name": "Shared mode",
+      "object_id_base": "Shared mode",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "options": [
+          "cool",
+          "heat"
+        ]
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:swap-horizontal"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_25",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "sensor",
+      "unique_id": "mxz_entry_01_plan",
+      "previous_unique_id": null,
+      "entity_id": "sensor.mxz_unit_1_plan",
+      "suggested_object_id": null,
+      "translation_key": "plan",
+      "has_entity_name": true,
+      "original_name": "Plan",
+      "object_id_base": "Plan",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:head-cog"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_26",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "button",
+      "unique_id": "mxz_entry_01_secondary_drift_follow_global",
+      "previous_unique_id": "mxz_entry_01_reordering_0_drift_follow_global",
+      "entity_id": "button.mxz_coordinator_room_b_follow_global_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift_follow_global",
+      "has_entity_name": true,
+      "original_name": "Room B follow global drift",
+      "object_id_base": "Room B follow global drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:backup-restore"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_27",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "button",
+      "unique_id": "mxz_entry_01_zone_3_drift_follow_global",
+      "previous_unique_id": "mxz_entry_01_reordering_1_drift_follow_global",
+      "entity_id": "button.mxz_coordinator_room_c_follow_global_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift_follow_global",
+      "has_entity_name": true,
+      "original_name": "Room C follow global drift",
+      "object_id_base": "Room C follow global drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:backup-restore"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_28",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "button",
+      "unique_id": "mxz_entry_01_primary_drift_follow_global",
+      "previous_unique_id": "mxz_entry_01_reordering_2_drift_follow_global",
+      "entity_id": "button.mxz_coordinator_room_a_follow_global_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift_follow_global",
+      "has_entity_name": true,
+      "original_name": "Room A follow global drift",
+      "object_id_base": "Room A follow global drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:backup-restore"
+    },
+    {
+      "disabled_by": "user",
+      "hidden_by": null,
+      "entity_category": "config",
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_29",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "button",
+      "unique_id": "mxz_entry_01_zone_4_drift_follow_global",
+      "previous_unique_id": null,
+      "entity_id": "button.mxz_coordinator_room_d_follow_global_drift",
+      "suggested_object_id": null,
+      "translation_key": "zone_drift_follow_global",
+      "has_entity_name": true,
+      "original_name": "Room D follow global drift",
+      "object_id_base": "Room D follow global drift",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:backup-restore"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_30",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_secondary_target_low",
+      "previous_unique_id": "mxz_entry_01_reordering_0_target_low",
+      "entity_id": "number.mxz_coordinator_room_b_heat_to",
+      "suggested_object_id": null,
+      "translation_key": "zone_heat_to",
+      "has_entity_name": true,
+      "original_name": "Room B heat to",
+      "object_id_base": "Room B heat to",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 61.0,
+        "max": 88.0,
+        "step": 1.0,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:fire"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_31",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_secondary_target_high",
+      "previous_unique_id": "mxz_entry_01_reordering_0_target_high",
+      "entity_id": "number.mxz_coordinator_room_b_cool_to",
+      "suggested_object_id": null,
+      "translation_key": "zone_cool_to",
+      "has_entity_name": true,
+      "original_name": "Room B cool to",
+      "object_id_base": "Room B cool to",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 61.0,
+        "max": 88.0,
+        "step": 1.0,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:snowflake"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_32",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "switch",
+      "unique_id": "mxz_entry_01_secondary_window_override",
+      "previous_unique_id": "mxz_entry_01_reordering_0_window_override",
+      "entity_id": "switch.mxz_coordinator_room_b_window_override",
+      "suggested_object_id": null,
+      "translation_key": "zone_window_override",
+      "has_entity_name": true,
+      "original_name": "Room B window override",
+      "object_id_base": "Room B window override",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:window-open-variant"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": "diagnostic",
+      "supported_features": 0,
+      "unit_of_measurement": null,
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_33",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "binary_sensor",
+      "unique_id": "mxz_entry_01_secondary_paused_open",
+      "previous_unique_id": "mxz_entry_01_reordering_0_paused_open",
+      "entity_id": "binary_sensor.mxz_coordinator_room_b_paused_open",
+      "suggested_object_id": null,
+      "translation_key": "zone_paused_open",
+      "has_entity_name": true,
+      "original_name": "Room B paused open",
+      "object_id_base": "Room B paused open",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": null,
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:window-open-variant"
+    },
+    {
+      "disabled_by": null,
+      "hidden_by": null,
+      "entity_category": null,
+      "supported_features": 0,
+      "unit_of_measurement": "°F",
+      "original_device_class": null,
+      "device_class": null,
+      "id": "mxz_ent_34",
+      "config_entry_id": "mxz_entry_01",
+      "device_id": "mxz_device_01",
+      "platform": "mxz_coordinator",
+      "domain": "number",
+      "unique_id": "mxz_entry_01_zone_3_target",
+      "previous_unique_id": "mxz_entry_01_reordering_1_target",
+      "entity_id": "number.my_custom_target",
+      "suggested_object_id": null,
+      "translation_key": "zone_target",
+      "has_entity_name": true,
+      "original_name": "Room C target",
+      "object_id_base": "Room C target",
+      "original_name_unprefixed": null,
+      "name": null,
+      "compat_name": null,
+      "aliases": [],
+      "compat_aliases": [],
+      "labels": [],
+      "area_id": null,
+      "capabilities": {
+        "min": 61.0,
+        "max": 88.0,
+        "step": 1.0,
+        "mode": "box"
+      },
+      "options": {},
+      "icon": null,
+      "original_icon": "mdi:thermostat"
+    }
+  ],
+  "external_entities": [
+    {
+      "entity_id": "climate.head_1",
+      "state": "unknown",
+      "attributes": {
+        "hvac_modes": [
+          "off",
+          "heat",
+          "cool",
+          "dry",
+          "fan_only"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1,
+        "supported_features": 393,
+        "unit_of_measurement": null
+      }
+    },
+    {
+      "entity_id": "sensor.room_a_temp",
+      "state": "unknown",
+      "attributes": {}
+    },
+    {
+      "entity_id": "climate.head_2",
+      "state": "unknown",
+      "attributes": {
+        "hvac_modes": [
+          "off",
+          "heat",
+          "cool",
+          "dry",
+          "fan_only"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1,
+        "supported_features": 393,
+        "unit_of_measurement": null
+      }
+    },
+    {
+      "entity_id": "sensor.room_b_temp",
+      "state": "unknown",
+      "attributes": {}
+    },
+    {
+      "entity_id": "binary_sensor.room_b_window",
+      "state": "unknown",
+      "attributes": {}
+    },
+    {
+      "entity_id": "climate.head_3",
+      "state": "unknown",
+      "attributes": {
+        "hvac_modes": [
+          "off",
+          "heat",
+          "cool",
+          "dry",
+          "fan_only"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1,
+        "supported_features": 393,
+        "unit_of_measurement": null
+      }
+    },
+    {
+      "entity_id": "sensor.room_c_temp",
+      "state": "unknown",
+      "attributes": {}
+    },
+    {
+      "entity_id": "climate.head_4",
+      "state": "unknown",
+      "attributes": {
+        "hvac_modes": [
+          "off",
+          "heat",
+          "cool",
+          "dry",
+          "fan_only"
+        ],
+        "fan_modes": [
+          "auto",
+          "quiet",
+          "low",
+          "medium",
+          "middle",
+          "high"
+        ],
+        "min_temp": 61,
+        "max_temp": 88,
+        "target_temp_step": 1,
+        "supported_features": 393,
+        "unit_of_measurement": null
+      }
+    },
+    {
+      "entity_id": "sensor.room_d_temp",
+      "state": "unknown",
+      "attributes": {}
+    },
+    {
+      "entity_id": "binary_sensor.outdoor_inhibit",
+      "state": "unknown",
+      "attributes": {}
+    }
+  ],
+  "stores": {
+    "room_state": {
+      "saved_at": 1795197645.0,
+      "unit": "°F",
+      "fan": {
+        "climate.head_1": {
+          "held": true,
+          "last_fan_command": "low",
+          "prior_fan_command": "low"
+        },
+        "climate.head_2": {
+          "held": false,
+          "last_fan_command": "auto",
+          "prior_fan_command": "auto"
+        },
+        "climate.head_3": {
+          "held": false,
+          "last_fan_command": "auto",
+          "prior_fan_command": "auto"
+        },
+        "climate.head_4": {
+          "held": false,
+          "last_fan_command": "auto",
+          "prior_fan_command": "auto"
+        }
+      },
+      "rooms": {
+        "climate.head_1": {
+          "target": 72.0,
+          "target_low": null,
+          "target_high": null,
+          "drift": null,
+          "enable": true,
+          "hands_off_released": false
+        },
+        "climate.head_2": {
+          "target": 70.5,
+          "target_low": 66.0,
+          "target_high": 75.0,
+          "drift": null,
+          "enable": true,
+          "hands_off_released": false
+        },
+        "climate.head_3": {
+          "target": 69.0,
+          "target_low": null,
+          "target_high": null,
+          "drift": 2.5,
+          "enable": true,
+          "hands_off_released": false
+        },
+        "climate.head_4": {
+          "target": 64.0,
+          "target_low": null,
+          "target_high": null,
+          "drift": null,
+          "enable": false,
+          "hands_off_released": false
+        }
+      },
+      "floor": {},
+      "head_writes": {
+        "climate.head_1": {
+          "hvac_mode": [
+            [
+              "heat",
+              0
+            ]
+          ],
+          "temperature": [
+            [
+              72.0,
+              0
+            ]
+          ]
+        }
+      },
+      "mode": {
+        "mode": "heat",
+        "mode_at": 1795197600.0,
+        "mode_by_votes": false,
+        "last_mode_change": 1795197600.0
+      },
+      "openings": {
+        "rooms": {
+          "climate.head_2": {
+            "state": "paused",
+            "override": null,
+            "paused_at": 1795197645.0,
+            "notified": false,
+            "snapshot": {
+              "hvac_mode": "off",
+              "fan_mode": "auto",
+              "fan_held": false,
+              "dry": false,
+              "vanes": {}
+            }
+          }
+        }
+      },
+      "switches": {
+        "coordinator_enable": true,
+        "eco_idle": false,
+        "heat_lockout": false,
+        "cool_lockout": false
+      }
+    },
+    "openings": {
+      "rooms": {
+        "climate.head_2": {
+          "state": "paused",
+          "override": null,
+          "paused_at": 1795197645.0,
+          "notified": false,
+          "snapshot": {
+            "hvac_mode": "off",
+            "fan_mode": "auto",
+            "fan_held": false,
+            "dry": false,
+            "vanes": {}
+          }
+        }
+      }
+    },
+    "mode_change": {
+      "mode": "heat",
+      "mode_at": 1795197600.0,
+      "mode_by_votes": false,
+      "last_mode_change": 1795197600.0
+    },
+    "core.restore_state": [
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_a_target",
+          "state": "72.0",
+          "attributes": {
+            "friendly_name": "Room A target"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_18",
+        "extra_data": {
+          "native_value": 72.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_b_target",
+          "state": "70.5",
+          "attributes": {
+            "friendly_name": "Room B target"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_17",
+        "extra_data": {
+          "native_value": 70.5,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.my_custom_target",
+          "state": "69.0",
+          "attributes": {
+            "friendly_name": "Room C target"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_34",
+        "extra_data": {
+          "native_value": 69.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_d_target",
+          "state": "64.0",
+          "attributes": {
+            "friendly_name": "Room D target"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_19",
+        "extra_data": {
+          "native_value": 64.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_a_drift",
+          "state": "1.0",
+          "attributes": {
+            "friendly_name": "Room A drift"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_22",
+        "extra_data": {
+          "native_value": 1.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_b_drift",
+          "state": "1.0",
+          "attributes": {
+            "friendly_name": "Room B drift"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_20",
+        "extra_data": {
+          "native_value": 1.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_c_drift",
+          "state": "2.5",
+          "attributes": {
+            "friendly_name": "Room C drift"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_21",
+        "extra_data": {
+          "native_value": 2.5,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_d_drift",
+          "state": "1.0",
+          "attributes": {
+            "friendly_name": "Room D drift"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_23",
+        "extra_data": {
+          "native_value": 1.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_b_heat_to",
+          "state": "66.0",
+          "attributes": {
+            "friendly_name": "Room B heat to"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_30",
+        "extra_data": {
+          "native_value": 66.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "number.mxz_coordinator_room_b_cool_to",
+          "state": "75.0",
+          "attributes": {
+            "friendly_name": "Room B cool to"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_31",
+        "extra_data": {
+          "native_value": 75.0,
+          "native_unit_of_measurement": "°F"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_a_enable",
+          "state": "on",
+          "attributes": {
+            "friendly_name": "Room A enable"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_07",
+        "extra_data": {
+          "hands_off_released": false
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_b_enable",
+          "state": "on",
+          "attributes": {
+            "friendly_name": "Room B enable"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_05",
+        "extra_data": {
+          "hands_off_released": false
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_c_enable",
+          "state": "on",
+          "attributes": {
+            "friendly_name": "Room C enable"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_06",
+        "extra_data": {
+          "hands_off_released": false
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_d_enable",
+          "state": "off",
+          "attributes": {
+            "friendly_name": "Room D enable"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_08",
+        "extra_data": {
+          "hands_off_released": false
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_a_fan_auto",
+          "state": "off",
+          "attributes": {
+            "last_fan_command": "low",
+            "prior_fan_command": "low",
+            "friendly_name": "Room A fan auto"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_11",
+        "extra_data": {
+          "held": true,
+          "last_fan_command": "low",
+          "prior_fan_command": "low"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_b_fan_auto",
+          "state": "on",
+          "attributes": {
+            "last_fan_command": "auto",
+            "prior_fan_command": "auto",
+            "friendly_name": "Room B fan auto"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_09",
+        "extra_data": {
+          "held": false,
+          "last_fan_command": "auto",
+          "prior_fan_command": "auto"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_c_fan_auto",
+          "state": "on",
+          "attributes": {
+            "last_fan_command": "auto",
+            "prior_fan_command": "auto",
+            "friendly_name": "Room C fan auto"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_10",
+        "extra_data": {
+          "held": false,
+          "last_fan_command": "auto",
+          "prior_fan_command": "auto"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_coordinator_room_d_fan_auto",
+          "state": "on",
+          "attributes": {
+            "last_fan_command": "auto",
+            "prior_fan_command": "auto",
+            "friendly_name": "Room D fan auto"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_12",
+        "extra_data": {
+          "held": false,
+          "last_fan_command": "auto",
+          "prior_fan_command": "auto"
+        }
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_unit_1_coordinator_enable",
+          "state": "on",
+          "attributes": {
+            "friendly_name": "Coordinator enable"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_13",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_unit_1_eco_idle",
+          "state": "off",
+          "attributes": {
+            "friendly_name": "Eco idle"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_14",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_unit_1_heat_lockout",
+          "state": "off",
+          "attributes": {
+            "friendly_name": "Heat lockout"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_15",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "switch.mxz_unit_1_cool_lockout",
+          "state": "off",
+          "attributes": {
+            "friendly_name": "Cool lockout"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_16",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "select.mxz_unit_1_shared_mode",
+          "state": "heat",
+          "attributes": {
+            "friendly_name": "Shared mode"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_24",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "button.mxz_coordinator_room_a_follow_global_drift",
+          "state": "unknown",
+          "attributes": {
+            "friendly_name": "Room A follow global drift"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_28",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "button.mxz_coordinator_room_b_follow_global_drift",
+          "state": "unknown",
+          "attributes": {
+            "friendly_name": "Room B follow global drift"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_26",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:01:45+00:00",
+        "state": {
+          "entity_id": "button.mxz_coordinator_room_c_follow_global_drift",
+          "state": "unknown",
+          "attributes": {
+            "friendly_name": "Room C follow global drift"
+          },
+          "last_changed": "2026-11-20T18:00:45+00:00",
+          "last_updated": "2026-11-20T18:00:45+00:00"
+        },
+        "entity_registry_id": "mxz_ent_27",
+        "extra_data": {}
+      },
+      {
+        "last_seen": "2026-11-20T18:00:00+00:00",
+        "state": {
+          "entity_id": "button.mxz_coordinator_room_d_follow_global_drift",
+          "state": "unknown",
+          "attributes": {
+            "friendly_name": "Room D follow global drift"
+          },
+          "last_changed": "2026-11-20T18:00:00+00:00",
+          "last_updated": "2026-11-20T18:00:00+00:00"
+        },
+        "entity_registry_id": "mxz_ent_29",
+        "extra_data": {}
+      }
+    ]
+  }
+}
