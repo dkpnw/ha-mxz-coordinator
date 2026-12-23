@@ -340,7 +340,10 @@ async def test_saved_room_values_survive_the_migration_a_reload_and_a_restart(
 # sanitized_install is not written by hand: every registry record, the config entry, the
 # stores and the restore data are what Home Assistant 2026.11.2 serialized for an install
 # the real 3.23.0 saved, with each name replaced by the sanitizer. 3.23.0 had reordered
-# its rooms, so every room's entity ids name one room and its unique_ids another place.
+# its rooms. The sanitizer names each room for the place it had at the save, so a room's
+# entity ids and unique_ids agree here, and the reorder is left in previous_unique_id
+# (tests/test_room_ids.py holds the fixture to that). reordered_before is the install
+# whose entity ids name one room and whose unique_ids another place.
 
 
 def _shown(hass: HomeAssistant, entry: MockConfigEntry, key: str) -> Any:
@@ -395,9 +398,10 @@ async def test_each_room_of_the_sanitized_install_resumes_what_was_saved_for_its
 ) -> None:
     """After the migration, a reload and a restart, no room has another room's values.
 
-    3.23.0 had moved Room A to the top, so the room whose entities are named for Room B
-    is ``secondary``: it must come back with the range, the door pause and the fan hold
-    the store holds for Room B's head, and so for every room.
+    The four rooms were saved with different values: Room A holds its fan, Room B has
+    the range and the door pause, Room C a drift of its own, and Room D is switched off.
+    Each must come back with what the store holds for its head, so a migration that
+    gave one room another's id would show.
     """
     saved = _case("sanitized_install")
     record = saved["stores"]["room_state"]

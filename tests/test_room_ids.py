@@ -464,6 +464,34 @@ def test_synthetic_scenarios():
     assert other["head_type"] == "generic" and other["climate"] != head["climate"]
 
 
+def test_the_sanitized_install_shows_its_reorder_in_previous_unique_ids():
+    """What 3.23.0's reorder left in the sanitized install, and what the sanitizer's names hide.
+
+    The sanitizer names each room for the place it had when the install was saved, so a
+    room's entity ids and unique ids agree, unlike reordered_before above. The reorder
+    is in previous_unique_id: the id each moved room's records passed through, numbered
+    by the place the room came from. The one entity id that names no room is the one a
+    person chose.
+    """
+    install = scenario("sanitized_install")
+    letters = {"primary": "a", "secondary": "b", "zone_3": "c", "zone_4": "d"}
+    rooms = [
+        (match[1], match[2], row) for row in install["entities"]
+        if (match := re.fullmatch(r"mxz_entry_01_(primary|secondary|zone_[3-8])_(.+)", row["unique_id"]))
+    ]
+    assert len(rooms) == 28
+    came_from = {place: set() for place in letters}
+    for place, field, row in rooms:
+        previous = re.fullmatch(rf"mxz_entry_01_(reordering_[0-7])_{field}", row["previous_unique_id"] or "")
+        came_from[place].add(previous and previous[1])
+    assert came_from == {
+        "primary": {"reordering_2"}, "secondary": {"reordering_0"}, "zone_3": {"reordering_1"},
+        "zone_4": {None},
+    }
+    assert [row["entity_id"] for place, _, row in rooms
+            if f"_room_{letters[place]}_" not in row["entity_id"]] == ["number.my_custom_target"]
+
+
 # The historical snapshots predate the portable format and use fixed example names.
 LEGACY = {
     "Living", "Bedroom", "Office", "Primary", "Secondary", "weather.home", "binary_sensor.grid",
