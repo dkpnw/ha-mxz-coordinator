@@ -56,8 +56,9 @@ on registries Home Assistant read back from its own storage files. Each room com
 the target, enable, fan hold, drift and door pause saved for its head, after the migration,
 a reload and a restart. A second reorder after the migration wrote no registry record.
 
-The rollback was checked by running 3.23.0, and `a49082f` (the last commit on main before
-entry v3.1), on Home Assistant 2024.12.5 and 2026.11.2
+The rollback was checked by running 3.23.0 and two later commits on main that still store
+entry v2.3 (`a49082f`, the merge of the one-write-per-head series, and `5995d66`, the last
+commit before entry v3.1), on Home Assistant 2024.12.5 and 2026.11.2
 ([`downgrade_check_on_prev_release.py`](../tests/fixtures/migration/downgrade_check_on_prev_release.py)).
 Five migrated entries, among them the four-room install after a reorder and an added room,
 each ended in a migration error with the entry, every registry record, the device, the

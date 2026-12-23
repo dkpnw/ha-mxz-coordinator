@@ -1,8 +1,8 @@
 """A downgrade from entry v3.1: the release before it refuses the entry and touches nothing.
 
 Run from a checkout of a release that stores entry v2.3, with this file copied into its
-tests/ directory. It was run on tag v3.23.0 and on a49082f, the last commit on main
-before entry v3.1:
+tests/ directory. It was run on tag v3.23.0, on a49082f (main at the merge of the
+one-write-per-head series) and on 5995d66 (the last commit on main before entry v3.1):
 
     git worktree add /tmp/mxz-prev v3.23.0
     cp tests/fixtures/migration/downgrade_check_on_prev_release.py /tmp/mxz-prev/tests/
