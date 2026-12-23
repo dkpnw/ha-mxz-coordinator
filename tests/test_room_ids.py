@@ -216,6 +216,31 @@ def test_the_sanitized_install_is_the_sanitizers_output_for_the_saved_storage(tm
         assert name.casefold() not in made.casefold(), name
 
 
+def test_every_name_the_sanitizer_gives_a_named_entity_is_on_the_privacy_list(tmp_path):
+    """A person's name on each entity of the synthetic storage, which has one of every kind.
+
+    The sanitizer answers with the room or the device, and the field the unique id ends in.
+    Those sixteen, for any room letter, are all the privacy check accepts for a named entity.
+    """
+    files = json.loads(RAW.read_text())
+    named = 0
+    for row in files["core.entity_registry"]["data"]["entities"]:
+        if row.get("platform") == DOMAIN:
+            named += 1
+            row["name"], row["compat_name"] = f"FAKE-Name {named}", f"FAKE-Compat {named}"
+    result, out = run_cli(tmp_path, files)
+    assert result.returncode == 0, result.stderr
+    fixture = json.loads(out.read_text())
+    written = sorted(row["name"] for row in fixture["entities"])
+    assert written == sorted(row["compat_name"] for row in fixture["entities"])
+    assert written == sorted(
+        [f"Custom Room A {field}" for field in ROOM_FIELDS]
+        + [f"Custom MXZ Coordinator {field}" for field in UNIT_FIELDS]
+    )
+    assert len(written) == named == 16
+    check_privacy(fixture)
+
+
 @pytest.mark.parametrize("failure", ["leak", "ambiguous", "bad_id"])
 def test_refuses_unsafe_output(tmp_path, failure):
     files = json.loads(RAW.read_text())
@@ -457,12 +482,21 @@ REFERENCE = re.compile(
 )
 
 
+# What a unique id ends in: a room's fields and the unit's own.
+ROOM_FIELDS = (
+    "target", "target_low", "target_high", "drift", "drift_follow_global", "enable", "fan_auto",
+    "thermostat", "window_override", "paused_open",
+)
+UNIT_FIELDS = ("coordinator_enable", "eco_idle", "heat_lockout", "cool_lockout", "shared_mode", "plan")
+ROOM_FIELD, UNIT_FIELD = "|".join(ROOM_FIELDS), "|".join(UNIT_FIELDS)
+# The name the sanitizer gives an entity a person named: its room and field, or the device and field.
+CUSTOM_NAME = rf"Custom (?:Room [A-Z] (?:{ROOM_FIELD})|MXZ Coordinator (?:{UNIT_FIELD}))"
 NAMES = {
     "title": r"MXZ (?:Coordinator|Unit 1)",
     "name_by_user": r"Custom MXZ Unit",
     "aliases": r"(?:Room [A-Z]|MXZ Coordinator) alias 1",
     "compat_aliases": r"(?:Room [A-Z]|MXZ Coordinator) compat alias 1",
-    "compat_name": r"Custom (?:Room [A-Z]|MXZ Coordinator) [a-z_]{1,24}",
+    "compat_name": CUSTOM_NAME,
     "labels": r"label_[0-9]+",
     "device_id": r"mxz_device_0[12]",
     # A registry record's id, or the id a v3.1 entry stores each room under.
@@ -496,9 +530,7 @@ def check_privacy(value, legacy=False, key=""):
         if key in ("unique_id", "previous_unique_id") and "." not in value:
             assert re.fullmatch(
                 r"mxz_entry_0[12]_(?:(?:primary|secondary|zone_[3-8]|reordering_[0-7])_"
-                r"(?:target(?:_low|_high)?|drift(?:_follow_global)?|enable|fan_auto|thermostat|"
-                r"window_override|paused_open)|coordinator_enable|eco_idle|heat_lockout|cool_lockout|"
-                r"shared_mode|plan)|unrelated_target", value)
+                rf"(?:{ROOM_FIELD})|{UNIT_FIELD})|unrelated_target", value)
             return
         assert not re.search(r"(?:\d{1,3}\.){3}\d{1,3}|(?:[a-f\d]{2}:){5}[a-f\d]{2}|"
                              r"FAKE-|token|secret|password|[a-z\d]{32,}|[a-z\d_-]{40,}", value, re.IGNORECASE)
@@ -509,7 +541,7 @@ def check_privacy(value, legacy=False, key=""):
         elif key == "name":
             # A room, the device, or the name the sanitizer gives an entity a person named.
             assert (legacy and value in LEGACY) or re.fullmatch(
-                r"MXZ Coordinator|Room [A-Z]|" + NAMES["compat_name"], value)
+                r"MXZ Coordinator|Room [A-Z]|" + CUSTOM_NAME, value)
         elif key in ("area_id", "waiting_for", "paused_rooms", "sensor", "climate") or key.endswith(
             ("_service", "_entity", "_sensor", "_climate", "vane_vertical", "vane_horizontal")
         ) or (
@@ -535,7 +567,10 @@ def test_migration_fixture_privacy(scrubbed):
     ("compat_name", "Nonstandard"), ("sensor", "Nonstandard"), ("device_id", "unknown"),
     ("comment", "a" * 32), ("original_name", "Nonstandard"), ("id", "unknown"), ("id", "r_bedroom"),
     ("name", "Custom Nonstandard target"), ("name", "Custom Room A Nonstandard"),
-    ("name", "Room A thermostat"),
+    ("name", "Room A thermostat"), ("name", "Custom Room A nonstandard"),
+    ("name", "Custom MXZ Coordinator nonstandard"), ("compat_name", "Custom Room A nonstandard"),
+    ("name", "Custom Room A plan"), ("name", "Custom MXZ Coordinator thermostat"),
+    ("name", "Custom Room A heat_to"),
 ])
 def test_privacy_rejects_unmapped_references(key, value):
     with pytest.raises(AssertionError):
