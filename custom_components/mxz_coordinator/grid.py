@@ -324,7 +324,7 @@ class Grid:
         69.0 comes first, then 68.0 (20.0 °C). On a head that holds whole °C in a °C system,
         above 20.0 come 21.0 and 22.0, not 20.5, which the head holds at 21. Where the head
         holds a setpoint of its own for every step the room offers (0.5 °C steps in a °C
-        system, a head native in °F, a CN105 on whole °F) these are the room's own steps. A
+        system, °F steps in a °F system, a CN105 on whole °F) these are the room's own steps. A
         ``value`` between two of them, which a request for a value can leave a room on, has
         the one either side of it: above 20.5 is 21.0, though the head holds 21 for both. A
         ``value`` outside the bounds comes back to the end it is past; nothing lies past

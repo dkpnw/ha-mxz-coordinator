@@ -260,18 +260,18 @@ MXZ receives the same call for a press, a typed value and a value from an automa
 value keeps its meaning: the setpoint the head holds nearest it. `step_target` asks for a
 direction instead, so from 70.0 down is 69.0, and again is 68.0.
 
-- Where the head holds a setpoint of its own for every step the room offers (0.5 °C steps
-  in a °C system, a head native in °F, a CN105 shown to whole °F), the action moves the
-  target one step, as the arrows do.
-- A head that holds whole °C holds fewer setpoints than its room offers targets. In a °C
-  system the room's step is 0.5 °C, and the head holds 21 for both 20.5 and 21.0. In a °F
-  system the room is on whole °F, and the head holds 21 °C for both 69 and 70. The arrows
-  move the target one of the room's steps, so the head can stay where it was. The action
-  moves the target to the next setpoint the head holds, on the target nearest that
-  setpoint: from 20.0, up is 21.0 and again is 22.0; from 68, up is 70, then 72, then 73
-  (21, 22 and 23 °C). A value still keeps its meaning there, so a target can sit between
-  two setpoints: 20.5, held at 21. From 20.5 a step up is 21.0, where the head already
-  is, and the next one moves it; a step down is 20.0.
+- Where the head holds a setpoint of its own for every step the room offers (a head on
+  0.5 °C steps in a °C system, a head on °F steps in a °F system, a CN105 shown to whole
+  °F), the action moves the target one step, as the arrows do.
+- Some heads hold fewer setpoints than their room offers targets, such as one that holds
+  whole °C. In a °C system its room's step is 0.5 °C, and the head holds 21 for both 20.5
+  and 21.0. In a °F system its room is on whole °F, and the head holds 21 °C for both 69
+  and 70. The arrows move the target one of the room's steps, so the head can stay where
+  it was. The action moves the target to the next setpoint the head holds, on the target
+  nearest that setpoint: from 20.0, up is 21.0 and again is 22.0; from 68, up is 70, then
+  72, then 73 (21, 22 and 23 °C). A value still keeps its meaning there, so a target can
+  sit between two setpoints: 20.5, held at 21. From 20.5 a step up is 21.0, where the
+  head already is, and the next one moves it; a step down is 20.0.
 - At the lowest or highest target the room allows, a step further changes nothing.
 - In a [dual-setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room
   the whole range moves and keeps its width. Its middle goes to the next setpoint the head

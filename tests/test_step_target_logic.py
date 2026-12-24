@@ -161,9 +161,9 @@ def test_a_value_outside_the_rooms_bounds_comes_back_inside_them() -> None:
 def test_on_any_other_room_the_setpoints_past_a_target_are_its_own_steps(
     grid: Grid, low: float, high: float, step: float,
 ) -> None:
-    """A head that holds every step its room offers (0.5 °C in a °C system, a head native in
-    °F, a CN105 on whole °F), or whose steps can't be read: one setpoint up or down is one
-    step of the room's."""
+    """A head that holds every step its room offers (0.5 °C in a °C system, °F steps in a °F
+    system, a CN105 on whole °F), or whose steps can't be read: one setpoint up or down is
+    one step of the room's."""
     assert (grid.target_step, grid.target_bounds()) == (step, (low, high))
     every = _steps(low, high, step)
     assert list(grid.targets_beyond(low, up=True)) == every[1:]
