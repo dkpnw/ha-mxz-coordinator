@@ -666,7 +666,8 @@ def test_readme_says_how_to_download_diagnostics_and_links_what_is_removed() -> 
 
 
 def test_readme_diagnostics_check_reports_a_dropped_link_or_warning() -> None:
-    """Negative: a section that only names the menu item, and one that promises a clean file."""
+    """Negative: a link that opens the page and not the lists, and a section that says room
+    names and entity IDs are removed."""
     section = _diagnostics_section(Path("README.md").read_text())
     link = "](docs/TROUBLESHOOTING.md#download-diagnostics-for-a-bug-report)"
     assert _readme_diagnostics_problems(section.replace(link, "](docs/TROUBLESHOOTING.md)")) == [link]
@@ -1836,15 +1837,19 @@ def _readme_words(text: str) -> int:
     return len(text.split())
 
 
+def _budget_problems(readme: str, budget: int = README_WORD_BUDGET) -> list[str]:
+    words = _readme_words(readme)
+    return [f"README.md has {words} words; the budget is {budget}"] if words > budget else []
+
+
 def test_the_readme_stays_inside_its_word_budget() -> None:
-    words = _readme_words(Path("README.md").read_text())
-    assert words <= README_WORD_BUDGET, f"README.md has {words} words; the budget is {README_WORD_BUDGET}"
+    assert _budget_problems(Path("README.md").read_text()) == []
 
 
-def test_the_word_count_includes_markup_and_reports_the_older_readme() -> None:
+def test_the_word_count_includes_markup_and_reports_one_word_too_many() -> None:
     """Negative: markup counts (the sample is counted by hand: a link is one word, an image
-    tag with a two-word alt text is four, a table row's bars are words), and a README of the
-    length audit #38 measured is over the budget."""
+    tag with a two-word alt text is four, a table row's bars are words), and one word past
+    the budget is reported, in the sample and in the README padded to its budget."""
     sample = (
         "## Quick start\n\n"  # 3
         "See [Setup in detail](docs/SETUP.md) first.\n"  # 5: See, [Setup, in, detail](docs/SETUP.md), first.
@@ -1853,9 +1858,16 @@ def test_the_word_count_includes_markup_and_reports_the_older_readme() -> None:
     )
     assert _readme_words(sample) == 17
     assert _readme_words("") == 0
-    audited = "word " * 3817
-    assert _readme_words(audited) == 3817 > README_WORD_BUDGET >= README_WORD_TARGET
-    assert _readme_words("word " * README_WORD_BUDGET) == README_WORD_BUDGET
+    assert _budget_problems(sample, 17) == []
+    assert _budget_problems(sample + "more\n", 17) == ["README.md has 18 words; the budget is 17"]
+    readme = Path("README.md").read_text()
+    full = readme + " word" * (README_WORD_BUDGET - _readme_words(readme))
+    assert _budget_problems(full) == []
+    assert _budget_problems(full + " word") == [
+        f"README.md has {README_WORD_BUDGET + 1} words; the budget is {README_WORD_BUDGET}"
+    ]
+    # The audit counted 3,817 words and asked for 1,200.
+    assert README_WORD_TARGET <= README_WORD_BUDGET < 3817
 
 
 # Every anchor the README had before audit #38's cut: its headings' and its <a id> ones. Links
