@@ -19,6 +19,8 @@
 - Every issue form has what GitHub requires, and the generic head report asks for what
   a report needs. Tested by users lists only reports with a public GitHub link.
 - RELEASING.md states the release cadence, and its step references point at the right steps.
+  A release that passes the hardware check is tagged and published with no approval of its
+  own, a failed check stops it, and no public doc asks for an approval per release.
 - The Configure menu screenshot's alt text gives each page with its subtitle, and the room page
   screenshot's alt text gives what the page of a head that may be left on at target shows, top
   to bottom, starting its sections with When this room reaches target (strings.json and
@@ -885,22 +887,64 @@ def test_the_dry_case_check_reports_a_note_that_names_one_case() -> None:
     assert _missing_dry_cases("") == list(DRY_UNTESTED)
 
 
+# The rule RELEASING.md had before the owner's standing consent: a fresh OK from the owner for
+# each release, as a second gate after the hardware check. A release that passes the hardware
+# check is now tagged and published without one.
+PER_RELEASE_APPROVAL = re.compile(r"one-tap|owner's OK|\b(?:two|both) gates\b", re.IGNORECASE)
+
+
+def per_release_approvals(texts: dict[str, str]) -> list[str]:
+    """Each phrase in the public docs that asks for an approval per release, wherever a line wraps."""
+    return [f"{name}: {match.group(0)}" for name, text in texts.items()
+            for match in PER_RELEASE_APPROVAL.finditer(" ".join(text.split()))]
+
+
 def test_release_cadence_policy_is_stated_and_its_steps_line_up() -> None:
     releasing = Path("docs/RELEASING.md").read_text()
-    cadence = releasing.split("## Release cadence", 1)[1].split("\n## ", 1)[0]
+    cadence = " ".join(releasing.split("## Release cadence", 1)[1].split("\n## ", 1)[0].split())
     assert "Batch releases" in cadence
     assert "not one release per merge" in cadence
     assert "GitHub pre-releases" in cadence
-    assert "a hardware check on Mitsubishi heads" in " ".join(cadence.split())
-    assert "one-tap OK" in cadence
     assert "--prerelease` (step 8)" in cadence
-    assert "(step 6)" in cadence
-    assert "Hardware check and owner's OK" in _release_step(releasing, 6)
-    assert "on Mitsubishi heads" in " ".join(_release_step(releasing, 6).split())
+    # One gate: the hardware check, on the release commit, for a beta too. Passing it is what
+    # releases; failing it stops the release.
+    assert "beta or not" in cadence
+    assert "a hardware check on Mitsubishi heads on the release commit (step 6)" in cadence
+    assert "When it passes, the release is tagged and published" in cadence
+    assert "standing consent" in cadence
+    assert "When it fails, the release stops" in cadence
+    assert "Passing CI doesn't replace the check" in cadence
+    check = " ".join(_release_step(releasing, 6).split())
+    assert check.startswith("**Hardware check.** Run the release commit on Mitsubishi heads")
+    assert "If the check fails, stop" in check
+    # One record of the check: the commit it ran on, what was excepted, and the heads put back.
+    assert "the tested commit" in check
+    assert "any approved exception" in check
+    assert "the result of restoring the heads" in check
     assert "**Tag.**" in _release_step(releasing, 7)
     publish = _release_step(releasing, 8)
     assert "**Publish.**" in publish
     assert "--prerelease" in publish
+    beta = releasing.split("\n## Cutting a beta\n", 1)[1].split("\n| ", 1)[0]
+    assert "including the hardware check" in " ".join(beta.split())
+
+
+def test_no_public_doc_asks_for_an_approval_per_release() -> None:
+    assert per_release_approvals(_public_docs()) == []
+
+
+def test_the_per_release_approval_check_reports_the_old_wording() -> None:
+    """Negative: the three places RELEASING had the rule, and what the pages say of other things."""
+    texts = {"a.md": "**Every release has two gates, beta or not:** a hardware check, then\nthe owner's one-tap OK (step 6).",
+             "b.md": "6. **Hardware check and owner's OK.** Then get the owner's one-tap\nOK for this release.",
+             "c.md": "A beta follows the steps above, including both gates, with these differences:",
+             "d.md": "the owner has given standing consent; the owner's decision, Nov 17, 2026;"
+                     " Your gates bound all of it; any gate closing; needs the owner's approval for a"}
+    assert per_release_approvals(texts) == [
+        "a.md: two gates", "a.md: one-tap",
+        "b.md: owner's OK", "b.md: one-tap",
+        "c.md: both gates",
+    ]
 
 
 def test_release_step_finder_rejects_a_missing_step() -> None:
