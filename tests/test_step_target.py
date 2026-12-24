@@ -1,0 +1,430 @@
+"""``mxz_coordinator.step_target``: one setpoint up or down, aimed at a room's thermostat.
+
+Audit finding 21: on a CN105 shown to half a °F, 24 of the 60 one-step requests a room's
+controls can make leave the target where it was (``tests.test_one_step_requests``, which still
+holds: a request for a value is answered with the setpoint the head holds nearest it). Home
+Assistant's own arrows send a value, so they stay as they are. This action is the step: it
+moves the room to the next setpoint its head holds in the direction asked, through the same
+request a target takes.
+
+The heads are ``tests.test_head_step_targets``'s. Each test reads what the head itself holds
+after a step, in its own unit, against the CN105 table worked out by hand in
+``tests.test_one_step_requests``; the dual-setpoint ranges are worked out by hand here. Every
+room, head, sensor and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import voluptuous as vol
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util.unit_system import METRIC_SYSTEM
+from homeassistant.util.yaml import load_yaml
+
+from custom_components.mxz_coordinator.const import (
+    CONF_IDLE_ACTION,
+    DOMAIN,
+    IDLE_ACTION_OFF,
+    ZONE_DUAL_SETPOINT,
+)
+from tests.cloud_heads import (
+    ESPHOME,
+    SENSORS,
+    recompute,
+    register,
+    set_room,
+    setup_rooms,
+)
+from tests.never_off_house import _person
+from tests.test_drive import _eid, _set_target
+from tests.test_head_step_targets import (
+    FahrenheitHead,
+    HalvesHead,
+    WholeFahrenheitHead,
+    WholeShownHead,
+    _setpoint_writes,
+)
+from tests.test_one_step_requests import CN105, _ask, _held, _shown
+from tests.test_parked_setpoint import House, ParkedHead, _house
+
+STEP_TARGET = "step_target"
+COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "mxz_coordinator"
+
+# The setpoints a CN105 holds, lowest first, and the half °F each shows.
+NATIVE = list(CN105)
+
+
+async def _call(
+    hass: HomeAssistant, thermostat: str, direction: Any, context: Context | None = None,
+) -> None:
+    await hass.services.async_call(
+        DOMAIN, STEP_TARGET, {"entity_id": thermostat, "direction": direction}, blocking=True, context=context,
+    )
+    await hass.async_block_till_done()
+
+
+async def _step(house: House, direction: str, *, sits_at: float, context: Context | None = None) -> None:
+    """One step asked of the first room's thermostat. The room sits at ``sits_at``, the target
+    the step is to reach, so its head stays parked and shows the target it is sent."""
+    await set_room(house.hass, SENSORS[0], sits_at)
+    await _call(house.hass, house.eid("_primary_thermostat"), direction, context)
+    await house.recompute()
+
+
+def _secondary(house: House) -> tuple[float, float]:
+    """The other room's target, on its row and its target number."""
+    return house.row(1)["target"], float(house.hass.states.get(house.eid("_secondary_target")).state)
+
+
+# -- the audit's cases ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("start", "direction", "walk"),
+    [
+        # Each (target, the setpoint the head holds for it in °C) after one more step.
+        (70.0, "down", [(69.0, 20.5), (68.0, 20.0), (67.0, 19.5), (66.0, 19.0)]),
+        (66.0, "up", [(67.0, 19.5), (68.0, 20.0), (69.0, 20.5), (70.0, 21.0)]),
+        (65.5, "down", [(64.5, 18.0), (63.5, 17.5), (62.5, 17.0), (61.5, 16.5)]),
+    ],
+    ids=["70_down", "66_up", "65_5_down"],
+)
+async def test_four_steps_each_move_a_cn105_room_to_the_next_setpoint_its_head_holds(
+    hass: HomeAssistant, freezer: Any, start: float, direction: str, walk: list[tuple[float, float]],
+) -> None:
+    """The audit's request for 69.5 came back 70.0 four times. Four steps down from 70.0 are
+    69.0, 68.0, 67.0 and 66.0, each a new setpoint on the head, and the other room is left as
+    it was."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await house.target(start, temp=start)
+    assert _shown(house) == (start, start, start)
+    other = _secondary(house)
+    for target, native in walk:
+        before = len(house.sent())
+        await _step(house, direction, sits_at=target)
+        assert _shown(house) == (target, target, target)
+        assert _held(house) == native
+        assert len(_setpoint_writes(house, before)) == 1
+    assert _secondary(house) == other
+
+
+async def test_a_request_for_a_value_is_answered_as_before_after_a_step(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A step down from 70.0 reaches 69.0. A request for 69.5, on the thermostat or the target
+    number, is still held at 21.0 °C, shown 70.0, from either side."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await house.target(70.0, temp=70.0)
+    await _step(house, "down", sits_at=69.0)
+    assert (_shown(house), _held(house)) == ((69.0, 69.0, 69.0), 20.5)
+    for control in ("thermostat", "number"):
+        await _ask(house, control, 69.5)
+        assert (_shown(house), _held(house)) == ((70.0, 70.0, 70.0), 21.0)
+        await _ask(house, control, 69.5)
+        assert (_shown(house), _held(house)) == ((70.0, 70.0, 70.0), 21.0)
+        await _step(house, "down", sits_at=69.0)
+        assert (_shown(house), _held(house)) == ((69.0, 69.0, 69.0), 20.5)
+
+
+# -- every one-step direction on a CN105 room ---------------------------------------------------
+
+
+async def test_none_of_the_60_one_step_directions_on_a_cn105_room_goes_nowhere(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """From each of the 31 targets the head holds, one step up and one step down. The lowest
+    has no setpoint below it and the highest none above, which leaves 60 directions: each ends
+    on the neighbouring setpoint, 0.5 °C away on the head, and the room shows what the head
+    holds. Asked for as a value, 24 of the same 60 stay where they were."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    number = hass.states.get(house.eid("_primary_target")).attributes
+    assert (number["min"], number["max"], number["step"]) == (61.0, 88.0, 0.5)
+    moved, nowhere = 0, []
+    for index, native in enumerate(NATIVE):
+        start = CN105[native]
+        for direction, neighbour in (("down", index - 1), ("up", index + 1)):
+            if not 0 <= neighbour < len(NATIVE):
+                continue
+            await house.target(start, temp=start)
+            assert _shown(house) == (start, start, start)
+            assert _held(house) == native
+            reached = CN105[NATIVE[neighbour]]
+            await _step(house, direction, sits_at=reached)
+            assert _held(house) == NATIVE[neighbour]
+            assert abs(_held(house) - native) == 0.5
+            assert _shown(house) == (reached, reached, reached)
+            if _shown(house)[0] == start:
+                nowhere.append((start, direction))
+            moved += 1
+    assert moved == 60
+    assert nowhere == []
+
+
+@pytest.mark.parametrize(("end", "direction"), [(88.0, "up"), (61.0, "down")])
+async def test_a_step_past_the_end_of_a_rooms_bounds_changes_and_sends_nothing(
+    hass: HomeAssistant, freezer: Any, end: float, direction: str,
+) -> None:
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await house.target(end, temp=end)
+    held, before = _held(house), len(house.sent())
+    asked = hass.states.get(house.eid("_primary_thermostat")).attributes["last_request"]
+    await _step(house, direction, sits_at=end)
+    assert _shown(house) == (end, end, end)
+    assert _held(house) == held
+    assert house.sent()[before:] == []
+    assert hass.states.get(house.eid("_primary_thermostat")).attributes["last_request"] == asked
+
+
+# -- rooms where every step is a setpoint: a step is one step ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("head", "low", "high", "step"),
+    [
+        (lambda: FahrenheitHead("f"), 61.0, 88.0, 0.5),
+        (lambda: WholeFahrenheitHead("w"), 61.0, 88.0, 1.0),
+        (lambda: WholeShownHead("s"), 61.0, 87.0, 1.0),
+    ],
+    ids=["f_half", "f_whole", "c_half_shown_whole"],
+)
+async def test_a_step_on_a_fahrenheit_room_whose_step_is_its_heads_is_one_step(
+    hass: HomeAssistant, freezer: Any, head: Any, low: float, high: float, step: float,
+) -> None:
+    """A head native in °F holds every step its room offers, and a CN105 shown to a whole °F
+    keeps whole-°F targets more than one of its own steps apart. Stepped from the lowest target
+    to the highest and back, each step moves the target by the room's step and the head's own
+    setpoint the same way; one more at either end changes nothing."""
+    house = await _house(hass, freezer, head=head())
+    number = hass.states.get(house.eid("_primary_target")).attributes
+    assert (number["min"], number["max"], number["step"]) == (low, high, step)
+    await house.target(low, temp=low)
+    assert _shown(house) == (low, low, low)
+    steps = round((high - low) / step)
+    target, held = low, _held(house)
+    for direction, sign in (("up", 1), ("down", -1)):
+        for _ in range(steps):
+            await _step(house, direction, sits_at=target + sign * step)
+            target += sign * step
+            assert _shown(house) == (target, target, target)
+            assert (_held(house) - held) * sign > 0
+            held = _held(house)
+        assert target == (high if sign > 0 else low)
+        await _step(house, direction, sits_at=target)
+        assert (_shown(house), _held(house)) == ((target, target, target), held)
+
+
+async def test_a_step_on_a_celsius_room_is_one_half_degree(hass: HomeAssistant) -> None:
+    """In a °C system a CN105 room's step is the head's own 0.5 °C: 30 steps up from 16.0 and
+    30 back down each move the target and the head's setpoint by 0.5."""
+    hass.config.units = METRIC_SYSTEM
+    head, runner = ParkedHead("a"), ParkedHead("b", setpoint=21.0)
+    await register(hass, {ESPHOME: [head, runner]})
+    # The runner's room is cold, so the house heats; this room sits at its target, satisfied,
+    # its head parked off.
+    entry = await setup_rooms(
+        hass, [(head, {}), (runner, {})], temps=(16.0, 14.0), options={CONF_IDLE_ACTION: IDLE_ACTION_OFF},
+    )
+    number, thermostat = _eid(hass, entry, "_primary_target"), _eid(hass, entry, "_primary_thermostat")
+    attributes = hass.states.get(number).attributes
+    assert (attributes["min"], attributes["max"], attributes["step"]) == (16.0, 31.0, 0.5)
+    await _set_target(hass, number, 16.0)
+    await recompute(hass, entry)
+    assert head._attr_native_target_temperature == 16.0
+    walk = [("up", 16.0 + 0.5 * k) for k in range(1, 31)] + [("down", 31.0 - 0.5 * k) for k in range(1, 31)]
+    for direction, reached in walk:
+        await set_room(hass, SENSORS[0], reached)
+        await _call(hass, thermostat, direction)
+        await recompute(hass, entry)
+        assert float(hass.states.get(number).state) == reached
+        assert hass.states.get(thermostat).attributes["temperature"] == reached
+        assert head._attr_native_target_temperature == reached
+    assert len(walk) == 60
+
+
+# -- a dual-setpoint room ------------------------------------------------------------------------
+
+
+def _range(house: House) -> tuple[tuple[float, float], tuple[float, float], float]:
+    """The room's range on its thermostat and on its Heat to and Cool to numbers, and the
+    middle its target number shows."""
+    hass = house.hass
+    thermostat = hass.states.get(house.eid("_primary_thermostat")).attributes
+    return (
+        (thermostat["target_temp_low"], thermostat["target_temp_high"]),
+        (
+            float(hass.states.get(house.eid("_primary_target_low")).state),
+            float(hass.states.get(house.eid("_primary_target_high")).state),
+        ),
+        float(hass.states.get(house.eid("_primary_target")).state),
+    )
+
+
+async def test_a_step_moves_a_dual_setpoint_rooms_range_keeping_its_width(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A CN105 room keeping 68.0 to 72.0: the middle is 70.0, and the setpoints the head holds
+    either side of it are 69.0 and 70.5. A step down centers the range on 69.0 (67.0 to 71.0)
+    and a step up from there on 70.0 again; another up centers it on 70.5 (68.5 to 72.5). The
+    house is in heat, so the parked head shows Heat to: 20.0 °C, 19.5 °C, 20.0 °C, 20.5 °C."""
+
+    async def _keep(house: House) -> None:
+        await _set_target(hass, house.eid("_primary_target_low"), 68)
+        await _set_target(hass, house.eid("_primary_target_high"), 72)
+
+    house = await _house(hass, freezer, head=HalvesHead("h"), room={ZONE_DUAL_SETPOINT: True}, before_enable=_keep)
+    assert _range(house) == ((68.0, 72.0), (68.0, 72.0), 70.0)
+    assert _held(house) == 20.0
+    for direction, span, middle, native in (
+        ("down", (67.0, 71.0), 69.0, 19.5),
+        ("up", (68.0, 72.0), 70.0, 20.0),
+        ("up", (68.5, 72.5), 70.5, 20.5),
+    ):
+        await _step(house, direction, sits_at=70.0)
+        assert _range(house) == (span, span, middle)
+        assert _held(house) == native
+
+
+async def test_a_step_past_the_end_leaves_a_dual_setpoint_rooms_range_where_it_was(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """83.0 to 87.0 has its middle on 85.0; the next setpoint up is 86.0, and the range centered
+    there ends at the highest target, 88.0. Nothing is above that, so one more step changes
+    nothing."""
+
+    async def _keep(house: House) -> None:
+        await _set_target(hass, house.eid("_primary_target_high"), 87)
+        await _set_target(hass, house.eid("_primary_target_low"), 83)
+
+    house = await _house(hass, freezer, head=HalvesHead("h"), room={ZONE_DUAL_SETPOINT: True}, before_enable=_keep)
+    assert _range(house) == ((83.0, 87.0), (83.0, 87.0), 85.0)
+    await _step(house, "up", sits_at=85.0)
+    assert _range(house) == ((84.0, 88.0), (84.0, 88.0), 86.0)
+    before = len(house.sent())
+    await _step(house, "up", sits_at=85.0)
+    assert _range(house) == ((84.0, 88.0), (84.0, 88.0), 86.0)
+    assert house.sent()[before:] == []
+
+
+# -- the action itself ---------------------------------------------------------------------------
+
+
+async def test_a_step_is_on_the_rooms_record_with_who_asked(hass: HomeAssistant, freezer: Any) -> None:
+    """A step is a request for the room's target, recorded as one: by a signed-in person, by an
+    automation another change set off, or by nobody Home Assistant can name."""
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await house.target(70.0, temp=70.0)
+
+    def asked() -> tuple[str, str | None]:
+        record = hass.states.get(house.eid("_primary_thermostat")).attributes["last_request"]
+        return record["change"], record["by"]
+
+    await _step(house, "down", sits_at=69.0, context=await _person(hass))
+    assert asked() == ("target", "person")
+    await _step(house, "down", sits_at=68.0, context=Context(parent_id=Context().id))
+    assert asked() == ("target", "automation")
+    await _step(house, "up", sits_at=69.0)
+    assert asked() == ("target", None)
+
+
+@pytest.mark.parametrize("direction", ["sideways", "", None, 1, "UP"])
+async def test_a_direction_that_is_not_up_or_down_is_refused_and_changes_nothing(
+    hass: HomeAssistant, freezer: Any, direction: Any,
+) -> None:
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await house.target(70.0, temp=70.0)
+    before = len(house.sent())
+    with pytest.raises(vol.Invalid):
+        await _call(hass, house.eid("_primary_thermostat"), direction)
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN, STEP_TARGET, {"entity_id": house.eid("_primary_thermostat")}, blocking=True,
+        )
+    await house.recompute()
+    assert (_shown(house), _held(house)) == ((70.0, 70.0, 70.0), 21.0)
+    assert house.sent()[before:] == []
+
+
+async def test_a_step_aimed_at_the_other_room_moves_only_that_room(hass: HomeAssistant, freezer: Any) -> None:
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    await house.target(70.0, temp=70.0)
+    assert _secondary(house) == (70.0, 70.0)
+    await _call(hass, house.eid("_secondary_thermostat"), "up")
+    await house.recompute()
+    # The other room's head is a CN105 shown to a tenth of a °F: above 70.0 it holds 70.5.
+    assert _secondary(house) == (70.5, 70.5)
+    assert _shown(house) == (70.0, 70.0, 70.0)
+
+
+async def test_a_step_a_dual_setpoint_room_cannot_take_is_refused_as_a_target_is(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """A range wider than the room's bounds can't be moved by a target, and a step says the
+    same thing the same way: a translated error, with the range as it was."""
+
+    async def _keep(house: House) -> None:
+        await _set_target(hass, house.eid("_primary_target_low"), 62)
+        await _set_target(hass, house.eid("_primary_target_high"), 87)
+
+    house = await _house(hass, freezer, head=HalvesHead("h"), room={ZONE_DUAL_SETPOINT: True}, before_enable=_keep)
+    assert _range(house) == ((62.0, 87.0), (62.0, 87.0), 74.5)
+    # The head's band narrows under the range: 17.0 °C to 26.0 °C is 62.5 to 79.0.
+    house.head._attr_min_temp, house.head._attr_max_temp = 17.0, 26.0
+    house.head.async_write_ha_state()
+    await hass.async_block_till_done()
+    refusals = []
+    for ask in (
+        lambda: _call(hass, house.eid("_primary_thermostat"), "up"),
+        lambda: _set_target(hass, house.eid("_primary_target"), 70.0),
+    ):
+        with pytest.raises(ServiceValidationError) as refused:
+            await ask()
+        refusals.append((refused.value.translation_key, refused.value.translation_placeholders))
+    assert refusals[0] == refusals[1]
+    assert refusals[0][0] == "range_too_wide"
+    assert _range(house)[1] == (62.0, 87.0)
+
+
+async def test_the_action_adds_no_entity_and_goes_when_the_last_entry_is_unloaded(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    house = await _house(hass, freezer, head=HalvesHead("h"))
+    assert hass.services.has_service(DOMAIN, STEP_TARGET)
+    registry = er.async_get(hass)
+    entities = er.async_entries_for_config_entry(registry, house.entry.entry_id)
+    assert not [entity.unique_id for entity in entities if "step" in entity.unique_id]
+    assert sorted(entity.domain for entity in entities if entity.unique_id.endswith("_primary_thermostat")) == ["climate"]
+    assert await hass.config_entries.async_unload(house.entry.entry_id)
+    await hass.async_block_till_done()
+    assert not hass.services.has_service(DOMAIN, STEP_TARGET)
+    assert not hass.services.has_service(DOMAIN, "recompute")
+    # Set up again, the action is back and steps the room.
+    assert await hass.config_entries.async_setup(house.entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.services.has_service(DOMAIN, STEP_TARGET)
+    before = house.row()["target"]
+    await _call(hass, house.eid("_primary_thermostat"), "up")
+    assert house.row()["target"] > before
+
+
+def test_the_action_is_described_for_home_assistants_pickers() -> None:
+    """``services.yaml`` aims it at this integration's thermostats and offers the two
+    directions; the strings name the action, its field and each direction, in the source
+    strings and the English translation alike."""
+    described = load_yaml(str(COMPONENT / "services.yaml"))[STEP_TARGET]
+    assert described["target"] == {"entity": {"integration": DOMAIN, "domain": "climate"}}
+    direction = described["fields"]["direction"]
+    assert direction["required"] is True
+    select = direction["selector"]["select"]
+    assert select["options"] == ["up", "down"]
+    for name in ("strings.json", "translations/en.json"):
+        strings = json.loads((COMPONENT / name).read_text())
+        service = strings["services"][STEP_TARGET]
+        assert service["name"] and service["description"]
+        assert service["fields"]["direction"]["name"] and service["fields"]["direction"]["description"]
+        assert set(strings["selector"][select["translation_key"]]["options"]) == {"up", "down"}
