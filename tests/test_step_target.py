@@ -26,14 +26,20 @@ from homeassistant.const import PRECISION_WHOLE
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util.unit_system import METRIC_SYSTEM
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from homeassistant.util.yaml import load_yaml
 
 from custom_components.mxz_coordinator.const import (
+    CONF_FAN_BOOST_ENABLE,
     CONF_IDLE_ACTION,
+    CONF_MODE_HYSTERESIS,
+    CONF_ZONES,
     DOMAIN,
     IDLE_ACTION_OFF,
+    ZONE_CLIMATE,
     ZONE_DUAL_SETPOINT,
+    ZONE_NAME,
+    ZONE_SENSOR,
 )
 from tests.cloud_heads import (
     ESPHOME,
@@ -43,6 +49,7 @@ from tests.cloud_heads import (
     set_room,
     setup_rooms,
 )
+from tests.ha_test import MockConfigEntry
 from tests.never_off_house import _person
 from tests.test_drive import _eid, _set_target
 from tests.test_head_step_targets import (
@@ -592,6 +599,139 @@ async def test_the_action_adds_no_entity_and_goes_when_the_last_entry_is_unloade
     before = house.row()["target"]
     await _call(hass, house.eid("_primary_thermostat"), "up")
     assert house.row()["target"] > before
+
+
+# -- more than one entry: the action is every entry's -----------------------------------------------
+
+
+def _one_room(hass: HomeAssistant, title: str, head: Any, sensor: str) -> MockConfigEntry:
+    """An entry of its own for one room, as a home with a second outdoor unit has, added to
+    Home Assistant and not yet set up."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=title,
+        data={
+            CONF_ZONES: [{ZONE_NAME: "Room 1", ZONE_CLIMATE: head.entity_id, ZONE_SENSOR: sensor}],
+            CONF_FAN_BOOST_ENABLE: True,
+            CONF_IDLE_ACTION: IDLE_ACTION_OFF,
+            CONF_MODE_HYSTERESIS: 0,
+        },
+        version=2,
+        minor_version=2,
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def _start(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """A set-up entry's room given a target of 70.0, the room and the coordinator turned on."""
+    await _set_target(hass, _eid(hass, entry, "_primary_target"), 70.0)
+    for suffix in ("_primary_enable", "_coordinator_enable"):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": _eid(hass, entry, suffix)}, blocking=True)
+    await recompute(hass, entry)
+
+
+async def _two_units(hass: HomeAssistant) -> tuple[list[Any], list[MockConfigEntry]]:
+    """Two CN105 heads shown to half a °F, each the one room of its own entry, each room at
+    70.0 with a target of 70.0. Both entries are set up and on."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    heads = [HalvesHead("one"), HalvesHead("two")]
+    await register(hass, {ESPHOME: heads})
+    entries = []
+    for index, head in enumerate(heads):
+        await set_room(hass, SENSORS[index], 70.0)
+        entry = _one_room(hass, f"Unit {index + 1}", head, SENSORS[index])
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await _start(hass, entry)
+        entries.append(entry)
+    return heads, entries
+
+
+def _registered(hass: HomeAssistant) -> tuple[bool, bool]:
+    """Whether ``step_target`` and ``recompute`` are registered."""
+    return hass.services.has_service(DOMAIN, STEP_TARGET), hass.services.has_service(DOMAIN, "recompute")
+
+
+async def test_the_action_stays_while_another_entry_is_loaded_and_goes_with_the_last(
+    hass: HomeAssistant,
+) -> None:
+    """Review 2, finding 1. Two entries share the one action, which the first to set up
+    registers. Each entry's thermostat steps its own room, and one call can step both. With
+    either entry unloaded the action is still there and steps the other's room; an entry set
+    up again steps too. Deleting one entry leaves the action for the other, and deleting the
+    last removes it, with ``recompute``. Each target is the CN105's, with the setpoint the
+    room's own head then holds: 70.0 is 21.0 °C, 69.0 is 20.5 °C, 68.0 is 20.0 °C, 67.0 is
+    19.5 °C and 70.5 is 21.5 °C."""
+    heads, entries = await _two_units(hass)
+    first, second = entries
+    thermostats = [_eid(hass, entry, "_primary_thermostat") for entry in entries]
+    assert thermostats[0] != thermostats[1]
+
+    def room(index: int) -> tuple[float, float, float]:
+        """An entry's room target on its target number and its thermostat, and the setpoint
+        its head holds in °C."""
+        return (
+            float(hass.states.get(_eid(hass, entries[index], "_primary_target")).state),
+            hass.states.get(thermostats[index]).attributes["temperature"],
+            heads[index]._attr_native_target_temperature,
+        )
+
+    async def step(direction: str, reach: dict[int, float]) -> None:
+        """One call aimed at the thermostat of each entry in ``reach``. Each of those rooms
+        sits at the target its step is to reach, so its head stays parked and shows the
+        setpoint it is sent."""
+        for index, reached in reach.items():
+            await set_room(hass, SENSORS[index], reached)
+        await _call(hass, [thermostats[index] for index in reach], direction)
+        for index in reach:
+            await recompute(hass, entries[index])
+
+    async def gone(entry: MockConfigEntry, *, deleted: bool = False) -> None:
+        if deleted:
+            assert (await hass.config_entries.async_remove(entry.entry_id))["require_restart"] is False
+        else:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def back(entry: MockConfigEntry) -> None:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert (room(0), room(1)) == ((70.0, 70.0, 21.0), (70.0, 70.0, 21.0))
+    await step("down", {0: 69.0})
+    assert (room(0), room(1)) == ((69.0, 69.0, 20.5), (70.0, 70.0, 21.0))
+    await step("up", {1: 70.5})
+    assert (room(0), room(1)) == ((69.0, 69.0, 20.5), (70.5, 70.5, 21.5))
+    await step("down", {0: 68.0, 1: 70.0})
+    assert (room(0), room(1)) == ((68.0, 68.0, 20.0), (70.0, 70.0, 21.0))
+
+    # The entry whose thermostats registered the action is unloaded: the other's still steps.
+    await gone(first)
+    assert _registered(hass) == (True, True)
+    await step("down", {1: 69.0})
+    assert room(1) == (69.0, 69.0, 20.5)
+    # Set up again, the first steps from the target it kept.
+    await back(first)
+    assert room(0) == (68.0, 68.0, 20.0)
+    await step("down", {0: 67.0})
+    assert (room(0), room(1)) == ((67.0, 67.0, 19.5), (69.0, 69.0, 20.5))
+
+    # The other way round: the second unloaded and the first steps, then both loaded again.
+    await gone(second)
+    assert _registered(hass) == (True, True)
+    await step("up", {0: 68.0})
+    assert room(0) == (68.0, 68.0, 20.0)
+    await back(second)
+    assert room(1) == (69.0, 69.0, 20.5)
+
+    # The first entry deleted: the action is there for the second. The last deleted: gone.
+    await gone(first, deleted=True)
+    assert _registered(hass) == (True, True)
+    await step("up", {1: 70.0})
+    assert room(1) == (70.0, 70.0, 21.0)
+    await gone(second, deleted=True)
+    assert _registered(hass) == (False, False)
 
 
 def test_the_action_is_described_for_home_assistants_pickers() -> None:
