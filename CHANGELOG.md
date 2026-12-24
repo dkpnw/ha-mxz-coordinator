@@ -67,6 +67,7 @@ on your equipment.
 - CI and tests only: ruff moves to 0.17.6 in the CI tools and the pre-commit hook, hypothesis moves to 6.170.16 in the test requirements and each HA test-lane lock, each lock regenerated from a fresh venv, and the hassfest and OpenSSF Scorecard actions move to newer pinned commits. This takes Dependabot PRs #159 and #160.
 - Docs only: the Configure menu (light and dark) and room page screenshots are retaken from a test install with simulated heads. The menu shows the current subtitle of Away and setpoint limits, and the room page shows **When this room reaches target** first, opened, with **Leave the head on at target (beta)**; its head is a simulated ESPHome head, the kind that is offered the setting.
 - Docs only: [Releasing](docs/RELEASING.md) no longer asks for a separate approval for each release. Every release, beta or not, still needs a hardware check on Mitsubishi heads on the release commit. A release that passes is tagged and published, a failed check stops the release, and the release notes name the tested commit, any approved exception and the result of restoring the heads.
+- Docs and tests only: the lock refresh example in [Development](docs/DEVELOPMENT.md#make-or-refresh-a-lane-lock) installs `hypothesis==6.171.0`, the version every lane lock pins. It still said 6.170.29. A test now fails when a version in the example differs from the lock the example writes.
 
 ## 3.23.0 (November 18, 2026)
 
