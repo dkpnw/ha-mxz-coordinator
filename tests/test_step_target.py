@@ -295,19 +295,26 @@ async def test_a_step_past_the_end_leaves_a_dual_setpoint_rooms_range_where_it_w
 ) -> None:
     """83.0 to 87.0 has its middle on 85.0; the next setpoint up is 86.0, and the range centered
     there ends at the highest target, 88.0. Nothing is above that, so one more step changes
-    nothing."""
+    nothing. The room sits at 85.0 from the start, inside its range, so its head is parked in
+    a house that heats and shows Heat to: 28.5 °C for 83.0, then 29.0 °C for 84.0."""
 
     async def _keep(house: House) -> None:
         await _set_target(hass, house.eid("_primary_target_high"), 87)
         await _set_target(hass, house.eid("_primary_target_low"), 83)
 
-    house = await _house(hass, freezer, head=HalvesHead("h"), room={ZONE_DUAL_SETPOINT: True}, before_enable=_keep)
+    house = await _house(
+        hass, freezer, head=HalvesHead("h"), room={ZONE_DUAL_SETPOINT: True}, before_enable=_keep,
+        temps=(85.0, 65.0),
+    )
     assert _range(house) == ((83.0, 87.0), (83.0, 87.0), 85.0)
+    assert (house.shows()[0], _held(house)) == ("off", 28.5)
     await _step(house, "up", sits_at=85.0)
     assert _range(house) == ((84.0, 88.0), (84.0, 88.0), 86.0)
+    assert (house.shows()[0], _held(house)) == ("off", 29.0)
     before = len(house.sent())
     await _step(house, "up", sits_at=85.0)
     assert _range(house) == ((84.0, 88.0), (84.0, 88.0), 86.0)
+    assert (house.shows()[0], _held(house)) == ("off", 29.0)
     assert house.sent()[before:] == []
 
 

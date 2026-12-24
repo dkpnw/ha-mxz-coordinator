@@ -35,6 +35,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, ClassVar
 
+import voluptuous as vol
 from homeassistant.components.climate import (
     ClimateEntity,
     ClimateEntityFeature,
@@ -44,7 +45,10 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE
 from homeassistant.core import Event, HomeAssistant, State, callback
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import (
+    AddEntitiesCallback,
+    async_get_current_platform,
+)
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -55,15 +59,17 @@ from .climate_attrs import (
     ATTR_TARGET_TEMP_LOW,
 )
 from .const import (
+    ATTR_DIRECTION,
     FAN_AUTO,
     MODE_COOL,
     MODE_HEAT,
+    SERVICE_STEP_TARGET,
     STAGE_TO_FAN,
     UNAVAILABLE_STATES,
 )
 from .coordinator import MXZCoordinator, Zone
 from .entity import MXZEntity
-from .room_request import RoomRequest
+from .room_request import RoomRequest, Step
 
 # What a head is doing, from its mode, when it reports no hvac_action itself. Only the modes that
 # do one thing: a head in heat or cool may be running or resting at its own setpoint, and its
@@ -115,10 +121,19 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up one room thermostat per zone (each can switch to a range in place)."""
+    """Set up one room thermostat per zone (each can switch to a range in place).
+
+    The thermostats also take ``mxz_coordinator.step_target``, registered here once for
+    every entry's thermostats; the last entry to unload removes it (``__init__.py``).
+    """
     coordinator: MXZCoordinator = entry.runtime_data
     async_add_entities(
         MXZRangeRoomClimate(coordinator, zone) for zone in coordinator.zones
+    )
+    async_get_current_platform().async_register_entity_service(
+        SERVICE_STEP_TARGET,
+        {vol.Required(ATTR_DIRECTION): vol.Coerce(Step)},
+        MXZRoomClimate.async_step_target.__name__,
     )
 
 
@@ -503,6 +518,18 @@ class MXZRoomClimate(MXZEntity, CoordinatorEntity[MXZCoordinator], ClimateEntity
         the plan, Off with the room disabled.
         """
         await self._async_request_room(self._zone, _mode_request(hvac_mode))
+
+    async def async_step_target(self, direction: Step) -> None:
+        """``mxz_coordinator.step_target``: the room's target one setpoint up or down.
+
+        Home Assistant's own arrows work out a value and send it with ``set_temperature``,
+        and a value is answered with the setpoint the head holds nearest it, which can be
+        the one the room is already on. This asks for the direction instead, as one request
+        to the room, so the target moves to the next setpoint the head holds that way
+        (``room_request.Step``). A dual-setpoint room's range moves with it, keeping its
+        width.
+        """
+        await self._async_request_room(self._zone, RoomRequest(step=direction))
 
     async def async_turn_on(self) -> None:
         await self._async_request_room(self._zone, RoomRequest(enable=True))

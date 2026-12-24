@@ -26,6 +26,7 @@ from .const import (
     OPENING_ZONE_ENTITY_SUFFIXES,
     PLATFORMS,
     SERVICE_RECOMPUTE,
+    SERVICE_STEP_TARGET,
     ZONE_ENTITY_SUFFIXES,
 )
 from .coordinator import (
@@ -107,9 +108,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: MXZConfigEntry) -> bool
     await coordinator.async_shutdown_listeners()
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    # Drop the shared service once the last entry is gone.
+    # Drop the shared services once the last entry is gone. The climate platform registers
+    # step_target again when an entry is next set up.
     if unload_ok and not _other_entries_loaded(hass, entry):
-        hass.services.async_remove(DOMAIN, SERVICE_RECOMPUTE)
+        for service in (SERVICE_RECOMPUTE, SERVICE_STEP_TARGET):
+            hass.services.async_remove(DOMAIN, service)
     return unload_ok
 
 

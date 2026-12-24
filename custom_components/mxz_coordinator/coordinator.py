@@ -5144,8 +5144,8 @@ class MXZCoordinator(DataUpdateCoordinator[Plan | None]):
         grid = self.heads.grid.read(zone.climate_id)
         try:
             return checked_room_request(
-                request, grid=grid, dual=zone.dual, low=zone.target_low, high=zone.target_high,
-                gap=self.dual_min_gap,
+                request, grid=grid, dual=zone.dual, target=zone.target,
+                low=zone.target_low, high=zone.target_high, gap=self.dual_min_gap,
                 dry_refusal=self.dry.pick_refusal(zone) if request.dry else None,
             )
         except Refused as err:
