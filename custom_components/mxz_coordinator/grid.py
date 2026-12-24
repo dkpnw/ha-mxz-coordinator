@@ -5,8 +5,9 @@ its setpoint step, and the system's unit and clamp band, with the room's target 
 (:func:`room_step`). The grid holds the rules every caller reads it by: the band the head will
 accept in the system unit (:meth:`Grid.safe_band`), a command clamped into it, the bounds a
 room's target may take, the target nearest a value that the head can hold
-(:meth:`Grid.holdable`), and whether a setpoint is already where a command would put it on the
-head's own grid.
+(:meth:`Grid.holdable`), the targets the head holds past a value in one direction
+(:meth:`Grid.targets_beyond`), and whether a setpoint is already where a command would put it
+on the head's own grid.
 :func:`local_calls` is the service calls a local head gets for one command; ``LocalDriver``
 sends them in order. :func:`parked_setpoint_call` is the one call a single-setpoint head parked
 ``off`` gets to show its room's target. :func:`convert` is Home Assistant's ``TemperatureConverter`` for °C and
@@ -16,8 +17,9 @@ sends them in order. :func:`parked_setpoint_call` is the one call a single-setpo
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Any, NamedTuple
 
 from .const import MODE_COOL, MODE_HEAT, MODE_OFF
@@ -280,6 +282,59 @@ class Grid:
         :meth:`target_bounds`, on a setpoint the head holds (:meth:`holdable`)."""
         lo, hi = self.target_bounds()
         return self.holdable(min(max(value, lo), hi))
+
+    def _setpoint_targets(self) -> tuple[float, ...]:
+        """The room's target for each setpoint this head holds inside :meth:`target_bounds`,
+        lowest first.
+
+        Every value on the room's step is read as a request for it is (:meth:`room_target`),
+        and the targets that gives are grouped by the setpoint the head holds for each (onto
+        its own grid, half up). A setpoint held for one target has that target. A head that
+        holds fewer setpoints than its room offers targets holds some of them for two: whole
+        °C in a °C system holds 21 for 20.5 and 21.0, and on whole °F it holds 21 °C
+        (69.8 °F) for 69 and 70. Such a setpoint's target is the one nearest it, 21.0 and 70,
+        the higher on a tie. A head whose grid can't be read holds what it is sent as far as
+        MXZ knows, so every step is a target.
+        """
+        lo, hi = self.target_bounds()
+        step = self.target_step or 1.0
+        # +/-1e-9 absorbs float noise so a bound on a step is not read as just past it.
+        first, last = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+        targets = [self.room_target(k * step) for k in range(first, last + 1)]
+        unit = self.native_unit
+        if unit is None or not self.readable():
+            return tuple(targets)
+
+        def held(target: float) -> float:
+            return self._held(target, unit)
+
+        def nearest(setpoint: float, group: Iterator[float]) -> float:
+            shown = convert(setpoint, unit, self.system_unit)
+            return min(reversed(tuple(group)), key=lambda target: abs(target - shown))
+
+        return tuple(nearest(setpoint, group) for setpoint, group in groupby(targets, key=held))
+
+    def targets_beyond(self, value: float, *, up: bool) -> Iterator[float]:
+        """Each room target this head holds past ``value``, nearest first: above it for ``up``,
+        else below it, as far as :meth:`target_bounds`.
+
+        One target for each setpoint the head holds (:meth:`_setpoint_targets`), each of them a
+        target a request for that value keeps. On a CN105 shown to half a °F, 69.5 below 70.0
+        is held at 21.0 °C, shown 70.0, which is not below 70.0; 69.0 is held at 20.5 °C, so
+        69.0 comes first, then 68.0 (20.0 °C). On a head that holds whole °C in a °C system,
+        above 20.0 come 21.0 and 22.0, not 20.5, which the head holds at 21. Where the head
+        holds a setpoint of its own for every step the room offers (0.5 °C steps in a °C
+        system, °F steps in a °F system, a CN105 on whole °F) these are the room's own steps. A
+        ``value`` between two of them, which a request for a value can leave a room on, has
+        the one either side of it: above 20.5 is 21.0, though the head holds 21 for both. A
+        ``value`` outside the bounds comes back to the end it is past; nothing lies past
+        either end.
+        """
+        targets = self._setpoint_targets()
+        # 1e-9 absorbs float noise so a value on a target is not read as just short of it.
+        for target in targets if up else reversed(targets):
+            if (target - value if up else value - target) > 1e-9:
+                yield target
 
     def readable(self) -> bool:
         """Whether this head's setpoint grid can be read: a step, in °C or °F. Before its

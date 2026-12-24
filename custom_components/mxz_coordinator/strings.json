@@ -707,12 +707,28 @@
         "cloud": "Cloud (beta)",
         "generic": "Generic (beta)"
       }
+    },
+    "step_direction": {
+      "options": {
+        "up": "Up",
+        "down": "Down"
+      }
     }
   },
   "services": {
     "recompute": {
       "name": "Recompute",
       "description": "Force the coordinator to recompute the plan and re-apply it to the heads now."
+    },
+    "step_target": {
+      "name": "Step target",
+      "description": "Move a room's target one setpoint up or down: to the next setpoint its head can hold in that direction. The thermostat's own up and down arrows ask for a value, which the head may hold where it already is. In a dual-setpoint room the whole range moves, keeping its width.",
+      "fields": {
+        "direction": {
+          "name": "Direction",
+          "description": "Up for the next setpoint above the room's target, down for the next one below it."
+        }
+      }
     }
   },
   "issues": {

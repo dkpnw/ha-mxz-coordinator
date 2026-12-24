@@ -715,6 +715,9 @@ BANNED_MODES = ("heat_cool", "auto", "dry")
 # Recompute trigger event (kept for echavet mitsubishi_climate_proxy interop)
 EVENT_RECOMPUTE = "mxz_recompute"
 SERVICE_RECOMPUTE = "recompute"
+# One setpoint up or down, aimed at a room's thermostat (climate.py, room_request.Step).
+SERVICE_STEP_TARGET = "step_target"
+ATTR_DIRECTION = "direction"
 
 # Plan "state" / engage sentinel values
 MODE_COOL = "cool"

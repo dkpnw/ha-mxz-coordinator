@@ -1,1 +1,15 @@
 recompute:
+step_target:
+  target:
+    entity:
+      integration: mxz_coordinator
+      domain: climate
+  fields:
+    direction:
+      required: true
+      selector:
+        select:
+          translation_key: step_direction
+          options:
+            - up
+            - down

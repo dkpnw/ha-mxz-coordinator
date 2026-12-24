@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import entity_registry as er
 
@@ -26,6 +26,7 @@ from .const import (
     OPENING_ZONE_ENTITY_SUFFIXES,
     PLATFORMS,
     SERVICE_RECOMPUTE,
+    SERVICE_STEP_TARGET,
     ZONE_ENTITY_SUFFIXES,
 )
 from .coordinator import (
@@ -49,6 +50,15 @@ __all__ = ["async_migrate_entry"]
 
 # Typed config entry: the coordinator lives on entry.runtime_data.
 MXZConfigEntry = ConfigEntry[MXZCoordinator]
+
+# The states in which an entry has nothing set up: no thermostat to take step_target and no
+# coordinator to answer recompute. Its next setup registers whichever action is missing.
+_NOTHING_SET_UP = (
+    ConfigEntryState.NOT_LOADED,
+    ConfigEntryState.SETUP_ERROR,
+    ConfigEntryState.SETUP_RETRY,
+    ConfigEntryState.MIGRATION_ERROR,
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MXZConfigEntry) -> bool:
@@ -107,9 +117,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: MXZConfigEntry) -> bool
     await coordinator.async_shutdown_listeners()
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    # Drop the shared service once the last entry is gone.
-    if unload_ok and not _other_entries_loaded(hass, entry):
-        hass.services.async_remove(DOMAIN, SERVICE_RECOMPUTE)
+    # Drop the shared services once no entry has anything set up. The climate platform
+    # registers step_target again when an entry is next set up.
+    if unload_ok and not _other_entries_set_up(hass, entry):
+        for service in (SERVICE_RECOMPUTE, SERVICE_STEP_TARGET):
+            hass.services.async_remove(DOMAIN, service)
     return unload_ok
 
 
@@ -137,10 +149,15 @@ async def _async_options_updated(hass: HomeAssistant, entry: MXZConfigEntry) -> 
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-def _other_entries_loaded(hass: HomeAssistant, entry: MXZConfigEntry) -> bool:
-    """Return True if any OTHER loaded entry of this domain remains."""
+def _other_entries_set_up(hass: HomeAssistant, entry: MXZConfigEntry) -> bool:
+    """Return True while any OTHER entry of this domain is loaded, being set up or being unloaded.
+
+    One being set up may have its thermostats already: they found step_target registered and
+    did not register it again, so removing it now would leave that entry without it. One
+    being unloaded asks this question in its turn, when it is done.
+    """
     return any(
-        e.entry_id != entry.entry_id and e.state.recoverable
+        e.entry_id != entry.entry_id and e.state not in _NOTHING_SET_UP
         for e in hass.config_entries.async_entries(DOMAIN)
     )
 

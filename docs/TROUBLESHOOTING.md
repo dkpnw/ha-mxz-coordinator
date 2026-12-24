@@ -241,7 +241,10 @@ Usually expected:
   re-sends one the head already holds. Two targets half a °F apart can land on the same
   0.5 °C step, so one step up or down at the room's thermostat sometimes leaves the target
   where it was: from 70.0, a press to 69.5 is held at 21.0 °C, which the head shows as 70.0.
-  A press to 69.0 moves it. See
+  A press to 69.0 moves it. The thermostat's and the target number's own arrows send a
+  value, so they still behave this way. The `mxz_coordinator.step_target` action moves the
+  target to the next setpoint the head can hold, up or down: from 70.0, down is 69.0
+  ([Step a room's target one setpoint](FEATURES.md#step-a-rooms-target-one-setpoint)). See
   [Room target steps follow the head](MIGRATION.md#room-target-steps-follow-the-head-unreleased).
 - While eco/away is on, heads get fixed eco setpoints instead of the room target.
 - A parked head is sent its mode. A single-setpoint head on ESPHome (such as a CN105) that
