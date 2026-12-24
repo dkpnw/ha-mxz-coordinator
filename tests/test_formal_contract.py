@@ -487,6 +487,49 @@ def test_every_lock_pins_what_the_properties_need(lock) -> None:
     assert {name: rows.get(name) for name in PROPERTY_PINS} == PROPERTY_PINS
 
 
+LOCK_EXAMPLE = "### Make or refresh a lane lock\n"
+
+
+def lock_example_drift(doc: str, root: Path = ROOT) -> list[str]:
+    """What the lock refresh example in DEVELOPMENT.md installs that the lock it writes does not pin."""
+    section = doc.split(LOCK_EXAMPLE, 1)[1].split("\n## ", 1)[0]
+    example = re.search(r"```bash\n(.*?)```", section, re.DOTALL).group(1)
+    lock = root / re.search(r"> (requirements/constraints-\S+\.txt)$", example, re.MULTILINE).group(1)
+    rows = dict(line.split("==") for line in lock.read_text().splitlines())
+    pins = dict(re.findall(r"([\w.-]+)==(\S+)", example))
+    drift = [f"{name}=={version}" for name, version in pins.items() if rows.get(name) != version]
+    if "hypothesis" not in pins:
+        # requirements_test.txt gives Hypothesis a floor only, so the example has to pin it.
+        drift.append("hypothesis is not pinned")
+    return drift
+
+
+def test_the_lock_refresh_example_installs_what_its_lock_pins() -> None:
+    """Followed as written, the example gives the lock it names, with the Hypothesis every lock shares."""
+    assert lock_example_drift((ROOT / "docs/DEVELOPMENT.md").read_text()) == []
+
+
+@pytest.mark.parametrize(("pins", "lane", "expected"), [
+    ("plugin==1.2 hypothesis==6.1", "a", []),
+    ("plugin==1.2 hypothesis==6.0", "a", ["hypothesis==6.0"]),
+    ("plugin==1.2 hypothesis==6.1 extra==4", "a", ["extra==4"]),
+    ("plugin==1.2", "a", ["hypothesis is not pinned"]),
+    ("plugin==1.2 hypothesis==6.1", "b", ["plugin==1.2"]),
+], ids=["in_step", "old_hypothesis", "not_in_the_lock", "hypothesis_unpinned", "another_lanes_lock"])
+def test_a_lock_refresh_example_is_held_to_the_lock_it_writes(tmp_path, pins, lane, expected) -> None:
+    """Invented lanes a and b. A pin outside the example (old==1, other==9) is not the example's."""
+    locks = tmp_path / "requirements"
+    locks.mkdir()
+    (locks / "constraints-a.txt").write_text("hypothesis==6.1\nother==3\nplugin==1.2\n")
+    (locks / "constraints-b.txt").write_text("hypothesis==6.1\nother==3\nplugin==1.1\n")
+    doc = (
+        f"Before, old==1.\n\n{LOCK_EXAMPLE}\nText with other==9.\n\n```bash\n"
+        f"python -m pip install \\\n  {pins} -r requirements_test.txt\n"
+        f"python -m pip freeze > requirements/constraints-{lane}.txt\n```\n\n## Next\n\nAfter, other==9.\n"
+    )
+    assert lock_example_drift(doc, tmp_path) == expected
+
+
 SKILLS = ROOT / ".claude/skills"
 
 
