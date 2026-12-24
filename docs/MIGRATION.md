@@ -272,6 +272,15 @@ room's thermostat sometimes leaves the target where it was. From 70.0, a press t
 held at 21.0 °C, which the head shows as 70.0, so the target stays 70.0; a press to 69.0
 moves it to 69.0. From 66.0 one step up stays 66.0, and from 65.5 one step down stays 65.5.
 
+Home Assistant's up and down arrows, on the thermostat card and on the target number, send
+the value they work out, in the same call as a typed value or one from an automation. MXZ
+can't tell a press from a value, so those arrows still behave as above, and a value asked
+for keeps its meaning. To step, use the `mxz_coordinator.step_target` action on the room's
+thermostat with `direction: up` or `direction: down`. It moves the target to the next
+setpoint the head can hold in that direction: from 70.0 down is 69.0, from 66.0 up is 67.0,
+and from 65.5 down is 64.5. See
+[Step a room's target one setpoint](FEATURES.md#step-a-rooms-target-one-setpoint).
+
 A stored target is snapped once MXZ can read the head's setpoint steps. If the head's
 integration loads after MXZ, the target stays as stored until the head loads, and is then
 snapped as a set would snap it, without moving the head: a stored 65 held at 18.5 °C becomes

@@ -255,21 +255,37 @@ def test_a_step_moves_a_range_whose_middle_is_on_no_step() -> None:
     assert checked(RoomRequest(step=Step.DOWN), **_dual(HALVES, 68.0, 72.5)) == RoomChange(span=(67.0, 71.5))
 
 
+def _walked(low: float, high: float, step: Step) -> list[tuple[float, float]]:
+    """The ranges six steps one way give, from ``low`` to ``high``, up to the first step that
+    changes nothing."""
+    walked: list[tuple[float, float]] = []
+    for _ in range(6):
+        span = checked(RoomRequest(step=step), **_dual(HALVES, low, high)).span
+        if span is None:
+            break
+        low, high = span
+        walked.append(span)
+    return walked
+
+
 def test_steps_walk_a_range_to_the_end_of_the_bounds_and_stop_there() -> None:
     """From 82.0 to 86.0 (middle 84.0) the setpoints above are 85.0 and 86.0; a range centered
-    on 86.0 ends at the highest target, 88.0. Nothing is above that."""
-    low, high, walked = 82.0, 86.0, []
-    while (span := checked(RoomRequest(step=Step.UP), **_dual(HALVES, low, high)).span) is not None:
-        low, high = span
-        walked.append(span)
-    assert walked == [(83.0, 87.0), (84.0, 88.0)]
-    low, high, walked = 62.5, 66.5, []
-    while (span := checked(RoomRequest(step=Step.DOWN), **_dual(HALVES, low, high)).span) is not None:
-        low, high = span
-        walked.append(span)
-    # The middle is 64.5; below it are 63.5, 62.5, 61.5 and 61.0, and a range centered on
-    # 62.5 or lower starts at the lowest target, 61.0.
-    assert walked == [(61.5, 65.5), (61.0, 65.0)]
+    on 86.0 ends at the highest target, 88.0. Nothing is above that. From 62.5 to 66.5 the
+    middle is 64.5; below it are 63.5, 62.5, 61.5 and 61.0, and a range centered on 62.5 or
+    lower starts at the lowest target, 61.0."""
+    assert _walked(82.0, 86.0, Step.UP) == [(83.0, 87.0), (84.0, 88.0)]
+    assert _walked(62.5, 66.5, Step.DOWN) == [(61.5, 65.5), (61.0, 65.0)]
+
+
+def test_a_range_always_moves_but_one_of_its_edges_can_stay_on_the_setpoint_the_head_holds() -> None:
+    """A known limit. A dual-setpoint room's edges stay on the room's step and are not moved
+    onto setpoints the head holds, here as when they are set directly. From 62.0 to 64.0 the
+    middle is 63.0, held at 17.0 °C and shown 62.5, so the next setpoint up is 63.5 and the
+    range becomes 62.5 to 64.5. Heat to went from 16.5 °C (62.0 is 16.67 °C) to 17.0 °C
+    (62.5 is 16.94 °C). Cool to went from 64.0 (17.78 °C) to 64.5 (18.06 °C), and the head
+    holds 18.0 °C for both. One more step moves it: 65.5 is 18.61 °C, held at 18.5 °C."""
+    assert checked(RoomRequest(step=Step.UP), **_dual(HALVES, 62.0, 64.0)) == RoomChange(span=(62.5, 64.5))
+    assert checked(RoomRequest(step=Step.UP), **_dual(HALVES, 62.5, 64.5)) == RoomChange(span=(63.5, 65.5))
 
 
 def test_a_step_on_a_celsius_range_moves_it_one_step() -> None:

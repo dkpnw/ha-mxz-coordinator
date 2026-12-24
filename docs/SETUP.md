@@ -292,7 +292,8 @@ successful save with MXZ's own completion text.
    ⋮ menu in the upper-right corner, then **Uninstall**. Before Home Assistant 2026.11,
    remove its download from HACS instead. Removing files first leaves a broken entry.
 
-The shared recompute service is removed after the last loaded entry is gone. Heads retain
+The shared `recompute` and `step_target` actions are removed after the last loaded entry is
+gone. Heads retain
 their last commanded state; use their controls if they remain parked.
 
 **Correcting a room?** Prefer Reconfigure to delete/re-add: old HA restore-cache values

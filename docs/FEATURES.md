@@ -235,6 +235,45 @@ echo.
 
 </details>
 
+### Step a room's target one setpoint
+
+The `mxz_coordinator.step_target` action moves a room's target to the next setpoint its head
+can hold, up or down. Aim it at the room's thermostat:
+
+```yaml
+action: mxz_coordinator.step_target
+target:
+  entity_id: climate.mxz_coordinator_living_room_thermostat  # the room's thermostat
+data:
+  direction: down  # or up
+```
+
+Use it from a dashboard button, a script or an automation. It adds no entities.
+
+It is for rooms where one step of the room's own doesn't always move the head. In a °F
+system a CN105 room takes 0.5 °F targets, and the head holds setpoints 0.5 °C (0.9 °F) apart,
+so some neighbouring setpoints show a whole °F apart: 20.5 °C shows 69.0 and 21.0 °C shows
+70.0. Home Assistant's own up and down arrows, on the thermostat card and on the room's
+target number, work out a value and send it. From 70.0 the down arrow sends 69.5, the head
+holds 21.0 °C for 69.5, and the target stays 70.0. Those arrows still work that way, because
+MXZ receives the same call for a press, a typed value and a value from an automation, and a
+value keeps its meaning: the setpoint the head holds nearest it. `step_target` asks for a
+direction instead, so from 70.0 down is 69.0, and again is 68.0.
+
+- In a °C system, on a head native in °F, and in a room on whole °F, every step is a
+  setpoint the head holds, so the action moves the target one step, as the arrows do.
+- At the lowest or highest target the room allows, a step further changes nothing.
+- In a [dual-setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint) room
+  the whole range moves and keeps its width. Its middle goes to the next setpoint the head
+  can hold in that direction, as if that value had been written to the room's target
+  number. The range you see always moves. The head is sent one edge of it (Heat to in
+  heat, Cool to in cool), and Heat to and Cool to stay on the room's step, as when they are
+  set directly, so an edge that moves 0.5 °F can land on the setpoint the head already
+  holds: from 62.0 to 64.0, one step up is 62.5 to 64.5, and a CN105 holds 18.0 °C for both
+  64.0 and 64.5. Another step moves it.
+- The step is recorded like any other request for a target: it shows in the thermostat's
+  `last_request`, and it changes only the target, so a room that is off stays off.
+
 ### What the thermostat's action shows
 
 A room thermostat's action (`hvac_action`, the Heating, Cooling or Idle beside the mode on
