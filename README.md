@@ -7,7 +7,7 @@ Set a temperature in each room and forget it. Like a Tesla's climate Auto, MXZ p
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-dark.gif">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-light.gif" alt="Test install with simulated heads and rooms, sped up 10 times. Two rows start the same: Loft and Den at their 70 °F targets, and Studio at 76 °F. Stock: Studio's head, set to cool, waits in standby while the other two heads sit in heat, and Studio still reads 76 °F at the end. MXZ Coordinator: the shared mode changes from heat to cool, Studio's fan steps down from high to quiet as the room cools to 70 °F, and its head ends on fan only, drying the coil, while the other two heads stay off.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-light.gif" alt="Test install with simulated heads and rooms, sped up 10 times. Stock: Studio's head, set to cool, waits in standby while the outdoor unit runs heat, and Studio still reads 76 °F at the end. MXZ Coordinator: the shared mode changes from heat to cool, and Studio cools from 76 °F to its 70 °F target.">
 </picture>
 
 **[Try it yourself in the simulator](https://dkpnw.github.io/ha-mxz-coordinator/simulator/)** in your browser, or [run it from your own copy](docs/simulator/README.md#run-it-from-your-own-copy).
@@ -56,14 +56,12 @@ decision and compares MXZ with stock AUTO.
 
 ### Cloud heads (beta)
 
-Opt-in for each room: setup suggests **Cloud (beta)** for a `melcloud`, `kumo_cloud` or
-`kumo` head. Read [Cloud heads (beta)](docs/FEATURES.md#cloud-heads-beta) first, and please
+Opt-in for each room. Read [Cloud heads (beta)](docs/FEATURES.md#cloud-heads-beta) first, and please
 [report how it went](https://github.com/dkpnw/ha-mxz-coordinator/issues/new?template=cloud_beta_report.yml).
 
 ### Generic heads (beta)
 
-For any other `climate` entity that offers `heat` and `cool`, turn on
-**Generic heads (beta)** on setup's first page. No user has reported one yet
+Off by default. No user has reported one yet
 ([tested by users](docs/FEATURES.md#tested-by-users)). Read
 [Generic heads (beta)](docs/FEATURES.md#generic-heads-beta) first, and please
 [send a generic head report](https://github.com/dkpnw/ha-mxz-coordinator/issues/new?template=generic-head-report.yml),
@@ -171,15 +169,8 @@ with its default in °F and °C.
 
 ## Documentation
 
-[Setup](docs/SETUP.md) ·
-[Configuration](docs/CONFIGURATION.md) ·
-[Features](docs/FEATURES.md) ·
-[How it works](docs/HOW-IT-WORKS.md) ·
-[Troubleshooting and FAQ](docs/TROUBLESHOOTING.md) ·
+Each section links its guide. Also:
 [Entity map](docs/ENTITY-MAP.md) ·
-[Migration](docs/MIGRATION.md) ·
-[Changelog](CHANGELOG.md) ·
-[Credits](docs/CREDITS.md) ·
 [Contributing](CONTRIBUTING.md) ·
 [Developer setup](docs/DEVELOPMENT.md)
 
@@ -187,29 +178,26 @@ with its default in °F and °C.
 
 ## Remove the integration
 
-1. Delete the entry: **Settings → Devices & services → MXZ Coordinator → ⋮ → Delete**.
-2. Then uninstall it: in **Settings → Marketplace**, open **MXZ Coordinator**, select the
-   ⋮ menu, then **Uninstall**. Before Home Assistant 2026.11, remove its download from HACS
-   instead. Removing files first leaves a broken entry.
-
-Heads keep their last commanded state; use their own controls if they stay parked.
-[Removal details](docs/SETUP.md#remove-the-integration).
+Delete the entry first (**Settings → Devices & services → MXZ Coordinator → ⋮ → Delete**),
+then uninstall it. Removing files first leaves a broken entry. Heads keep their last
+commanded state; use their own controls if they stay parked.
+[Removal steps](docs/SETUP.md#remove-the-integration).
 
 ## Credits & prior art
 
 MXZ Coordinator got this good because people ran it on their own systems, found the edges, and took the time to write them up. Some sent the fix too. Thank you all. [Credits](docs/CREDITS.md) has what each person did, with every issue and pull request.
 
-- [@mark-berard](https://github.com/mark-berard): fan boost that follows each head's own fan speeds, and slowest and fastest boost speeds per room (3.24.0 beta).
-- [@danolson1](https://github.com/danolson1) (Daniel Olson): one temperature sensor for several heads (3.23.0), the record of where each room's target came from, and Leave the head on at target.
-- [@BHSPitMonkey](https://github.com/BHSPitMonkey) (Stephen Eisenhauer): Accept changes made at the head, built first on a fork (3.22.0).
-- [@calvindomenico](https://github.com/calvindomenico): restart fixes, the °C setpoint rounding fix, a ducted unit's vane fix, and the standby hold.
-- [@amosyuen](https://github.com/amosyuen): the room tile's mode fix, per-room drift, and the Integrations listing fix.
+- [@mark-berard](https://github.com/mark-berard): fan boost that follows each head's own fan speeds (3.24.0 beta).
+- [@danolson1](https://github.com/danolson1) (Daniel Olson): one temperature sensor for several heads, and Leave the head on at target.
+- [@BHSPitMonkey](https://github.com/BHSPitMonkey) (Stephen Eisenhauer): Accept changes made at the head, built first on a fork.
+- [@calvindomenico](https://github.com/calvindomenico): the standby hold, and restart, °C setpoint and ducted-unit fixes.
+- [@amosyuen](https://github.com/amosyuen): per-room drift, and room tile and Integrations listing fixes.
 - [@andrewblane](https://github.com/andrewblane): 6-zone room names and the parked-room tile fix.
 - [@helicopterrun](https://github.com/helicopterrun): 3-zone validation and v3 beta QA.
 - [@oliverbrandmueller](https://github.com/oliverbrandmueller): metric units.
 - **mw1029** on the [Home Assistant forum](https://community.home-assistant.io/t/1018382): the comfort_HA report that led to cloud heads (beta).
 - [@mikepell007](https://github.com/mikepell007) (Michael Pellegrino): cloud heads (beta), the setpoint drive offset, Allow Dry mode, and the door/window pause, from their MIT [mxz_coordinator_blueprint](https://github.com/mikepell007/mxz_coordinator_blueprint). No blueprint code is used.
-- [@csingley](https://github.com/csingley) (Chris Singley): own-remote rooms, safety priority, the monotonic mode-change wait, uneven drift, dual setpoint, lost-head votes, votes only while running, and comfort priority. Lost-head votes adapt his MIT-licensed [ha-climate-zone-sequencer](https://github.com/csingley/ha-climate-zone-sequencer); see [NOTICE](NOTICE).
+- [@csingley](https://github.com/csingley) (Chris Singley): own-remote rooms, safety priority, uneven drift, dual setpoint, lost-head votes, and comfort priority. Lost-head votes adapt his MIT-licensed [ha-climate-zone-sequencer](https://github.com/csingley/ha-climate-zone-sequencer); see [NOTICE](NOTICE).
 
 ## License
 
