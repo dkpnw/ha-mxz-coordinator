@@ -13,6 +13,7 @@ rooms are worked out by hand in each test. Every room and value is invented.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import pytest
@@ -43,8 +44,24 @@ def _room(native_step: float, native_unit: str | None, precision: float, **band:
 
 # A CN105 through ESPHome, 16.0 °C to 31.0 °C in 0.5 °C steps, shown to half a °F.
 HALVES = _room(0.5, C, 0.5, native=(16.0, 31.0, C))
-# A °C system's room: 0.5 °C targets from 16 to 31, whatever its head holds.
+# A °C system's room, 0.5 °C targets from 16 to 31, on a head whose steps aren't read.
 CELSIUS = Grid(system_unit=C, target_step=0.5, clamp_min=16.0, clamp_max=31.0)
+# A head that holds whole °C from 16 to 31, in a °C system: its room still offers 0.5 °C
+# targets, and the head holds 20.5 at 21 (half up).
+WHOLE_C = Grid.of_room(
+    system_unit=C, profile_step=0.5, clamp_min=16.0, clamp_max=31.0,
+    native=(16.0, 31.0, C), native_step=1.0, native_unit=C, precision=1.0,
+)
+# The same head in a °F system: whole °C are 1.8 °F apart, so its room is on whole °F from 61
+# (16 °C is 60.8) to 87 (31 °C is 87.8), and most setpoints are held for two targets.
+WHOLE_C_IN_F = _room(1.0, C, 1.0, native=(16.0, 31.0, C))
+# Each whole °C with the whole °F nearest it, worked out by hand: 17 °C is 62.6 °F, nearest 63;
+# 18 °C is 64.4, nearest 64; 21 °C is 69.8, nearest 70. 31 °C is 87.8, nearest 88, which the
+# room does not offer, so its target is 87 (30.56 °C, held at 31).
+WHOLE_C_SHOWN = {
+    16: 61.0, 17: 63.0, 18: 64.0, 19: 66.0, 20: 68.0, 21: 70.0, 22: 72.0, 23: 73.0,
+    24: 75.0, 25: 77.0, 26: 79.0, 27: 81.0, 28: 82.0, 29: 84.0, 30: 86.0, 31: 87.0,
+}
 
 
 def _steps(low: float, high: float, step: float) -> list[float]:
@@ -124,19 +141,27 @@ def test_a_value_outside_the_rooms_bounds_comes_back_inside_them() -> None:
     ("grid", "low", "high", "step"),
     [
         (CELSIUS, 16.0, 31.0, 0.5),
+        (  # a CN105 in a °C system: the room's 0.5 °C step is the head's own
+            Grid.of_room(
+                system_unit=C, profile_step=0.5, clamp_min=16.0, clamp_max=31.0,
+                native=(16.0, 31.0, C), native_step=0.5, native_unit=C, precision=0.5,
+            ),
+            16.0, 31.0, 0.5,
+        ),
         (_room(0.5, F, 0.5, native=(61.0, 88.0, F)), 61.0, 88.0, 0.5),  # a half-°F head
         (_room(1.0, F, 0.5, native=(61.0, 88.0, F)), 61.0, 88.0, 1.0),  # a whole-°F head
         # A CN105 shown to a whole °F: 87 is its highest whole-°F target (31.0 °C is 87.8 °F).
         (_room(0.5, C, 1.0, native=(16.0, 31.0, C)), 61.0, 87.0, 1.0),
         (_room(0.0, None, 0.0), 59.0, 88.0, 1.0),  # a head whose steps can't be read
     ],
-    ids=["celsius", "f_half", "f_whole", "c_half_shown_whole", "unreadable"],
+    ids=["celsius", "celsius_half", "f_half", "f_whole", "c_half_shown_whole", "unreadable"],
 )
 def test_on_any_other_room_the_setpoints_past_a_target_are_its_own_steps(
     grid: Grid, low: float, high: float, step: float,
 ) -> None:
-    """A °C room, a head native in °F and a room on whole °F hold every step they offer, so
-    one setpoint up or down is one step."""
+    """A head that holds every step its room offers (0.5 °C in a °C system, a head native in
+    °F, a CN105 on whole °F), or whose steps can't be read: one setpoint up or down is one
+    step of the room's."""
     assert (grid.target_step, grid.target_bounds()) == (step, (low, high))
     every = _steps(low, high, step)
     assert list(grid.targets_beyond(low, up=True)) == every[1:]
@@ -144,6 +169,115 @@ def test_on_any_other_room_the_setpoints_past_a_target_are_its_own_steps(
     middle = every[len(every) // 2]
     assert next(grid.targets_beyond(middle, up=True)) == middle + step
     assert next(grid.targets_beyond(middle, up=False)) == middle - step
+
+
+# -- a head that holds fewer setpoints than its room offers targets ------------------------------
+
+
+def _whole_c(target: float) -> int:
+    """The whole °C a head holds for a °C target, half up: this file's arithmetic."""
+    return math.floor(target + 0.5)
+
+
+def _whole_c_for_f(target: float) -> int:
+    """The whole °C a head holds for a °F target, half up: this file's arithmetic."""
+    return math.floor((target - 32.0) / 1.8 + 0.5)
+
+
+def test_a_whole_celsius_heads_rooms_offer_targets_the_head_holds_at_a_neighbours_setpoint() -> None:
+    """The rooms the next tests step. A value asked for is kept on the room's step, as before:
+    20.5 stays 20.5, held at 21, and 69 stays 69, held at 21 °C like 70."""
+    assert (WHOLE_C.target_step, WHOLE_C.target_bounds()) == (0.5, (16.0, 31.0))
+    assert (WHOLE_C_IN_F.target_step, WHOLE_C_IN_F.target_bounds()) == (1.0, (61.0, 87.0))
+    assert [WHOLE_C.room_target(value) for value in (20.0, 20.5, 21.0)] == [20.0, 20.5, 21.0]
+    assert [WHOLE_C_IN_F.room_target(value) for value in (69.0, 70.0, 71.0)] == [69.0, 70.0, 71.0]
+    assert [_whole_c(value) for value in (20.0, 20.5, 21.0)] == [20, 21, 21]
+    assert [_whole_c_for_f(value) for value in (69.0, 70.0, 71.0)] == [21, 21, 22]
+
+
+def test_past_a_target_on_a_whole_celsius_head_are_whole_degrees() -> None:
+    """One target for each setpoint the head holds: 20.5 and 21.0 are both held at 21, and
+    21.0 is the one that shows it."""
+    whole = [float(degree) for degree in range(16, 32)]
+    assert list(WHOLE_C.targets_beyond(16.0, up=True)) == whole[1:]
+    assert list(WHOLE_C.targets_beyond(31.0, up=False)) == whole[-2::-1]
+    assert list(WHOLE_C.targets_beyond(31.0, up=True)) == []
+    assert list(WHOLE_C.targets_beyond(16.0, up=False)) == []
+
+
+def test_past_a_whole_fahrenheit_target_on_a_whole_celsius_head_is_the_target_nearest_each_setpoint() -> None:
+    """69 and 70 are both held at 21 °C (69.8 °F), and 70 is the nearer: above 68 come 70, 72
+    and 73, not 69."""
+    shown = list(WHOLE_C_SHOWN.values())
+    assert list(WHOLE_C_IN_F.targets_beyond(61.0, up=True)) == shown[1:]
+    assert list(WHOLE_C_IN_F.targets_beyond(87.0, up=False)) == shown[-2::-1]
+    assert list(WHOLE_C_IN_F.targets_beyond(68.0, up=True))[:3] == [70.0, 72.0, 73.0]
+    assert [_whole_c_for_f(target) for target in shown] == list(WHOLE_C_SHOWN)
+
+
+@pytest.mark.parametrize(
+    ("grid", "held", "lowest", "highest"),
+    [(WHOLE_C, _whole_c, 16.0, 31.0), (WHOLE_C_IN_F, _whole_c_for_f, 61.0, 87.0)],
+    ids=["celsius", "fahrenheit"],
+)
+def test_every_step_on_a_whole_celsius_head_moves_the_head_one_degree(
+    grid: Grid, held: Any, lowest: float, highest: float,
+) -> None:
+    """Stepped from the lowest target to the highest and back, 15 steps each way: each step
+    moves the setpoint the head holds by one whole °C, worked out here and not by the grid.
+    Review finding 1: two of five steps in a °C system, and four of nine from 68 °F, used to
+    leave the head on the setpoint it held."""
+    target, walked = lowest, []
+    for step, end in ((Step.UP, highest), (Step.DOWN, lowest)):
+        for _ in range(15):
+            taken = checked(RoomRequest(step=step), **_single(grid, target)).target
+            assert taken is not None
+            walked.append(held(taken) - held(target))
+            target = taken
+        assert target == end
+        assert checked(RoomRequest(step=step), **_single(grid, target)) == RoomChange()
+    assert walked == [1] * 15 + [-1] * 15
+
+
+def test_a_target_between_two_setpoints_steps_to_the_setpoint_either_side_of_it() -> None:
+    """A value request can leave a room on 20.5, which the head holds at 21. The setpoint
+    above 20.5 is 21.0, where the head already is, and the one below is 20.0; the step after
+    either moves the head a whole degree. In °F, 69 is held at 21 °C: above it is 70 (21 °C
+    still), below it 68 (20 °C)."""
+    assert list(WHOLE_C.targets_beyond(20.5, up=True))[:2] == [21.0, 22.0]
+    assert list(WHOLE_C.targets_beyond(20.5, up=False))[:2] == [20.0, 19.0]
+    assert checked(RoomRequest(step=Step.UP), **_single(WHOLE_C, 20.5)) == RoomChange(target=21.0)
+    assert checked(RoomRequest(step=Step.DOWN), **_single(WHOLE_C, 20.5)) == RoomChange(target=20.0)
+    assert checked(RoomRequest(step=Step.UP), **_single(WHOLE_C_IN_F, 69.0)) == RoomChange(target=70.0)
+    assert checked(RoomRequest(step=Step.DOWN), **_single(WHOLE_C_IN_F, 69.0)) == RoomChange(target=68.0)
+
+
+@pytest.mark.parametrize(
+    ("grid", "low", "high", "step"),
+    [(WHOLE_C, 16.0, 31.0, 0.5), (WHOLE_C_IN_F, 61.0, 87.0, 1.0)],
+    ids=["celsius", "fahrenheit"],
+)
+def test_a_value_on_a_whole_celsius_heads_room_is_answered_as_before(
+    grid: Grid, low: float, high: float, step: float,
+) -> None:
+    """Every target the room offers is kept when asked for as a value, wherever the room is,
+    and the target a step takes from each of them is one a request for that value keeps."""
+    for value in _steps(low, high, step):
+        assert checked(RoomRequest(target=value), **_single(grid, 20.0 if grid is WHOLE_C else 68.0)) == RoomChange(
+            target=value,
+        )
+        for direction in Step:
+            taken = checked(RoomRequest(step=direction), **_single(grid, value)).target
+            if taken is not None:
+                assert checked(RoomRequest(target=taken), **_single(grid, value)) == RoomChange(target=taken)
+
+
+def test_a_step_moves_a_range_on_a_whole_celsius_head_to_the_next_whole_degree_past_its_middle() -> None:
+    """20.0 to 23.0 has its middle on 21.5. The setpoint above is 22.0 (20.5 to 23.5) and the
+    one above that 23.0 (21.5 to 24.5); the setpoint below 21.5 is 21.0 (19.5 to 22.5)."""
+    assert checked(RoomRequest(step=Step.UP), **_dual(WHOLE_C, 20.0, 23.0)) == RoomChange(span=(20.5, 23.5))
+    assert checked(RoomRequest(step=Step.UP), **_dual(WHOLE_C, 20.5, 23.5)) == RoomChange(span=(21.5, 24.5))
+    assert checked(RoomRequest(step=Step.DOWN), **_dual(WHOLE_C, 20.0, 23.0)) == RoomChange(span=(19.5, 22.5))
 
 
 # -- the change a step makes: a room with one target ---------------------------------------------

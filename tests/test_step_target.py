@@ -16,11 +16,13 @@ room, head, sensor and value is invented.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 import pytest
 import voluptuous as vol
+from homeassistant.const import PRECISION_WHOLE
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -50,7 +52,7 @@ from tests.test_head_step_targets import (
     WholeShownHead,
     _setpoint_writes,
 )
-from tests.test_one_step_requests import CN105, _ask, _held, _shown
+from tests.test_one_step_requests import CN105, CONTROLS, _ask, _held, _shown
 from tests.test_parked_setpoint import House, ParkedHead, _house
 
 STEP_TARGET = "step_target"
@@ -245,6 +247,155 @@ async def test_a_step_on_a_celsius_room_is_one_half_degree(hass: HomeAssistant) 
         assert hass.states.get(thermostat).attributes["temperature"] == reached
         assert head._attr_native_target_temperature == reached
     assert len(walk) == 60
+
+
+# -- a head that holds whole °C: fewer setpoints than its room offers targets ---------------------
+
+
+class WholeCelsiusHead(ParkedHead):
+    """A single-setpoint head that holds whole °C only, half up, shown to a whole degree."""
+
+    _attr_target_temperature_step = 1.0
+    _attr_precision = PRECISION_WHOLE
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        self.received.append(("set_temperature", dict(kwargs)))
+        if (mode := kwargs.get("hvac_mode")) is not None:
+            self._attr_hvac_mode = mode
+        if (temperature := kwargs.get("temperature")) is not None:
+            self._attr_native_target_temperature = float(math.floor(temperature + 0.5))
+        self.async_write_ha_state()
+
+
+# Each whole °C from 16 to 31 with the whole °F nearest it, worked out by hand: 17 °C is
+# 62.6 °F, nearest 63; 21 °C is 69.8, nearest 70; 23 °C is 73.4, nearest 73. 31 °C is 87.8,
+# nearest 88, past the room's highest target, so its target is 87 (30.56 °C, held at 31).
+WHOLE_C_SHOWN = {
+    16.0: 61.0, 17.0: 63.0, 18.0: 64.0, 19.0: 66.0, 20.0: 68.0, 21.0: 70.0, 22.0: 72.0, 23.0: 73.0,
+    24.0: 75.0, 25.0: 77.0, 26.0: 79.0, 27.0: 81.0, 28.0: 82.0, 29.0: 84.0, 30.0: 86.0, 31.0: 87.0,
+}
+
+
+async def test_a_step_on_a_whole_celsius_head_in_a_celsius_system_is_one_whole_degree(
+    hass: HomeAssistant,
+) -> None:
+    """Review finding 1. The room offers 0.5 °C targets and the head holds whole °C, so 20.5
+    and 21.0 are both held at 21. A step is the head's: 15 up from 16.0 and 15 back down each
+    move the target and the head's setpoint one whole degree, and the room shows the number
+    the head holds. A step past either end sends nothing."""
+    hass.config.units = METRIC_SYSTEM
+    head, runner = WholeCelsiusHead("a", setpoint=20.0), ParkedHead("b", setpoint=21.0)
+    await register(hass, {ESPHOME: [head, runner]})
+    entry = await setup_rooms(
+        hass, [(head, {}), (runner, {})], temps=(16.0, 14.0), options={CONF_IDLE_ACTION: IDLE_ACTION_OFF},
+    )
+    number, thermostat = _eid(hass, entry, "_primary_target"), _eid(hass, entry, "_primary_thermostat")
+    attributes = hass.states.get(number).attributes
+    assert (attributes["min"], attributes["max"], attributes["step"]) == (16.0, 31.0, 0.5)
+    await _set_target(hass, number, 16.0)
+    await recompute(hass, entry)
+    assert head._attr_native_target_temperature == 16.0
+
+    async def step(direction: str, sits_at: float) -> tuple[float, float, float]:
+        await set_room(hass, SENSORS[0], sits_at)
+        await _call(hass, thermostat, direction)
+        await recompute(hass, entry)
+        return (
+            float(hass.states.get(number).state),
+            hass.states.get(thermostat).attributes["temperature"],
+            head._attr_native_target_temperature,
+        )
+
+    for direction, sign, start, end in (("up", 1, 16.0, 31.0), ("down", -1, 31.0, 16.0)):
+        for degrees in range(1, 16):
+            reached = start + sign * degrees
+            assert await step(direction, reached) == (reached, reached, reached)
+        sent = len(head.received)
+        assert await step(direction, end) == (end, end, end)
+        assert head.received[sent:] == []
+
+
+async def test_a_value_between_two_whole_degrees_is_kept_and_a_step_from_it_reaches_the_setpoint_either_side(
+    hass: HomeAssistant,
+) -> None:
+    """A value asked for keeps its meaning on this head: 20.5 stays 20.5 and the head holds
+    21. From there the setpoint above is 21.0, where the head already is, so that step moves
+    the target and sends the head nothing; the next one moves the head to 22. Below 20.5 is
+    20.0, and the head moves to 20."""
+    hass.config.units = METRIC_SYSTEM
+    head, runner = WholeCelsiusHead("a", setpoint=20.0), ParkedHead("b", setpoint=21.0)
+    await register(hass, {ESPHOME: [head, runner]})
+    entry = await setup_rooms(
+        hass, [(head, {}), (runner, {})], temps=(20.0, 14.0), options={CONF_IDLE_ACTION: IDLE_ACTION_OFF},
+    )
+    number, thermostat = _eid(hass, entry, "_primary_target"), _eid(hass, entry, "_primary_thermostat")
+
+    def shown() -> tuple[float, float]:
+        return float(hass.states.get(number).state), head._attr_native_target_temperature
+
+    async def value(asked: float) -> None:
+        await set_room(hass, SENSORS[0], asked)
+        await _set_target(hass, number, asked)
+        await recompute(hass, entry)
+
+    async def step(direction: str, sits_at: float) -> None:
+        await set_room(hass, SENSORS[0], sits_at)
+        await _call(hass, thermostat, direction)
+        await recompute(hass, entry)
+
+    await value(20.0)
+    assert shown() == (20.0, 20.0)
+    await value(20.5)
+    assert shown() == (20.5, 21.0)
+    sent = len(head.received)
+    await step("up", 21.0)
+    assert shown() == (21.0, 21.0)
+    assert head.received[sent:] == []
+    await step("up", 22.0)
+    assert shown() == (22.0, 22.0)
+    await value(20.5)
+    assert shown() == (20.5, 21.0)
+    await step("down", 20.0)
+    assert shown() == (20.0, 20.0)
+    await value(21.0)
+    assert shown() == (21.0, 21.0)
+
+
+async def test_a_step_on_a_whole_celsius_head_in_a_fahrenheit_system_moves_the_head_one_degree(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Review finding 1. Whole °C are 1.8 °F apart and the room is on whole °F, so 69 and 70
+    are both held at 21 °C and 71 and 72 at 22 °C: four of nine steps up from 68 used to leave
+    the head where it was. Stepped from 61 to 87 and back, each step moves the head one whole
+    °C and the room takes the whole °F nearest it. A value asked for is kept: 69 stays 69."""
+    house = await _house(hass, freezer, head=WholeCelsiusHead("w", setpoint=20.0))
+    number = hass.states.get(house.eid("_primary_target")).attributes
+    assert (number["min"], number["max"], number["step"]) == (61.0, 87.0, 1.0)
+    await house.target(61.0, temp=61.0)
+    assert (_shown(house), _held(house)) == ((61.0, 61.0, 61.0), 16.0)
+    setpoints = list(WHOLE_C_SHOWN)
+    stayed = 0
+    for direction, order in (("up", setpoints[1:]), ("down", setpoints[-2::-1])):
+        for native in order:
+            target, before, held = WHOLE_C_SHOWN[native], len(house.sent()), _held(house)
+            await _step(house, direction, sits_at=target)
+            assert _shown(house) == (target, target, target)
+            assert _held(house) == native
+            assert len(_setpoint_writes(house, before)) == 1
+            stayed += _held(house) == held
+        end, before = _shown(house), len(house.sent())
+        await _step(house, direction, sits_at=end[0])
+        assert _shown(house) == end
+        assert house.sent()[before:] == []
+    assert stayed == 0
+    for control in CONTROLS:
+        for asked, native in ((68.0, 20.0), (69.0, 21.0), (70.0, 21.0), (71.0, 22.0), (72.0, 22.0)):
+            await _ask(house, control, asked)
+            assert (_shown(house), _held(house)) == ((asked, asked, asked), native)
+    await _step(house, "down", sits_at=70.0)
+    assert (_shown(house), _held(house)) == ((70.0, 70.0, 70.0), 21.0)
+    await _step(house, "down", sits_at=68.0)
+    assert (_shown(house), _held(house)) == ((68.0, 68.0, 68.0), 20.0)
 
 
 # -- a dual-setpoint room ------------------------------------------------------------------------
