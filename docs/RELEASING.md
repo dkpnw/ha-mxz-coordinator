@@ -7,8 +7,10 @@
   not one release per merge.
 - **Betas are GitHub pre-releases.** A beta build is published with `--prerelease` (step 8),
   so it isn't marked as the latest release. See [Cutting a beta](#cutting-a-beta).
-- **Every release has two gates, beta or not:** a hardware check on Mitsubishi heads, then
-  the owner's one-tap OK (step 6). Passing CI replaces neither.
+- **Every release, beta or not, needs a hardware check on Mitsubishi heads on the release
+  commit (step 6).** When it passes, the release is tagged and published: the owner has given
+  standing consent for that, so no release waits for an approval of its own. When it fails,
+  the release stops. Passing CI doesn't replace the check.
 
 ## Cutting a release
 
@@ -63,8 +65,11 @@ A release is cut by hand, in this order. Don't tag until every step above the ta
 5. **Release notes.** Write them for users: what changed, what it means for their heads,
    how it was tested, anything still pending, and upgrade notes with links into
    MIGRATION.md.
-6. **Hardware check and owner's OK.** Run the release commit on Mitsubishi heads and check
-   them. Then get the owner's one-tap OK for this release.
+6. **Hardware check.** Run the release commit on Mitsubishi heads and check them. If the
+   check passes, go on to the tag: the release needs no other approval. If the check fails,
+   stop: don't tag or publish. The release notes are the one record of the check. They name
+   the tested commit, any approved exception, and the result of restoring the heads to the
+   settings they had before the check.
 7. **Tag.** Create an annotated tag on the green commit and push it:
 
    ```bash
@@ -82,7 +87,7 @@ A release is cut by hand, in this order. Don't tag until every step above the ta
 
 ## Cutting a beta
 
-A beta follows the steps above, including both gates, with these differences:
+A beta follows the steps above, including the hardware check, with these differences:
 
 | | Release | Beta |
 | --- | --- | --- |
