@@ -13,13 +13,17 @@ screenshot, and error.
 **About the screenshots.** They show invented heads (Studio, Loft, Den) and invented
 sensors on a test instance, with Home Assistant 2026.9.4 in its light theme. Some were
 taken with MXZ 3.22.0b1 and the rest after 3.22.0. Configure's Comfort and Fan and idle
-pages changed after 3.24.0b1 and were retaken then. The other pages, as these heads show
-them, have since gained only error messages none of the screenshots shows. The errors and
-warnings below also use Home Assistant helpers made for the purpose: a Generic thermostat
-that only heats (Guest heater), a template sensor that reports its unit as `C` (Garage
-probe), and one that is unavailable (Porch temperature). The dashboard and the Configure
-menu were also taken in the dark theme: the README shows the one that matches your GitHub
-theme, and the [Configure](CONFIGURATION.md) page shows the dark menu.
+pages changed after 3.24.0b1 and were retaken then. Configure's menu and room page changed
+after that and were retaken after 3.24.0b9. In the room page screenshot, Studio's head is a
+simulated ESPHome head made for the purpose, because Leave the head on at target is offered
+only for an ESPHome head. Some of the other screenshots are older than their pages: Fan and
+idle has gained help text since its screenshot, and Away and setpoint limits has gained the
+Away drift field. The errors and warnings below also use Home Assistant helpers made for
+the purpose: a Generic thermostat that only heats (Guest heater), a template sensor that
+reports its unit as `C` (Garage probe), and one that is unavailable (Porch temperature).
+The dashboard and the Configure menu were also taken in the dark theme: the README shows
+the one that matches your GitHub theme, and the [Configure](CONFIGURATION.md) page shows
+the dark menu.
 
 ## Requirements
 

@@ -3142,6 +3142,38 @@ async def test_at_target_section_is_first_and_opens_when_stored_on(
     hass.config_entries.options.async_abort(off_page["flow_id"])
 
 
+async def test_one_house_shows_the_at_target_section_to_its_eligible_head_only(
+    hass: HomeAssistant, freezer: Any,
+) -> None:
+    """Audit #23: in one house, the room page of an eligible head (ESPHome, one setpoint,
+    reporting what it does) starts with 'When this room reaches target', and the room page of
+    a head that is not on ESPHome has no such section and starts with the next one."""
+    from tests.cloud_heads import ESPHOME
+    from tests.left_on import LeftOnHead
+
+    home = await _left_on_house(
+        hass, freezer, rooms=({}, {}), heads=[LeftOnHead("a"), LeftOnHead("b")],
+        platforms=(ESPHOME, "invented_house"),
+    )
+    strings = json.loads(Path("custom_components/mxz_coordinator/strings.json").read_text())
+    names = {
+        key: value["name"]
+        for key, value in strings["options"]["step"]["room"]["sections"].items()
+    }
+
+    eligible = await open_options_page(hass, home.entry, "room_1")
+    assert names[next(iter(sections(eligible)))] == "When this room reaches target"
+    assert "leave_alone" in fields(eligible)
+    hass.config_entries.options.async_abort(eligible["flow_id"])
+
+    ineligible = await open_options_page(hass, home.entry, "room_2")
+    assert "at_target" not in sections(ineligible)
+    assert "leave_alone" not in fields(ineligible)
+    assert names[next(iter(sections(ineligible)))] == "Head and wiring"
+    assert list(sections(ineligible)) == [key for key in sections(eligible) if key != "at_target"]
+    hass.config_entries.options.async_abort(ineligible["flow_id"])
+
+
 async def test_room_page_groups_top_fields_into_sections_and_routes_section_errors(
     hass: HomeAssistant, freezer: Any,
 ) -> None:
