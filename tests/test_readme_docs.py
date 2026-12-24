@@ -19,6 +19,10 @@
 - Every issue form has what GitHub requires, and the generic head report asks for what
   a report needs. Tested by users lists only reports with a public GitHub link.
 - RELEASING.md states the release cadence, and its step references point at the right steps.
+- The Configure menu screenshot's alt text gives each page with its subtitle, and the room page
+  screenshot's alt text gives what the page of a head that may be left on at target shows, top
+  to bottom, starting its sections with When this room reaches target (strings.json and
+  settings.py are the oracle). SETUP.md's note says that head is a simulated ESPHome head.
 - Each screenshot the docs show is in the theme SETUP.md's note says (the pixels are the oracle).
 - No screenshot's file name carries a version, so a page's link outlives the release it shows.
 - Every filmed demo the docs show is a <picture> with a light and a dark copy that exist and
@@ -59,6 +63,7 @@ from custom_components.mxz_coordinator.const import (
     DEFAULT_MODE_HYSTERESIS,
     FINISH_DISTANCE_THRESHOLDS,
 )
+from custom_components.mxz_coordinator.settings import ROOM_SECTIONS, room_fields, shows
 from custom_components.mxz_coordinator.timing import REQUEST_COOLDOWN
 
 sys.path.append(str(Path(__file__).parents[1] / "verification" / "instance"))
@@ -217,6 +222,154 @@ def test_comfort_shot_alt_check_reports_a_missing_field() -> None:
     page = f'<img src="x/images/{COMFORT_SHOT}" alt="a"><img src="x/images/{COMFORT_SHOT}" alt="b">'
     with pytest.raises(AssertionError):
         _comfort_shot_alt(page)
+
+
+MENU_STEP = json.loads(
+    Path("custom_components/mxz_coordinator/strings.json").read_text()
+)["options"]["step"]["init"]
+MENU_SHOTS = ("mxz-configure-menu-light.png", "mxz-configure-menu-dark.png")
+ROOM_SHOT = "mxz-configure-room.png"
+# The room page in the screenshot: a simulated ESPHome head that lists dry and fan speeds and
+# may be left on at target, so the page has no Head type; this section is opened.
+ROOM_SHOT_HEAD = {"dry": True, "leave_alone": True, "fan": True, "head_type": False}
+ROOM_SHOT_OPEN = "at_target"
+SHOT_PAGES = (Path("README.md"), Path("docs/CONFIGURATION.md"))
+
+
+def _shot_alts(text: str, shots: tuple[str, ...]) -> list[str]:
+    """The alt text of every <img> in ``text`` that shows one of ``shots``."""
+    names = "|".join(re.escape(shot) for shot in shots)
+    return re.findall(rf'<img src="[^"]*images/(?:{names})"[^>]*\balt="([^"]*)"', text)
+
+
+def _not_in_order(text: str, names: list[str]) -> list[str]:
+    """The ``names`` that ``text`` does not give in this order: each is looked for after the
+    one before it."""
+    missing, at = [], 0
+    for name in names:
+        found = text.find(name, at)
+        if found < 0:
+            missing.append(name)
+        else:
+            at = found + len(name)
+    return missing
+
+
+def _menu_names() -> list[str]:
+    """Each page of the Configure menu and then its subtitle, top to bottom."""
+    subtitles = MENU_STEP["menu_option_descriptions"]
+    return [text for key, label in MENU_STEP["menu_options"].items() for text in (label, subtitles[key])]
+
+
+def _room_shot_names() -> list[str]:
+    """What the screenshot's room page shows, top to bottom: the fields above the sections,
+    then each section the head has a field for, and the fields of the opened one."""
+    names = [
+        ROOM_STEP["data"][field.key] for field in room_fields(None) if shows(field, **ROOM_SHOT_HEAD)
+    ]
+    for key in ROOM_SECTIONS:
+        shown = [field for field in room_fields(key) if shows(field, **ROOM_SHOT_HEAD)]
+        if not shown:
+            continue
+        section = ROOM_STEP["sections"][key]
+        names.append(section["name"])
+        if key == ROOM_SHOT_OPEN:
+            names += [section["data"][field.key] for field in shown]
+    return names
+
+
+def test_shot_names_come_from_the_pages() -> None:
+    """The oracles read the real pages. Written here independently of strings.json."""
+    menu = _menu_names()
+    assert menu[:2] == ["Comfort", "Drift, mode switching, and resting mode"]
+    assert menu[-2] == "Rooms" and len(menu) == 12
+    room = _room_shot_names()
+    assert room[:4] == [
+        "Allow Dry mode", "When this room reaches target", "Leave the head on at target (beta)",
+        "Head and wiring",
+    ]
+    assert room[-3:] == ["Fan boost limits", "Cloud or generic head (beta)", "Door/window pause"]
+    assert "Head type" not in room and len(room) == 13
+
+
+def test_menu_shot_alt_gives_each_page_with_its_subtitle() -> None:
+    """The screenshot shows each page's subtitle, so the alt text gives it: a subtitle that
+    changes (audit #23 found the image showing an older one) then fails here until the image
+    is retaken and the alt text rewritten from it."""
+    alts = [alt for page in SHOT_PAGES for alt in _shot_alts(page.read_text(), MENU_SHOTS)]
+    assert len(alts) == 2, alts
+    assert [_not_in_order(alt, _menu_names()) for alt in alts] == [[], []]
+
+
+def test_room_shot_alt_gives_the_page_of_a_head_that_may_be_left_on() -> None:
+    """Audit #23: the room page screenshot is of a head that is offered Leave the head on at
+    target, with When this room reaches target first among the sections and opened."""
+    alts = _shot_alts(Path("docs/CONFIGURATION.md").read_text(), (ROOM_SHOT,))
+    assert len(alts) == 1, alts
+    assert _not_in_order(alts[0], _room_shot_names()) == []
+    assert "Head type" not in alts[0]
+
+
+def _setup_shot_note() -> str:
+    paragraphs = [p for p in Path("docs/SETUP.md").read_text().split("\n\n") if p.startswith("**About the screenshots.**")]
+    assert len(paragraphs) == 1, paragraphs
+    return " ".join(paragraphs[0].split())
+
+
+def _room_shot_source_problems(note: str) -> list[str]:
+    """Only an ESPHome head is offered Leave the head on at target, so the note must say the
+    room page's head is a simulated one, as it says the other heads are invented."""
+    sentences = [s for s in re.split(r"(?<=\.) ", note) if "ESPHome" in s]
+    if not sentences:
+        return ["the note does not mention the ESPHome head the room page shows"]
+    return [f"not called simulated: {s}" for s in sentences if "simulated ESPHome head" not in s]
+
+
+def test_setup_note_says_the_room_page_shows_a_simulated_esphome_head() -> None:
+    assert _room_shot_source_problems(_setup_shot_note()) == []
+
+
+def test_shot_alt_checks_report_an_older_page() -> None:
+    """Negative: the alt texts of the Nov 11 screenshots, a section out of order, a second
+    image under one name, and a note that leaves the ESPHome head out or unqualified."""
+    old_menu = (
+        "Configure's Settings menu listing six pages, each with a subtitle: Comfort, Fan and idle,"
+        " Seasons, Away and setpoint limits, Standby hold, and Rooms."
+    )
+    assert _not_in_order(old_menu, _menu_names()) == list(MENU_STEP["menu_option_descriptions"].values())
+    good_menu = ", ".join(_menu_names())
+    assert _not_in_order(good_menu, _menu_names()) == []
+    older = good_menu.replace("Limits while Eco idle is on, and", "Eco protection and")
+    assert _not_in_order(older, _menu_names()) == ["Limits while Eco idle is on, and the heads' setpoint range"]
+
+    old_room = (
+        "Room page titled Studio: Head type Local with its description, empty Airflow sensor,"
+        " Vertical vane, Horizontal vane, Safety priority sensor and Comfort priority pickers, Let"
+        " its own remote run it while disabled off, While its own remote runs it, its vote counts"
+        " set to Whenever it is set to heat or cool (default), and collapsed Uneven drift, Sensor"
+        " freshness, Freeze floor and overheat ceiling, Dual setpoint, Cloud or generic head"
+        " (beta), and Door/window pause sections, then Submit."
+    )
+    missing = _not_in_order(old_room, _room_shot_names())
+    assert missing[:3] == ["Allow Dry mode", "When this room reaches target", "Leave the head on at target (beta)"]
+    good_room = ", ".join(_room_shot_names())
+    assert _not_in_order(good_room, _room_shot_names()) == []
+    swapped = good_room.replace("When this room reaches target, Leave the head on at target (beta), ", "")
+    swapped = swapped.replace("Head and wiring", "Head and wiring, When this room reaches target")
+    assert _not_in_order(swapped, _room_shot_names()) == [
+        "Leave the head on at target (beta)", "Head and wiring",
+    ]
+
+    one = f'<img src="x/images/{ROOM_SHOT}" width="4" alt="a">'
+    assert _shot_alts(one + one.replace('"a"', '"b"'), (ROOM_SHOT,)) == ["a", "b"]
+    assert _shot_alts(f'<source srcset="x/images/{ROOM_SHOT}"><img src="x/images/other.png" alt="c">', (ROOM_SHOT,)) == []
+
+    assert _room_shot_source_problems("They show invented heads on a test instance.") == [
+        "the note does not mention the ESPHome head the room page shows"
+    ]
+    real = "They show invented heads. The room page is of an ESPHome head."
+    assert _room_shot_source_problems(real) == ["not called simulated: The room page is of an ESPHome head."]
+    assert _room_shot_source_problems("The room page is of a simulated ESPHome head.") == []
 
 
 # lovelace-mushroom v5.2.3: src/shared/input-number.ts:20 and src/utils/theme.ts:78.
