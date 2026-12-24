@@ -276,6 +276,18 @@ WHOLE_C_SHOWN = {
 }
 
 
+async def _step_whole(hass: HomeAssistant, thermostat: str, direction: str, sits_at: float) -> None:
+    """One step, with the room at or above its target throughout so its head stays parked in a
+    house that heats: the room moves to ``sits_at``, the target the step is to reach, before a
+    step up and after a step down. A whole °C below its target a room starts a run, which
+    the half degree of the other walks does not. The caller recomputes."""
+    if direction == "up":
+        await set_room(hass, SENSORS[0], sits_at)
+    await _call(hass, thermostat, direction)
+    if direction == "down":
+        await set_room(hass, SENSORS[0], sits_at)
+
+
 async def test_a_step_on_a_whole_celsius_head_in_a_celsius_system_is_one_whole_degree(
     hass: HomeAssistant,
 ) -> None:
@@ -297,8 +309,7 @@ async def test_a_step_on_a_whole_celsius_head_in_a_celsius_system_is_one_whole_d
     assert head._attr_native_target_temperature == 16.0
 
     async def step(direction: str, sits_at: float) -> tuple[float, float, float]:
-        await set_room(hass, SENSORS[0], sits_at)
-        await _call(hass, thermostat, direction)
+        await _step_whole(hass, thermostat, direction, sits_at)
         await recompute(hass, entry)
         return (
             float(hass.states.get(number).state),
@@ -334,13 +345,17 @@ async def test_a_value_between_two_whole_degrees_is_kept_and_a_step_from_it_reac
         return float(hass.states.get(number).state), head._attr_native_target_temperature
 
     async def value(asked: float) -> None:
-        await set_room(hass, SENSORS[0], asked)
+        """A value written to the target number, the room at or above its target throughout."""
+        lower = asked < float(hass.states.get(number).state)
+        if not lower:
+            await set_room(hass, SENSORS[0], asked)
         await _set_target(hass, number, asked)
+        if lower:
+            await set_room(hass, SENSORS[0], asked)
         await recompute(hass, entry)
 
     async def step(direction: str, sits_at: float) -> None:
-        await set_room(hass, SENSORS[0], sits_at)
-        await _call(hass, thermostat, direction)
+        await _step_whole(hass, thermostat, direction, sits_at)
         await recompute(hass, entry)
 
     await value(20.0)
@@ -373,29 +388,38 @@ async def test_a_step_on_a_whole_celsius_head_in_a_fahrenheit_system_moves_the_h
     assert (number["min"], number["max"], number["step"]) == (61.0, 87.0, 1.0)
     await house.target(61.0, temp=61.0)
     assert (_shown(house), _held(house)) == ((61.0, 61.0, 61.0), 16.0)
+
+    async def step(direction: str, sits_at: float) -> None:
+        await _step_whole(hass, house.eid("_primary_thermostat"), direction, sits_at)
+        await house.recompute()
+
     setpoints = list(WHOLE_C_SHOWN)
     stayed = 0
     for direction, order in (("up", setpoints[1:]), ("down", setpoints[-2::-1])):
         for native in order:
             target, before, held = WHOLE_C_SHOWN[native], len(house.sent()), _held(house)
-            await _step(house, direction, sits_at=target)
+            await step(direction, target)
             assert _shown(house) == (target, target, target)
             assert _held(house) == native
             assert len(_setpoint_writes(house, before)) == 1
             stayed += _held(house) == held
         end, before = _shown(house), len(house.sent())
-        await _step(house, direction, sits_at=end[0])
+        await step(direction, end[0])
         assert _shown(house) == end
         assert house.sent()[before:] == []
     assert stayed == 0
+    # Back up to 68 by steps (a room 7 °F over its target would start a cool run). Then values
+    # from 68 to 72 on each control: every one is kept, and two neighbours share a setpoint.
+    # Three steps down from 72, held at 22 °C, are 70 (21 °C), 68 (20 °C) and 66 (19 °C).
+    for target in (63.0, 64.0, 66.0, 68.0):
+        await step("up", target)
     for control in CONTROLS:
         for asked, native in ((68.0, 20.0), (69.0, 21.0), (70.0, 21.0), (71.0, 22.0), (72.0, 22.0)):
             await _ask(house, control, asked)
             assert (_shown(house), _held(house)) == ((asked, asked, asked), native)
-    await _step(house, "down", sits_at=70.0)
-    assert (_shown(house), _held(house)) == ((70.0, 70.0, 70.0), 21.0)
-    await _step(house, "down", sits_at=68.0)
-    assert (_shown(house), _held(house)) == ((68.0, 68.0, 68.0), 20.0)
+        for target, native in ((70.0, 21.0), (68.0, 20.0), (66.0, 19.0)):
+            await step("down", target)
+            assert (_shown(house), _held(house)) == ((target, target, target), native)
 
 
 # -- a dual-setpoint room ------------------------------------------------------------------------

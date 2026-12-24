@@ -153,8 +153,10 @@ def test_a_value_outside_the_rooms_bounds_comes_back_inside_them() -> None:
         # A CN105 shown to a whole °F: 87 is its highest whole-°F target (31.0 °C is 87.8 °F).
         (_room(0.5, C, 1.0, native=(16.0, 31.0, C)), 61.0, 87.0, 1.0),
         (_room(0.0, None, 0.0), 59.0, 88.0, 1.0),  # a head whose steps can't be read
+        # A head that reports its unit and band and no step: 16.0 °C to 31.0 °C is 61 to 87.
+        (_room(0.0, C, 0.5, native=(16.0, 31.0, C)), 61.0, 87.0, 1.0),
     ],
-    ids=["celsius", "celsius_half", "f_half", "f_whole", "c_half_shown_whole", "unreadable"],
+    ids=["celsius", "celsius_half", "f_half", "f_whole", "c_half_shown_whole", "unreadable", "no_step"],
 )
 def test_on_any_other_room_the_setpoints_past_a_target_are_its_own_steps(
     grid: Grid, low: float, high: float, step: float,
@@ -250,6 +252,21 @@ def test_a_target_between_two_setpoints_steps_to_the_setpoint_either_side_of_it(
     assert checked(RoomRequest(step=Step.DOWN), **_single(WHOLE_C, 20.5)) == RoomChange(target=20.0)
     assert checked(RoomRequest(step=Step.UP), **_single(WHOLE_C_IN_F, 69.0)) == RoomChange(target=70.0)
     assert checked(RoomRequest(step=Step.DOWN), **_single(WHOLE_C_IN_F, 69.0)) == RoomChange(target=68.0)
+
+
+def test_of_two_targets_as_near_a_setpoint_the_higher_is_its_target() -> None:
+    """An invented head on 0.75 °C steps holds 20.25 for 20.0 and for 20.5, a quarter degree
+    either side of it. Half goes up here as it does wherever a target is rounded, so the
+    setpoint's target is 20.5. Its neighbours 19.5 and 21.0 are setpoints themselves."""
+    grid = Grid.of_room(
+        system_unit=C, profile_step=0.5, clamp_min=16.0, clamp_max=31.0,
+        native=(15.75, 31.5, C), native_step=0.75, native_unit=C, precision=0.1,
+    )
+    assert [math.floor(value / 0.75 + 0.5) * 0.75 for value in (19.5, 20.0, 20.5, 21.0)] == [
+        19.5, 20.25, 20.25, 21.0,
+    ]
+    assert list(grid.targets_beyond(19.5, up=True))[:2] == [20.5, 21.0]
+    assert list(grid.targets_beyond(21.0, up=False))[:2] == [20.5, 19.5]
 
 
 @pytest.mark.parametrize(
