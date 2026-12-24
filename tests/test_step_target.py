@@ -15,16 +15,19 @@ room, head, sensor and value is invented.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import PRECISION_WHOLE
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from homeassistant.util.yaml import load_yaml
@@ -41,6 +44,7 @@ from custom_components.mxz_coordinator.const import (
     ZONE_NAME,
     ZONE_SENSOR,
 )
+from custom_components.mxz_coordinator.coordinator import MXZCoordinator
 from tests.cloud_heads import (
     ESPHOME,
     SENSORS,
@@ -604,19 +608,22 @@ async def test_the_action_adds_no_entity_and_goes_when_the_last_entry_is_unloade
 # -- more than one entry: the action is every entry's -----------------------------------------------
 
 
-def _one_room(hass: HomeAssistant, title: str, head: Any, sensor: str) -> MockConfigEntry:
+def _one_room(
+    hass: HomeAssistant, title: str, head: Any, sensor: str, *, version: int = 2, rooms: Any = None,
+) -> MockConfigEntry:
     """An entry of its own for one room, as a home with a second outdoor unit has, added to
-    Home Assistant and not yet set up."""
+    Home Assistant and not yet set up. ``version`` and ``rooms`` store something else than a
+    v2 entry with that one room."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title=title,
         data={
-            CONF_ZONES: [{ZONE_NAME: "Room 1", ZONE_CLIMATE: head.entity_id, ZONE_SENSOR: sensor}],
+            CONF_ZONES: rooms or [{ZONE_NAME: "Room 1", ZONE_CLIMATE: head.entity_id, ZONE_SENSOR: sensor}],
             CONF_FAN_BOOST_ENABLE: True,
             CONF_IDLE_ACTION: IDLE_ACTION_OFF,
             CONF_MODE_HYSTERESIS: 0,
         },
-        version=2,
+        version=version,
         minor_version=2,
     )
     entry.add_to_hass(hass)
@@ -732,6 +739,154 @@ async def test_the_action_stays_while_another_entry_is_loaded_and_goes_with_the_
     assert room(1) == (70.0, 70.0, 21.0)
     await gone(second, deleted=True)
     assert _registered(hass) == (False, False)
+
+
+def _target(hass: HomeAssistant, entry: MockConfigEntry) -> float:
+    return float(hass.states.get(_eid(hass, entry, "_primary_target")).state)
+
+
+async def _left_disabled(hass: HomeAssistant, head: Any) -> MockConfigEntry:
+    """Set up, then disabled by its owner in Settings."""
+    entry = _one_room(hass, "Unit 2", head, SENSORS[1])
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+    return entry
+
+
+async def _left_unreadable(hass: HomeAssistant, head: Any) -> MockConfigEntry:
+    """It stores a room MXZ cannot read, so its setup is refused."""
+    entry = _one_room(hass, "Unit 2", head, SENSORS[1], rooms=["no room"])
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    return entry
+
+
+async def _left_newer(hass: HomeAssistant, head: Any) -> MockConfigEntry:
+    """It was written by a later release than this one, which refuses to migrate it."""
+    entry = _one_room(hass, "Unit 2", head, SENSORS[1], version=4)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    return entry
+
+
+async def _left_waiting(hass: HomeAssistant, head: Any) -> MockConfigEntry:
+    """Its setup said it was not ready, and Home Assistant will try it again later."""
+    entry = _one_room(hass, "Unit 2", head, SENSORS[1])
+    with patch("custom_components.mxz_coordinator.async_load_room_state", side_effect=ConfigEntryNotReady):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("left", "state"),
+    [
+        (_left_disabled, ConfigEntryState.NOT_LOADED),
+        (_left_unreadable, ConfigEntryState.SETUP_ERROR),
+        (_left_newer, ConfigEntryState.MIGRATION_ERROR),
+        (_left_waiting, ConfigEntryState.SETUP_RETRY),
+    ],
+    ids=["disabled", "unreadable", "newer", "waiting"],
+)
+async def test_the_actions_go_with_the_last_entry_set_up_when_another_is_there_and_not_set_up(
+    hass: HomeAssistant, left: Any, state: ConfigEntryState,
+) -> None:
+    """Review 2, found while testing finding 1. A second entry that is disabled, or whose
+    setup failed, has no thermostat and no coordinator. While the first is loaded the actions
+    are there and step its room. Once the first is unloaded too, nothing is set up and both
+    actions are gone: they used to stay, with nothing to act on. Set up again, the first has
+    them back and steps: 69.0 below 70.0, then 68.0."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    heads = [HalvesHead("one"), HalvesHead("two")]
+    await register(hass, {ESPHOME: heads})
+    await set_room(hass, SENSORS[0], 70.0)
+    first = _one_room(hass, "Unit 1", heads[0], SENSORS[0])
+    assert await hass.config_entries.async_setup(first.entry_id)
+    await hass.async_block_till_done()
+    await _start(hass, first)
+    second = await left(hass, heads[1])
+    await hass.async_block_till_done()
+    assert (first.state, second.state) == (ConfigEntryState.LOADED, state)
+
+    assert _registered(hass) == (True, True)
+    await _call(hass, _eid(hass, first, "_primary_thermostat"), "down")
+    assert _target(hass, first) == 69.0
+    assert await hass.config_entries.async_unload(first.entry_id)
+    await hass.async_block_till_done()
+    assert (first.state, second.state) == (ConfigEntryState.NOT_LOADED, state)
+    assert _registered(hass) == (False, False)
+
+    assert await hass.config_entries.async_setup(first.entry_id)
+    await hass.async_block_till_done()
+    assert _registered(hass) == (True, True)
+    await _call(hass, _eid(hass, first, "_primary_thermostat"), "down")
+    assert _target(hass, first) == 68.0
+
+
+async def test_an_entry_unloaded_while_another_is_being_set_up_leaves_it_the_actions(
+    hass: HomeAssistant,
+) -> None:
+    """Review 2, found while testing finding 1. The second entry's thermostats are set up
+    and its coordinator's own setup is still running when the first entry finishes unloading.
+    The second's thermostats found the action registered and did not register it again, so
+    removing it there left a loaded entry whose room could not be stepped. The actions stay,
+    and the second entry's room steps: 69.0 below 70.0, held at 20.5 °C."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    heads = [HalvesHead("one"), HalvesHead("two")]
+    await register(hass, {ESPHOME: heads})
+    for sensor in SENSORS[:2]:
+        await set_room(hass, sensor, 70.0)
+    first = _one_room(hass, "Unit 1", heads[0], SENSORS[0])
+    assert await hass.config_entries.async_setup(first.entry_id)
+    await hass.async_block_till_done()
+    second = _one_room(hass, "Unit 2", heads[1], SENSORS[1])
+
+    platforms_up, first_unloaded = asyncio.Event(), asyncio.Event()
+    coordinator_setup = MXZCoordinator.async_setup
+
+    async def held(coordinator: MXZCoordinator) -> None:
+        """The second entry's coordinator setup, which runs after its platforms', waits here
+        until the first entry is unloaded."""
+        platforms_up.set()
+        await asyncio.wait_for(first_unloaded.wait(), 10)
+        await coordinator_setup(coordinator)
+
+    with patch.object(MXZCoordinator, "async_setup", held):
+        setting_up = hass.async_create_task(hass.config_entries.async_setup(second.entry_id))
+        await asyncio.wait_for(platforms_up.wait(), 10)
+        assert second.state is ConfigEntryState.SETUP_IN_PROGRESS
+        assert hass.states.get(_eid(hass, second, "_primary_thermostat")) is not None
+        assert await hass.config_entries.async_unload(first.entry_id)
+        first_unloaded.set()
+        assert await setting_up
+        await hass.async_block_till_done()
+
+    assert (first.state, second.state) == (ConfigEntryState.NOT_LOADED, ConfigEntryState.LOADED)
+    assert _registered(hass) == (True, True)
+    await _start(hass, second)
+    await set_room(hass, SENSORS[1], 69.0)
+    await _call(hass, _eid(hass, second, "_primary_thermostat"), "down")
+    await recompute(hass, second)
+    assert (_target(hass, second), heads[1]._attr_native_target_temperature) == (69.0, 20.5)
+
+
+async def test_two_entries_unloaded_at_once_remove_the_actions_once(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Both entries unloading together: neither is set up when the second finishes, so the
+    actions are gone, and each was removed one time (Home Assistant warns about a removal of
+    an action that is not there). Set up again, both rooms step."""
+    _heads, entries = await _two_units(hass)
+    assert _registered(hass) == (True, True)
+    assert await asyncio.gather(*(hass.config_entries.async_unload(entry.entry_id) for entry in entries)) == [True, True]
+    await hass.async_block_till_done()
+    assert [entry.state for entry in entries] == [ConfigEntryState.NOT_LOADED] * 2
+    assert _registered(hass) == (False, False)
+    assert "Unable to remove unknown service" not in caplog.text
+    for entry in entries:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert _registered(hass) == (True, True)
+    await _call(hass, [_eid(hass, entry, "_primary_thermostat") for entry in entries], "down")
+    assert [_target(hass, entry) for entry in entries] == [69.0, 69.0]
 
 
 def test_the_action_is_described_for_home_assistants_pickers() -> None:
