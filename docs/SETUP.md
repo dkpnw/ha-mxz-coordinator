@@ -21,9 +21,9 @@ idle has gained help text since its screenshot, and Away and setpoint limits has
 Away drift field. The errors and warnings below also use Home Assistant helpers made for
 the purpose: a Generic thermostat that only heats (Guest heater), a template sensor that
 reports its unit as `C` (Garage probe), and one that is unavailable (Porch temperature).
-The dashboard and the Configure menu were also taken in the dark theme: the README shows
-the one that matches your GitHub theme, and the [Configure](CONFIGURATION.md) page shows
-the dark menu.
+The dashboard and the Configure menu were also taken in the dark theme:
+[Features](FEATURES.md#everyday-control) and [Configuration](CONFIGURATION.md) show the
+one that matches your theme.
 
 ## Requirements
 

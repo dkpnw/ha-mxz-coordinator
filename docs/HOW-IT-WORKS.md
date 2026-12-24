@@ -71,6 +71,16 @@ A Tesla's climate Auto takes one temperature and picks heating or cooling for
 you. MXZ gives a Mitsubishi multi-split the same Auto, one outdoor unit at a time; the
 [README](../README.md#what-it-does) has the short version.
 
+Stock AUTO and MXZ side by side:
+
+| | Stock AUTO | MXZ Coordinator |
+| --- | --- | --- |
+| Heat or cool | Each head decides alone; the head selected last waits in standby. Some outdoor units have an installer switch that lets the lowest-address head decide for all ([sources](#the-problem-in-detail)) | One mode for the system, chosen by your room priority |
+| A room that's done | Stays in its own mode, which can block the other | Steps aside: fan only, off, or dry the coil (fan only), then off |
+| Fan | The head's own fan setting | Speeds up when far off, eases down near target |
+| Temperature it decides on | Thermistor in the head | The room sensor you pick |
+| Seasons and away | Manual | Weather lockouts, away limits, standby hold |
+
 Every core feature exists for a reason someone ran into:
 
 | MXZ does this | So that |

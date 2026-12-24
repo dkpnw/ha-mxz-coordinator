@@ -30,6 +30,7 @@ on your equipment.
 - Each room's thermostat shows the last change in MXZ's control of the room, so its history can answer why a room stopped: `last_request` (turned on, turned off or a new target; who asked, as `person`, `automation` or `head`, or `null` when Home Assistant doesn't say; when) and `last_run_change` (`heat`, `cool` or `stopped`; the reason, such as `at_target`, `disabled`, `paused` or `other_mode`; when). Neither is saved: both are `null` after a restart until something changes. See [The last change in a room](docs/FEATURES.md#the-last-change-in-a-room) (#17).
 - A room's row on the plan sensor, on its thermostat and in diagnostics reads each reported fact (the fan hold, the delivery progress, the head's state, the freeze floor's and the control reasons) from the part of MXZ that owns it at the moment the row is shown. The row could briefly show an older value of one of them than the room's own switch did (#17).
 - Docs only: the README says what Off does (it stops normal heating and cooling, and a room's freeze floor still heats it), and that a power cut in the short moment before a save can lose the newest change.
+- Docs only: the README is shorter. The table of repair issues and the list of what a diagnostics file holds are now in [Troubleshooting](docs/TROUBLESHOOTING.md#repair-issues), the comparison with stock AUTO is in [How it works](docs/HOW-IT-WORKS.md#how-mxz-decides), and the dashboard screenshot is in the [feature guide](docs/FEATURES.md#everyday-control). Links to the README's older sections still work.
 
 - Fixed: turning a head off and back on at its remote could park a satisfied room with Leave the head on at target off, and keep it off until someone turned it on again (#198). With Accept changes made at the head on, the off is adopted as the room's enable going off and the on as the enable going on; the re-enable now reads the head again, so a head that is back on in the shared mode at the room's target is left on, however long it was off. A room you switch off is still parked off at once, and switching it back on leaves it parked until its next run, as before. Turning on a disabled room's head at the wall in the shared mode, which enables the room, now leaves the head on too, where it used to be parked again.
 - Fixed: with Accept changes made at the head on, turning on a disabled room's head with a new setpoint could make MXZ turn that head off and then back on. MXZ acted on the new target before the room was enabled again. It now acts once, after both are in place, in every room (#198).
@@ -313,10 +314,10 @@ issues. Existing settings and defaults are unchanged, and no migration is needed
   GitHub pre-releases, and a house hardware check plus the owner's OK for every release.
 - **Diagnostics and repair issues (visibility only; control and defaults are unchanged).**
   MXZ now offers **Download diagnostics** for bug reports, with secrets removed
-  ([what's in it](README.md#download-diagnostics-for-a-bug-report)). It also raises a repair
+  ([what's in it](docs/TROUBLESHOOTING.md#download-diagnostics-for-a-bug-report)). It also raises a repair
   issue when a head is missing or unavailable, a room sensor is missing, or a configured
   entity was deleted, once that has lasted 15 minutes without a break, and clears it when
-  the fault clears ([what each means](README.md#repair-issues)).
+  the fault clears ([what each means](docs/TROUBLESHOOTING.md#repair-issues)).
 - **Tests only:** the Home Assistant test lanes now run the newest patch of each line
   (2024.12.5, 2026.2.3, and 2026.9.4), with their locks regenerated. The minimum is still
   Home Assistant 2024.12.0; the integration itself is unchanged.

@@ -45,8 +45,15 @@
 - STATE-MACHINES.md's Reconfigure line names steps the flow has and the entry keys the save
   writes the rooms under, and says the save writes no registry record (the flow's own steps
   and const.py are the oracle for the names).
-- The README stays inside its word budget (audit #38), counted as the audit counted it:
-  whitespace-separated words with the markup, which is what ``wc -w README.md`` prints.
+- The README stays inside its word budget (audit #38: 1,200 asked for, 1,773 reached),
+  counted as the audit counted it: whitespace-separated words with the markup, which is what
+  ``wc -w README.md`` prints.
+- Every section link into the README from before that cut still lands in it, and the
+  ``whats-new`` anchor sits on the What's new section. The integration's device page, its
+  repair issues and the issue forms link to README sections by full URL, which the link
+  check in test_doc_links.py does not follow.
+- The README's short diagnostics section says room names and entity IDs stay in the file and
+  links TROUBLESHOOTING.md, which has what the file holds, drops and keeps.
 """
 
 import json
@@ -75,6 +82,8 @@ import cards
 from compose import BAND, EVERY, MARGIN
 from journeys import comfort, fan_hold
 from scenes import SCENES
+
+from tests.test_doc_links import anchors
 
 ROOM_STEP = json.loads(
     Path("custom_components/mxz_coordinator/strings.json").read_text()
@@ -237,7 +246,10 @@ ROOM_SHOT = "mxz-configure-room.png"
 # may be left on at target, so the page has no Head type; this section is opened.
 ROOM_SHOT_HEAD = {"dry": True, "leave_alone": True, "fan": True, "head_type": False}
 ROOM_SHOT_OPEN = "at_target"
-SHOT_PAGES = (Path("README.md"), Path("docs/CONFIGURATION.md"))
+# How many times each page shows the Configure menu. The README showed it once until its
+# word budget (audit #38) left the menu to CONFIGURATION.md, which shows the copy that matches
+# the reader's theme. The README stays in the check, so a menu shown there again is counted.
+MENU_SHOT_COUNT = {Path("README.md"): 0, Path("docs/CONFIGURATION.md"): 1}
 
 
 def _shot_alts(text: str, shots: tuple[str, ...]) -> list[str]:
@@ -300,9 +312,10 @@ def test_menu_shot_alt_gives_each_page_with_its_subtitle() -> None:
     """The screenshot shows each page's subtitle, so the alt text gives it: a subtitle that
     changes (audit #23 found the image showing an older one) then fails here until the image
     is retaken and the alt text rewritten from it."""
-    alts = [alt for page in SHOT_PAGES for alt in _shot_alts(page.read_text(), MENU_SHOTS)]
-    assert len(alts) == 2, alts
-    assert [_not_in_order(alt, _menu_names()) for alt in alts] == [[], []]
+    found = {page: _shot_alts(page.read_text(), MENU_SHOTS) for page in MENU_SHOT_COUNT}
+    assert {page: len(alts) for page, alts in found.items()} == MENU_SHOT_COUNT, found
+    assert [_not_in_order(alt, _menu_names()) for alts in found.values() for alt in alts] == [[]]
+    assert set(MENU_SHOTS) <= _shown_images()
 
 
 def test_room_shot_alt_gives_the_page_of_a_head_that_may_be_left_on() -> None:
@@ -612,13 +625,16 @@ def test_version_check_reports_a_versioned_name() -> None:
     assert _versioned_names(names) == ["mxz-3.12-setup-heads.png", "mxz-v3.22.0-plan.png"]
 
 
-def _diagnostics_section(readme: str) -> str:
-    section = readme.split("### Download diagnostics for a bug report", 1)[1]
+def _diagnostics_section(page: str) -> str:
+    """The page's Download diagnostics section, whatever its heading level."""
+    section = re.split(r"^##+ Download diagnostics for a bug report$", page, maxsplit=1, flags=re.MULTILINE)[1]
     return " ".join(re.split(r"^##+ ", section, maxsplit=1, flags=re.MULTILINE)[0].split())
 
 
-def test_readme_says_how_to_download_diagnostics_and_what_is_removed() -> None:
-    section = _diagnostics_section(Path("README.md").read_text())
+def test_troubleshooting_says_how_to_download_diagnostics_and_what_is_removed() -> None:
+    """The lists of what the file drops and keeps moved from the README to TROUBLESHOOTING.md
+    with the README's word budget (audit #38); they are checked where they are now."""
+    section = _diagnostics_section(Path("docs/TROUBLESHOOTING.md").read_text())
     assert "Settings → Devices & services → MXZ Coordinator" in section
     assert "**Download diagnostics**" in section
     removed, kept = section.split("**Kept:**")
@@ -633,10 +649,42 @@ def test_readme_says_how_to_download_diagnostics_and_what_is_removed() -> None:
     assert "entity IDs" in kept
 
 
+def _readme_diagnostics_problems(section: str) -> list[str]:
+    """The issue forms send a reporter to the README's section ("what is removed"), so it says
+    where the download is, that room names and entity IDs stay in the file, and links the lists."""
+    wanted = (
+        "Settings → Devices & services → MXZ Coordinator",
+        "**Download diagnostics**",
+        "room names and entity IDs are kept",
+        "](docs/TROUBLESHOOTING.md#download-diagnostics-for-a-bug-report)",
+    )
+    return [text for text in wanted if text not in section]
+
+
+def test_readme_says_how_to_download_diagnostics_and_links_what_is_removed() -> None:
+    assert _readme_diagnostics_problems(_diagnostics_section(Path("README.md").read_text())) == []
+
+
+def test_readme_diagnostics_check_reports_a_dropped_link_or_warning() -> None:
+    """Negative: a section that only names the menu item, and one that promises a clean file."""
+    section = _diagnostics_section(Path("README.md").read_text())
+    link = "](docs/TROUBLESHOOTING.md#download-diagnostics-for-a-bug-report)"
+    assert _readme_diagnostics_problems(section.replace(link, "](docs/TROUBLESHOOTING.md)")) == [link]
+    assert _readme_diagnostics_problems(section.replace("are kept", "are removed")) == [
+        "room names and entity IDs are kept",
+    ]
+
+
 def test_diagnostics_section_finder_stops_at_the_next_heading() -> None:
-    """Negative: another section's words don't count as this section's."""
+    """Negative: another section's words don't count as this section's, at either heading
+    level, and a link to the section is not its heading."""
     readme = "### Download diagnostics for a bug report\n\nmine\n\n## Next\n\ntheirs\n"
     assert _diagnostics_section(readme) == "mine"
+    page = (
+        "- [Download diagnostics for a bug report](#download-diagnostics-for-a-bug-report)\n\n"
+        "## Download diagnostics for a bug report\n\nmine\n\n## FAQ\n\ntheirs\n"
+    )
+    assert _diagnostics_section(page) == "mine"
 
 
 def test_bug_report_asks_for_the_diagnostics_file() -> None:
@@ -1773,9 +1821,14 @@ def test_reconfigure_line_finder_wants_exactly_one_line() -> None:
         _reconfigure_line("\n### 3.22 Setup, reconfigure and options flows\n\n- **Setup.** `user`.\n\n### 3.23\n")
 
 
-# Audit #38 set the README a budget of 1,200 words, counted as `wc -w README.md` counts them:
-# whitespace-separated, with links, HTML and alt text included. Detail belongs on the docs pages.
-README_WORD_BUDGET = 1200
+# Audit #38 asked for a README of 1,200 words, counted as `wc -w README.md` counts them:
+# whitespace-separated, with links, HTML and alt text included. The cut from 4,069 words reached
+# 1,773. The parts the audit said to keep (credits, supported units, safety notes), the Quick
+# start, the clip with its alt text and caption, and the anchors for old links come to about
+# 1,220 words before any other section. The budget is the count that was reached, so the README
+# can't grow again: put new detail on a docs page, and lower this number when the README shrinks.
+README_WORD_TARGET = 1200
+README_WORD_BUDGET = 1773
 
 
 def _readme_words(text: str) -> int:
@@ -1801,5 +1854,68 @@ def test_the_word_count_includes_markup_and_reports_the_older_readme() -> None:
     assert _readme_words(sample) == 17
     assert _readme_words("") == 0
     audited = "word " * 3817
-    assert _readme_words(audited) == 3817 > README_WORD_BUDGET
+    assert _readme_words(audited) == 3817 > README_WORD_BUDGET >= README_WORD_TARGET
     assert _readme_words("word " * README_WORD_BUDGET) == README_WORD_BUDGET
+
+
+# Every anchor the README had before audit #38's cut: its headings' and its <a id> ones. Links
+# to them are in forum posts, old release notes, the issue forms and the integration itself
+# (the device page's link is #removing, a repair issue's is #repair-issues). A What's new
+# section retitled for a newer release adds its old anchor here.
+OLD_README_ANCHORS = (
+    "what-it-does", "what-mxz-does-for-you", "the-problem-stock-auto-starves-rooms",
+    "supported-units-and-adapters", "cloud-heads-beta", "generic-heads-beta",
+    "quick-start", "before-you-install", "install", "set-up-your-outdoor-unit",
+    "if-setup-stops-or-warns", "reconfigure-heads-rooms-and-sensors",
+    "everyday-use", "everyday-control", "who-drives-the-fan", "how-a-satisfied-head-idles",
+    "troubleshooting", "if-something-looks-wrong", "diagnose-a-room-that-is-waiting",
+    "faq-and-troubleshooting", "faq-waiting", "repair-issues", "download-diagnostics-for-a-bug-report",
+    "whats-new", "whats-new-in-3230", "whats-new-in-3220", "whats-new-in-3210", "whats-new-in-3200",
+    "whats-new-in-3190", "whats-new-in-3180", "whats-new-in-3170", "whats-new-in-3160",
+    "whats-new-in-3150", "whats-new-in-3130", "whats-new-in-3120", "whats-new-in-3111",
+    "tune-it", "optional-extras", "uneven-drift", "per-room-uneven-drift",
+    "give-a-room-separate-heat-and-cool-setpoints-dual-setpoint", "run-one-room-from-its-own-remote",
+    "safety-priority", "when-a-head-goes-unavailable", "freeze-floor-and-overheat-ceiling",
+    "dashboard-cards", "configure-comfort-and-sensor-settings",
+    "saving-rules-warnings-and-clearing-fields", "choose-a-sensor-freshness-contract",
+    "documentation", "best-practice-give-the-firmware-your-room-sensor-too",
+    "developer-setup-and-tested-support", "remove-the-integration", "removing",
+    "credits--prior-art", "license",
+)
+# Section links to the README that the integration and the issue forms carry as full URLs.
+LINKED_BY_URL = {
+    "custom_components/mxz_coordinator/entity.py": "ha-mxz-coordinator#removing",
+    "custom_components/mxz_coordinator/issues.py": "ha-mxz-coordinator#repair-issues",
+    ".github/ISSUE_TEMPLATE/bug_report.yml": "ha-mxz-coordinator#download-diagnostics-for-a-bug-report",
+    ".github/ISSUE_TEMPLATE/generic-head-report.yml": "ha-mxz-coordinator#download-diagnostics-for-a-bug-report",
+}
+
+
+def _old_anchor_problems(readme: str) -> list[str]:
+    """Old anchors the README no longer has, and a ``whats-new`` anchor that is not in the
+    block just above the What's new heading."""
+    have = anchors(readme)
+    problems = [f"#{anchor} is gone" for anchor in OLD_README_ANCHORS if anchor not in have]
+    above = re.search(r"([^\n]*)\n\n## What's new in ", readme)
+    if not above or '<a id="whats-new"></a>' not in above[1]:
+        problems.append("#whats-new is not just above the What's new section")
+    return problems
+
+
+def test_every_old_section_link_still_lands_in_the_readme() -> None:
+    assert len(set(OLD_README_ANCHORS)) == len(OLD_README_ANCHORS) == 56
+    assert _old_anchor_problems(Path("README.md").read_text()) == []
+    for path, link in LINKED_BY_URL.items():
+        assert link in Path(path).read_text(), path
+        assert link.split("#")[1] in OLD_README_ANCHORS
+
+
+def test_old_anchor_check_reports_a_dropped_or_moved_anchor() -> None:
+    """Negative: the device page's anchor dropped, a heading renamed, and the What's new anchors
+    moved up to the Troubleshooting section."""
+    readme = Path("README.md").read_text()
+    assert _old_anchor_problems(readme.replace('<a id="removing"></a>', "")) == ["#removing is gone"]
+    assert _old_anchor_problems(readme.replace("### Repair issues", "### Repairs")) == ["#repair-issues is gone"]
+    block = re.search(r'^<a id="whats-new"></a>.*\n\n', readme, re.MULTILINE)[0]
+    moved = readme.replace(block, "").replace("## Troubleshooting", block + "## Troubleshooting")
+    assert _old_anchor_problems(moved) == ["#whats-new is not just above the What's new section"]

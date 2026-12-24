@@ -20,7 +20,9 @@ A release is cut by hand, in this order. Don't tag until every step above the ta
    `custom_components/mxz_coordinator/manifest.json` to the new version. In the same
    commit, add the release to [CHANGELOG.md](../CHANGELOG.md), update the README's short
    "What's new" section, and add a section to
-   [MIGRATION.md](MIGRATION.md) when behavior or options change.
+   [MIGRATION.md](MIGRATION.md) when behavior or options change. In "What's new", give each
+   behavior change one short paragraph that links to its migration notes: the README has a
+   word budget, which `tests/test_readme_docs.py` checks.
 2. **Full suite and ruff.** On each lane you can run, from the checkout:
 
    ```bash
