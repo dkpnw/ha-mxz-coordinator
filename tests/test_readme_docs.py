@@ -45,6 +45,8 @@
 - STATE-MACHINES.md's Reconfigure line names steps the flow has and the entry keys the save
   writes the rooms under, and says the save writes no registry record (the flow's own steps
   and const.py are the oracle for the names).
+- The README stays inside its word budget (audit #38), counted as the audit counted it:
+  whitespace-separated words with the markup, which is what ``wc -w README.md`` prints.
 """
 
 import json
@@ -1769,3 +1771,35 @@ def test_reconfigure_save_check_reports_the_entity_shuffle_and_a_step_the_flow_l
 def test_reconfigure_line_finder_wants_exactly_one_line() -> None:
     with pytest.raises(AssertionError):
         _reconfigure_line("\n### 3.22 Setup, reconfigure and options flows\n\n- **Setup.** `user`.\n\n### 3.23\n")
+
+
+# Audit #38 set the README a budget of 1,200 words, counted as `wc -w README.md` counts them:
+# whitespace-separated, with links, HTML and alt text included. Detail belongs on the docs pages.
+README_WORD_BUDGET = 1200
+
+
+def _readme_words(text: str) -> int:
+    """Whitespace-separated words, markup included."""
+    return len(text.split())
+
+
+def test_the_readme_stays_inside_its_word_budget() -> None:
+    words = _readme_words(Path("README.md").read_text())
+    assert words <= README_WORD_BUDGET, f"README.md has {words} words; the budget is {README_WORD_BUDGET}"
+
+
+def test_the_word_count_includes_markup_and_reports_the_older_readme() -> None:
+    """Negative: markup counts (the sample is counted by hand: a link is one word, an image
+    tag with a two-word alt text is four, a table row's bars are words), and a README of the
+    length audit #38 measured is over the budget."""
+    sample = (
+        "## Quick start\n\n"  # 3
+        "See [Setup in detail](docs/SETUP.md) first.\n"  # 5: See, [Setup, in, detail](docs/SETUP.md), first.
+        '<img src="x.png" alt="Two rooms">\n'  # 4: <img, src="x.png", alt="Two, rooms">
+        "| **Comfort** | Drift |\n"  # 5: |, **Comfort**, |, Drift, |
+    )
+    assert _readme_words(sample) == 17
+    assert _readme_words("") == 0
+    audited = "word " * 3817
+    assert _readme_words(audited) == 3817 > README_WORD_BUDGET
+    assert _readme_words("word " * README_WORD_BUDGET) == README_WORD_BUDGET
