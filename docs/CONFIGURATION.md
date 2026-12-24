@@ -112,7 +112,7 @@ The outdoor-unit name and **Notify on drift** service are set in setup and Recon
 
 <table>
 <tr>
-<td width="50%"><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-dark.png" alt="Configure's Settings menu listing six pages, each with a subtitle: Comfort, Fan and idle, Seasons, Away and setpoint limits, Standby hold, and Rooms."></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-dark.png" alt="Configure's Settings menu listing six pages, each with a subtitle: Comfort (Drift, mode switching, and resting mode), Fan and idle (Fan boost, and what a head does at target), Seasons (Weather-based heat and cool lockouts), Away and setpoint limits (Limits while Eco idle is on, and the heads' setpoint range), Standby hold (Pause the heads on a grid or load-shed signal), and Rooms (Per-room settings, such as the freeze floor, door/window pause, and dual setpoint)."></td>
 <td width="50%"><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-comfort-advanced.png" alt="Comfort page: Allowed drift 1 °F, Mode switch threshold 3 °F, Resting mode Last used (default), and Accept changes made at the head on, then the Advanced section open: Minimum time between mode switches 600 s, Longest wait for a running room blank (minutes), Cut in this far from target blank (°F), Let it get cooler by and Let it get warmer by blank, Keep a lost head's vote for blank (minutes), and Comfort priority stale limit blank (hours), then Submit."></td>
 </tr>
 <tr>
@@ -121,11 +121,11 @@ The outdoor-unit name and **Notify on drift** service are set in setup and Recon
 </tr>
 <tr>
 <td><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-needs-attention.png" alt="Settings menu headed by Needs attention: the saved lowest setpoint is above the highest setpoint. Open Away and setpoint limits to fix it. The six pages follow, each with a subtitle."></td>
-<td><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-room.png" alt="Room page titled Studio: Head type Local with its description, empty Airflow sensor, Vertical vane, Horizontal vane, Safety priority sensor and Comfort priority pickers, Let its own remote run it while disabled off, While its own remote runs it, its vote counts set to Whenever it is set to heat or cool (default), and collapsed Uneven drift, Sensor freshness, Freeze floor and overheat ceiling, Dual setpoint, Cloud or generic head (beta), and Door/window pause sections, then Submit."></td>
+<td><img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-room.png" alt="Room page titled Studio: a note that vane and airflow entities were found automatically at setup, Allow Dry mode off with its description, then the When this room reaches target section open with Leave the head on at target (beta) off, its description and the link When MXZ still parks the head, and other details, and collapsed Head and wiring, Priority, Own remote, Uneven drift, Sensor freshness, Freeze floor and overheat ceiling, Dual setpoint, Fan boost limits, Cloud or generic head (beta), and Door/window pause sections, then Submit."></td>
 </tr>
 <tr>
 <td><b>Needs attention</b> names an older saved value and the page that fixes it.</td>
-<td>A room page, titled by the room's name, with its sections collapsed.</td>
+<td>A room page, titled by the room's name, with <b>When this room reaches target</b> opened. That section is there only for a head that can be left on at target; Studio's head here is a simulated ESPHome head.</td>
 </tr>
 </table>
 

@@ -317,7 +317,7 @@ Coordinator → Configure** for a menu of six pages. Each saves only what it sho
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-dark.png">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-light.png" width="420" alt="Configure's Settings menu listing six pages, each with a subtitle: Comfort, Fan and idle, Seasons, Away and setpoint limits, Standby hold, and Rooms.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-configure-menu-light.png" width="420" alt="Configure's Settings menu listing six pages, each with a subtitle: Comfort (Drift, mode switching, and resting mode), Fan and idle (Fan boost, and what a head does at target), Seasons (Weather-based heat and cool lockouts), Away and setpoint limits (Limits while Eco idle is on, and the heads' setpoint range), Standby hold (Pause the heads on a grid or load-shed signal), and Rooms (Per-room settings, such as the freeze floor, door/window pause, and dual setpoint).">
 </picture>
 
 Optional per-room extras, each off until you set it:
