@@ -20,7 +20,8 @@ off at the head, a restart, then the head on again):
   context or as a bare call (#198's calls had none);
 * ``("start", "reload" | "restart")``: the entry reloads, or Home Assistant restarts (its
   startup quiet window is then open for ``STARTUP_RECOVER_DELAY``); a reading lost across it
-  is held from the start if the first visible mode is running;
+  is held from the start if the first visible mode is running, once per loss: a later start
+  with no ten seconds of readings in between keeps the first start's hold;
 * ``("temp", t)``: the room reads ``t`` (calling, or at its target);
 * ``("temp2", t)``: room 2 reads ``t`` and can turn the shared mode;
 * ``("select", "heat" | "cool")``: a person picks the shared mode on its select in Home
@@ -172,6 +173,8 @@ class World:
     lost_at: datetime | None = None
     waiting_for_mode: datetime | None = None
     no_start_hold: bool = False
+    # A start already held this loss, so a later start does not date it again.
+    start_held: bool = False
     # While live, remember the preceding loss in case this recovery lasts under 10 s.
     back_at: datetime | None = None
     prior_loss: datetime | None = None
@@ -404,26 +407,31 @@ class World:
         self.stopped = self.stopped or len(self.turned_on_at) >= LEAVE_ALONE_MODE_CHANGES
 
     def start_mode(self, mode: str | None, start: datetime) -> None:
-        """A missing head can report later. Only its first mode counts."""
+        """A missing head can report later. Only its first mode counts. A loss is dated from
+        the first start that finds the head running, and from no later one."""
         if mode in (None, "unavailable", "unknown", "none", ""):
             self.waiting_for_mode = start
             return
         self.waiting_for_mode = None
         self.no_start_hold = mode not in RUNNING
-        if not self.no_start_hold:
-            if self.lost_at is None:
-                # The sensor is live. Only a relapse before ten seconds
-                # will use the startup time.
-                self.prior_loss = start
-            else:
-                self.lost_at = start
+        if self.no_start_hold or self.start_held:
+            return
+        self.start_held = True
+        if self.lost_at is None:
+            # The sensor is live. Only a relapse before ten seconds
+            # will use the startup time.
+            self.prior_loss = start
+        else:
+            self.lost_at = start
 
     def started(self, *, restart: bool = False) -> None:
         """Judge an ongoing loss from the head at startup and reset the mode count."""
         now = dt_util.utcnow()
         if self.lost_at is not None:
             head = self.hass.states.get(self.head)
-            self.start_mode(head.state if head else None, now)
+            # A start still waiting for the head's first mode keeps its own time.
+            waiting = self.waiting_for_mode
+            self.start_mode(head.state if head else None, now if waiting is None else waiting)
             self.prior_loss = self.back_at = None
         if self.off_adopted(now):
             self.mirrored_off = True
@@ -450,6 +458,7 @@ class World:
             else:
                 self.waiting_for_mode = None
                 self.no_start_hold = False
+                self.start_held = False
         self.hass.states.async_set(SENSORS[0], state)
 
     def read(self, state: str | None = None) -> None:

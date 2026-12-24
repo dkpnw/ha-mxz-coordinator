@@ -1094,6 +1094,72 @@ async def test_a_dropout_across_a_start_keeps_the_hold(
     await close_house(hass, home)
 
 
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("away", [False, True], ids=["head_in_sight", "node_down"])
+async def test_a_second_start_in_the_startup_hold_parks_when_the_first_start_said(
+    hass: HomeAssistant, freezer: Any, start: str, away: bool,
+) -> None:
+    """The sensor is lost, MXZ starts, and starts again 80 s later with no reading in between. The hold belongs to the loss, so the park goes out 90 s after the first
+    start, and the oracle dates the loss from that start too: it lets this park out and would
+    refuse an earlier one. With the node down the head is out of sight at both starts and is
+    judged by the first mode it shows, still from the first start."""
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("node", "down") if away else ("sensor", "lost"))
+        await drive(home, world, ("start", start))
+        await drive(home, world, ("wait", 80))
+        await drive(home, world, ("start", start))
+        await drive(home, world, ("wait", 5))
+        if away:
+            await drive(home, world, ("node", "up"))
+        assert home.shows()[0] == "heat"
+        assert home.row()["sensor_health"] == "holding_last_reading"
+        # 85 s since the first start, 5 s since the second.
+        assert world.lost_at is not None
+        assert (dt_util.utcnow() - world.lost_at).total_seconds() == pytest.approx(85, abs=1e-6)
+        await drive(home, world, ("wait", 4))
+        assert world.parks == []
+        await drive(home, world, ("wait", 2))
+        await home.recompute()
+        assert home.shows()[0] == "off"
+        assert [(p.mode, p.shows, p.allowed) for p in world.parks] == [("off", "heat", True)]
+        assert world.parks[0].lost_for == pytest.approx(SENSOR_DROPOUT_HOLD, abs=2)
+    finally:
+        await close_house(hass, home)
+
+
+@pytest.mark.parametrize("start", ["reload", "restart"])
+@pytest.mark.parametrize("seconds", [9, 10])
+async def test_ten_seconds_of_readings_between_two_starts_earn_the_second_its_own_hold(
+    hass: HomeAssistant, freezer: Any, start: str, seconds: int,
+) -> None:
+    """The other side: a reading back for ten seconds between the two starts begins a new loss
+    when it goes, and the second start holds that loss for its own 90 s. A shorter return
+    leaves the first start's end. The oracle follows both."""
+    home, world = await open_house(hass, freezer)
+    try:
+        await drive(home, world, ("sensor", "lost"))
+        await drive(home, world, ("start", start))
+        for step in [("wait", 30), ("sensor", "back"), ("wait", seconds), ("sensor", "lost"), ("wait", 20 - seconds)]:
+            await drive(home, world, step)
+        await drive(home, world, ("start", start))
+        # 50 s after the first start: 40 s are left of its hold, 90 s of a new one.
+        left = SENSOR_DROPOUT_HOLD if seconds >= 10 else 40
+        assert world.lost_at is not None
+        assert (dt_util.utcnow() - world.lost_at).total_seconds() == pytest.approx(SENSOR_DROPOUT_HOLD - left, abs=1e-6)
+        await drive(home, world, ("wait", left - 1))
+        assert home.shows()[0] == "heat"
+        assert home.row()["sensor_health"] == "holding_last_reading"
+        assert world.parks == []
+        await drive(home, world, ("wait", 2))
+        await home.recompute()
+        assert home.shows()[0] == "off"
+        assert [(p.mode, p.shows, p.allowed) for p in world.parks] == [("off", "heat", True)]
+        assert world.parks[0].lost_for == pytest.approx(SENSOR_DROPOUT_HOLD, abs=2)
+    finally:
+        await close_house(hass, home)
+
+
 @pytest.mark.parametrize("loads_after", [2, 20, 60])
 async def test_a_sensor_that_loads_after_mxz_at_a_restart_leaves_the_head_on(
     hass: HomeAssistant, freezer: Any, caplog: pytest.LogCaptureFixture, loads_after: int,

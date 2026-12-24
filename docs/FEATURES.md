@@ -1971,6 +1971,16 @@ For example, with a two-minute maximum age and the default startup grace, a loss
 at age 100 seconds leaves 20 seconds of control. A restart ten seconds later
 with the sensor still missing gives the running head 90 seconds from restart.
 
+The startup hold belongs to the dropout, so reloading or restarting again does not
+extend it. If a second start comes 80 seconds after the first with no valid reading
+in between, the hold still ends 90 seconds after the first start, and a start after
+that gets no new hold for the same dropout. The same holds while MXZ waits for an
+unavailable head: the 90 seconds run from the first start that waited. Once the
+sensor has been valid for 10 continuous seconds, the next dropout is a new one, and
+a start that finds it missing holds it for its own 90 seconds. MXZ saves the first
+valid reading after a startup hold at once, so a crash soon after does not cost the
+next start its hold.
+
 MXZ uses a valid reading as soon as it returns. The sensor must stay valid for **10 continuous seconds**
 before another dropout gets a fresh 90 seconds. A reload or restart while the reading
 is valid keeps that same ten-second interval. If MXZ first sees the recovery at
