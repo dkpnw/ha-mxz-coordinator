@@ -889,6 +889,49 @@ async def test_two_entries_unloaded_at_once_remove_the_actions_once(
     assert [_target(hass, entry) for entry in entries] == [69.0, 69.0]
 
 
+async def test_an_entry_unloaded_while_another_is_part_way_through_its_unload_leaves_it_the_actions(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Two entries unloaded at once finish one after the other, so the test above never has
+    one ask while the other is part-way. Here the first entry's unload has started and is
+    held before it takes its thermostats down, and the second entry is unloaded meanwhile.
+    The first still has its thermostat, so the actions stay and its room steps: 69.0 below
+    70.0. When the first is done both actions are gone, each removed one time."""
+    _heads, entries = await _two_units(hass)
+    first, second = entries
+    thermostat = _eid(hass, first, "_primary_thermostat")
+    number = _eid(hass, first, "_primary_target")
+    started, second_unloaded = asyncio.Event(), asyncio.Event()
+    shutdown = MXZCoordinator.async_shutdown_listeners
+
+    async def held(coordinator: MXZCoordinator) -> None:
+        """The first step of an unload. The first entry's waits here for the second's unload."""
+        if coordinator.config_entry.entry_id == first.entry_id:
+            started.set()
+            await asyncio.wait_for(second_unloaded.wait(), 10)
+        await shutdown(coordinator)
+
+    with patch.object(MXZCoordinator, "async_shutdown_listeners", held):
+        unloading = hass.async_create_task(hass.config_entries.async_unload(first.entry_id))
+        await asyncio.wait_for(started.wait(), 10)
+        assert await hass.config_entries.async_unload(second.entry_id)
+        assert second.state is ConfigEntryState.NOT_LOADED
+        assert first.state is not ConfigEntryState.NOT_LOADED
+        assert _registered(hass) == (True, True)
+        # Called here without waiting for every task to finish: the held unload is one.
+        await hass.services.async_call(
+            DOMAIN, STEP_TARGET, {"entity_id": thermostat, "direction": "down"}, blocking=True,
+        )
+        assert float(hass.states.get(number).state) == 69.0
+        second_unloaded.set()
+        assert await unloading
+        await hass.async_block_till_done()
+
+    assert [entry.state for entry in entries] == [ConfigEntryState.NOT_LOADED] * 2
+    assert _registered(hass) == (False, False)
+    assert "Unable to remove unknown service" not in caplog.text
+
+
 def test_the_action_is_described_for_home_assistants_pickers() -> None:
     """``services.yaml`` aims it at this integration's thermostats and offers the two
     directions; the strings name the action, its field and each direction, in the source
