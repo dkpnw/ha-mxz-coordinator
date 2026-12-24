@@ -45,9 +45,13 @@
 - STATE-MACHINES.md's Reconfigure line names steps the flow has and the entry keys the save
   writes the rooms under, and says the save writes no registry record (the flow's own steps
   and const.py are the oracle for the names).
-- The README stays inside its word budget (audit #38: 1,200 asked for, 1,773 reached),
+- The README stays inside its word budget (audit #38: 1,200 asked for, 1,631 reached),
   counted as the audit counted it: whitespace-separated words with the markup, which is what
   ``wc -w README.md`` prints.
+- What that budget moved out of the README is still reached from it: every guide its
+  Documentation list named is linked, its Remove section keeps the order and both warnings
+  and links SETUP.md's steps, and its short credit list names the people CREDITS.md records
+  and links that record and NOTICE.
 - Every section link into the README from before that cut still lands in it, and the
   ``whats-new`` anchor sits on the What's new section. The integration's device page, its
   repair issues and the issue forms link to README sections by full URL, which the link
@@ -84,6 +88,7 @@ from journeys import comfort, fan_hold
 from scenes import SCENES
 
 from tests.test_doc_links import anchors
+from tools.credits_check import credited_handles, credits_section
 
 ROOM_STEP = json.loads(
     Path("custom_components/mxz_coordinator/strings.json").read_text()
@@ -1823,13 +1828,14 @@ def test_reconfigure_line_finder_wants_exactly_one_line() -> None:
 
 
 # Audit #38 asked for a README of 1,200 words, counted as `wc -w README.md` counts them:
-# whitespace-separated, with links, HTML and alt text included. The cut from 4,069 words reached
-# 1,773. The parts the audit said to keep (credits, supported units, safety notes), the Quick
-# start, the clip with its alt text and caption, and the anchors for old links come to about
-# 1,220 words before any other section. The budget is the count that was reached, so the README
-# can't grow again: put new detail on a docs page, and lower this number when the README shrinks.
+# whitespace-separated, with links, HTML and alt text included. Two cuts took it from 4,069
+# words to 1,631. At that count the top block (banner, clip, caption, badges), the supported
+# units, the Quick start, Everyday use with its safety notes, the credits and the license note
+# are 1,135 words, and the other six sections are 496. The budget is the count that was reached,
+# so the README can't grow again: put new detail on a docs page, and lower this number when the
+# README shrinks.
 README_WORD_TARGET = 1200
-README_WORD_BUDGET = 1773
+README_WORD_BUDGET = 1631
 
 
 def _readme_words(text: str) -> int:
@@ -1931,3 +1937,117 @@ def test_old_anchor_check_reports_a_dropped_or_moved_anchor() -> None:
     block = re.search(r'^<a id="whats-new"></a>.*\n\n', readme, re.MULTILINE)[0]
     moved = readme.replace(block, "").replace("## Troubleshooting", block + "## Troubleshooting")
     assert _old_anchor_problems(moved) == ["#whats-new is not just above the What's new section"]
+
+
+# The pages the README's Documentation list named before the word budget cut it to the ones no
+# section links. Each is still linked from the README, wherever the link sits.
+README_GUIDES = (
+    "docs/SETUP.md", "docs/CONFIGURATION.md", "docs/FEATURES.md", "docs/HOW-IT-WORKS.md",
+    "docs/TROUBLESHOOTING.md", "docs/ENTITY-MAP.md", "docs/MIGRATION.md", "CHANGELOG.md",
+    "docs/CREDITS.md", "CONTRIBUTING.md", "docs/DEVELOPMENT.md",
+)
+
+
+def _unlinked_guides(readme: str) -> list[str]:
+    """Guides no markdown link in the README points at. A link to one of a guide's sections counts."""
+    linked = set(re.findall(r"\]\(([^)#\s]+)(?:#[^)\s]*)?\)", readme))
+    return [guide for guide in README_GUIDES if guide not in linked]
+
+
+def test_the_readme_links_every_guide() -> None:
+    assert _unlinked_guides(Path("README.md").read_text()) == []
+
+
+def test_guide_link_check_reports_a_guide_that_is_only_named() -> None:
+    """Negative: the README with its one Entity map link pointed elsewhere, and a page that
+    names a guide without linking it."""
+    readme = Path("README.md").read_text()
+    assert _unlinked_guides(readme.replace("](docs/ENTITY-MAP.md)", "](docs/FEATURES.md)")) == ["docs/ENTITY-MAP.md"]
+    named = "Read docs/SETUP.md, then [the changelog](CHANGELOG.md#unreleased)."
+    assert _unlinked_guides(named) == [guide for guide in README_GUIDES if guide != "CHANGELOG.md"]
+
+
+def _h2_section(page: str, heading: str) -> str:
+    """The text under a level-2 heading, up to the next one, joined onto one line."""
+    body = re.split(rf"^## {re.escape(heading)}$", page, maxsplit=1, flags=re.MULTILINE)[1]
+    return " ".join(re.split(r"^## ", body, maxsplit=1, flags=re.MULTILINE)[0].split())
+
+
+# The README's Remove section is one paragraph: the order, why, and what the heads do. The
+# device page links to it (#removing). SETUP.md has the steps.
+REMOVE_IN_README = (
+    "Delete the entry first",
+    "→ ⋮ → Delete**",
+    "Removing files first leaves a broken entry",
+    "Heads keep their last commanded state; use their own controls",
+    "(docs/SETUP.md#remove-the-integration)",
+)
+REMOVE_IN_SETUP = ("→ ⋮ → Delete**", "**Settings → Marketplace**", "**Uninstall**", "remove its download from HACS")
+
+
+def _remove_problems(readme: str, setup: str) -> list[str]:
+    """What the README's Remove section no longer says, and steps SETUP.md's no longer has."""
+    short = _h2_section(readme, "Remove the integration")
+    steps = _h2_section(setup, "Remove the integration")
+    return ([f"README: no {text!r}" for text in REMOVE_IN_README if text not in short]
+            + [f"SETUP.md: no {text!r}" for text in REMOVE_IN_SETUP if text not in steps])
+
+
+def test_the_readme_says_how_to_remove_and_links_the_steps() -> None:
+    assert _remove_problems(Path("README.md").read_text(), Path("docs/SETUP.md").read_text()) == []
+
+
+def test_remove_check_reports_a_dropped_warning_link_or_step() -> None:
+    """Negative: the warning about the heads moved out of the section, the link pointed at the
+    top of SETUP.md, and SETUP.md without its HACS step."""
+    readme, setup = Path("README.md").read_text(), Path("docs/SETUP.md").read_text()
+    warning = "Heads keep their last commanded state; use their own controls"
+    assert warning in _h2_section(readme, "Remove the integration")
+    wrapped = re.compile(r"\s+".join(re.escape(word) for word in warning.split()))
+    moved = wrapped.sub("They stay as they are", readme).replace("## Documentation", f"{warning}.\n\n## Documentation")
+    assert warning in moved
+    assert _remove_problems(moved, setup) == [f"README: no {warning!r}"]
+    assert _remove_problems(readme.replace("(docs/SETUP.md#remove-the-integration)", "(docs/SETUP.md)"), setup) == [
+        "README: no '(docs/SETUP.md#remove-the-integration)'"
+    ]
+    assert _remove_problems(readme, setup.replace("remove its download from HACS", "remove it")) == [
+        "SETUP.md: no 'remove its download from HACS'"
+    ]
+
+
+def _credited(text: str) -> set[str]:
+    """Who a credits list names: GitHub handles, and a bullet's bold name for someone without one."""
+    return credited_handles(text) | {name.lower() for name in re.findall(r"^- \*\*([^*]+)\*\*", text, re.MULTILINE)}
+
+
+def _credit_list_problems(readme: str, credits: str) -> list[str]:
+    """Where the README's short credit list and CREDITS.md's record name different people, and
+    a short list that does not link the record or NOTICE."""
+    short = credits_section(readme)
+    return (
+        [f"{who} is in the README but not in CREDITS.md" for who in sorted(_credited(short) - _credited(credits))]
+        + [f"{who} is in CREDITS.md but not in the README" for who in sorted(_credited(credits) - _credited(short))]
+        + [f"the README's list does not link {page}" for page in ("docs/CREDITS.md", "NOTICE") if f"]({page})" not in short]
+    )
+
+
+def test_the_readme_s_short_credit_list_names_everyone_credits_md_records() -> None:
+    """The README gives each person a short phrase (audit #38) and CREDITS.md what they did,
+    so the two must name the same people."""
+    readme, credits = Path("README.md").read_text(), Path("docs/CREDITS.md").read_text()
+    assert len(_credited(credits_section(readme))) >= 11
+    assert _credit_list_problems(readme, credits) == []
+
+
+def test_credit_list_check_reports_a_person_on_one_page_and_a_dropped_link() -> None:
+    """Negative, with invented people: one added to the README only, one to CREDITS.md only,
+    and the README's list without its NOTICE link."""
+    readme, credits = Path("README.md").read_text(), Path("docs/CREDITS.md").read_text()
+    added = readme.replace("\n## License\n", "- [@bo-gh](https://github.com/bo-gh): a fix.\n\n## License\n")
+    assert _credit_list_problems(added, credits) == ["bo-gh is in the README but not in CREDITS.md"]
+    assert _credit_list_problems(readme, credits + "\n- **Dee** on a forum reported it.\n") == [
+        "dee is in CREDITS.md but not in the README"
+    ]
+    assert _credit_list_problems(readme.replace("; see [NOTICE](NOTICE)", ""), credits) == [
+        "the README's list does not link NOTICE"
+    ]
