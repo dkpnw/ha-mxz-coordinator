@@ -45,13 +45,15 @@
 - STATE-MACHINES.md's Reconfigure line names steps the flow has and the entry keys the save
   writes the rooms under, and says the save writes no registry record (the flow's own steps
   and const.py are the oracle for the names).
-- The README stays inside its word budget (audit #38: 1,200 asked for, 1,631 reached),
+- The README stays inside its word budget (audit #38: 1,200 asked for, 1,608 reached),
   counted as the audit counted it: whitespace-separated words with the markup, which is what
   ``wc -w README.md`` prints.
 - What that budget moved out of the README is still reached from it: every guide its
   Documentation list named is linked, its Remove section keeps the order and both warnings
   and links SETUP.md's steps, and its short credit list names the people CREDITS.md records
   and links that record and NOTICE.
+- The Quick start says which Home Assistant version MXZ needs (hacs.json's floor is the
+  oracle). The budget removed the badge that repeated it, so this is the README's one statement.
 - Every section link into the README from before that cut still lands in it, and the
   ``whats-new`` anchor sits on the What's new section. The integration's device page, its
   repair issues and the issue forms link to README sections by full URL, which the link
@@ -1828,14 +1830,14 @@ def test_reconfigure_line_finder_wants_exactly_one_line() -> None:
 
 
 # Audit #38 asked for a README of 1,200 words, counted as `wc -w README.md` counts them:
-# whitespace-separated, with links, HTML and alt text included. Two cuts took it from 4,069
-# words to 1,631. At that count the top block (banner, clip, caption, badges), the supported
-# units, the Quick start, Everyday use with its safety notes, the credits and the license note
-# are 1,135 words, and the other six sections are 496. The budget is the count that was reached,
-# so the README can't grow again: put new detail on a docs page, and lower this number when the
-# README shrinks.
+# whitespace-separated, with links, HTML and alt text included. Three cuts took it from 4,069
+# words to 1,608. At that count the top block (banner, clip, caption, the two My Home Assistant
+# badges), the supported units, the Quick start, Everyday use with its safety notes, the credits
+# and the license note are 1,112 words, and the other six sections are 496. The budget is the
+# count that was reached, so the README can't grow again: put new detail on a docs page, and
+# lower this number when the README shrinks.
 README_WORD_TARGET = 1200
-README_WORD_BUDGET = 1631
+README_WORD_BUDGET = 1608
 
 
 def _readme_words(text: str) -> int:
@@ -1874,6 +1876,37 @@ def test_the_word_count_includes_markup_and_reports_one_word_too_many() -> None:
     ]
     # The audit counted 3,817 words and asked for 1,200.
     assert README_WORD_TARGET <= README_WORD_BUDGET < 3817
+
+
+def _floor_problems(readme: str, hacs: str) -> list[str]:
+    """A Quick start that does not say which Home Assistant version MXZ needs. The word budget
+    removed the badge row that repeated the version, so the Quick start is the README's one
+    statement of it, and hacs.json's floor is the oracle."""
+    wanted = f"You need Home Assistant {json.loads(hacs)['homeassistant']} or newer"
+    return [] if wanted in " ".join(_quick_start(readme).split()) else [f"the Quick start does not say {wanted!r}"]
+
+
+def test_the_quick_start_says_which_home_assistant_version_mxz_needs() -> None:
+    assert _floor_problems(Path("README.md").read_text(), Path("hacs.json").read_text()) == []
+
+
+def test_floor_check_reports_another_version_a_raised_floor_and_a_moved_sentence() -> None:
+    """Negative: the README naming a newer version than hacs.json, hacs.json's floor raised
+    past the README, and the sentence moved out of the Quick start."""
+    readme, hacs = Path("README.md").read_text(), Path("hacs.json").read_text()
+    floor = json.loads(hacs)["homeassistant"]
+    sentence = f"You need Home Assistant {floor} or newer"
+    assert readme.count(sentence) == 1
+    problem = [f"the Quick start does not say {sentence!r}"]
+    assert _floor_problems(readme.replace(sentence, "You need Home Assistant 2030.1.0 or newer"), hacs) == problem
+    assert _floor_problems(readme, json.dumps({"homeassistant": "2030.1.0"})) == [
+        "the Quick start does not say 'You need Home Assistant 2030.1.0 or newer'"
+    ]
+    moved = readme.replace(sentence, "You need a recent Home Assistant").replace(
+        "\n## Everyday use\n", f"\n## Everyday use\n\n{sentence}.\n"
+    )
+    assert sentence in moved
+    assert _floor_problems(moved, hacs) == problem
 
 
 # Every anchor the README had before audit #38's cut: its headings' and its <a id> ones. Links
