@@ -45,7 +45,7 @@
 - STATE-MACHINES.md's Reconfigure line names steps the flow has and the entry keys the save
   writes the rooms under, and says the save writes no registry record (the flow's own steps
   and const.py are the oracle for the names).
-- The README stays inside its word budget (audit #38: 1,200 asked for, 1,608 reached),
+- The README stays inside its word budget (audit #38: 1,200 asked for, 1,549 reached),
   counted as the audit counted it: whitespace-separated words with the markup, which is what
   ``wc -w README.md`` prints.
 - What that budget moved out of the README is still reached from it: every guide its
@@ -54,6 +54,10 @@
   and links that record and NOTICE.
 - The Quick start says which Home Assistant version MXZ needs (hacs.json's floor is the
   oracle). The budget removed the badge that repeated it, so this is the README's one statement.
+- The caption under the README's clip links More scenarios in HOW-IT-WORKS.md, which says how
+  fast a running head moves its room in every clip (the invented house's run rate is the
+  oracle) and that the MXZ rows run at the default settings. The budget took both sentences
+  out of the caption.
 - Every section link into the README from before that cut still lands in it, and the
   ``whats-new`` anchor sits on the What's new section. The integration's device page, its
   repair issues and the issue forms link to README sections by full URL, which the link
@@ -1830,14 +1834,14 @@ def test_reconfigure_line_finder_wants_exactly_one_line() -> None:
 
 
 # Audit #38 asked for a README of 1,200 words, counted as `wc -w README.md` counts them:
-# whitespace-separated, with links, HTML and alt text included. Three cuts took it from 4,069
-# words to 1,608. At that count the top block (banner, clip, caption, the two My Home Assistant
+# whitespace-separated, with links, HTML and alt text included. Four cuts took it from 4,069
+# words to 1,549. At that count the top block (banner, clip, caption, the two My Home Assistant
 # badges), the supported units, the Quick start, Everyday use with its safety notes, the credits
-# and the license note are 1,112 words, and the other six sections are 496. The budget is the
+# and the license note are 1,053 words, and the other six sections are 496. The budget is the
 # count that was reached, so the README can't grow again: put new detail on a docs page, and
 # lower this number when the README shrinks.
 README_WORD_TARGET = 1200
-README_WORD_BUDGET = 1608
+README_WORD_BUDGET = 1549
 
 
 def _readme_words(text: str) -> int:
@@ -1907,6 +1911,51 @@ def test_floor_check_reports_another_version_a_raised_floor_and_a_moved_sentence
     )
     assert sentence in moved
     assert _floor_problems(moved, hacs) == problem
+
+
+def _model_note_problems(readme: str, how: str) -> list[str]:
+    """A README clip whose caption no longer leads to how the clips are modelled. The word
+    budget took the model's rate and the MXZ row's settings out of the caption; More scenarios
+    states both, and the invented house's run rate is the oracle for the rate."""
+    problems = []
+    caption = re.search(r"<sub>Test install.*?</sub>", readme, re.DOTALL)
+    if not caption or "(docs/HOW-IT-WORKS.md#more-scenarios)" not in caption.group(0):
+        problems.append("the clip's caption does not link More scenarios")
+    _, found, rest = how.partition("\n## More scenarios\n")
+    section = " ".join(rest.split("\n## ", 1)[0].split()) if found else ""
+    rate = f"A running head moves its room {HOUSE_CLIMATE['run_rate']:g} °F a minute."
+    if rate not in section:
+        problems.append(f"More scenarios does not say {rate!r}")
+    if "at its default settings" not in section:
+        problems.append("More scenarios does not say the rows run at the default settings")
+    return problems
+
+
+def test_the_clip_s_caption_links_how_the_clips_are_modelled() -> None:
+    assert _model_note_problems(Path("README.md").read_text(), Path("docs/HOW-IT-WORKS.md").read_text()) == []
+
+
+def test_model_note_check_reports_a_dropped_link_another_rate_and_a_moved_note() -> None:
+    """Negative: the link out of the caption (and still elsewhere in the README), a rate the
+    invented house does not run at, the settings note gone, and both notes moved to another
+    section."""
+    readme, how = Path("README.md").read_text(), Path("docs/HOW-IT-WORKS.md").read_text()
+    link = " [More scenarios](docs/HOW-IT-WORKS.md#more-scenarios)."
+    assert readme.count(link + "</sub>") == 1
+    unlinked = readme.replace(link + "</sub>", "</sub>") + f"\n{link}\n"
+    assert _model_note_problems(unlinked, how) == ["the clip's caption does not link More scenarios"]
+    assert _model_note_problems(readme.replace("<sub>Test install", "<sub>A test install"), how) == [
+        "the clip's caption does not link More scenarios"
+    ]
+    rate = f"moves its room {HOUSE_CLIMATE['run_rate']:g} °F a minute."
+    no_rate = f"More scenarios does not say 'A running head {rate}'"
+    assert how.count(rate) == 1
+    assert _model_note_problems(readme, how.replace(rate, "moves its room 2 °F a minute.")) == [no_rate]
+    no_settings = "More scenarios does not say the rows run at the default settings"
+    assert _model_note_problems(readme, how.replace("at its default settings", "as installed")) == [no_settings]
+    moved = how.replace("\n## More scenarios\n", "\n## More scenarios\n\nSee below.\n\n## How the clips are made\n")
+    assert _model_note_problems(readme, moved) == [no_rate, no_settings]
+    assert _model_note_problems(readme, how.replace("## More scenarios", "## Other scenarios")) == [no_rate, no_settings]
 
 
 # Every anchor the README had before audit #38's cut: its headings' and its <a id> ones. Links
