@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/docs/readme-banner.png" width="400" alt="MXZ Coordinator wordmark on a light card: a dial running cool blue on the left to warm orange on the right, two wall heads on the ring, outdoor unit at the hub.">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/docs/readme-banner.png" width="400" alt="MXZ Coordinator">
 </p>
 
 <p align="center"><b>Tesla-style Auto for your Mitsubishi multi-split.</b><br>
@@ -12,7 +12,7 @@ Set a temperature in each room and forget it. Like a Tesla's climate Auto, MXZ p
 
 **[Try it yourself in the simulator](https://dkpnw.github.io/ha-mxz-coordinator/simulator/)** in your browser, or [run it from your own copy](docs/simulator/README.md#run-it-from-your-own-copy).
 
-<sub>Test install with simulated heads and rooms, sped up 10×. A running head moves its room 1 °F a minute. The top row follows one rule from Mitsubishi's manual for heads that share an outdoor unit: "the unit selected last goes into standby mode." The bottom row is MXZ Coordinator at its default settings. Neither row measures real equipment. [What stock AUTO does, with sources](docs/HOW-IT-WORKS.md#the-problem-in-detail). [More scenarios](docs/HOW-IT-WORKS.md#more-scenarios).</sub>
+<sub>Test install with simulated heads and rooms, sped up 10×. The top row follows one rule from Mitsubishi's manual for heads that share an outdoor unit: "the unit selected last goes into standby mode." Neither row measures real equipment. [What stock AUTO does, with sources](docs/HOW-IT-WORKS.md#the-problem-in-detail). [More scenarios](docs/HOW-IT-WORKS.md#more-scenarios).</sub>
 
 <p align="center">
   <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=dkpnw&repository=ha-mxz-coordinator&category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open this repository in the Home Assistant Marketplace (2026.11 or newer)."></a>
@@ -44,7 +44,7 @@ decision and compares MXZ with stock AUTO.
 | 4-zone MXZ-4C36NA2 | Tested by a user. | |
 | 3-zone and 6-zone systems | Reported by users. Models not stated. | |
 | Home Assistant `melcloud`, `kumo_cloud` ([comfort_HA](https://github.com/jjustinwilson/comfort_HA)), `kumo` ([hass-kumo](https://github.com/dlarrick/hass-kumo)) | [Cloud (beta)](#cloud-heads-beta). Tested on simulated heads only. One forum report, for comfort_HA. | Fan boost moves one speed every 5 minutes. Timing is minutes, not seconds. |
-| Any other `climate` entity with heat and cool | [Generic (beta)](#generic-heads-beta). None verified. | Same fan limit. |
+| Any other `climate` entity with heat and cool | [Generic (beta)](#generic-heads-beta). [None verified](docs/FEATURES.md#tested-by-users). | Same fan limit. |
 | Simultaneous heat and cool, branch-box VRF | Out of scope. | |
 | Cool-only units | Refused in setup. | |
 
@@ -55,9 +55,7 @@ Opt-in for each room. Read [Cloud heads (beta)](docs/FEATURES.md#cloud-heads-bet
 
 ### Generic heads (beta)
 
-Off by default. No user has reported one yet
-([tested by users](docs/FEATURES.md#tested-by-users)). Read
-[Generic heads (beta)](docs/FEATURES.md#generic-heads-beta) first, and please
+Off by default. Read [Generic heads (beta)](docs/FEATURES.md#generic-heads-beta) first, and please
 [send a generic head report](https://github.com/dkpnw/ha-mxz-coordinator/issues/new?template=generic-head-report.yml),
 good or bad.
 
