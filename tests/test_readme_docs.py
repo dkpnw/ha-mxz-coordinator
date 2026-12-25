@@ -45,6 +45,25 @@
 - STATE-MACHINES.md's Reconfigure line names steps the flow has and the entry keys the save
   writes the rooms under, and says the save writes no registry record (the flow's own steps
   and const.py are the oracle for the names).
+- The README stays inside its word budget (audit #38: 1,200 asked for, 1,549 reached),
+  counted as the audit counted it: whitespace-separated words with the markup, which is what
+  ``wc -w README.md`` prints.
+- What that budget moved out of the README is still reached from it: every guide its
+  Documentation list named is linked, its Remove section keeps the order and both warnings
+  and links SETUP.md's steps, and its short credit list names the people CREDITS.md records
+  and links that record and NOTICE.
+- The Quick start says which Home Assistant version MXZ needs (hacs.json's floor is the
+  oracle). The budget removed the badge that repeated it, so this is the README's one statement.
+- The caption under the README's clip links More scenarios in HOW-IT-WORKS.md, which says how
+  fast a running head moves its room in every clip (the invented house's run rate is the
+  oracle) and that the MXZ rows run at the default settings. The budget took both sentences
+  out of the caption.
+- Every section link into the README from before that cut still lands in it, and the
+  ``whats-new`` anchor sits on the What's new section. The integration's device page, its
+  repair issues and the issue forms link to README sections by full URL, which the link
+  check in test_doc_links.py does not follow.
+- The README's short diagnostics section says room names and entity IDs stay in the file and
+  links TROUBLESHOOTING.md, which has what the file holds, drops and keeps.
 """
 
 import json
@@ -73,6 +92,9 @@ import cards
 from compose import BAND, EVERY, MARGIN
 from journeys import comfort, fan_hold
 from scenes import SCENES
+
+from tests.test_doc_links import anchors
+from tools.credits_check import credited_handles, credits_section
 
 ROOM_STEP = json.loads(
     Path("custom_components/mxz_coordinator/strings.json").read_text()
@@ -235,7 +257,10 @@ ROOM_SHOT = "mxz-configure-room.png"
 # may be left on at target, so the page has no Head type; this section is opened.
 ROOM_SHOT_HEAD = {"dry": True, "leave_alone": True, "fan": True, "head_type": False}
 ROOM_SHOT_OPEN = "at_target"
-SHOT_PAGES = (Path("README.md"), Path("docs/CONFIGURATION.md"))
+# How many times each page shows the Configure menu. The README showed it once until its
+# word budget (audit #38) left the menu to CONFIGURATION.md, which shows the copy that matches
+# the reader's theme. The README stays in the check, so a menu shown there again is counted.
+MENU_SHOT_COUNT = {Path("README.md"): 0, Path("docs/CONFIGURATION.md"): 1}
 
 
 def _shot_alts(text: str, shots: tuple[str, ...]) -> list[str]:
@@ -298,9 +323,10 @@ def test_menu_shot_alt_gives_each_page_with_its_subtitle() -> None:
     """The screenshot shows each page's subtitle, so the alt text gives it: a subtitle that
     changes (audit #23 found the image showing an older one) then fails here until the image
     is retaken and the alt text rewritten from it."""
-    alts = [alt for page in SHOT_PAGES for alt in _shot_alts(page.read_text(), MENU_SHOTS)]
-    assert len(alts) == 2, alts
-    assert [_not_in_order(alt, _menu_names()) for alt in alts] == [[], []]
+    found = {page: _shot_alts(page.read_text(), MENU_SHOTS) for page in MENU_SHOT_COUNT}
+    assert {page: len(alts) for page, alts in found.items()} == MENU_SHOT_COUNT, found
+    assert [_not_in_order(alt, _menu_names()) for alts in found.values() for alt in alts] == [[]]
+    assert set(MENU_SHOTS) <= _shown_images()
 
 
 def test_room_shot_alt_gives_the_page_of_a_head_that_may_be_left_on() -> None:
@@ -610,13 +636,16 @@ def test_version_check_reports_a_versioned_name() -> None:
     assert _versioned_names(names) == ["mxz-3.12-setup-heads.png", "mxz-v3.22.0-plan.png"]
 
 
-def _diagnostics_section(readme: str) -> str:
-    section = readme.split("### Download diagnostics for a bug report", 1)[1]
+def _diagnostics_section(page: str) -> str:
+    """The page's Download diagnostics section, whatever its heading level."""
+    section = re.split(r"^##+ Download diagnostics for a bug report$", page, maxsplit=1, flags=re.MULTILINE)[1]
     return " ".join(re.split(r"^##+ ", section, maxsplit=1, flags=re.MULTILINE)[0].split())
 
 
-def test_readme_says_how_to_download_diagnostics_and_what_is_removed() -> None:
-    section = _diagnostics_section(Path("README.md").read_text())
+def test_troubleshooting_says_how_to_download_diagnostics_and_what_is_removed() -> None:
+    """The lists of what the file drops and keeps moved from the README to TROUBLESHOOTING.md
+    with the README's word budget (audit #38); they are checked where they are now."""
+    section = _diagnostics_section(Path("docs/TROUBLESHOOTING.md").read_text())
     assert "Settings → Devices & services → MXZ Coordinator" in section
     assert "**Download diagnostics**" in section
     removed, kept = section.split("**Kept:**")
@@ -631,10 +660,43 @@ def test_readme_says_how_to_download_diagnostics_and_what_is_removed() -> None:
     assert "entity IDs" in kept
 
 
+def _readme_diagnostics_problems(section: str) -> list[str]:
+    """The issue forms send a reporter to the README's section ("what is removed"), so it says
+    where the download is, that room names and entity IDs stay in the file, and links the lists."""
+    wanted = (
+        "Settings → Devices & services → MXZ Coordinator",
+        "**Download diagnostics**",
+        "room names and entity IDs are kept",
+        "](docs/TROUBLESHOOTING.md#download-diagnostics-for-a-bug-report)",
+    )
+    return [text for text in wanted if text not in section]
+
+
+def test_readme_says_how_to_download_diagnostics_and_links_what_is_removed() -> None:
+    assert _readme_diagnostics_problems(_diagnostics_section(Path("README.md").read_text())) == []
+
+
+def test_readme_diagnostics_check_reports_a_dropped_link_or_warning() -> None:
+    """Negative: a link that opens the page and not the lists, and a section that says room
+    names and entity IDs are removed."""
+    section = _diagnostics_section(Path("README.md").read_text())
+    link = "](docs/TROUBLESHOOTING.md#download-diagnostics-for-a-bug-report)"
+    assert _readme_diagnostics_problems(section.replace(link, "](docs/TROUBLESHOOTING.md)")) == [link]
+    assert _readme_diagnostics_problems(section.replace("are kept", "are removed")) == [
+        "room names and entity IDs are kept",
+    ]
+
+
 def test_diagnostics_section_finder_stops_at_the_next_heading() -> None:
-    """Negative: another section's words don't count as this section's."""
+    """Negative: another section's words don't count as this section's, at either heading
+    level, and a link to the section is not its heading."""
     readme = "### Download diagnostics for a bug report\n\nmine\n\n## Next\n\ntheirs\n"
     assert _diagnostics_section(readme) == "mine"
+    page = (
+        "- [Download diagnostics for a bug report](#download-diagnostics-for-a-bug-report)\n\n"
+        "## Download diagnostics for a bug report\n\nmine\n\n## FAQ\n\ntheirs\n"
+    )
+    assert _diagnostics_section(page) == "mine"
 
 
 def test_bug_report_asks_for_the_diagnostics_file() -> None:
@@ -1769,3 +1831,305 @@ def test_reconfigure_save_check_reports_the_entity_shuffle_and_a_step_the_flow_l
 def test_reconfigure_line_finder_wants_exactly_one_line() -> None:
     with pytest.raises(AssertionError):
         _reconfigure_line("\n### 3.22 Setup, reconfigure and options flows\n\n- **Setup.** `user`.\n\n### 3.23\n")
+
+
+# Audit #38 asked for a README of 1,200 words, counted as `wc -w README.md` counts them:
+# whitespace-separated, with links, HTML and alt text included. Four cuts took it from 4,069
+# words to 1,549. At that count the top block (banner, clip, caption, the two My Home Assistant
+# badges), the supported units, the Quick start, Everyday use with its safety notes, the credits
+# and the license note are 1,053 words, and the other six sections are 496. The budget is the
+# count that was reached, so the README can't grow again: put new detail on a docs page, and
+# lower this number when the README shrinks.
+README_WORD_TARGET = 1200
+README_WORD_BUDGET = 1549
+
+
+def _readme_words(text: str) -> int:
+    """Whitespace-separated words, markup included."""
+    return len(text.split())
+
+
+def _budget_problems(readme: str, budget: int = README_WORD_BUDGET) -> list[str]:
+    words = _readme_words(readme)
+    return [f"README.md has {words} words; the budget is {budget}"] if words > budget else []
+
+
+def test_the_readme_stays_inside_its_word_budget() -> None:
+    assert _budget_problems(Path("README.md").read_text()) == []
+
+
+def test_the_word_count_includes_markup_and_reports_one_word_too_many() -> None:
+    """Negative: markup counts (the sample is counted by hand: a link is one word, an image
+    tag with a two-word alt text is four, a table row's bars are words), and one word past
+    the budget is reported, in the sample and in the README padded to its budget."""
+    sample = (
+        "## Quick start\n\n"  # 3
+        "See [Setup in detail](docs/SETUP.md) first.\n"  # 5: See, [Setup, in, detail](docs/SETUP.md), first.
+        '<img src="x.png" alt="Two rooms">\n'  # 4: <img, src="x.png", alt="Two, rooms">
+        "| **Comfort** | Drift |\n"  # 5: |, **Comfort**, |, Drift, |
+    )
+    assert _readme_words(sample) == 17
+    assert _readme_words("") == 0
+    assert _budget_problems(sample, 17) == []
+    assert _budget_problems(sample + "more\n", 17) == ["README.md has 18 words; the budget is 17"]
+    readme = Path("README.md").read_text()
+    full = readme + " word" * (README_WORD_BUDGET - _readme_words(readme))
+    assert _budget_problems(full) == []
+    assert _budget_problems(full + " word") == [
+        f"README.md has {README_WORD_BUDGET + 1} words; the budget is {README_WORD_BUDGET}"
+    ]
+    # The audit counted 3,817 words and asked for 1,200.
+    assert README_WORD_TARGET <= README_WORD_BUDGET < 3817
+
+
+def _floor_problems(readme: str, hacs: str) -> list[str]:
+    """A Quick start that does not say which Home Assistant version MXZ needs. The word budget
+    removed the badge row that repeated the version, so the Quick start is the README's one
+    statement of it, and hacs.json's floor is the oracle."""
+    wanted = f"You need Home Assistant {json.loads(hacs)['homeassistant']} or newer"
+    return [] if wanted in " ".join(_quick_start(readme).split()) else [f"the Quick start does not say {wanted!r}"]
+
+
+def test_the_quick_start_says_which_home_assistant_version_mxz_needs() -> None:
+    assert _floor_problems(Path("README.md").read_text(), Path("hacs.json").read_text()) == []
+
+
+def test_floor_check_reports_another_version_a_raised_floor_and_a_moved_sentence() -> None:
+    """Negative: the README naming a newer version than hacs.json, hacs.json's floor raised
+    past the README, and the sentence moved out of the Quick start."""
+    readme, hacs = Path("README.md").read_text(), Path("hacs.json").read_text()
+    floor = json.loads(hacs)["homeassistant"]
+    sentence = f"You need Home Assistant {floor} or newer"
+    assert readme.count(sentence) == 1
+    problem = [f"the Quick start does not say {sentence!r}"]
+    assert _floor_problems(readme.replace(sentence, "You need Home Assistant 2030.1.0 or newer"), hacs) == problem
+    assert _floor_problems(readme, json.dumps({"homeassistant": "2030.1.0"})) == [
+        "the Quick start does not say 'You need Home Assistant 2030.1.0 or newer'"
+    ]
+    moved = readme.replace(sentence, "You need a recent Home Assistant").replace(
+        "\n## Everyday use\n", f"\n## Everyday use\n\n{sentence}.\n"
+    )
+    assert sentence in moved
+    assert _floor_problems(moved, hacs) == problem
+
+
+def _model_note_problems(readme: str, how: str) -> list[str]:
+    """A README clip whose caption no longer leads to how the clips are modelled. The word
+    budget took the model's rate and the MXZ row's settings out of the caption; More scenarios
+    states both, and the invented house's run rate is the oracle for the rate."""
+    problems = []
+    caption = re.search(r"<sub>Test install.*?</sub>", readme, re.DOTALL)
+    if not caption or "(docs/HOW-IT-WORKS.md#more-scenarios)" not in caption.group(0):
+        problems.append("the clip's caption does not link More scenarios")
+    _, found, rest = how.partition("\n## More scenarios\n")
+    section = " ".join(rest.split("\n## ", 1)[0].split()) if found else ""
+    rate = f"A running head moves its room {HOUSE_CLIMATE['run_rate']:g} °F a minute."
+    if rate not in section:
+        problems.append(f"More scenarios does not say {rate!r}")
+    if "at its default settings" not in section:
+        problems.append("More scenarios does not say the rows run at the default settings")
+    return problems
+
+
+def test_the_clip_s_caption_links_how_the_clips_are_modelled() -> None:
+    assert _model_note_problems(Path("README.md").read_text(), Path("docs/HOW-IT-WORKS.md").read_text()) == []
+
+
+def test_model_note_check_reports_a_dropped_link_another_rate_and_a_moved_note() -> None:
+    """Negative: the link out of the caption (and still elsewhere in the README), a rate the
+    invented house does not run at, the settings note gone, and both notes moved to another
+    section."""
+    readme, how = Path("README.md").read_text(), Path("docs/HOW-IT-WORKS.md").read_text()
+    link = " [More scenarios](docs/HOW-IT-WORKS.md#more-scenarios)."
+    assert readme.count(link + "</sub>") == 1
+    unlinked = readme.replace(link + "</sub>", "</sub>") + f"\n{link}\n"
+    assert _model_note_problems(unlinked, how) == ["the clip's caption does not link More scenarios"]
+    assert _model_note_problems(readme.replace("<sub>Test install", "<sub>A test install"), how) == [
+        "the clip's caption does not link More scenarios"
+    ]
+    rate = f"moves its room {HOUSE_CLIMATE['run_rate']:g} °F a minute."
+    no_rate = f"More scenarios does not say 'A running head {rate}'"
+    assert how.count(rate) == 1
+    assert _model_note_problems(readme, how.replace(rate, "moves its room 2 °F a minute.")) == [no_rate]
+    no_settings = "More scenarios does not say the rows run at the default settings"
+    assert _model_note_problems(readme, how.replace("at its default settings", "as installed")) == [no_settings]
+    moved = how.replace("\n## More scenarios\n", "\n## More scenarios\n\nSee below.\n\n## How the clips are made\n")
+    assert _model_note_problems(readme, moved) == [no_rate, no_settings]
+    assert _model_note_problems(readme, how.replace("## More scenarios", "## Other scenarios")) == [no_rate, no_settings]
+
+
+# Every anchor the README had before audit #38's cut: its headings' and its <a id> ones. Links
+# to them are in forum posts, old release notes, the issue forms and the integration itself
+# (the device page's link is #removing, a repair issue's is #repair-issues). A What's new
+# section retitled for a newer release adds its old anchor here.
+OLD_README_ANCHORS = (
+    "what-it-does", "what-mxz-does-for-you", "the-problem-stock-auto-starves-rooms",
+    "supported-units-and-adapters", "cloud-heads-beta", "generic-heads-beta",
+    "quick-start", "before-you-install", "install", "set-up-your-outdoor-unit",
+    "if-setup-stops-or-warns", "reconfigure-heads-rooms-and-sensors",
+    "everyday-use", "everyday-control", "who-drives-the-fan", "how-a-satisfied-head-idles",
+    "troubleshooting", "if-something-looks-wrong", "diagnose-a-room-that-is-waiting",
+    "faq-and-troubleshooting", "faq-waiting", "repair-issues", "download-diagnostics-for-a-bug-report",
+    "whats-new", "whats-new-in-3230", "whats-new-in-3220", "whats-new-in-3210", "whats-new-in-3200",
+    "whats-new-in-3190", "whats-new-in-3180", "whats-new-in-3170", "whats-new-in-3160",
+    "whats-new-in-3150", "whats-new-in-3130", "whats-new-in-3120", "whats-new-in-3111",
+    "tune-it", "optional-extras", "uneven-drift", "per-room-uneven-drift",
+    "give-a-room-separate-heat-and-cool-setpoints-dual-setpoint", "run-one-room-from-its-own-remote",
+    "safety-priority", "when-a-head-goes-unavailable", "freeze-floor-and-overheat-ceiling",
+    "dashboard-cards", "configure-comfort-and-sensor-settings",
+    "saving-rules-warnings-and-clearing-fields", "choose-a-sensor-freshness-contract",
+    "documentation", "best-practice-give-the-firmware-your-room-sensor-too",
+    "developer-setup-and-tested-support", "remove-the-integration", "removing",
+    "credits--prior-art", "license",
+)
+# Section links to the README that the integration and the issue forms carry as full URLs.
+LINKED_BY_URL = {
+    "custom_components/mxz_coordinator/entity.py": "ha-mxz-coordinator#removing",
+    "custom_components/mxz_coordinator/issues.py": "ha-mxz-coordinator#repair-issues",
+    ".github/ISSUE_TEMPLATE/bug_report.yml": "ha-mxz-coordinator#download-diagnostics-for-a-bug-report",
+    ".github/ISSUE_TEMPLATE/generic-head-report.yml": "ha-mxz-coordinator#download-diagnostics-for-a-bug-report",
+}
+
+
+def _old_anchor_problems(readme: str) -> list[str]:
+    """Old anchors the README no longer has, and a ``whats-new`` anchor that is not in the
+    block just above the What's new heading."""
+    have = anchors(readme)
+    problems = [f"#{anchor} is gone" for anchor in OLD_README_ANCHORS if anchor not in have]
+    above = re.search(r"([^\n]*)\n\n## What's new in ", readme)
+    if not above or '<a id="whats-new"></a>' not in above[1]:
+        problems.append("#whats-new is not just above the What's new section")
+    return problems
+
+
+def test_every_old_section_link_still_lands_in_the_readme() -> None:
+    assert len(set(OLD_README_ANCHORS)) == len(OLD_README_ANCHORS) == 56
+    assert _old_anchor_problems(Path("README.md").read_text()) == []
+    for path, link in LINKED_BY_URL.items():
+        assert link in Path(path).read_text(), path
+        assert link.split("#")[1] in OLD_README_ANCHORS
+
+
+def test_old_anchor_check_reports_a_dropped_or_moved_anchor() -> None:
+    """Negative: the device page's anchor dropped, a heading renamed, and the What's new anchors
+    moved up to the Troubleshooting section."""
+    readme = Path("README.md").read_text()
+    assert _old_anchor_problems(readme.replace('<a id="removing"></a>', "")) == ["#removing is gone"]
+    assert _old_anchor_problems(readme.replace("### Repair issues", "### Repairs")) == ["#repair-issues is gone"]
+    block = re.search(r'^<a id="whats-new"></a>.*\n\n', readme, re.MULTILINE)[0]
+    moved = readme.replace(block, "").replace("## Troubleshooting", block + "## Troubleshooting")
+    assert _old_anchor_problems(moved) == ["#whats-new is not just above the What's new section"]
+
+
+# The pages the README's Documentation list named before the word budget cut it to the ones no
+# section links. Each is still linked from the README, wherever the link sits.
+README_GUIDES = (
+    "docs/SETUP.md", "docs/CONFIGURATION.md", "docs/FEATURES.md", "docs/HOW-IT-WORKS.md",
+    "docs/TROUBLESHOOTING.md", "docs/ENTITY-MAP.md", "docs/MIGRATION.md", "CHANGELOG.md",
+    "docs/CREDITS.md", "CONTRIBUTING.md", "docs/DEVELOPMENT.md",
+)
+
+
+def _unlinked_guides(readme: str) -> list[str]:
+    """Guides no markdown link in the README points at. A link to one of a guide's sections counts."""
+    linked = set(re.findall(r"\]\(([^)#\s]+)(?:#[^)\s]*)?\)", readme))
+    return [guide for guide in README_GUIDES if guide not in linked]
+
+
+def test_the_readme_links_every_guide() -> None:
+    assert _unlinked_guides(Path("README.md").read_text()) == []
+
+
+def test_guide_link_check_reports_a_guide_that_is_only_named() -> None:
+    """Negative: the README with its one Entity map link pointed elsewhere, and a page that
+    names a guide without linking it."""
+    readme = Path("README.md").read_text()
+    assert _unlinked_guides(readme.replace("](docs/ENTITY-MAP.md)", "](docs/FEATURES.md)")) == ["docs/ENTITY-MAP.md"]
+    named = "Read docs/SETUP.md, then [the changelog](CHANGELOG.md#unreleased)."
+    assert _unlinked_guides(named) == [guide for guide in README_GUIDES if guide != "CHANGELOG.md"]
+
+
+def _h2_section(page: str, heading: str) -> str:
+    """The text under a level-2 heading, up to the next one, joined onto one line."""
+    body = re.split(rf"^## {re.escape(heading)}$", page, maxsplit=1, flags=re.MULTILINE)[1]
+    return " ".join(re.split(r"^## ", body, maxsplit=1, flags=re.MULTILINE)[0].split())
+
+
+# The README's Remove section is one paragraph: the order, why, and what the heads do. The
+# device page links to it (#removing). SETUP.md has the steps.
+REMOVE_IN_README = (
+    "Delete the entry first",
+    "→ ⋮ → Delete**",
+    "Removing files first leaves a broken entry",
+    "Heads keep their last commanded state; use their own controls",
+    "(docs/SETUP.md#remove-the-integration)",
+)
+REMOVE_IN_SETUP = ("→ ⋮ → Delete**", "**Settings → Marketplace**", "**Uninstall**", "remove its download from HACS")
+
+
+def _remove_problems(readme: str, setup: str) -> list[str]:
+    """What the README's Remove section no longer says, and steps SETUP.md's no longer has."""
+    short = _h2_section(readme, "Remove the integration")
+    steps = _h2_section(setup, "Remove the integration")
+    return ([f"README: no {text!r}" for text in REMOVE_IN_README if text not in short]
+            + [f"SETUP.md: no {text!r}" for text in REMOVE_IN_SETUP if text not in steps])
+
+
+def test_the_readme_says_how_to_remove_and_links_the_steps() -> None:
+    assert _remove_problems(Path("README.md").read_text(), Path("docs/SETUP.md").read_text()) == []
+
+
+def test_remove_check_reports_a_dropped_warning_link_or_step() -> None:
+    """Negative: the warning about the heads moved out of the section, the link pointed at the
+    top of SETUP.md, and SETUP.md without its HACS step."""
+    readme, setup = Path("README.md").read_text(), Path("docs/SETUP.md").read_text()
+    warning = "Heads keep their last commanded state; use their own controls"
+    assert warning in _h2_section(readme, "Remove the integration")
+    wrapped = re.compile(r"\s+".join(re.escape(word) for word in warning.split()))
+    moved = wrapped.sub("They stay as they are", readme).replace("## Documentation", f"{warning}.\n\n## Documentation")
+    assert warning in moved
+    assert _remove_problems(moved, setup) == [f"README: no {warning!r}"]
+    assert _remove_problems(readme.replace("(docs/SETUP.md#remove-the-integration)", "(docs/SETUP.md)"), setup) == [
+        "README: no '(docs/SETUP.md#remove-the-integration)'"
+    ]
+    assert _remove_problems(readme, setup.replace("remove its download from HACS", "remove it")) == [
+        "SETUP.md: no 'remove its download from HACS'"
+    ]
+
+
+def _credited(text: str) -> set[str]:
+    """Who a credits list names: GitHub handles, and a bullet's bold name for someone without one."""
+    return credited_handles(text) | {name.lower() for name in re.findall(r"^- \*\*([^*]+)\*\*", text, re.MULTILINE)}
+
+
+def _credit_list_problems(readme: str, credits: str) -> list[str]:
+    """Where the README's short credit list and CREDITS.md's record name different people, and
+    a short list that does not link the record or NOTICE."""
+    short = credits_section(readme)
+    return (
+        [f"{who} is in the README but not in CREDITS.md" for who in sorted(_credited(short) - _credited(credits))]
+        + [f"{who} is in CREDITS.md but not in the README" for who in sorted(_credited(credits) - _credited(short))]
+        + [f"the README's list does not link {page}" for page in ("docs/CREDITS.md", "NOTICE") if f"]({page})" not in short]
+    )
+
+
+def test_the_readme_s_short_credit_list_names_everyone_credits_md_records() -> None:
+    """The README gives each person a short phrase (audit #38) and CREDITS.md what they did,
+    so the two must name the same people."""
+    readme, credits = Path("README.md").read_text(), Path("docs/CREDITS.md").read_text()
+    assert len(_credited(credits_section(readme))) >= 11
+    assert _credit_list_problems(readme, credits) == []
+
+
+def test_credit_list_check_reports_a_person_on_one_page_and_a_dropped_link() -> None:
+    """Negative, with invented people: one added to the README only, one to CREDITS.md only,
+    and the README's list without its NOTICE link."""
+    readme, credits = Path("README.md").read_text(), Path("docs/CREDITS.md").read_text()
+    added = readme.replace("\n## License\n", "- [@bo-gh](https://github.com/bo-gh): a fix.\n\n## License\n")
+    assert _credit_list_problems(added, credits) == ["bo-gh is in the README but not in CREDITS.md"]
+    assert _credit_list_problems(readme, credits + "\n- **Dee** on a forum reported it.\n") == [
+        "dee is in CREDITS.md but not in the README"
+    ]
+    assert _credit_list_problems(readme.replace("; see [NOTICE](NOTICE)", ""), credits) == [
+        "the README's list does not link NOTICE"
+    ]

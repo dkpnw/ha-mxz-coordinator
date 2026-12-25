@@ -28,6 +28,19 @@ named here live in Configure; see [Configuration](CONFIGURATION.md) for the menu
 
 ## Everyday control
 
+Most days you touch nothing. On a cold morning MXZ heats the rooms that are under target,
+with the fan highest in the room that is furthest off, and each head stops when its room
+reaches your number. If the sun warms one room past its target in the afternoon, MXZ
+switches the system to cool for that room and leaves the others alone.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-dashboard-dark.png">
+  <img src="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/mxz-dashboard-light.png" alt="Home Assistant dashboard with one MXZ thermostat per room. Studio reads 74 °F against its 70 °F target and shows Cooling. Loft and Den read 70 °F, both Idle at 70 °F. A Coordinator card shows Shared mode cool, Plan cool, Coordinator enable on, and Eco idle, Heat lockout, and Cool lockout off.">
+</picture>
+
+One target per room, one shared mode: Studio cools while Loft and Den, already at target,
+sit idle.
+
 **Your room thermostat.** Use each room's thermostat for one target and
 `heat_cool`/`off`. A room you switch to a dual setpoint shows a range instead; see
 [Dual setpoint](#give-a-room-separate-heat-and-cool-setpoints-dual-setpoint).

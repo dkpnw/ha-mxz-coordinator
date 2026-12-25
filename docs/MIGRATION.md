@@ -470,7 +470,7 @@ written. These cases behave differently:
   [F1's limits](formal/PARKED-FINDINGS.md#f1-limits).
 - **Repair issues.** A head, room sensor or configured entity that stays a problem for 15
   minutes raises a repair issue, which clears with the fault. See
-  [Repair issues](../README.md#repair-issues).
+  [Repair issues](TROUBLESHOOTING.md#repair-issues).
 
 On a rollback, 3.20.0 doesn't read `saved_temp_unit` or `older_fan_commands` (checked by
 reading the 3.20.0 code, not run). Saved values stay as they are, in the unit they were last

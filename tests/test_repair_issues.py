@@ -960,6 +960,41 @@ def test_the_learn_more_link_lands_on_a_real_heading() -> None:
     assert anchor in [re.sub(r"[^\w -]", "", h).strip().lower().replace(" ", "-") for h in headings]
 
 
+def _repair_help_problems(readme: str, troubleshooting: str, titles: list[str]) -> list[str]:
+    """Learn more opens the README's Repair issues section, which is short: it must link the
+    table in TROUBLESHOOTING.md, and the table must have a row for each issue, named by the
+    issue's title without the entity."""
+    problems = []
+    section = re.split(r"^#+ ", readme.split("\n### Repair issues\n", 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
+    if "](docs/TROUBLESHOOTING.md#repair-issues)" not in section:
+        problems.append("the README's section does not link the table")
+    table = re.split(r"^#+ ", troubleshooting.split("\n## Repair issues\n", 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
+    rows = [line for line in table.splitlines() if line.startswith("| **")]
+    for title in titles:
+        name = title.replace("{entity} ", "")
+        if not any(name in row.split("|")[1] for row in rows):
+            problems.append(f"no row for: {name}")
+    return problems
+
+
+def test_the_learn_more_section_leads_to_what_each_issue_means() -> None:
+    """The table of issues moved from the README to TROUBLESHOOTING.md with the README's word
+    budget (audit #38). strings.json is the oracle for the issues' names."""
+    strings = json.loads((_COMPONENT / "strings.json").read_text(encoding="utf-8"))["issues"]
+    titles = [strings[fault]["title"] for fault in (FAULT_HEAD, FAULT_SENSOR, FAULT_DELETED)]
+    assert titles == [
+        "Head {entity} is missing or unavailable", "Room sensor {entity} is missing", "{entity} no longer exists",
+    ]
+    readme = Path("README.md").read_text(encoding="utf-8")
+    troubleshooting = Path("docs/TROUBLESHOOTING.md").read_text(encoding="utf-8")
+    assert _repair_help_problems(readme, troubleshooting, titles) == []
+    # Negative: a README section with no link, and a table that lost a row.
+    unlinked = readme.replace("](docs/TROUBLESHOOTING.md#repair-issues)", "](docs/TROUBLESHOOTING.md)")
+    assert _repair_help_problems(unlinked, troubleshooting, titles) == ["the README's section does not link the table"]
+    shorter = troubleshooting.replace("| **Room sensor is missing** |", "| **Sensor** |")
+    assert _repair_help_problems(readme, shorter, titles) == ["no row for: Room sensor is missing"]
+
+
 def test_issue_ids_are_stable_and_distinct() -> None:
     """A stored or dismissed issue must keep matching across versions."""
     assert issue_id(FAULT_HEAD, "E1", HEAD) == "head_unavailable_E1_climate.study"
