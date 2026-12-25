@@ -64,6 +64,11 @@
   check in test_doc_links.py does not follow.
 - The README's short diagnostics section says room names and entity IDs stay in the file and
   links TROUBLESHOOTING.md, which has what the file holds, drops and keeps.
+- The README's Tune it section scopes Configure to changing defaults rather than changing
+  anything (heads, rooms, and sensors live in Reconfigure, docs/CONFIGURATION.md and
+  docs/SETUP.md), and its What it does room-sensor bullet says MXZ makes/bases its decisions
+  on the room sensor you pick rather than merely reading it (the head can still read its own
+  thermistor, docs/HOW-IT-WORKS.md).
 """
 
 import json
@@ -2132,4 +2137,96 @@ def test_credit_list_check_reports_a_person_on_one_page_and_a_dropped_link() -> 
     ]
     assert _credit_list_problems(readme.replace("; see [NOTICE](NOTICE)", ""), credits) == [
         "the README's list does not link NOTICE"
+    ]
+
+
+def _tune_it_problems(readme: str) -> list[str]:
+    """Tune it points readers to Configure for changing defaults, not for changing everything:
+    heads, rooms, and sensors live in Reconfigure (docs/CONFIGURATION.md and docs/SETUP.md)."""
+    section = _h2_section(readme, "Tune it")
+    problems = []
+    if re.search(r"\bto change (?:anything|everything)\b", section, re.IGNORECASE):
+        problems.append("Tune it directs readers to Configure to change anything/everything")
+    if not re.search(r"\bto change (?:one|a default|defaults|a setting)\b", section, re.IGNORECASE):
+        problems.append("Tune it does not scope Configure to changing a default")
+    if "→ Configure**" not in section:
+        problems.append("Tune it does not name Configure")
+    return problems
+
+
+def test_readme_tune_it_scopes_configure_to_defaults() -> None:
+    assert _tune_it_problems(Path("README.md").read_text()) == []
+
+
+def test_tune_it_check_reports_unbounded_configure_claim() -> None:
+    """Negative: 'To change anything' or 'To change everything' pointing at Configure is caught,
+    while 'To change one' and 'To change a default' pass."""
+    base = (
+        "## Tune it\n\n"
+        "You shouldn't need to tune the defaults. To change one, open **Settings → Devices &\n"
+        "services → MXZ Coordinator → Configure**.\n\n"
+        "## Documentation\n"
+    )
+    assert _tune_it_problems(base) == []
+    assert _tune_it_problems(base.replace("To change one", "To change a default")) == []
+    assert _tune_it_problems(base.replace("To change one", "To change anything")) == [
+        "Tune it directs readers to Configure to change anything/everything",
+        "Tune it does not scope Configure to changing a default",
+    ]
+    assert _tune_it_problems(base.replace("To change one", "To change everything")) == [
+        "Tune it directs readers to Configure to change anything/everything",
+        "Tune it does not scope Configure to changing a default",
+    ]
+    assert _tune_it_problems(base.replace("→ Configure**", "→ Reconfigure**")) == [
+        "Tune it does not name Configure"
+    ]
+
+
+def _sensor_decision_problems(readme: str) -> list[str]:
+    """The room-sensor bullet in What it does says MXZ makes or bases its decisions on the room
+    sensor you pick, not merely that it reads it (the head's own loop can still read its
+    thermistor, docs/HOW-IT-WORKS.md)."""
+    section = re.split(r"^## What it does$", readme, maxsplit=1, flags=re.MULTILINE)[1]
+    section = re.split(r"^## ", section, maxsplit=1, flags=re.MULTILINE)[0]
+    bullets = [
+        " ".join(bullet.split())
+        for bullet in re.findall(r"^- .*?(?=\n- |\n\n|\Z)", section, re.MULTILINE | re.DOTALL)
+        if "thermistor in the head" in bullet
+    ]
+    if len(bullets) != 1:
+        return [f"{len(bullets)} thermistor bullets in What it does, not one"]
+    bullet = bullets[0]
+    problems = []
+    if not re.search(r"\b(?:decides|decisions)\b", bullet, re.IGNORECASE):
+        problems.append("the room-sensor bullet does not say MXZ bases its decisions on the room sensor")
+    if "room sensor" not in bullet.lower():
+        problems.append("the room-sensor bullet does not name the room sensor")
+    return problems
+
+
+def test_readme_what_it_does_says_mxz_bases_decisions_on_room_sensor() -> None:
+    assert _sensor_decision_problems(Path("README.md").read_text()) == []
+
+
+def test_sensor_decision_check_reports_reading_without_control_decision() -> None:
+    """Negative: a bullet that only says MXZ reads the room sensor is caught even when the
+    paragraph below mentions 'decision', while 'bases its decisions on' and 'decides on' pass."""
+    good = (
+        "## What it does\n\n"
+        "- **MXZ bases its decisions on the room sensor you pick**, not the thermistor in the head.\n\n"
+        "How it works walks through each decision.\n\n"
+        "## Supported units and adapters\n"
+    )
+    assert _sensor_decision_problems(good) == []
+    assert _sensor_decision_problems(
+        good.replace("MXZ bases its decisions on", "It decides on")
+    ) == []
+    assert _sensor_decision_problems(
+        good.replace("MXZ bases its decisions on", "It reads")
+    ) == ["the room-sensor bullet does not say MXZ bases its decisions on the room sensor"]
+    assert _sensor_decision_problems(
+        good.replace("the room sensor you pick", "the sensor you pick")
+    ) == ["the room-sensor bullet does not name the room sensor"]
+    assert _sensor_decision_problems("## What it does\n\n- **Other bullet.**\n\n## Next\n") == [
+        "0 thermistor bullets in What it does, not one"
     ]
