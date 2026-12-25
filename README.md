@@ -25,7 +25,7 @@ Set a temperature in each room and forget it. MXZ picks heat or cool and runs th
 
 - **MXZ picks heat or cool** for the whole system and never puts a head in its own AUTO.
 - **A room that's done steps aside**, so the outdoor unit serves rooms that still need it.
-- **It reads the room sensor you pick**, not the thermistor in the head.
+- **MXZ bases its decisions on the room sensor you pick**, not the thermistor in the head.
 - **Each room gets one thermostat** for Home Assistant, Apple Home, or Google Home.
 
 An outdoor unit still runs one mode at a time, so rooms that want opposite modes take turns
@@ -153,7 +153,7 @@ earlier? Read [Migration](docs/MIGRATION.md#upgrading-to-340) first.
 
 ## Tune it
 
-You shouldn't need to tune the defaults. To change anything, open **Settings → Devices &
+You shouldn't need to tune the defaults. To change one, open **Settings → Devices &
 services → MXZ Coordinator → Configure**.
 [Configuration](docs/CONFIGURATION.md#every-setting-and-its-default) lists every setting
 with its default in °F and °C.
