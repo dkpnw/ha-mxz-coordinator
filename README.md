@@ -181,7 +181,7 @@ MXZ Coordinator got this good because people ran it on their own systems, found 
 - [@danolson1](https://github.com/danolson1) (Daniel Olson): one temperature sensor for several heads, and Leave the head on at target.
 - [@BHSPitMonkey](https://github.com/BHSPitMonkey) (Stephen Eisenhauer): Accept changes made at the head, built first on a fork.
 - [@calvindomenico](https://github.com/calvindomenico): the standby hold, and restart, °C setpoint, and ducted-unit fixes.
-- [@amosyuen](https://github.com/amosyuen): per-room drift, and room tile and Integrations listing fixes.
+- [@amosyuen](https://github.com/amosyuen): per-room drift, and room tile, and Integrations listing fixes.
 - [@andrewblane](https://github.com/andrewblane): 6-zone room names and the parked-room tile fix.
 - [@helicopterrun](https://github.com/helicopterrun): 3-zone validation and v3 beta QA.
 - [@oliverbrandmueller](https://github.com/oliverbrandmueller): metric units.
