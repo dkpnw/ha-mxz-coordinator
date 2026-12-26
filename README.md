@@ -3,7 +3,7 @@
 </p>
 
 <p align="center"><b>Tesla-style Auto for your Mitsubishi multi-split.</b><br>
-Set a temperature in each room and forget it. Like a Tesla's climate Auto, MXZ picks heat or cool and runs the fan for you.</p>
+Set a temperature in each room and forget it. MXZ picks heat or cool and runs the fan for you.</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dkpnw/ha-mxz-coordinator/main/images/demo-stock-vs-mxz-dark.gif">
@@ -23,13 +23,12 @@ Set a temperature in each room and forget it. Like a Tesla's climate Auto, MXZ p
 
 ## What it does
 
-- **MXZ picks heat or cool** for the whole system and never asks a head for its own AUTO.
-- **A room that is done steps aside,** so the outdoor unit serves the room that still
-  needs it.
-- **It decides on the room sensor you choose,** not the thermistor in the head.
+- **MXZ picks heat or cool** for the whole system and never puts a head in its own AUTO.
+- **A room that's done steps aside**, so the outdoor unit serves rooms that still need it.
+- **MXZ bases its decisions on the room sensor you pick**, not the thermistor in the head.
 - **Each room gets one thermostat** for Home Assistant, Apple Home, or Google Home.
 
-One outdoor unit still runs one mode at a time: rooms that want opposite modes take turns
+An outdoor unit still runs one mode at a time, so rooms that want opposite modes take turns
 in the order you rank them. [How it works](docs/HOW-IT-WORKS.md) walks through each
 decision and compares MXZ with stock AUTO.
 
@@ -38,19 +37,19 @@ decision and compares MXZ with stock AUTO.
 
 ## Supported units and adapters
 
-| Unit or adapter | How it is known | Note |
+| Unit or adapter | Status | Note |
 | --- | --- | --- |
 | Mitsubishi heads on [echavet/MitsubishiCN105ESPHome](https://github.com/echavet/MitsubishiCN105ESPHome), local | Built for it. Hardware-tested on a two-head system. | 2 to 8 heads on one outdoor unit. |
 | 4-zone MXZ-4C36NA2 | Tested by a user. | |
 | 3-zone and 6-zone systems | Reported by users. Models not stated. | |
-| Home Assistant `melcloud`, `kumo_cloud` ([comfort_HA](https://github.com/jjustinwilson/comfort_HA)), `kumo` ([hass-kumo](https://github.com/dlarrick/hass-kumo)) | [Cloud (beta)](#cloud-heads-beta). Tested on simulated heads only. One forum report, for comfort_HA. | Fan boost moves one speed every 5 minutes. Timing is minutes, not seconds. |
+| Home Assistant `melcloud`, `kumo_cloud` ([comfort_HA](https://github.com/jjustinwilson/comfort_HA)), and `kumo` ([hass-kumo](https://github.com/dlarrick/hass-kumo)) | [Cloud (beta)](#cloud-heads-beta). Tested on simulated heads only. One forum report for comfort_HA. | Fan boost moves one speed every 5 minutes. Timing is minutes, not seconds. |
 | Any other `climate` entity with heat and cool | [Generic (beta)](#generic-heads-beta). [None verified](docs/FEATURES.md#tested-by-users). | Same fan limit. |
 | Simultaneous heat and cool, branch-box VRF | Out of scope. | |
 | Cool-only units | Refused in setup. | |
 
 ### Cloud heads (beta)
 
-Opt-in for each room. Read [Cloud heads (beta)](docs/FEATURES.md#cloud-heads-beta) first, and please
+Opt-in per room. Read [Cloud heads (beta)](docs/FEATURES.md#cloud-heads-beta) first, and please
 [report how it went](https://github.com/dkpnw/ha-mxz-coordinator/issues/new?template=cloud_beta_report.yml).
 
 ### Generic heads (beta)
@@ -63,28 +62,28 @@ good or bad.
 
 ## Quick start
 
-HACS became the Marketplace in Home Assistant 2026.11. On an older version, install with
+HACS became the Marketplace in Home Assistant 2026.11. On an older version, use
 [the HACS steps](docs/SETUP.md#before-home-assistant-202611-hacs) instead of steps 1 to 3.
 
 You need Home Assistant 2024.12.0 or newer, 2 to 8 heads on one outdoor unit (one entry
-per outdoor unit), a `climate` entity for each head that offers heat, cool, and an idle
-mode, and a temperature sensor in each room.
+per outdoor unit), and a temperature sensor in each room. Each head needs a `climate`
+entity that supports heat, cool, and an idle mode.
 
 1. Go to **Settings → Marketplace** and search for **MXZ Coordinator**. The first time, the
    Marketplace shows a notice: read it and select **I understand the risks and agree**.
-2. Open **MXZ Coordinator**, select **Install**, then select **Install** in the dialog.
+2. Open **MXZ Coordinator**, select **Install**, and select **Install** again in the dialog.
 3. MXZ's setup opens when the install finishes. If you close it, open **Settings → Devices &
    services → Add integration → MXZ Coordinator**.
-4. **Heads.** Select every head on this outdoor unit, in priority order. Position 1 wins
+4. **Heads.** Select every head on this outdoor unit in priority order. Position 1 wins
    when rooms want opposite modes.
 5. **Rooms and sensors.** Check each room name, then pick one temperature sensor per
    room.
 6. Read the summary, then select **Save and finish**.
-7. On the device page, set each room's target, turn on the rooms, then turn on
-   **Coordinator enable**. MXZ commands nothing until you do.
+7. On the device page, set each room's target, turn on the rooms, and turn on
+   **Coordinator enable**. MXZ won't send commands until you do.
 
-[Setup in detail](docs/SETUP.md) has a screenshot of every step, what each error means,
-installing by hand, and Reconfigure. Coming from the YAML package? Stop its automations
+[Setup in detail](docs/SETUP.md) covers screenshots of every step, error messages,
+manual installs, and Reconfigure. Coming from the YAML package? Stop its automations
 first, then follow [Migration](docs/MIGRATION.md#moving-from-the-yaml-package).
 
 <a id="everyday-control"></a><a id="who-drives-the-fan"></a><a id="how-a-satisfied-head-idles"></a>
@@ -101,7 +100,7 @@ first, then follow [Migration](docs/MIGRATION.md#moving-from-the-yaml-package).
   you enter one. The floor doesn't run while **Coordinator enable** is off, and it needs a
   usable reading from the room's sensor
   ([when it does not act](docs/FEATURES.md#when-it-does-not-act-fail-safe)).
-- **Pick a fan speed** and MXZ holds it until you turn the room's **Fan auto** switch on.
+- **Pick a fan speed**, and MXZ holds it until you turn the room's **Fan auto** switch back on.
 - **Going away?** Turn on **Eco idle**. By default, heating starts below 50 °F (10 °C)
   and cooling starts above 78 °F (26 °C).
 - **Want the heads back?** Turn off **Coordinator enable**. Each head keeps its last state
@@ -113,77 +112,76 @@ The [feature guide](docs/FEATURES.md#everyday-control) covers every control.
 
 ## Troubleshooting
 
-[Troubleshooting and FAQ](docs/TROUBLESHOOTING.md) answers the common questions and says
-what every plan attribute means. Ask in
+[Troubleshooting and FAQ](docs/TROUBLESHOOTING.md) answers common questions and explains
+every plan attribute. Ask questions in
 [GitHub Discussions](https://github.com/dkpnw/ha-mxz-coordinator/discussions) and report
 bugs in [issues](https://github.com/dkpnw/ha-mxz-coordinator/issues). Everyone taking part
 follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ### Repair issues
 
-MXZ raises a repair issue in **Settings → System → Repairs** when a head, a room sensor, or
-another entity it was set up with has been gone for 15 minutes. An issue only informs you,
-and clears when the fault does.
+MXZ raises a repair issue in **Settings → System → Repairs** when a head, room sensor, or
+other configured entity has been missing for 15 minutes. It's just a notice and clears on
+its own once the fault is resolved.
 [What each issue means](docs/TROUBLESHOOTING.md#repair-issues).
 
 ### Download diagnostics for a bug report
 
 While the problem is happening, go to **Settings → Devices & services → MXZ Coordinator**,
-open the entry's ⋮ menu, and choose **Download diagnostics**. Secrets are removed, but room
-names and entity IDs are kept, so read the file before you post it
+open the entry's ⋮ menu, and select **Download diagnostics**. Secrets are removed, but room
+names and entity IDs are kept, so review the file before posting it
 ([what it holds](docs/TROUBLESHOOTING.md#download-diagnostics-for-a-bug-report)).
 
 <a id="whats-new"></a><a id="whats-new-in-3220"></a><a id="whats-new-in-3210"></a><a id="whats-new-in-3200"></a><a id="whats-new-in-3190"></a><a id="whats-new-in-3180"></a><a id="whats-new-in-3170"></a><a id="whats-new-in-3160"></a><a id="whats-new-in-3150"></a><a id="whats-new-in-3130"></a><a id="whats-new-in-3120"></a><a id="whats-new-in-3111"></a>
 
 ## What's new in 3.23.0
 
-**One sensor for several heads.** Two heads in one space can follow one thermostat's
-sensor, and each stays its own room
+**One sensor for several heads.** Two heads in the same space can share one temperature
+sensor while each stays its own room
 ([One sensor for several heads](docs/SETUP.md#one-sensor-for-several-heads)).
 
-**A crash keeps your recent changes.** MXZ saves each room's state at once, so a crash or
-power cut no longer takes back a target, fan speed or switch changed shortly before it.
-A power cut in the short moment before the save can still lose the newest one. Upgrading
-needs nothing from you
+**Recent changes survive a crash.** MXZ saves each room's state right away, so a crash or
+power cut no longer reverts a target, fan speed, or switch changed just before it. A power
+cut in the brief moment before the save can still lose the latest change. No upgrade steps
+are needed
 ([Migration](docs/MIGRATION.md#each-rooms-state-is-kept-in-one-store-3230)).
 
-The [changelog](CHANGELOG.md) has the fixes and earlier releases. Upgrading from 3.3.0 or
+See the [changelog](CHANGELOG.md) for fixes and earlier releases. Upgrading from 3.3.0 or
 earlier? Read [Migration](docs/MIGRATION.md#upgrading-to-340) first.
 
 <a id="optional-extras"></a><a id="uneven-drift"></a><a id="per-room-uneven-drift"></a><a id="give-a-room-separate-heat-and-cool-setpoints-dual-setpoint"></a><a id="run-one-room-from-its-own-remote"></a><a id="safety-priority"></a><a id="when-a-head-goes-unavailable"></a><a id="freeze-floor-and-overheat-ceiling"></a><a id="dashboard-cards"></a><a id="configure-comfort-and-sensor-settings"></a><a id="saving-rules-warnings-and-clearing-fields"></a><a id="choose-a-sensor-freshness-contract"></a><a id="best-practice-give-the-firmware-your-room-sensor-too"></a><a id="developer-setup-and-tested-support"></a>
 
 ## Tune it
 
-The defaults are meant to need no tuning. To change one, open **Settings → Devices &
+You shouldn't need to tune the defaults. To change one, open **Settings → Devices &
 services → MXZ Coordinator → Configure**.
 [Configuration](docs/CONFIGURATION.md#every-setting-and-its-default) lists every setting
 with its default in °F and °C.
 
 ## Documentation
 
-Each section links its guide. Also:
-[Entity map](docs/ENTITY-MAP.md) ·
-[Contributing](CONTRIBUTING.md) ·
-[Developer setup](docs/DEVELOPMENT.md)
+Each section above links to its guide. For more, see
+[Entity map](docs/ENTITY-MAP.md), [Contributing](CONTRIBUTING.md), and
+[Developer setup](docs/DEVELOPMENT.md).
 
 <a id="removing"></a>
 
 ## Remove the integration
 
 Delete the entry first (**Settings → Devices & services → MXZ Coordinator → ⋮ → Delete**),
-then uninstall it. Removing files first leaves a broken entry. Heads keep their last
-commanded state; use their own controls if they stay parked.
+then uninstall the integration. Removing files first leaves a broken entry. Heads keep
+their last commanded state; use their own controls if they stay parked. See
 [Removal steps](docs/SETUP.md#remove-the-integration).
 
 ## Credits & prior art
 
-MXZ Coordinator got this good because people ran it on their own systems, found the edges, and took the time to write them up. Some sent the fix too. Thank you all. [Credits](docs/CREDITS.md) has what each person did, with every issue and pull request.
+MXZ Coordinator got this good because people ran it on their own systems, found edge cases, and took the time to write them up. Some sent fixes too. Thank you all. [Credits](docs/CREDITS.md) lists what each person did, with every issue and pull request.
 
 - [@mark-berard](https://github.com/mark-berard): fan boost that follows each head's own fan speeds (3.24.0 beta).
 - [@danolson1](https://github.com/danolson1) (Daniel Olson): one temperature sensor for several heads, and Leave the head on at target.
 - [@BHSPitMonkey](https://github.com/BHSPitMonkey) (Stephen Eisenhauer): Accept changes made at the head, built first on a fork.
-- [@calvindomenico](https://github.com/calvindomenico): the standby hold, and restart, °C setpoint and ducted-unit fixes.
-- [@amosyuen](https://github.com/amosyuen): per-room drift, and room tile and Integrations listing fixes.
+- [@calvindomenico](https://github.com/calvindomenico): the standby hold, and restart, °C setpoint, and ducted-unit fixes.
+- [@amosyuen](https://github.com/amosyuen): per-room drift, and room tile, and Integrations listing fixes.
 - [@andrewblane](https://github.com/andrewblane): 6-zone room names and the parked-room tile fix.
 - [@helicopterrun](https://github.com/helicopterrun): 3-zone validation and v3 beta QA.
 - [@oliverbrandmueller](https://github.com/oliverbrandmueller): metric units.
