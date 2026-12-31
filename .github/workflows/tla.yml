@@ -23,6 +23,11 @@ on:
 permissions:
   contents: read
 
+# Only runs for the same pull request share a group. Main and manual runs each get their own.
+concurrency:
+  group: tla-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tlc:
     name: TLC (MXZCoordinator)
