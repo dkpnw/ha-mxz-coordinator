@@ -4,6 +4,9 @@ Three rules for changes to `custom_components/mxz_coordinator`. A reviewer holds
 to them; the import check below holds the module boundaries in CI, and the timer check holds
 every wait on the clock.
 
+During the [decision-review trial](decision-review-trial.md), the reviewer also
+reviews each decision the PR introduces or changes.
+
 1. **Each durable value has one obvious writer.** A stored record, restore data, or an
    option has one module and one function that writes it; everything else reads it or
    asks that owner. For example, only `OpeningPause` in `openings.py` writes and removes
