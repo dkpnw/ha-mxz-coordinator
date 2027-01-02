@@ -18,9 +18,13 @@ INSTALL_RUN = 'tools/ci-install.sh "${{ matrix.constraints }}" "${{ matrix.pytho
 SUITE_RUN = "python -m pytest -p tools.pytest_phases tests/ -q -n auto --dist loadfile"
 FRESH_BOOT_RUN = ("FAKE_UPTIME=120 python -m pytest -p tools.fakeboot -p tools.pytest_phases tests/ -q"
                   " -n auto --dist loadfile")
-# The fresh-boot pass runs after a failed suite too; nothing else in a lane is conditional.
-FRESH_BOOT_IF = "${{ !cancelled() }}"
-LANE_STEPS = ["Install the lane's lock", "Full suite", "Full suite on a fresh-boot clock"]
+DOCS_RUN = "python -m pytest -p tools.pytest_phases @tests/docs.txt -q -n auto --dist loadfile"
+DETECT = """if python tools/ci_docs.py; then
+  echo "docs_only=true" >> "$GITHUB_OUTPUT"
+fi"""
+DOCS_IF = "steps.changes.outputs.docs_only == 'true'"
+FULL_IF = "steps.changes.outputs.docs_only != 'true'"
+FRESH_BOOT_IF = "${{ !cancelled() && steps.changes.outputs.docs_only != 'true' }}"
 MATRIX_KEYS = {"lane", "python-version", "constraints"}
 
 
@@ -55,23 +59,61 @@ def run_lines(step):
     return [line.strip() for line in step.get("run", "").strip().splitlines()]
 
 
-def lane_job_violations(job):
-    """Each lane installs its lock, runs the whole suite, then the whole suite on a
-    clock 120 s after boot, in that order, in one job."""
+def python_steps_violations(steps, version, inputs, *, history):
+    """Only the pip HTTP cache, after checkout and Python selection, before installation."""
     errors = []
-    steps = job.get("steps", [])
-    names = [step.get("name") for step in steps]
-    if names[-3:] != LANE_STEPS or any(names.count(name) != 1 for name in LANE_STEPS):
-        errors.append("lane steps")
-        return errors
-    install, suite, fresh = steps[-3:]
-    if run_lines(install) != [INSTALL_RUN]:
-        errors.append("lane install")
-    if run_lines(suite) != [ACTIVATE, SUITE_RUN]:
+    actions = [s.get("uses", "").partition("@")[0] for s in steps[:3]]
+    if actions != ["actions/checkout", "actions/setup-python", "actions/cache"] or any(
+        "uses" in step for step in steps[3:]
+    ):
+        return ["python actions"]
+    checkout, setup, cache = steps[:3]
+    options = {"persist-credentials": "false"}
+    if history:
+        options["fetch-depth"] = "0"
+    if checkout.get("with") != options:
+        errors.append("checkout history")
+    if setup.get("id") != "python" or setup.get("with") != {"python-version": version}:
+        errors.append("python differs from the lane")
+    key = "pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-"
+    if cache.get("with") != {"path": "~/.cache/pip/http-v2", "key": key + "${{ hashFiles(" + inputs + ") }}"}:
+        errors.append("pip downloads")
+    return errors
+
+
+def suite_violations(steps, suite_name, command):
+    """The only shortcut requires a successful classifier and the complete docs run."""
+    errors = []
+    if len(steps) != 3:
+        return ["suite steps"]
+    detect, docs, suite = steps
+    if detect.get("id") != "changes" or detect.get("run", "").strip() != DETECT:
+        errors.append("docs detection")
+    if docs.get("if") != DOCS_IF or run_lines(docs) != [ACTIVATE, DOCS_RUN]:
+        errors.append("docs run")
+    if suite.get("if") != FULL_IF:
+        errors.append("step condition")
+    if suite.get("name") != suite_name or run_lines(suite) != [ACTIVATE, command]:
         errors.append("suite run")
+    return errors
+
+
+def lane_job_violations(job):
+    steps = job.get("steps", [])
+    errors = python_steps_violations(steps, "${{ matrix.python-version }}",
+                                     "matrix.constraints, 'requirements_test.txt'", history=True)
+    names = [step.get("name") for step in steps]
+    if len(steps) != 8 or names[-1] != "Full suite on a fresh-boot clock" or any(
+        names.count(name) != 1 for name in names[3:]
+    ):
+        return [*errors, "lane steps"]
+    install, fresh = steps[3], steps[-1]
+    if install.get("name") != "Install the lane's lock" or run_lines(install) != [INSTALL_RUN]:
+        errors.append("lane install")
+    errors += suite_violations(steps[4:7], "Full suite", SUITE_RUN)
     if run_lines(fresh) != [ACTIVATE, FRESH_BOOT_RUN] or fresh.get("if") != FRESH_BOOT_IF:
         errors.append("fresh-boot run")
-    if any("if" in step for step in steps if step is not fresh):
+    if any("if" in step for step in steps[:5]):
         errors.append("step condition")
     if job.get("strategy", {}).get("fail-fast") != "false":
         errors.append("fail-fast")
@@ -116,7 +158,15 @@ def violations(workflow):
     jobs = workflow.get("jobs", {})
     if set(jobs) != JOBS:
         errors.append("missing or extra job")
-    for job in jobs.values():
+    for job_id, job in jobs.items():
+        steps = job.get("steps", [])
+        if job_id != "pytest" and any("if" in step for step in steps):
+            errors.append("step condition")
+        allowed = ACTIONS | {"actions/cache"} if job_id in {"pytest", "ruff", "yamllint"} else ACTIONS
+        if job_id in {"ruff", "yamllint"}:
+            errors += python_steps_violations(steps, "3.12.14", "'requirements_ci.txt'", history=False)
+            if len(steps) != 5 or run_lines(steps[3]) != ["pip install --require-hashes -r requirements_ci.txt"]:
+                errors.append("tool install")
         if job.get("runs-on") != "ubuntu-24.04" or "environment" in job:
             errors.append("runner/environment boundary")
         # A job-level if would let a required check report "skipped", which passes.
@@ -132,7 +182,7 @@ def violations(workflow):
                 pinned = PINNED.fullmatch(action)
                 if not pinned:
                     errors.append("unpinned action")
-                elif pinned["name"] not in ACTIONS:
+                elif pinned["name"] not in allowed:
                     errors.append("unknown action/cache/upload")
             name = (action or "").partition("@")[0]
             if name == "actions/checkout" and step.get("with", {}).get("persist-credentials") != "false":
@@ -214,6 +264,16 @@ FAULTS = {
                "secret input"),
     "missing job": (lambda w: w["jobs"].pop("yamllint"), "missing or extra job"),
     # The lane job's own steps.
+    "shallow": (lambda w: _job(w, "pytest")["steps"][0]["with"].pop("fetch-depth"), "checkout history"),
+    "cache venv": (lambda w: _job(w, "pytest")["steps"][2]["with"].update(path="~/venv"), "pip downloads"),
+    "cache all lanes": (lambda w: _job(w, "pytest")["steps"][2]["with"].update(key="pip"), "pip downloads"),
+    "cache skips install": (lambda w: _step(w, "Install the lane's lock").update(
+        {"if": "steps.cache.outputs.cache-hit != 'true'"}), "step condition"),
+    "docs on code": (lambda w: _replace_run(w, "Check for documentation-only changes",
+                                             "python tools/ci_docs.py", "true"), "docs detection"),
+    "docs skipped": (lambda w: _step(w, "Documentation checks").update({"if": "false"}), "docs run"),
+    "docs subset": (lambda w: _replace_run(w, "Documentation checks", "@tests/docs.txt",
+                                            "tests/test_doc_links.py"), "docs run"),
     "suite on a subset": (lambda w: _replace_run(w, "Full suite", "tests/ ", "tests/test_climate.py "), "suite run"),
     "suite without phases": (lambda w: _replace_run(w, "Full suite", "-p tools.pytest_phases ", ""), "suite run"),
     "suite deselects": (lambda w: _replace_run(w, "Full suite", " -q", " -q -k 'not slow'"), "suite run"),
@@ -312,6 +372,8 @@ INSTALL_LINES = [
 def installer_violations(text):
     lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     errors = []
+    if "PIP_NO_CACHE_DIR" in text:
+        errors.append("downloads disabled")
     if lines[:1] != ["set -euo pipefail"]:
         errors.append("installer does not stop on errors")
     if [line for line in lines if line.startswith("python -m pip install")] != INSTALL_LINES[:1]:
@@ -326,6 +388,7 @@ def test_the_installer_installs_exactly_the_lock():
 
 
 @pytest.mark.parametrize(("old", "new", "expected"), [
+    ("PIP_CONFIG_FILE=", "PIP_NO_CACHE_DIR=1 PIP_CONFIG_FILE=", "downloads disabled"),
     ("set -euo pipefail", "set -uo pipefail", "installer does not stop on errors"),
     ('-c "$lock" -r "$lock" ', '-r "$lock" ', "installer installs something else"),
     ("-r requirements_test.txt", "-r requirements_test.txt pytest-invented", "installer installs something else"),

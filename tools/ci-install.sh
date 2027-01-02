@@ -7,7 +7,7 @@ python_lane=$2
 python -m venv "$RUNNER_TEMP/mxz-venv"
 # shellcheck source=/dev/null
 source "$RUNNER_TEMP/mxz-venv/bin/activate"
-export PIP_CONFIG_FILE=/dev/null PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+export PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1
 unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST PYTHONPATH
 # Both -r and -c are intentional: every locked distribution must be present.
 python -m pip install --index-url https://pypi.org/simple -c "$lock" -r "$lock" -r requirements_test.txt

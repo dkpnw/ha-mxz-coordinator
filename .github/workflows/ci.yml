@@ -51,8 +51,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         with:
           python-version: "3.12.14"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip/http-v2
+          key: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements_ci.txt') }}
       - run: pip install --require-hashes -r requirements_ci.txt
       - run: ruff check .
 
@@ -64,11 +69,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12.14"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip/http-v2
+          key: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements_ci.txt') }}
       - run: pip install --require-hashes -r requirements_ci.txt
       - run: yamllint -c .yamllint packages/ examples/
 
-  # One job per lane: the lane's lock, the full suite, then the full suite again on a
-  # fresh-boot clock. A lane is one lock file in requirements/ and one row here.
+  # Each lane installs its lock. Only confirmed documentation changes run the
+  # documentation tests alone. Everything else runs both full passes.
   # Each pass runs on every CPU (pytest-xdist, which every lane's test plugin installs).
   # --dist loadfile keeps each file's tests in one worker, in file order, as a serial
   # run has them. Run one test at a time, a pass took up to 595 s on slow hosted runners
@@ -101,12 +114,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip/http-v2
+          key: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles(matrix.constraints, 'requirements_test.txt') }}
       - name: Install the lane's lock
         run: tools/ci-install.sh "${{ matrix.constraints }}" "${{ matrix.python-version }}"
+      - name: Check for documentation-only changes
+        id: changes
+        run: |
+          if python tools/ci_docs.py; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Documentation checks
+        if: steps.changes.outputs.docs_only == 'true'
+        run: |
+          source "$RUNNER_TEMP/mxz-venv/bin/activate"
+          python -m pytest -p tools.pytest_phases @tests/docs.txt -q -n auto --dist loadfile
       - name: Full suite
+        if: steps.changes.outputs.docs_only != 'true'
         run: |
           source "$RUNNER_TEMP/mxz-venv/bin/activate"
           python -m pytest -p tools.pytest_phases tests/ -q -n auto --dist loadfile
@@ -114,7 +145,7 @@ jobs:
       # same suite again as if this runner had booted 120 s ago, below the hysteresis.
       # It runs after a failed suite too.
       - name: Full suite on a fresh-boot clock
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.changes.outputs.docs_only != 'true' }}
         run: |
           source "$RUNNER_TEMP/mxz-venv/bin/activate"
           FAKE_UPTIME=120 python -m pytest -p tools.fakeboot -p tools.pytest_phases tests/ -q -n auto --dist loadfile

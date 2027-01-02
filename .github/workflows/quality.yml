@@ -25,13 +25,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         with:
           python-version: "3.14"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip/http-v2
+          key: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements/constraints-py314-ha2026.9.4.txt', 'requirements_test.txt') }}
       - name: Exact locked installation
         run: tools/ci-install.sh requirements/constraints-py314-ha2026.9.4.txt 3.14
+      - name: Check for documentation-only changes
+        id: changes
+        run: |
+          if python tools/ci_docs.py; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Documentation checks
+        if: steps.changes.outputs.docs_only == 'true'
+        run: |
+          source "$RUNNER_TEMP/mxz-venv/bin/activate"
+          python -m pytest -p tools.pytest_phases @tests/docs.txt -q -n auto --dist loadfile
       # pyproject.toml holds what is measured and the floor; below it, pytest exits non-zero.
       - name: Full suite with the coverage floor
+        if: steps.changes.outputs.docs_only != 'true'
         run: |
           source "$RUNNER_TEMP/mxz-venv/bin/activate"
           python -m pytest -p tools.pytest_phases tests/ -q -n auto --dist loadfile --cov --cov-report=term
@@ -45,8 +63,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         with:
           python-version: "3.14"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip/http-v2
+          key: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements/constraints-py314-ha2026.9.4.txt', 'requirements_test.txt', 'requirements_ci.txt') }}
       - name: Exact locked installation
         run: tools/ci-install.sh requirements/constraints-py314-ha2026.9.4.txt 3.14
       # Its own environment: tools/check_lock.py holds the lane to exactly its lock.

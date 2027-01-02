@@ -12,7 +12,11 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from tests.test_ci_contract import trigger_violations
+from tests.test_ci_contract import (
+    python_steps_violations,
+    suite_violations,
+    trigger_violations,
+)
 
 ROOT = Path(__file__).parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -43,27 +47,35 @@ def workflow_violations(quality, lane):
     if set(jobs) != {"coverage", "mypy"}:
         errors.append("missing or extra job")
     install = f"tools/ci-install.sh {lane['constraints']} {lane['python-version']}"
-    for job in jobs.values():
-        if {"permissions", "secrets", "environment", "continue-on-error", "if"} & set(job):
+    for name, job in jobs.items():
+        steps = job.get("steps", [])
+        inputs = f"'{lane['constraints']}', 'requirements_test.txt'"
+        if name == "mypy":
+            inputs += ", 'requirements_ci.txt'"
+        errors += python_steps_violations(steps, lane["python-version"], inputs, history=name == "coverage")
+        unconditional = steps[:5] if name == "coverage" else steps
+        if any("if" in step for step in unconditional):
+            errors.append("step override")
+        if {"permissions", "secrets", "environment", "continue-on-error", "if", "needs"} & set(job):
             errors.append("job override")
         for step in job.get("steps", []):
-            if "continue-on-error" in step or "if" in step or "secrets." in str(step):
+            if "continue-on-error" in step or "secrets." in str(step):
                 errors.append("step override")
             action = step.get("uses", "")
             if action and not PINNED_ACTION.fullmatch(action):
                 errors.append("unpinned action")
             if action.startswith("actions/checkout@") and step["with"].get("persist-credentials") != "false":
                 errors.append("persistent checkout")
-            if action.startswith("actions/setup-python@") and (
-                step["with"] != {"python-version": lane["python-version"]}
-            ):
-                errors.append("python differs from the lane")
-        if named_step(job, "Exact locked installation").get("run", "").strip() != install:
+        if len(steps) < 4 or steps[3].get("name") != "Exact locked installation" or (
+            steps[3].get("run", "").strip() != install
+        ):
             errors.append("lock differs from the lane")
-    if COVERAGE_RUN not in named_step(jobs.get("coverage", {}), "Full suite with the coverage floor").get(
-        "run", ""
-    ).splitlines():
-        errors.append("coverage run")
+    coverage = jobs.get("coverage", {}).get("steps", [])
+    for violation in suite_violations(coverage[4:], "Full suite with the coverage floor", COVERAGE_RUN):
+        errors.append("coverage run" if violation == "suite run" else violation)
+    pinned = named_step(jobs.get("mypy", {}), "Pinned mypy")
+    if not HASH_INSTALL.search(pinned.get("run", "").strip()):
+        errors.append("mypy install")
     mypy = named_step(jobs.get("mypy", {}), "Strict type check against the lane's Home Assistant")
     if mypy.get("run", "").strip() != MYPY_RUN:
         errors.append("mypy run")
@@ -180,6 +192,11 @@ WORKFLOW_FAULTS = {
     "push filter": lambda q: q["on"]["push"].update(paths=["custom_components/**"]),
     "pull request or manual filter": lambda q: q["on"].update(pull_request={"paths": ["custom_components/**"]}),
     "concurrency": lambda q: q["concurrency"].update({"cancel-in-progress": "true"}),
+    "pip downloads": lambda q: _job(q, "mypy")["steps"][2]["with"].update(path="~/venv"),
+    "python actions": lambda q: _job(q, "coverage")["steps"].append({"uses": "unknown/action@" + "a" * 40}),
+    "docs detection": lambda q: _step(q, "coverage", "Check for documentation-only changes").update(run="true"),
+    "docs run": lambda q: _replace_run(q, "coverage", "Documentation checks", " -q", " --cov -q"),
+    "step condition": lambda q: _step(q, "coverage", COVERAGE_STEP).update({"if": "false"}),
     "coverage run": lambda q: _replace_run(q, "coverage", COVERAGE_STEP, " tests/ ", " tests/test_climate.py "),
     "mypy run": lambda q: _replace_run(q, "mypy", MYPY_STEP, "--python-executable", "--ignore-errors --python-executable"),
 }

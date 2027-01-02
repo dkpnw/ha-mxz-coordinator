@@ -20,8 +20,11 @@ on equipment.
 | 3.14 | 2026.11.2 | `requirements/constraints-py314-ha2026.11.2.txt` |
 
 - Each lane is one lock and one row of the `pytest` job in `.github/workflows/ci.yml`; a
-  contract test fails if a lock has no lane or a lane names the wrong lock. Each lane
-  runs the full suite, then runs it again with `-p tools.fakeboot` and `FAKE_UPTIME=120`,
+  contract test fails if a lock has no lane or a lane names the wrong lock. CI caches
+  pip downloads by Python version and lock inputs. Each lane installs and checks its
+  lock in a fresh environment.
+- By default, each lane runs the full suite, then runs it again with
+  `-p tools.fakeboot` and `FAKE_UPTIME=120`,
   on a clock that reads as if the runner had booted two minutes ago. The mode-change
   wait, the coil-dry wait, and the floor's own clocks are timed on the monotonic clock,
   which counts from boot, so a test that only passes on a long-running host fails there.
@@ -30,6 +33,11 @@ on equipment.
   order, as a serial run does.
 - Coverage (96% branch floor, `pyproject.toml`) and strict mypy run on the 2026.9.4 lane
   in `.github/workflows/quality.yml`.
+- For changes confined to the pages listed in [ci_docs.py](../tools/ci_docs.py), each
+  lane and the coverage job run `python -m pytest -p tools.pytest_phases @tests/docs.txt`
+  once, without measuring partial coverage. All other checks still run. If CI cannot
+  verify the changed files, it runs the full suites. Add any new test module that reads
+  documentation to [tests/docs.txt](../tests/docs.txt), including indirect readers.
 - The lanes up to 2026.10.4 use `pytest-homeassistant-custom-component`. It has no
   release for HA 2026.11, so the 2026.11.2 lane uses Home Assistant's own test plugin,
   `pytest-homeassistant`, which needs Python 3.14.2 or newer. Tests import the plugin's
